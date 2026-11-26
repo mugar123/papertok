@@ -5086,3 +5086,39 @@ test("readers cannot spend the harvest's part of the day: past their own a reade
     assert.equal((await opened('10.1000/b')).status, 429);
   });
 });
+
+test('desktop citation pages include overlapping provider records once and continue past fifty in both directions', async () => {
+  const work = (id: string) => ({ id: `https://openalex.org/${id}`, title: id, doi: `10.1000/${id.toLowerCase()}` });
+  const refs = Array.from({ length: 53 }, (_, i) => `W${100 + i}`);
+  const cites = Array.from({ length: 57 }, (_, i) => `W${200 + i}`);
+  await withCountedUpstream(address => {
+    const url = new URL(String(address));
+    if (url.hostname.includes('opencitations')) return Response.json(url.pathname.includes('/citations/')
+      ? [{ citing: 'openalex:W200' }, { citing: 'openalex:W900' }] : [{ cited: 'openalex:W100' }]);
+    if (url.pathname.startsWith('/works/doi:')) return Response.json({
+      id: 'https://openalex.org/W1', cited_by_count: 350, referenced_works: refs.map(id => work(id).id),
+    });
+    if (url.searchParams.get('filter') === 'cites:W1') {
+      const first = url.searchParams.get('cursor') === '*';
+      return Response.json({ results: (first ? cites.slice(0, 50) : cites.slice(50)).map(work),
+        meta: { next_cursor: first ? 'next' : null } });
+    }
+    const ids = url.searchParams.get('filter')?.split(':')[1].split('|') ?? [];
+    return Response.json({ results: ids.map(work) });
+  }, async () => {
+    await withIdentityAndCacheStore(async () => {
+      const read = (suffix: string) => reportApi.fetch(new Request(CITATION_GRAPH_URL + suffix, { headers: SIGNED_IN }), AUTHENTICATED_ENV);
+      assert.equal((await read('&page=-1')).status, 400);
+      type Page = { references: { title: string }[]; citations: { title: string }[]; nextPage: object | null };
+      const first = await (await read('&page=1')).json<Page>();
+      assert.deepEqual(first.nextPage, { page: 2, cursor: 'next' });
+      assert.equal(first.references.length, 50);
+      assert.equal(first.citations.length, 51);
+      assert.ok(first.citations.some(item => item.title === 'W900'));
+      const last = await (await read('&page=2&cursor=next')).json<Page>();
+      assert.deepEqual(last.references.map(item => item.title), refs.slice(50));
+      assert.deepEqual(last.citations.map(item => item.title), cites.slice(50));
+      assert.equal(last.nextPage, null);
+    });
+  });
+});

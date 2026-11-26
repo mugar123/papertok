@@ -17,10 +17,12 @@ import {
 } from '../src/utils/citation-graph.ts';
 import { usableOpenAlexAbstract } from '../src/utils/open-alex-abstract.ts';
 import { openAlexIsWorkingPaper, openAlexPeerReviewed, openAlexPublicationStatus } from '../src/utils/publication-status.ts';
+import { readBoundedJson } from './bounded-body.ts';
 import { allowedOrigins, corsHeaders, json } from './http.ts';
 import { addOpenAlexCredentials, fetchOpenAlexJsonWithFallback, openAlexCitingWorksUrl } from './openalex-api.ts';
-import { cacheResponse, DEGRADED_CACHE_SECONDS, fetchJsonWithTimeout, getSafeLimit, OPENALEX_CALLS } from './provider-runtime.ts';
+import { cacheResponse, DEGRADED_CACHE_SECONDS, fetchJsonWithTimeout, fetchWithDeadline, getSafeLimit, OPENALEX_CALLS } from './provider-runtime.ts';
 
+const PAGE_SIZE = 50;
 const CITATION_GRAPH_CACHE_SECONDS = 7 * 24 * 60 * 60;
 
 // Abstracts are rebuilt only for the papers a relation keeps, after the sort and
@@ -135,11 +137,12 @@ async function fetchOpenAlexCurrentWork(doi: string, env: WorkerEnv) {
   }
 }
 
-async function fetchOpenAlexWorksByFilter(filterName: string, values: Array<string | undefined>, env: WorkerEnv) {
-  const uniqueValues = [...new Set(values.filter(Boolean))].slice(0, 40);
+async function fetchOpenAlexWorksByFilter(filterName: string, values: Array<string | undefined>, env: WorkerEnv, paged: boolean) {
+  const uniqueValues = [...new Set(values.filter(Boolean))];
+  const batchSize = paged ? PAGE_SIZE : 20;
   const chunks = [];
-  for (let index = 0; index < uniqueValues.length; index += 20) {
-    chunks.push(uniqueValues.slice(index, index + 20));
+  for (let index = 0; index < uniqueValues.length; index += batchSize) {
+    chunks.push(uniqueValues.slice(index, index + batchSize));
   }
   const batches = await Promise.allSettled(chunks.map(async chunk => {
     const url = addOpenAlexCredentials(new URL('https://api.openalex.org/works'), env);
@@ -157,8 +160,8 @@ async function fetchOpenAlexWorksByFilter(filterName: string, values: Array<stri
   };
 }
 
-async function fetchOpenCitationsMetadata(connections: CitationConnection[], env: WorkerEnv) {
-  const dois = [...new Set(connections.map(item => item.doi).filter(Boolean))].slice(0, 16);
+async function fetchOpenCitationsMetadata(connections: CitationConnection[], env: WorkerEnv, limit: number) {
+  const dois = [...new Set(connections.map(item => item.doi).filter(Boolean))].slice(0, limit);
   const chunks = [];
   for (let index = 0; index < dois.length; index += 5) chunks.push(dois.slice(index, index + 5));
   const headers: Record<string, string> = { accept: 'application/json' };
@@ -167,29 +170,30 @@ async function fetchOpenCitationsMetadata(connections: CitationConnection[], env
     const ids = chunk.map(doi => `doi:${encodeURIComponent(doi!)}`).join('__');
     return fetchJsonWithTimeout<Array<Record<string, string>>>(`https://api.opencitations.net/meta/v1/metadata/${ids}`, { headers }, 9000);
   }));
-  return batches
+  const papers = batches
     .flatMap(batch => batch.status === 'fulfilled' ? batch.value : [])
     .map(mapOpenCitationsMetaWork)
     .filter(Boolean);
+  return { papers, failed: batches.some(batch => batch.status === 'rejected') };
 }
 
-async function resolveCitationConnections(connections: CitationConnection[], env: WorkerEnv, limit: number, relation: string) {
-  const candidates = connections.slice(0, Math.min(40, limit * 5));
+async function resolveCitationConnections(connections: CitationConnection[], env: WorkerEnv, limit: number, relation: string, paged = false) {
+  const candidates = paged ? connections : connections.slice(0, Math.min(40, limit * 5));
   const openAlexIds = candidates.map(item => item.openAlexId).filter(Boolean);
   const doisWithoutOpenAlexId = candidates.filter(item => !item.openAlexId).map(item => item.doi).filter(Boolean);
   const [byId, byDoi] = await Promise.all([
-    fetchOpenAlexWorksByFilter('openalex_id', openAlexIds, env),
-    fetchOpenAlexWorksByFilter('doi', doisWithoutOpenAlexId, env),
+    fetchOpenAlexWorksByFilter('openalex_id', openAlexIds, env, paged),
+    fetchOpenAlexWorksByFilter('doi', doisWithoutOpenAlexId, env, paged),
   ]);
   let failed = byId.failed || byDoi.failed;
   const works = [...byId.works, ...byDoi.works];
-  let mapped = deduplicateCitationGraphPapers(works.map(mapCitationGraphWork).filter(Boolean), 40);
+  let mapped = deduplicateCitationGraphPapers(works.map(mapCitationGraphWork).filter(Boolean), candidates.length);
   if (mapped.length < limit) {
-    const metaFallback = await fetchOpenCitationsMetadata(candidates, env).catch(() => {
-      failed = true;
-      return [];
-    });
-    mapped = deduplicateCitationGraphPapers([...mapped, ...metaFallback], 40);
+    const unresolved = candidates.filter(candidate => !mapped.some(paper => candidate.openAlexId
+      ? paper.openAlexId === candidate.openAlexId : paper.doi === candidate.doi));
+    const metadata = await fetchOpenCitationsMetadata(unresolved, env, paged ? PAGE_SIZE : 16);
+    failed ||= metadata.failed;
+    mapped = deduplicateCitationGraphPapers([...mapped, ...metadata.papers], candidates.length);
   }
   mapped.sort((paperA, paperB) => {
     if (relation === 'citation') {
@@ -202,14 +206,16 @@ async function resolveCitationConnections(connections: CitationConnection[], env
   return { papers: withAbstracts(mapped.slice(0, limit), works), failed };
 }
 
-async function fetchOpenAlexCitingWorks(openAlexId: string | undefined, env: WorkerEnv, limit: number) {
-  if (!openAlexId) return [];
+async function fetchOpenAlexCitingWorks(openAlexId: string | undefined, env: WorkerEnv, limit: number, cursor: string | null) {
+  if (!openAlexId) return { papers: [], cursor: null };
   const url = openAlexCitingWorksUrl([openAlexId], env);
-  url.searchParams.set('per-page', String(Math.min(40, limit * 4)));
+  url.searchParams.set('per-page', String(cursor ? PAGE_SIZE : Math.min(40, limit * 4)));
   url.searchParams.set('select', CITATION_GRAPH_OPENALEX_SELECT);
-  const payload = await fetchOpenAlexJsonWithFallback<{ results?: OpenAlexWork[] }>(url, env, 7500);
+  if (cursor) url.searchParams.set('cursor', cursor);
+  const payload = await fetchOpenAlexJsonWithFallback<{ results?: OpenAlexWork[]; meta?: { next_cursor?: string } }>(url, env, 7500);
   const works = payload?.results || [];
-  return withAbstracts(deduplicateCitationGraphPapers(works.map(mapCitationGraphWork).filter(Boolean), limit), works);
+  const next = works.length === PAGE_SIZE ? payload.meta?.next_cursor ?? null : null;
+  return { cursor: next, papers: withAbstracts(deduplicateCitationGraphPapers(works.map(mapCitationGraphWork).filter(Boolean), limit), works) };
 }
 
 // `partial` and `degraded` are not the same thing, and conflating them is what
@@ -228,7 +234,15 @@ async function fetchOpenCitationsRows(doi: string, relation: string, env: Worker
   if (relation === 'citations') url.searchParams.set('sort', 'desc(creation)');
   const headers: Record<string, string> = { accept: 'application/json' };
   if (env.OPENCITATIONS_ACCESS_TOKEN) headers.authorization = env.OPENCITATIONS_ACCESS_TOKEN;
-  return fetchJsonWithTimeout(url, { headers }, 7500);
+  const response = await fetchWithDeadline(url, { headers }, 7500);
+  if (!response.ok) throw new Error(`OpenCitations returned ${response.status}`);
+  // The index returns the entire relation, including for highly cited papers.
+  const rows = await readBoundedJson<CitationRow[]>(response, 4 * 1024 * 1024, {
+    tooLarge: () => new Error('OpenCitations index response too large'),
+    invalid: () => new Error('Invalid OpenCitations index response'),
+  });
+  if (!Array.isArray(rows)) throw new Error('Expected OpenCitations rows');
+  return rows;
 }
 
 export async function handleCitationGraph(request: Request, env: WorkerEnv, identity?: Pick<VerifiedIdentity, 'uid'> | null) {
@@ -239,22 +253,33 @@ export async function handleCitationGraph(request: Request, env: WorkerEnv, iden
   if (!/^10\.\d{4,9}\/.+/.test(doi) || doi.length > 300) {
     return json({ error: 'Invalid DOI' }, 400, corsHeaders(origin, env));
   }
-  const limit = getSafeLimit(requestUrl.searchParams.get('limit'), 8, 10);
+  const pageParam = requestUrl.searchParams.get('page');
+  const page = Number(pageParam ?? 0);
+  const paged = pageParam !== null;
+  const cursor = paged ? (page === 1 ? '*' : requestUrl.searchParams.get('cursor')) : null;
+  if (paged && (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(page * PAGE_SIZE)
+    || (cursor && (cursor.length > 2048 || /\s/.test(cursor))))) {
+    return json({ error: 'Invalid graph page' }, 400, corsHeaders(origin, env));
+  }
+  const offset = (page - 1) * PAGE_SIZE;
+  const limit = paged ? PAGE_SIZE : getSafeLimit(requestUrl.searchParams.get('limit'), 8, 10);
 
   return cacheResponse(request, origin, env, citationGraphCacheSeconds, async () => {
-    // The references do not depend on the OpenAlex lookup, so they no longer wait
-    // for it. The citations do: past three hundred, OpenAlex answers them instead.
-    const referenceRows = fetchOpenCitationsRows(doi, 'references', env);
-    referenceRows.catch(() => {});
-    const { work: currentWork, failed: currentWorkFailed } = await fetchOpenAlexCurrentWork(doi, env);
-    const currentOpenAlexId = String(currentWork?.id || '').split('/').pop();
-    const shouldUseOpenAlexForCitations = (currentWork?.cited_by_count || 0) > 300;
-    const [referenceResult, citationResult] = await Promise.allSettled([
-      referenceRows,
-      shouldUseOpenAlexForCitations
-        ? Promise.resolve([])
-        : fetchOpenCitationsRows(doi, 'citations', env),
+    const current = fetchOpenAlexCurrentWork(doi, env);
+    const skipCitingIndex = (work: OpenAlexWork | null) => !paged && (work?.cited_by_count ?? 0) > 300;
+    const index = Promise.allSettled([
+      fetchOpenCitationsRows(doi, 'references', env),
+      paged ? fetchOpenCitationsRows(doi, 'citations', env)
+        : current.then(({ work }) => skipCitingIndex(work) ? [] : fetchOpenCitationsRows(doi, 'citations', env)),
     ]);
+    const { work: currentWork, failed: currentWorkFailed } = await current;
+    const currentOpenAlexId = currentWork?.id?.split('/').pop();
+    const readCitingPage = () => fetchOpenAlexCitingWorks(currentOpenAlexId, env, limit, cursor).then(
+      result => ({ ...result, failed: false }),
+      () => ({ papers: [], cursor: null, failed: true }),
+    );
+    const citingRequest = paged && cursor && currentOpenAlexId ? readCitingPage() : null;
+    const [referenceResult, citationResult] = await index;
 
     let partial = referenceResult.status === 'rejected' || citationResult.status === 'rejected';
     // The worst case this exists for did not even set `partial`: a transient
@@ -263,45 +288,53 @@ export async function handleCitationGraph(request: Request, env: WorkerEnv, iden
     // citations: [], partial: false}` -- and cached that for a week.
     let degraded = currentWorkFailed || partial;
     let referenceConnections: CitationConnection[] = normalizeCitationRows(
-      referenceResult.status === 'fulfilled' ? referenceResult.value as CitationRow[] : [],
+      referenceResult.status === 'fulfilled' ? referenceResult.value : [],
       'reference',
       doi,
     );
     const citationConnections: CitationConnection[] = normalizeCitationRows(
-      citationResult.status === 'fulfilled' ? citationResult.value as CitationRow[] : [],
+      citationResult.status === 'fulfilled' ? citationResult.value : [],
       'citation',
       doi,
     );
 
-    if (!referenceConnections.length && currentWork?.referenced_works?.length) {
-      referenceConnections = currentWork.referenced_works.map(id => ({
+    const referenceCount = Math.max(referenceConnections.length,
+      paged || !referenceConnections.length ? currentWork?.referenced_works?.length ?? 0 : 0);
+    if ((paged || !referenceConnections.length) && currentWork?.referenced_works?.length) {
+      const known = new Set(referenceConnections.map(row => row.openAlexId));
+      referenceConnections = referenceConnections.concat(currentWork.referenced_works.map(id => ({
         openAlexId: String(id).split('/').pop(),
         doi: '',
         relation: 'reference',
-      }));
+      })).filter(row => !known.has(row.openAlexId)));
       partial = true;
     }
 
-    const citationsFromOpenAlex = shouldUseOpenAlexForCitations || !citationConnections.length;
-    const [resolvedReferences, resolvedCitations] = await Promise.all([
-      resolveCitationConnections(referenceConnections, env, limit, 'reference'),
-      citationsFromOpenAlex
-        ? fetchOpenAlexCitingWorks(currentOpenAlexId, env, limit).then(
-          papers => ({ papers, failed: false }),
-          () => ({ papers: [], failed: true }),
-        )
-        : resolveCitationConnections(citationConnections, env, limit, 'citation'),
+    const compactFallback = !paged && (skipCitingIndex(currentWork) || !citationConnections.length);
+    const slice = (rows: CitationConnection[]) => {
+      if (!paged) return rows;
+      const key = (row: CitationConnection) => row.openAlexId || row.doi || '';
+      return rows.sort((a, b) => key(a).localeCompare(key(b))).slice(offset, offset + PAGE_SIZE);
+    };
+    const [resolvedReferences, resolvedCitations, citingPage] = await Promise.all([
+      resolveCitationConnections(slice(referenceConnections), env, limit, 'reference', paged),
+      resolveCitationConnections(slice(citationConnections), env, limit, 'citation', paged),
+      citingRequest ?? (compactFallback ? readCitingPage() : { papers: [], cursor: null, failed: false }),
     ]);
     const references = resolvedReferences.papers;
-    const citations = resolvedCitations.papers;
-    degraded = degraded || resolvedReferences.failed || resolvedCitations.failed;
-    if (citationsFromOpenAlex && (shouldUseOpenAlexForCitations || citations.length)) partial = true;
+    const citations = deduplicateCitationGraphPapers([...resolvedCitations.papers, ...citingPage.papers],
+      resolvedCitations.papers.length + citingPage.papers.length);
+    degraded ||= resolvedReferences.failed || resolvedCitations.failed || citingPage.failed;
+    if (skipCitingIndex(currentWork) || citingPage.papers.length) partial = true;
+    const more = offset + PAGE_SIZE < Math.max(referenceConnections.length, citationConnections.length)
+      || Boolean(citingPage.cursor);
 
     return {
+      ...(paged && { nextPage: more ? { page: page + 1, cursor: citingPage.cursor } : null }),
       references,
       citations,
       counts: {
-        references: referenceConnections.length,
+        references: referenceCount,
         citations: Math.max(citationConnections.length, Number(currentWork?.cited_by_count) || 0),
       },
       source: partial ? 'opencitations+openalex' : 'opencitations',
@@ -317,6 +350,6 @@ export async function handleCitationGraph(request: Request, env: WorkerEnv, iden
     // its `doi.org` prefix and of trailing punctuation -- so keying on the raw one
     // made every capitalisation of the same DOI a separate miss worth up to six
     // billed OpenAlex calls. Same for a `limit` that `getSafeLimit` clamps to ten.
-    canonicalParams: { doi, limit: String(limit) },
+    canonicalParams: paged ? { doi, page, cursor } : { doi, limit: String(limit) },
   });
 }
