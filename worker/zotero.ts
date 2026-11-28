@@ -298,7 +298,8 @@ async function readHighlights(admin: Admin, uid: string, paperId: string): Promi
   });
   return rows
     .map(row => row.data)
-    .filter(data => data.kind !== 'ai' && typeof data.quote === 'string' && data.quote.trim())
+    // The reader's own highlights only: not the AI's explanations, nor what the reader's agent marked in the Mac app.
+    .filter(data => data.kind !== 'ai' && data.kind !== 'agent' && typeof data.quote === 'string' && data.quote.trim())
     .sort((a, b) => String(a.sectionId).localeCompare(String(b.sectionId)) || Number(a.paragraphIndex) - Number(b.paragraphIndex))
     .map(data => ({
       quote: [data.quote, data.endQuote].filter(part => typeof part === 'string' && part.trim()).join(' … '),
