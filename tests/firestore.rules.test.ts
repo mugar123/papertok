@@ -1139,7 +1139,7 @@ test('P19: a field outside the allowlist is refused', async () => {
   await assertSucceeds(setDoc(highlightRef(db), highlightBody()));
 });
 
-test('P19: a quote under eight characters or over ten thousand is refused', async () => {
+test('P19: a rewrite quote under eight characters or over ten thousand is refused', async () => {
   await reset();
   const db = asAlice();
   await assertFails(setDoc(highlightRef(db), highlightBody({ quote: 'siete c' })));
@@ -1150,6 +1150,22 @@ test('P19: a quote under eight characters or over ten thousand is refused', asyn
   // either bound fails here first.
   await assertSucceeds(setDoc(highlightRef(db), highlightBody({ quote: 'a'.repeat(8) })));
   await assertSucceeds(setDoc(highlightRef(db), highlightBody({ quote: 'a'.repeat(10000) })));
+});
+
+test('P19: only the owner can save even a single full-text character', async () => {
+  await reset();
+  const alice = asAlice();
+  const short = highlightBody({ level: 'full-text', quote: 'β' });
+  await assertSucceeds(setDoc(highlightRef(alice), short));
+  await assertSucceeds(setDoc(highlightRef(alice, 'cross'), highlightBody({
+    level: 'full-text', quote: '.', endSectionId: 'b3', endQuote: 'Next paragraph',
+  })));
+  await assertFails(setDoc(highlightRef(alice), highlightBody({ level: 'full-text', quote: '' })));
+  await assertFails(setDoc(highlightRef(alice), highlightBody({ level: 'full-text', quote: 'a'.repeat(10001) })));
+  for (const db of [asBob(), asGuest()]) {
+    await assertFails(setDoc(highlightRef(db), short));
+    await assertFails(getDoc(highlightRef(db)));
+  }
 });
 
 test('P19: paragraphIndex is a whole number from zero to one hundred', async () => {
@@ -1254,6 +1270,59 @@ test('P20: an annotation the model wrote is storable, and only from the known ki
   await assertFails(setDoc(highlightRef(db, 'a3'), highlightBody({ kind: 'AI' })));
 });
 
+test('P21: a highlight the reader\'s agent made is storable, with or without a note', async () => {
+  // The Mac app's agent highlights the open paper at the reader's request
+  // (src/components/pdf/agent-passage.ts). Its marks are the reader's own, told
+  // apart by this one value, so a rule that refused it would drop every one of
+  // them at the write while the page still showed them.
+  await reset();
+  const db = asAlice();
+  const fullText = (extra: Record<string, unknown>) => highlightBody({ level: 'full-text', language: 'en', sectionId: 'b12', paragraphIndex: 0, ...extra });
+  await assertSucceeds(setDoc(highlightRef(db, 'g1'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'g2'), fullText({ kind: 'agent', color: 'teal', note: 'The main result: accuracy rises with depth.' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'g3'), fullText({ kind: 'agent', endSectionId: 'b14', endQuote: 'the end', occurrence: 2 })));
+  await assertFails(setDoc(highlightRef(db, 'g4'), fullText({ kind: 'Agent' })));
+  await assertFails(setDoc(highlightRef(db, 'g5'), fullText({ kind: 'agents' })));
+});
+
+test('P21: the agent never writes over a highlight the reader made of the same passage', async () => {
+  // Both land on one id (buildHighlightId leaves `kind` out), so a write the app thought
+  // was new would otherwise replace the reader's highlight and lose its note.
+  await reset();
+  const db = asAlice();
+  const fullText = (extra: Record<string, unknown>) => highlightBody({ level: 'full-text', language: 'en', sectionId: 'b12', paragraphIndex: 0, ...extra });
+  await assertSucceeds(setDoc(highlightRef(db, 'mine'), fullText({ kind: 'user', note: 'My note' })));
+  await assertFails(setDoc(highlightRef(db, 'mine'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'legacy'), fullText({})));
+  await assertFails(setDoc(highlightRef(db, 'legacy'), fullText({ kind: 'agent' })));
+  // Its own highlight it may give a note, and the reader may make it theirs.
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'agent', note: 'Why it matters.' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'user', note: 'Now mine.' })));
+});
+
+test('P21: the heaviest highlight an agent can write is a clean allow, written and written again', async () => {
+  await reset();
+  const heaviest = () => setDoc(highlightRef(asAlice()), highlightBody({
+    paperId: 'a'.repeat(400),
+    level: 'full-text',
+    language: 'en',
+    sectionId: 'a'.repeat(40),
+    quote: 'a'.repeat(10000),
+    note: 'a'.repeat(2000),
+    paperTitle: 'a'.repeat(1000),
+    paragraphIndex: 0,
+    endSectionId: 'b'.repeat(40),
+    endQuote: 'a'.repeat(10000),
+    kind: 'agent',
+    color: 'rose',
+    occurrence: 1000,
+  }));
+  await assertSucceeds(heaviest());
+  // The update also reads the stored copy's kind.
+  await assertSucceeds(heaviest());
+});
+
 test('P20: an AI annotation at full length is still a clean allow', async () => {
   // The same expression-budget guard as the highlight below, for the shape the
   // annotation route actually writes: a 'ai' kind with a note on it.
@@ -1333,9 +1402,10 @@ test('P19: a highlight colour is one the viewer paints, or absent', async () => 
   await assertFails(setDoc(highlightRef(db), highlightBody({ color: 3 })));
 });
 
-test('P19: a later occurrence of the same words is a whole number from 1 to 100, or absent', async () => {
+test('P19: summaries limit repeated quotes to 100 occurrences and original papers allow more', async () => {
   await reset();
   const db = asAlice();
+  await assertSucceeds(setDoc(highlightRef(db), highlightBody({ level: 'full-text', quote: '0', occurrence: 101 })));
   for (const occurrence of [1, 100]) {
     await assertSucceeds(setDoc(highlightRef(db), highlightBody({ occurrence })));
   }
