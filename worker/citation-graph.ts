@@ -228,13 +228,13 @@ function citationGraphCacheSeconds(payload: { degraded?: boolean }) {
   return payload?.degraded ? DEGRADED_CACHE_SECONDS : CITATION_GRAPH_CACHE_SECONDS;
 }
 
-async function fetchOpenCitationsRows(doi: string, relation: string, env: WorkerEnv) {
+async function fetchOpenCitationsRows(doi: string, relation: string, env: WorkerEnv, signal?: AbortSignal) {
   const url = new URL(`https://api.opencitations.net/index/v2/${relation}/doi:${encodeURIComponent(doi)}`);
   url.searchParams.set('format', 'json');
   if (relation === 'citations') url.searchParams.set('sort', 'desc(creation)');
   const headers: Record<string, string> = { accept: 'application/json' };
   if (env.OPENCITATIONS_ACCESS_TOKEN) headers.authorization = env.OPENCITATIONS_ACCESS_TOKEN;
-  const response = await fetchWithDeadline(url, { headers }, 7500);
+  const response = await fetchWithDeadline(url, { headers, signal }, 7500);
   if (!response.ok) throw new Error(`OpenCitations returned ${response.status}`);
   // The index returns the entire relation, including for highly cited papers.
   const rows = await readBoundedJson<CitationRow[]>(response, 4 * 1024 * 1024, {
@@ -266,11 +266,23 @@ export async function handleCitationGraph(request: Request, env: WorkerEnv, iden
 
   return cacheResponse(request, origin, env, citationGraphCacheSeconds, async () => {
     const current = fetchOpenAlexCurrentWork(doi, env);
-    const skipCitingIndex = (work: OpenAlexWork | null) => !paged && (work?.cited_by_count ?? 0) > 300;
+    // OpenCitations returns a relation whole: past 300 citations it can outlast the
+    // deadline on every page, so OpenAlex answers those citations instead.
+    const skipCitingIndex = (work: OpenAlexWork | null) => (work?.cited_by_count ?? 0) > 300;
+    // A page starts the citing index beside the work lookup, so a slow OpenAlex
+    // does not add its deadline to OpenCitations' inside the reader's twelve
+    // seconds. Past 300 the answer is not waited for and its download is dropped.
+    // The compact graph still asks only once it knows, which spares the request.
+    const unwanted = new AbortController();
+    const citingIndex = paged ? fetchOpenCitationsRows(doi, 'citations', env, unwanted.signal) : null;
+    citingIndex?.catch(() => {});
     const index = Promise.allSettled([
       fetchOpenCitationsRows(doi, 'references', env),
-      paged ? fetchOpenCitationsRows(doi, 'citations', env)
-        : current.then(({ work }) => skipCitingIndex(work) ? [] : fetchOpenCitationsRows(doi, 'citations', env)),
+      current.then(({ work }) => {
+        if (!skipCitingIndex(work)) return citingIndex ?? fetchOpenCitationsRows(doi, 'citations', env);
+        unwanted.abort();
+        return [];
+      }),
     ]);
     const { work: currentWork, failed: currentWorkFailed } = await current;
     const currentOpenAlexId = currentWork?.id?.split('/').pop();
@@ -326,11 +338,16 @@ export async function handleCitationGraph(request: Request, env: WorkerEnv, iden
       resolvedCitations.papers.length + citingPage.papers.length);
     degraded ||= resolvedReferences.failed || resolvedCitations.failed || citingPage.failed;
     if (skipCitingIndex(currentWork) || citingPage.papers.length) partial = true;
-    const more = offset + PAGE_SIZE < Math.max(referenceConnections.length, citationConnections.length)
-      || Boolean(citingPage.cursor);
+    // Which sections the next page can add to, so the reader's list only
+    // waits for papers where some can arrive.
+    const moreReferences = offset + PAGE_SIZE < referenceConnections.length;
+    const moreCitations = offset + PAGE_SIZE < citationConnections.length || Boolean(citingPage.cursor);
+    const more = moreReferences || moreCitations;
 
     return {
-      ...(paged && { nextPage: more ? { page: page + 1, cursor: citingPage.cursor } : null }),
+      ...(paged && { nextPage: more
+        ? { page: page + 1, cursor: citingPage.cursor, references: moreReferences, citations: moreCitations }
+        : null }),
       references,
       citations,
       counts: {
