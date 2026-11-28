@@ -2,7 +2,7 @@ import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { loadFullTextArticle } from '../../../tests/dom/component-modules.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
 import type { FullText } from '../../utils/full-text.ts';
@@ -51,6 +51,38 @@ test('offscreen display equations keep their source and convert only when visibl
   } finally {
     cleanup();
     if (original) Object.defineProperty(globalThis, 'IntersectionObserver', original);
+    await close();
+  }
+});
+
+test('the card of a reference that names no paper PaperTok can open searches PaperTok for its title', async () => {
+  const { Article, LanguageContext, close } = await loadFullTextArticle();
+  try {
+    // The shape the parser gives a conference paper cited with no DOI, arXiv id or link (2611.32590).
+    const title = 'GradCraft: elevating multi-task recommendations through holistic gradient crafting';
+    const doc: FullText = {
+      source: 'arxiv', sourceUrl: 'https://arxiv.org/html/2611.32590', abstract: [], notes: [], conversionErrors: 0,
+      body: [{ t: 'p', children: [
+        { t: 'text', text: 'Gradient conflicts between tasks ' },
+        { t: 'ref', target: 'bib.bib35', cites: true, children: [{ t: 'text', text: 'Bai et al. (2024)' }] },
+      ] }],
+      references: [{
+        id: 'bib.bib35', label: 'Bai et al. (2024)', authors: ['Y. Bai', 'Y. Zhang', 'F. Feng'], title,
+        venue: 'In Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining, pp. 4774–4783', text: '',
+      }],
+    };
+    const paper = paperLegacyAdapter({ id: '2611.32590', title: 'Reference test', abstract: '' });
+    const view = render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } }, createElement(Article, { doc, paper })));
+    const citation = view.container.querySelector('a[data-cites]');
+    assert.ok(citation);
+    fireEvent.click(citation);
+    const search = await screen.findByRole('link', { name: /^Search PaperTok/ });
+    const target = new URL(search.getAttribute('href') ?? '', 'http://localhost');
+    assert.equal(target.pathname, '/search');
+    assert.equal(target.searchParams.get('q'), title);
+    assert.equal(screen.queryByRole('link', { name: /^Open in PaperTok/ }), null);
+  } finally {
+    cleanup();
     await close();
   }
 });
