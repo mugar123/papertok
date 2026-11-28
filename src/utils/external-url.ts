@@ -58,6 +58,18 @@ export function safeCatalogUrl(value: unknown) {
 
 const DOI_RESOLVER = /^https?:\/\/(?:dx\.)?doi\.org\//i;
 
+// The DOI a resolver link names, read as `safeDoiUrl` below describes.
+function resolverPath(link: string) {
+  const path = link.replace(DOI_RESOLVER, '').split(/[?#]/, 1)[0];
+  try {
+    return decodeURIComponent(path).trim();
+  } catch {
+    // A `%` that starts no escape, or escapes that are not UTF-8: the path
+    // is read as written.
+    return path.trim();
+  }
+}
+
 /**
  * The doi.org link of a DOI, or '' when the value is not DOI-shaped or no
  * URL can encode it.
@@ -86,17 +98,7 @@ const DOI_RESOLVER = /^https?:\/\/(?:dx\.)?doi\.org\//i;
  */
 export function safeDoiUrl(doi: unknown) {
   const text = String(doi || '').trim();
-  let normalized = text.replace(DOI_RESOLVER, '');
-  if (normalized !== text) {
-    normalized = normalized.split(/[?#]/, 1)[0];
-    try {
-      normalized = decodeURIComponent(normalized);
-    } catch {
-      // A `%` that starts no escape, or escapes that are not UTF-8: the path
-      // is read as written.
-    }
-    normalized = normalized.trim();
-  }
+  const normalized = DOI_RESOLVER.test(text) ? resolverPath(text) : text;
   if (!/^10\.\d{4,9}\/.+/.test(normalized)) return '';
   try {
     return `https://doi.org/${encodeURI(normalized).replace(/[#?]/g, character => encodeURIComponent(character))}`;
@@ -104,6 +106,25 @@ export function safeDoiUrl(doi: unknown) {
     // A lone surrogate has no UTF-8 form, so no link can carry the DOI.
     return '';
   }
+}
+
+/**
+ * The DOI a doi.org link names, or '' when the value is not such a link or
+ * its path is not DOI-shaped. A bibliography that stores a whole resolver
+ * link in its DOI field reaches arXiv's HTML wrapped twice
+ * (`https://dx.doi.org/https%3A//doi.org/10.…`); the inner link names the DOI.
+ */
+export function linkedDoi(value: unknown) {
+  const text = String(value || '').trim();
+  if (!DOI_RESOLVER.test(text)) return '';
+  const path = resolverPath(text);
+  // A DOI field sometimes keeps the citation's closing punctuation. A closing
+  // parenthesis goes only when nothing opened it: older ASCE DOIs end in one
+  // (`10.1061/(ASCE)0733-9399(1999)125:6(659)`).
+  let doi = (DOI_RESOLVER.test(path) ? resolverPath(path) : path).replace(/[.,;]+$/, '');
+  if (doi.endsWith(')') && doi.split('(').length < doi.split(')').length) doi = doi.slice(0, -1).replace(/[.,;]+$/, '');
+  // The shape a paper key accepts (`normalizeDoi`): a decoded space ends it.
+  return /^10\.\d{4,9}\/\S+$/.test(doi) ? doi : '';
 }
 
 export function isTrustedInlinePdfUrl(value: unknown) {
