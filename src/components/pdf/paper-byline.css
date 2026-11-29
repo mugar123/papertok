@@ -1,4 +1,4 @@
-/* The authors and their places under a paper's title, in the paper viewer and the AI summary. */
+/* The authors and their institutions or places under a paper's title, in the paper viewer and the AI summary. */
 .ft-authors, .ft-affiliations {
   display: flex;
   flex-wrap: wrap;
@@ -22,6 +22,47 @@
 @media (hover: hover) and (pointer: fine) {
   .ft-authors a.ft-author:hover { background: color-mix(in srgb, var(--accent-secondary) 22%, transparent); }
 }
+
+.ft-institutions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ft-institution {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 4px var(--space-3) 4px 4px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  font: 500 0.9rem/1.3 var(--font-sans);
+  text-decoration: none;
+  transition: background-color 150ms ease;
+}
+.ft-institution-more { padding-inline: var(--space-3); color: var(--text-secondary); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) {
+  .ft-institution:hover { background: color-mix(in srgb, var(--accent-secondary) 18%, var(--bg-sunken)); }
+}
+.ft-institution-logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+  background: var(--bg-card);
+  font: 700 0.65rem/1 var(--font-sans);
+  color: var(--text-secondary);
+}
+img.ft-institution-logo { background: var(--bg-figure-plate); padding: 2px; }
 
 .ft-author-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .ft-author-card-head { display: flex; gap: var(--space-3); align-items: center; }

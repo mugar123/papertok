@@ -134,7 +134,7 @@ import { fetchTopicPapers } from '../../services/topic-retrieval-service.ts';
 import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
 import { getLocalizedInstitutionName } from '../../utils/institution-localization.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
-import { safeExternalUrl } from '../../utils/external-url.ts';
+import { safeExternalUrl, wikimediaImage } from '../../utils/external-url.ts';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { DEFAULT_SHARE_IMAGE, getPublicEntityPath, getPublicEntityUrl, getShareImage } from '../../utils/public-navigation.ts';
@@ -159,12 +159,6 @@ function ParticipantName({ name }: { name: string }) {
       <TooltipContent>{name}</TooltipContent>
     </Tooltip>
   );
-}
-
-function wikimediaImage(url: string | null | undefined) {
-  const safe = safeExternalUrl(url);
-  const host = safe ? new URL(safe).hostname : '';
-  return host === 'wikimedia.org' || host.endsWith('.wikimedia.org') ? safe : '';
 }
 
 // The last ten years of an author's output, from OpenAlex's per-year counts,

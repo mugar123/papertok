@@ -2,7 +2,7 @@ import type { Paper, PaperAuthor } from '../../models/paper.ts';
 import type { OpenAlexAuthor } from '../../services/adapters/open-alex-types.ts';
 import type { WikiInfo } from '../../services/wiki-service.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getEntityById } from '../../services/open-alex-service.ts';
+import { getEntityById, peekEntity } from '../../services/open-alex-service.ts';
 import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
 import { authorExplorerPath, openAlexAuthorId } from '../../utils/explorer-paths.ts';
 import { explorerFollowEntity } from '../explorer/explorer-follow-entity.ts';
@@ -14,6 +14,8 @@ import { PreviewCard, PreviewCardContent, PreviewCardTrigger } from '../ui/previ
 import ScientificText from '../scientific-text.ts';
 import { NewTabHint } from './new-tab-hint.tsx';
 import { compactCount } from '../../utils/format-count.ts';
+import { wikimediaImage } from '../../utils/external-url.ts';
+import { aboutFollowTargets } from '../feed/about-follow-targets.ts';
 import './paper-byline.css';
 
 type Profile = { author: OpenAlexAuthor | null; wiki: WikiInfo | null };
@@ -126,10 +128,62 @@ function AuthorName({ author, paper, preload }: { author: PaperAuthor; paper: Pa
   );
 }
 
-/** The authors, each opening a card with their photo and work, and the places they list. */
+type Institution = { id: string; displayName: string };
+type InstitutionEntity = { image_thumbnail_url?: string | null } | null;
+const logoOf = (entity: InstitutionEntity) => wikimediaImage(entity?.image_thumbnail_url);
+
+function initialsOf(name: string) {
+  const words = name.replace(/\s*\(.*?\)/g, '').split(/\s+/).filter(word => /^\p{Lu}/u.test(word));
+  return (words.length ? words.slice(0, 2).map(word => word[0]).join('') : name.charAt(0)).toUpperCase();
+}
+
+function InstitutionChip({ institution }: { institution: Institution }) {
+  const { id, displayName } = institution;
+  // Only an OpenAlex id is looked up for its logo; a ROR-only institution keeps its initials.
+  const openAlex = /^I\d+$/.test(id);
+  const [logo, setLogo] = useState(() => (openAlex ? logoOf(peekEntity('institution', id) as InstitutionEntity) : ''));
+  useEffect(() => {
+    if (!openAlex || logo) return undefined;
+    let live = true;
+    getEntityById('institution', id).then(entity => { if (live) setLogo(logoOf(entity as InstitutionEntity)); }, () => {});
+    return () => { live = false; };
+  }, [id, logo, openAlex]);
+  return (
+    <a className="ft-institution" href={`/explorer/institution/${encodeURIComponent(id)}?name=${encodeURIComponent(displayName)}`} target="_blank" rel="noopener noreferrer">
+      {logo
+        ? <img className="ft-institution-logo" src={logo} alt="" referrerPolicy="no-referrer" />
+        : <span className="ft-institution-logo" aria-hidden="true">{initialsOf(displayName)}</span>}
+      {displayName}<NewTabHint />
+    </a>
+  );
+}
+
+// ponytail: the first chips only, so a paper with 200 institutions does not ask for 200 logos.
+const INSTITUTION_CHIPS = 5;
+
+function PaperInstitutions({ institutions }: { institutions: Institution[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll ? institutions : institutions.slice(0, INSTITUTION_CHIPS);
+  return (
+    <ul className="ft-institutions" aria-label="Institutions">
+      {shown.map(institution => <li key={institution.id}><InstitutionChip institution={institution} /></li>)}
+      {institutions.length > INSTITUTION_CHIPS && (
+        <li>
+          <button type="button" className="ft-institution ft-institution-more" aria-expanded={showAll} onClick={() => setShowAll(open => !open)}>
+            {showAll ? 'Show fewer' : `+${institutions.length - INSTITUTION_CHIPS} more`}
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/** The authors, each opening a card with their photo and work, and the institutions or places they list. */
 export function PaperAuthors({ paper }: { paper: Partial<Paper> }) {
   const authors = (paper.authors ?? []).map(author => (typeof author === 'string' ? { name: author } : author)).filter(author => author.name);
-  const affiliations = [...new Set(authors.map(author => author.affiliation?.trim()).filter((place): place is string => Boolean(place)))];
+  // The institutions by their OpenAlex or ROR id; the places the authors list only without one.
+  const institutions: Institution[] = aboutFollowTargets(paper).map(({ id = '', displayName = '' }) => ({ id, displayName }));
+  const affiliations = institutions.length > 0 ? [] : [...new Set(authors.map(author => author.affiliation?.trim()).filter((place): place is string => Boolean(place)))];
   const numbered = affiliations.length > 1;
   return (
     <>
@@ -146,6 +200,7 @@ export function PaperAuthors({ paper }: { paper: Partial<Paper> }) {
           })}
         </p>
       )}
+      {institutions.length > 0 && <PaperInstitutions institutions={institutions} />}
       {affiliations.length > 0 && (
         <p className="ft-affiliations">
           {affiliations.map((place, index) => (

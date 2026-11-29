@@ -140,3 +140,10 @@ export function openExternalUrl(value: unknown) {
   window.open(safeUrl, '_blank', 'noopener,noreferrer');
   return true;
 }
+
+/** A Wikimedia image URL, the only host OpenAlex links an entity's image on; anything else is ''. */
+export function wikimediaImage(url: string | null | undefined) {
+  const safe = safeExternalUrl(url);
+  const host = safe ? new URL(safe).hostname : '';
+  return isHostOrSubdomain(host, 'wikimedia.org') ? safe : '';
+}

@@ -42,3 +42,40 @@ test('an ORCID author keeps their identity and the DOI of the paper in their pro
     await close();
   }
 });
+
+test('the reader shows the paper institutions with an id as links to their pages, five before "more"', async () => {
+  const { PaperByline, close } = await loadPaperByline();
+  try {
+    const paper = {
+      ...paperLegacyAdapter({ id: '2611.27611', title: 'A paper', authors: [{ name: 'Lucas Pinol', affiliation: 'Tel Aviv University' }] }),
+      institutions: [
+        { id: 'https://openalex.org/I16391192', ror: 'https://ror.org/04mhzgx49', displayName: 'Tel Aviv University' },
+        { displayName: 'An institution without an id' },
+        ...[1, 2, 3, 4, 5].map(n => ({ ror: `https://ror.org/0abcde${n}2${n}`, displayName: `Institute ${n}` })),
+      ],
+    };
+    const view = render(createElement(PaperByline, { paper }));
+    assert.equal(view.getByRole('link', { name: /Tel Aviv University/ }).getAttribute('href'),
+      '/explorer/institution/I16391192?name=Tel%20Aviv%20University');
+    assert.equal(view.queryByText('An institution without an id'), null);
+    assert.equal(view.queryByRole('link', { name: /Institute 5/ }), null);
+    view.getByRole('button', { name: '+1 more' }).click();
+    assert.ok(await view.findByRole('link', { name: /Institute 5/ }));
+  } finally {
+    cleanup();
+    await close();
+  }
+});
+
+test('without an institution id the reader lists the places the authors give', async () => {
+  const { PaperByline, close } = await loadPaperByline();
+  try {
+    const paper = paperLegacyAdapter({ id: '2611.27611', title: 'A paper', authors: [{ name: 'Lucas Pinol', affiliation: 'CNRS' }] });
+    const view = render(createElement(PaperByline, { paper }));
+    assert.ok(view.getByText('CNRS'));
+    assert.equal(view.queryByRole('list', { name: 'Institutions' }), null);
+  } finally {
+    cleanup();
+    await close();
+  }
+});
