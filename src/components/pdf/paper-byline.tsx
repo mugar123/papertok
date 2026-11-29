@@ -129,30 +129,37 @@ function AuthorName({ author, paper, preload }: { author: PaperAuthor; paper: Pa
 }
 
 type Institution = { id: string; displayName: string };
-type InstitutionEntity = { image_thumbnail_url?: string | null } | null;
-const logoOf = (entity: InstitutionEntity) => wikimediaImage(entity?.image_thumbnail_url);
+type InstitutionEntity = { image_thumbnail_url?: string | null; display_name_acronyms?: string[] } | null;
 
-function initialsOf(name: string) {
+// The institution's own acronym (JHU, MIT) where OpenAlex has a short one, else the initials of its name.
+function initialsOf(name: string, entity: InstitutionEntity) {
+  const acronym = entity?.display_name_acronyms?.find(value => /^[A-Z]{2,4}$/.test(value));
+  if (acronym) return acronym;
   const words = name.replace(/\s*\(.*?\)/g, '').split(/\s+/).filter(word => /^\p{Lu}/u.test(word));
   return (words.length ? words.slice(0, 2).map(word => word[0]).join('') : name.charAt(0)).toUpperCase();
 }
 
+// A wordmark squeezed into the mark is unreadable: only a near-square logo is shown.
+const isSquare = (image: HTMLImageElement) => image.naturalWidth <= image.naturalHeight * 1.35 && image.naturalHeight <= image.naturalWidth * 1.35;
+
 function InstitutionChip({ institution }: { institution: Institution }) {
   const { id, displayName } = institution;
-  // Only an OpenAlex id is looked up for its logo; a ROR-only institution keeps its initials.
+  // Only an OpenAlex id is looked up; a ROR-only institution keeps its initials.
   const openAlex = /^I\d+$/.test(id);
-  const [logo, setLogo] = useState(() => (openAlex ? logoOf(peekEntity('institution', id) as InstitutionEntity) : ''));
+  const [entity, setEntity] = useState<InstitutionEntity | undefined>(() => (openAlex ? (peekEntity('institution', id) as InstitutionEntity) ?? undefined : null));
+  const [wide, setWide] = useState(false);
   useEffect(() => {
-    if (!openAlex || logo) return undefined;
+    if (entity !== undefined) return undefined;
     let live = true;
-    getEntityById('institution', id).then(entity => { if (live) setLogo(logoOf(entity as InstitutionEntity)); }, () => {});
+    getEntityById('institution', id).then(found => { if (live) setEntity(found as InstitutionEntity); }, () => { if (live) setEntity(null); });
     return () => { live = false; };
-  }, [id, logo, openAlex]);
+  }, [entity, id]);
+  const logo = wide ? '' : wikimediaImage(entity?.image_thumbnail_url);
   return (
     <a className="ft-institution" href={`/explorer/institution/${encodeURIComponent(id)}?name=${encodeURIComponent(displayName)}`} target="_blank" rel="noopener noreferrer">
       {logo
-        ? <img className="ft-institution-logo" src={logo} alt="" referrerPolicy="no-referrer" />
-        : <span className="ft-institution-logo" aria-hidden="true">{initialsOf(displayName)}</span>}
+        ? <img className="ft-institution-logo" src={logo} alt="" referrerPolicy="no-referrer" onLoad={event => { if (!isSquare(event.currentTarget)) setWide(true); }} />
+        : <span className="ft-institution-logo" aria-hidden="true">{initialsOf(displayName, entity ?? null)}</span>}
       {displayName}<NewTabHint />
     </a>
   );
