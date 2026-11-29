@@ -11,6 +11,7 @@ const LOGO_CACHE_SECONDS = 30 * 24 * 60 * 60;
 const MISSING_LOGO_CACHE_SECONDS = 24 * 60 * 60;
 const LOGO_TIMEOUT_MS = 4_000;
 const LOGO_MAX_BYTES = 100_000;
+const LOGO_SIZE = 128;
 const HOSTNAME = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
 /** The hostname an institution's homepage names, without `www.`; '' for anything else. */
@@ -32,7 +33,7 @@ export async function handleInstitutionLogo(request: Request, env: WorkerEnv) {
   const domain = logoDomain(new URL(request.url).searchParams.get('domain'));
   if (!domain) return json({ code: 'INVALID_DOMAIN' }, 400, noStore);
 
-  const cacheKey = new Request(`https://papertok.internal/cache/institution-logo?domain=${domain}`, { method: 'GET' });
+  const cacheKey = new Request(`https://papertok.internal/cache/institution-logo?domain=${domain}&sz=${LOGO_SIZE}`, { method: 'GET' });
   const cached = await caches.default.match(cacheKey);
   if (cached) return withCors(cached, origin, env);
 
@@ -44,7 +45,7 @@ export async function handleInstitutionLogo(request: Request, env: WorkerEnv) {
     });
   }
 
-  const upstream = await fetchWithDeadline(`https://www.google.com/s2/favicons?domain=${domain}&sz=64`, {}, LOGO_TIMEOUT_MS).catch(() => null);
+  const upstream = await fetchWithDeadline(`https://www.google.com/s2/favicons?domain=${domain}&sz=${LOGO_SIZE}`, {}, LOGO_TIMEOUT_MS).catch(() => null);
   if (!upstream) return json({ code: 'LOGO_UNAVAILABLE' }, 502, noStore);
   const type = upstream.headers.get('content-type') || '';
   const bytes = upstream.ok && type.startsWith('image/') ? await upstream.arrayBuffer() : null;

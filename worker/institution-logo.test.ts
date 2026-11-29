@@ -59,7 +59,7 @@ test('an institution logo is fetched once from the favicon service and then serv
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('content-type'), 'image/png');
   assert.equal(first.headers.get('access-control-allow-origin'), 'https://papertok.app');
-  assert.deepEqual(h.upstream, ['https://www.google.com/s2/favicons?domain=cmu.edu&sz=64']);
+  assert.deepEqual(h.upstream, ['https://www.google.com/s2/favicons?domain=cmu.edu&sz=128']);
   assert.equal((await h.ask('cmu.edu')).status, 200);
   assert.equal(h.upstream.length, 1);
 });

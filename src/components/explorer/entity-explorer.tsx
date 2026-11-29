@@ -135,6 +135,7 @@ import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
 import { getLocalizedInstitutionName } from '../../utils/institution-localization.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 import { safeExternalUrl, wikimediaImage } from '../../utils/external-url.ts';
+import { institutionIconUrl } from '../../utils/institution-icon.ts';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { DEFAULT_SHARE_IMAGE, getPublicEntityPath, getPublicEntityUrl, getShareImage } from '../../utils/public-navigation.ts';
@@ -409,6 +410,7 @@ export default function EntityExplorer({
   const [wikiInfo, setWikiInfo] = useState(() => resumed?.wikiInfo ?? null);
   const [settledWikiRequestKey, setSettledWikiRequestKey] = useState(() => resumed?.settledWikiRequestKey ?? '');
   const [loadedWikiImageUrl, setLoadedWikiImageUrl] = useState(() => resumed?.loadedWikiImageUrl ?? '');
+  const [refusedIcon, setRefusedIcon] = useState('');
   const [orcidInfo, setOrcidInfo] = useState<Awaited<ReturnType<typeof getOrcidRecord>>>(null);
   const career = useMemo(() => (orcidInfo ? careerStops(orcidInfo) : []), [orcidInfo]);
   const orcidLinks = useMemo(() => (orcidInfo?.researcherUrls ?? []).flatMap((link) => {
@@ -606,7 +608,11 @@ export default function EntityExplorer({
   // Wikipedia only lends a free image, so a non-free logo leaves it empty; the
   // Wikimedia thumbnail OpenAlex links stands in once Wikipedia has answered.
   const openAlexImage = wikimediaImage(entity?.image_thumbnail_url);
-  const heroImage = visibleWikiInfo?.thumbnail || (settledWikiRequestKey === wikiRequestKey ? openAlexImage : '');
+  // An institution shows its site icon, which the Worker relays, before a photo; an
+  // icon the site lacks, or one too small to draw sharp, gives way to the photo.
+  const institutionIcon = type === 'institution' ? institutionIconUrl(entity?.homepage_url) : '';
+  const siteIcon = institutionIcon !== refusedIcon ? institutionIcon : '';
+  const heroImage = siteIcon || visibleWikiInfo?.thumbnail || (settledWikiRequestKey === wikiRequestKey ? openAlexImage : '');
   const safeRorUrl = safeExternalUrl(entity?.ror);
   const safeProjectWebsiteUrl = safeExternalUrl(entity?.websiteUrl);
   const safeHomepageUrl = safeExternalUrl(entity?.homepage_url);
@@ -2401,11 +2407,11 @@ export default function EntityExplorer({
                 {heroImage && (
                   <motion.a
                     key={heroImage}
-                    href={hasLoadedWikiImage ? visibleWikiInfo?.imageSourceUrl : undefined}
+                    href={hasLoadedWikiImage && heroImage !== siteIcon ? visibleWikiInfo?.imageSourceUrl : undefined}
                     aria-hidden={!hasLoadedWikiImage}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label={visibleWikiInfo?.imageSourceUrl ? `Image source for ${entityDisplayName} on Wikimedia Commons` : undefined}
+                    aria-label={visibleWikiInfo?.imageSourceUrl && heroImage !== siteIcon ? `Image source for ${entityDisplayName} on Wikimedia Commons` : undefined}
                     initial={{ opacity: 0, scale: 0.96 }}
                     animate={{ opacity: hasLoadedWikiImage ? 1 : 0, scale: hasLoadedWikiImage ? 1 : 0.96 }}
                     exit={{ opacity: 0, scale: 0.97 }}
@@ -2415,9 +2421,16 @@ export default function EntityExplorer({
                     <img
                       src={heroImage}
                       alt={entityDisplayName}
-                      data-logo={/\.svg\b/i.test(heroImage) || undefined}
-                      onLoad={() => setLoadedWikiImageUrl(heroImage)}
-                      onError={() => setLoadedWikiImageUrl('')}
+                      data-logo={/\.svg\b/i.test(heroImage) || heroImage === siteIcon || undefined}
+                      crossOrigin={heroImage === siteIcon ? 'anonymous' : undefined}
+                      onLoad={(event) => {
+                        if (heroImage === siteIcon && event.currentTarget.naturalWidth < 48) setRefusedIcon(siteIcon);
+                        else setLoadedWikiImageUrl(heroImage);
+                      }}
+                      onError={() => {
+                        if (heroImage === siteIcon) setRefusedIcon(siteIcon);
+                        setLoadedWikiImageUrl('');
+                      }}
                     />
                   </motion.a>
                 )}

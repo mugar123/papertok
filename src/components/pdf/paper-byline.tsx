@@ -15,6 +15,7 @@ import ScientificText from '../scientific-text.ts';
 import { NewTabHint } from './new-tab-hint.tsx';
 import { compactCount } from '../../utils/format-count.ts';
 import { wikimediaImage } from '../../utils/external-url.ts';
+import { institutionIconUrl } from '../../utils/institution-icon.ts';
 import { aboutFollowTargets } from '../feed/about-follow-targets.ts';
 import './paper-byline.css';
 
@@ -139,16 +140,7 @@ function initialsOf(name: string, entity: InstitutionEntity) {
   return (words.length ? words.slice(0, 2).map(word => word[0]).join('') : name.charAt(0)).toUpperCase();
 }
 
-// The site icon the Worker relays for the institution's homepage, square like an app icon.
-const API_BASE = import.meta.env?.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '') || '';
-function iconOf(entity: InstitutionEntity) {
-  try {
-    const host = API_BASE && entity?.homepage_url ? new URL(entity.homepage_url).hostname : '';
-    return host ? `${API_BASE}/institution-logo?domain=${encodeURIComponent(host)}` : '';
-  } catch {
-    return '';
-  }
-}
+const iconOf = (entity: InstitutionEntity) => institutionIconUrl(entity?.homepage_url);
 
 // Without an icon: the image OpenAlex links, else the logo Wikidata holds; '' when neither has one.
 const logos = new Map<string, Promise<string>>();
