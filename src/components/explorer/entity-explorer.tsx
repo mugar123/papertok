@@ -2421,7 +2421,8 @@ export default function EntityExplorer({
                     <img
                       src={heroImage}
                       alt={entityDisplayName}
-                      data-logo={/\.svg\b/i.test(heroImage) || heroImage === siteIcon || undefined}
+                      data-logo={/\.svg\b/i.test(heroImage) || undefined}
+                      data-icon={heroImage === siteIcon || undefined}
                       crossOrigin={heroImage === siteIcon ? 'anonymous' : undefined}
                       onLoad={(event) => {
                         if (heroImage === siteIcon && event.currentTarget.naturalWidth < 48) setRefusedIcon(siteIcon);
