@@ -80,3 +80,29 @@ test('only a hostname from an allowed origin is fetched', async t => {
   assert.equal((await h.ask('cmu.edu', { origin: 'https://evil.example' })).status, 403);
   assert.equal(h.upstream.length, 0);
 });
+
+for (const failure of [
+  { status: 429, type: 'text/plain', body: 'Rate limited' },
+  { status: 403, type: 'text/plain', body: 'Forbidden' },
+  { status: 503, type: 'text/plain', body: 'Unavailable' },
+  { status: 200, type: 'text/html', body: '<html>Unavailable</html>' },
+  { status: 200, type: 'image/png', body: new Uint8Array(100_001) },
+]) {
+  test(`an upstream ${failure.status} ${failure.type} failure is not cached as a missing icon`, async t => {
+    let recovered = false;
+    const h = harness(t, () => recovered
+      ? new Response(PNG, { headers: { 'content-type': 'image/png' } })
+      : new Response(failure.body, { status: failure.status, headers: { 'content-type': failure.type, 'retry-after': '30' } }));
+    const first = await h.ask('cmu.edu');
+    assert.equal(first.status, 502);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    assert.equal(first.headers.get('retry-after'), '30');
+    recovered = true;
+    const next = await h.ask('cmu.edu');
+    assert.equal(next.status, 200);
+    assert.deepEqual(new Uint8Array(await next.arrayBuffer()), PNG);
+    assert.equal(h.upstream.length, 2);
+    assert.equal((await h.ask('cmu.edu')).status, 200);
+    assert.equal(h.upstream.length, 2, 'the recovered icon is cached');
+  });
+}

@@ -47,14 +47,17 @@ export async function handleInstitutionLogo(request: Request, env: WorkerEnv) {
 
   const upstream = await fetchWithDeadline(`https://www.google.com/s2/favicons?domain=${domain}&sz=${LOGO_SIZE}`, {}, LOGO_TIMEOUT_MS).catch(() => null);
   if (!upstream) return json({ code: 'LOGO_UNAVAILABLE' }, 502, noStore);
-  const type = upstream.headers.get('content-type') || '';
-  const bytes = upstream.ok && type.startsWith('image/') ? await upstream.arrayBuffer() : null;
-  // The service answers 404 with a generic globe when the site has no icon.
-  if (!bytes || bytes.byteLength > LOGO_MAX_BYTES) {
-    if (upstream.status >= 500) return json({ code: 'LOGO_UNAVAILABLE' }, 502, noStore);
+  // Only the service's 404 confirms that this domain has no icon.
+  if (upstream.status === 404) {
     const missing = new Response(null, { status: 404, headers: { 'cache-control': `public, max-age=${MISSING_LOGO_CACHE_SECONDS}` } });
     await caches.default.put(cacheKey, missing.clone());
     return withCors(missing, origin, env);
+  }
+  const type = upstream.headers.get('content-type') || '';
+  const bytes = upstream.ok && type.startsWith('image/') ? await upstream.arrayBuffer() : null;
+  if (!bytes || bytes.byteLength > LOGO_MAX_BYTES) {
+    const retryAfter = upstream.headers.get('retry-after');
+    return json({ code: 'LOGO_UNAVAILABLE' }, 502, { ...noStore, ...(retryAfter ? { 'retry-after': retryAfter } : {}) });
   }
   const response = new Response(bytes, {
     status: 200,

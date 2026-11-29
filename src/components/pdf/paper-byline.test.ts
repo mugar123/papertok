@@ -2,7 +2,7 @@ import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { loadPaperByline } from '../../../tests/dom/component-modules.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
 
@@ -77,5 +77,35 @@ test('without an institution id the reader lists the places the authors give', a
   } finally {
     cleanup();
     await close();
+  }
+});
+
+test('expanding a large institution list keeps automatic logo lookups capped at five', async t => {
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (/\/institutions\/I900\d+$/.test(url.pathname)) requests.push(url.pathname);
+    return Response.json({ id: url.pathname.split('/').at(-1), display_name: 'Institute', works_count: 1, ids: {} });
+  });
+  localStorage.clear();
+  const { PaperByline, close } = await loadPaperByline();
+  try {
+    const paper = {
+      ...paperLegacyAdapter({ id: '2611.00001', title: 'Paper', authors: [] }),
+      institutions: Array.from({ length: 100 }, (_, index) => ({ id: `https://openalex.org/I${900000 + index}`, displayName: `Institution ${index}` })),
+    };
+    const view = render(createElement(PaperByline, { paper }));
+    await waitFor(() => assert.equal(requests.length, 5));
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '+95 more' })); });
+    assert.equal(view.getAllByRole('link').length, 100);
+    assert.equal(view.getByRole('link', { name: /Institution 99/ }).getAttribute('href'), '/explorer/institution/I900099?name=Institution%2099');
+    assert.equal(requests.length, 5, 'expanded names do not fetch more institution profiles');
+    fireEvent.click(view.getByRole('button', { name: 'Show fewer' }));
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '+95 more' })); });
+    assert.equal(requests.length, 5, 'reopening the list does not restart profile requests');
+  } finally {
+    cleanup();
+    await close();
+    localStorage.clear();
   }
 });

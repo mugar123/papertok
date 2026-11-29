@@ -153,7 +153,7 @@ function logoOf(id: string, entity: InstitutionEntity) {
   return logos.get(id)!;
 }
 
-function InstitutionChip({ institution }: { institution: Institution }) {
+function InstitutionChip({ institution, loadLogo }: { institution: Institution; loadLogo: boolean }) {
   const { id, displayName } = institution;
   const [entity, setEntity] = useState<InstitutionEntity>(null);
   const [logo, setLogo] = useState('');
@@ -161,7 +161,7 @@ function InstitutionChip({ institution }: { institution: Institution }) {
   // Only an OpenAlex id is looked up; a ROR-only institution keeps its initials.
   useEffect(() => {
     live.current = true;
-    if (/^I\d+$/.test(id)) {
+    if (loadLogo && /^I\d+$/.test(id)) {
       const cached = peekEntity('institution', id) as InstitutionEntity;
       (cached ? Promise.resolve(cached) : getEntityById('institution', id) as Promise<InstitutionEntity>)
         .then(async (found) => {
@@ -173,7 +173,7 @@ function InstitutionChip({ institution }: { institution: Institution }) {
         .catch(() => {});
     }
     return () => { live.current = false; };
-  }, [id]);
+  }, [id, loadLogo]);
   const icon = Boolean(logo) && logo === iconOf(entity);
   // An icon the site lacks falls back to the logo; a logo that fails, to the initials.
   const failed = () => {
@@ -190,7 +190,7 @@ function InstitutionChip({ institution }: { institution: Institution }) {
   );
 }
 
-// ponytail: the first chips only, so a paper with 200 institutions does not ask for 200 logos.
+// Expanding the names must not enqueue a profile and logo lookup for every institution.
 const INSTITUTION_CHIPS = 5;
 
 function PaperInstitutions({ institutions }: { institutions: Institution[] }) {
@@ -198,7 +198,7 @@ function PaperInstitutions({ institutions }: { institutions: Institution[] }) {
   const shown = showAll ? institutions : institutions.slice(0, INSTITUTION_CHIPS);
   return (
     <ul className="ft-institutions" aria-label="Institutions">
-      {shown.map(institution => <li key={institution.id}><InstitutionChip institution={institution} /></li>)}
+      {shown.map((institution, index) => <li key={institution.id}><InstitutionChip institution={institution} loadLogo={index < INSTITUTION_CHIPS} /></li>)}
       {institutions.length > INSTITUTION_CHIPS && (
         <li>
           <button type="button" className="ft-institution ft-institution-more" aria-expanded={showAll} onClick={() => setShowAll(open => !open)}>
