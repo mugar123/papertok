@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   getEntityWikiInfo,
   getEntityWikiInfoByIdentity,
+  fetchWikidataLogo,
   loadEntityWikiInfo,
   mapWikipediaSearchResponse,
   resolveEntityWikiIdentity,
@@ -405,6 +406,14 @@ test('an ORCID-linked Wikidata portrait is available without an English biograph
     thumbnail: 'https://upload.wikimedia.org/wikipedia/commons/portrait.jpg',
     imageSourceUrl: 'https://commons.wikimedia.org/wiki/File:Researcher%20portrait.jpg',
   });
+});
+
+test('an institution logo comes from Wikidata P154, served from the Commons thumbnail host', async (t) => {
+  stubWikiFetch(t, [
+    { match: isWikidata({ action: 'wbgetclaims', entity: 'Q21708200', property: 'P154' }), body: { claims: { P154: imageClaims([{ filename: 'OpenAI logo.svg' }]).claims.P18 } } },
+    { match: isCommonsFile('OpenAI logo.svg'), body: commonsImage('https://thumb.wikimedia.org/wikipedia/commons/thumb/a/af/OpenAI_logo.svg/500px-OpenAI_logo.svg.png?utm_source=commons.wikimedia.org') },
+  ]);
+  assert.equal((await fetchWikidataLogo('Q21708200'))?.thumbnail, 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/af/OpenAI_logo.svg/500px-OpenAI_logo.svg.png');
 });
 
 test('a biography without a picture gets the preferred Wikidata image and keeps its text', async (t) => {

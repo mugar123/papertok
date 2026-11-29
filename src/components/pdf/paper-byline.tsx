@@ -3,7 +3,7 @@ import type { OpenAlexAuthor } from '../../services/adapters/open-alex-types.ts'
 import type { WikiInfo } from '../../services/wiki-service.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getEntityById, peekEntity } from '../../services/open-alex-service.ts';
-import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
+import { fetchWikidataLogo, loadEntityWikiInfo, wikidataIdFromOpenAlexIds } from '../../services/wiki-service.ts';
 import { authorExplorerPath, openAlexAuthorId } from '../../utils/explorer-paths.ts';
 import { explorerFollowEntity } from '../explorer/explorer-follow-entity.ts';
 import { useAuth } from '../../context/auth-context.tsx';
@@ -129,7 +129,7 @@ function AuthorName({ author, paper, preload }: { author: PaperAuthor; paper: Pa
 }
 
 type Institution = { id: string; displayName: string };
-type InstitutionEntity = { image_thumbnail_url?: string | null; display_name_acronyms?: string[] } | null;
+type InstitutionEntity = { image_thumbnail_url?: string | null; homepage_url?: string | null; display_name_acronyms?: string[]; ids?: { wikidata?: string | null } } | null;
 
 // The institution's own acronym (JHU, MIT) where OpenAlex has a short one, else the initials of its name.
 function initialsOf(name: string, entity: InstitutionEntity) {
@@ -139,27 +139,60 @@ function initialsOf(name: string, entity: InstitutionEntity) {
   return (words.length ? words.slice(0, 2).map(word => word[0]).join('') : name.charAt(0)).toUpperCase();
 }
 
-// A wordmark squeezed into the mark is unreadable: only a near-square logo is shown.
-const isSquare = (image: HTMLImageElement) => image.naturalWidth <= image.naturalHeight * 1.35 && image.naturalHeight <= image.naturalWidth * 1.35;
+// The site icon the Worker relays for the institution's homepage, square like an app icon.
+const API_BASE = import.meta.env?.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '') || '';
+function iconOf(entity: InstitutionEntity) {
+  try {
+    const host = API_BASE && entity?.homepage_url ? new URL(entity.homepage_url).hostname : '';
+    return host ? `${API_BASE}/institution-logo?domain=${encodeURIComponent(host)}` : '';
+  } catch {
+    return '';
+  }
+}
+
+// Without an icon: the image OpenAlex links, else the logo Wikidata holds; '' when neither has one.
+const logos = new Map<string, Promise<string>>();
+function logoOf(id: string, entity: InstitutionEntity) {
+  const linked = wikimediaImage(entity?.image_thumbnail_url);
+  if (linked) return Promise.resolve(linked);
+  const qid = wikidataIdFromOpenAlexIds(entity?.ids);
+  if (!qid) return Promise.resolve('');
+  if (!logos.has(id)) logos.set(id, fetchWikidataLogo(qid).then(image => image?.thumbnail ?? '', () => ''));
+  return logos.get(id)!;
+}
 
 function InstitutionChip({ institution }: { institution: Institution }) {
   const { id, displayName } = institution;
+  const [entity, setEntity] = useState<InstitutionEntity>(null);
+  const [logo, setLogo] = useState('');
+  const live = useRef(true);
   // Only an OpenAlex id is looked up; a ROR-only institution keeps its initials.
-  const openAlex = /^I\d+$/.test(id);
-  const [entity, setEntity] = useState<InstitutionEntity | undefined>(() => (openAlex ? (peekEntity('institution', id) as InstitutionEntity) ?? undefined : null));
-  const [wide, setWide] = useState(false);
   useEffect(() => {
-    if (entity !== undefined) return undefined;
-    let live = true;
-    getEntityById('institution', id).then(found => { if (live) setEntity(found as InstitutionEntity); }, () => { if (live) setEntity(null); });
-    return () => { live = false; };
-  }, [entity, id]);
-  const logo = wide ? '' : wikimediaImage(entity?.image_thumbnail_url);
+    live.current = true;
+    if (/^I\d+$/.test(id)) {
+      const cached = peekEntity('institution', id) as InstitutionEntity;
+      (cached ? Promise.resolve(cached) : getEntityById('institution', id) as Promise<InstitutionEntity>)
+        .then(async (found) => {
+          if (!live.current) return;
+          setEntity(found);
+          const image = iconOf(found) || await logoOf(id, found);
+          if (live.current) setLogo(image);
+        })
+        .catch(() => {});
+    }
+    return () => { live.current = false; };
+  }, [id]);
+  const icon = Boolean(logo) && logo === iconOf(entity);
+  // An icon the site lacks falls back to the logo; a logo that fails, to the initials.
+  const failed = () => {
+    if (!icon) return setLogo('');
+    void logoOf(id, entity).then(image => { if (live.current) setLogo(image); });
+  };
   return (
     <a className="ft-institution" href={`/explorer/institution/${encodeURIComponent(id)}?name=${encodeURIComponent(displayName)}`} target="_blank" rel="noopener noreferrer">
       {logo
-        ? <img className="ft-institution-logo" src={logo} alt="" referrerPolicy="no-referrer" onLoad={event => { if (!isSquare(event.currentTarget)) setWide(true); }} />
-        : <span className="ft-institution-logo" aria-hidden="true">{initialsOf(displayName, entity ?? null)}</span>}
+        ? <img className="ft-institution-logo" data-icon={icon || undefined} src={logo} alt="" crossOrigin={icon ? 'anonymous' : undefined} referrerPolicy="no-referrer" onError={failed} />
+        : <span className="ft-institution-logo" aria-hidden="true">{initialsOf(displayName, entity)}</span>}
       {displayName}<NewTabHint />
     </a>
   );
