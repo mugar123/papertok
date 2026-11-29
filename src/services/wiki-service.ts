@@ -240,17 +240,19 @@ async function fetchWikipediaPageByTitle({ title, language, qid, signal }: { tit
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-async function fetchWikidataImage(qid: string, signal?: AbortSignal): Promise<WikiImage | null> {
+const COMMONS_IMAGE_HOSTS = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org']);
+
+async function fetchWikidataImage(qid: string, signal?: AbortSignal, property: 'P18' | 'P154' = 'P18'): Promise<WikiImage | null> {
   const deadline = AbortSignal.timeout(5_000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const claimsUrl = new URL('https://www.wikidata.org/w/api.php');
-  claimsUrl.search = new URLSearchParams({ action: 'wbgetclaims', entity: qid, property: 'P18', format: 'json', origin: '*' }).toString();
+  claimsUrl.search = new URLSearchParams({ action: 'wbgetclaims', entity: qid, property, format: 'json', origin: '*' }).toString();
   const response = await fetch(claimsUrl, { signal: requestSignal });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Wikidata image lookup failed (${response.status})`);
   const data: unknown = await response.json();
   if (!isRecord(data) || !isRecord(data.claims)) throw new Error('Invalid Wikidata image claims');
-  const statements = data.claims.P18;
+  const statements = data.claims[property];
   if (statements === undefined) return null;
   if (!Array.isArray(statements)) throw new Error('Invalid Wikidata image claims');
   const images = statements.flatMap((statement: unknown) => {
@@ -276,8 +278,15 @@ async function fetchWikidataImage(qid: string, signal?: AbortSignal): Promise<Wi
   const thumbnail = page.imageinfo[0].thumburl;
   if (typeof thumbnail !== 'string') return null;
   const imageUrl = new URL(thumbnail);
-  if (imageUrl.protocol !== 'https:' || imageUrl.hostname !== 'upload.wikimedia.org' || imageUrl.username || imageUrl.password) return null;
+  // Commons serves thumbnails from either host, with tracking parameters on `thumb.`.
+  if (imageUrl.protocol !== 'https:' || !COMMONS_IMAGE_HOSTS.has(imageUrl.hostname) || imageUrl.username || imageUrl.password) return null;
+  imageUrl.search = '';
   return { source: 'commons', thumbnail: imageUrl.href, imageSourceUrl: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(filename)}` };
+}
+
+/** An item's logo (Wikidata P154) as a Commons thumbnail, or null when it has none. */
+export function fetchWikidataLogo(qid: string, signal?: AbortSignal) {
+  return fetchWikidataImage(qid, signal, 'P154');
 }
 
 /**

@@ -932,6 +932,17 @@
   background: var(--bg-sunken);
 }
 
+/* A site icon is already a tile of its own: it fills the slot as a rounded square, not a circle. */
+.ehc-wiki-image:has(img[data-icon]) {
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.ehc-wiki-image img[data-icon] {
+  padding: 0;
+  object-fit: cover;
+  background: var(--bg-figure-plate);
+}
+
 .ehc-info {
   display: flex;
   flex-direction: column;
