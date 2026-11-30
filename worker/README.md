@@ -2183,11 +2183,16 @@ written to `caches.default`, and each call reads the documents again. One call
 reads at most 101 documents (`get_list`), so an account's 30 calls a minute
 read at most 3,030. Without the Firestore service account they fail with
 `ACCOUNT_DATA_NOT_CONFIGURED`, logged as a 503; a Firestore or token-exchange
-failure is `UPSTREAM_UNAVAILABLE`. `find_similar_papers` relays a Semantic
-Scholar `429` as `UPSTREAM_RATE_LIMITED` with `retryAfterSeconds` (60 when
-Semantic Scholar names no wait) and an outage as `UPSTREAM_UNAVAILABLE` or
-`UPSTREAM_TIMEOUT`; an account past its share of the providers' minute gets
-the routes' `PROVIDER_RATE_LIMITED` from either tool.
+failure is `UPSTREAM_UNAVAILABLE`. `find_similar_papers` retries a short
+Semantic Scholar or pacing refusal at most twice within an eleven-second
+budget, using the existing provider and account allowances on every attempt.
+It shares the HTTP route's two-second wait when Semantic Scholar sends no
+`Retry-After`; an explicit provider wait is preserved. Waits over three seconds
+and exhausted retries remain `UPSTREAM_RATE_LIMITED` or `PROVIDER_RATE_LIMITED`
+with `retryAfterSeconds`. An outage remains `UPSTREAM_UNAVAILABLE` or
+`UPSTREAM_TIMEOUT`; invalid credentials and configuration failures are not
+retried. An account past its share of the providers' minute gets the routes'
+`PROVIDER_RATE_LIMITED` from either tool.
 
 ### Account write tools
 
