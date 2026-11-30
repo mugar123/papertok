@@ -42,6 +42,7 @@ import { PaperStoreError } from './paper-store.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { FeedTimings } from './feed-timings.ts';
 import { handlePdfProxy } from './pdf-proxy.ts';
+import { INSTITUTION_LOGO_PATH, handleInstitutionLogo } from './institution-logo.ts';
 import { handleRelated, handleSemanticScholar } from './semantic-scholar.ts';
 import { handleScopus } from './scopus-api.ts';
 import { handlePhysicsLiterature } from './physics-api.ts';
@@ -682,6 +683,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
     } catch (error) {
       captureWorkerException(error);
       return upstreamFailureResponse('/oa', error as ProviderError, origin, env, 'Open-access lookup unavailable');
+    }
+  }
+  if (url.pathname === INSTITUTION_LOGO_PATH) {
+    try {
+      return await handleInstitutionLogo(request, env);
+    } catch (error) {
+      captureWorkerException(error);
+      return json({ code: 'LOGO_UNAVAILABLE' }, 502, { ...corsHeaders(origin, env), 'cache-control': 'no-store' });
     }
   }
   if (url.pathname === '/pdf') {

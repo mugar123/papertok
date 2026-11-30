@@ -1,7 +1,8 @@
 // Nothing from the source is rendered as markup except MathML, rebuilt from an allowlist.
 import { PAPER_TRANSLATION_HTML_BYTES } from './full-paper-translation-contract.ts';
 import type { FullTextSource } from '../models/full-text.ts';
-import { safeCatalogUrl, safeExternalUrl } from './external-url.ts';
+import { linkedDoi, safeCatalogUrl, safeExternalUrl } from './external-url.ts';
+import { normalizeArxivId } from './public-navigation.ts';
 
 export type Inline =
   | { t: 'text'; text: string }
@@ -293,8 +294,44 @@ export function citationFacts(line: string) {
   return {
     year: line.match(/\b(1[89]|20)\d{2}\b(?!\.\d)/g)?.at(-1),
     doi: line.match(/\b10\.\d{4,9}\/\S*[^\s.,;)]/)?.[0],
-    arxiv: line.match(/arXiv:\s?(\d{4}\.\d{4,5})/i)?.[1] ?? line.match(/abs\/(\d{4}\.\d{4,5})/)?.[1],
+    // An arXiv id in either form: 1810.04805, or an archive's own, hep-ex/9807003.
+    // The old form is read only where arXiv is named: an `abs/` path elsewhere,
+    // such as ScienceDirect's `abs/pii/0550321377903844`, holds no arXiv id, and
+    // `submit/1234567` is a submission's temporary number, not a paper's id.
+    arxiv: line.match(/arXiv:\s?(\d{4}\.\d{4,5}(?!\d)|(?!submit\/)[a-z][a-z-]*(?:\.[A-Z]{2})?\/\d{7}(?!\d))/i)?.[1]
+      ?? line.match(/arxiv\.org\/abs\/((?!submit\/)[a-z][a-z-]*(?:\.[A-Z]{2})?\/\d{7})(?!\d)/i)?.[1]
+      ?? line.match(/abs\/(\d{4}\.\d{4,5})(?!\d)/)?.[1],
   };
+}
+
+// arXiv's own DOI names an arXiv paper, so the reference opens it through
+// arXiv by its id: OpenAlex knew only 414 of the 1,030 arXiv DOIs checked on
+// 2026-11-28. An old-style id takes arXiv's canonical form, the archive in
+// lower case and no subject class: arxiv.org/abs/math.GT/0309136 redirects
+// to math/0309136.
+function referenceIds(doi: string | undefined, arxiv: string | undefined) {
+  const arxivDoi = doi?.match(/^10\.48550\/arxiv\.(.+)$/i)?.[1];
+  const fromDoi = arxivDoi ? normalizeArxivId(arxivDoi).replace(/v\d+$/, '') : '';
+  const id = arxiv ?? (fromDoi || undefined);
+  return {
+    doi: fromDoi ? undefined : doi,
+    arxiv: id?.replace(/^([a-z-]+)(?:\.[a-z-]+)?\/(\d{7})$/i, (_, archive: string, number: string) => `${archive.toLowerCase()}/${number}`),
+  };
+}
+
+/**
+ * What to search PaperTok for when a reference names no paper it can open: the
+ * reference's title, or the quoted title of a citation LaTeXML left as one
+ * line (`Abadie, A. (2005): “Semiparametric Difference-in-Differences
+ * Estimators,” Review of Economic Studies`). A quoted title closes with its own
+ * comma, period or question mark inside the quotes; a quoted phrase without
+ * one, such as a "dark matter" in the text, is not taken. '' when there is
+ * neither.
+ */
+export function referenceSearchTitle(reference: Reference) {
+  if (reference.title) return reference.title;
+  const quoted = reference.text.match(/“([^”]{8,300}?[,.?!])”|"([^"]{8,300}?[,.?!])"/);
+  return (quoted?.[1] ?? quoted?.[2] ?? '').replace(/[\s,.]+$/, '');
 }
 
 /** LaTeXML's TeX in the dialect KaTeX reads: three spellings KaTeX refuses, rewritten. */
@@ -310,6 +347,11 @@ export function latexmlTex(alttext: string | null | undefined) {
 // split, and stays text.
 // arXiv appends two blocks of its own: "External Links:", whose external
 // identifier is a bare arXiv id, and "Cited by: §1, §2". Neither is the venue.
+// The external links can hold the entry's only identifiers: a DOI field is
+// written as a "Document" link to doi.org (class `doi`), the entry's own DOI,
+// and an eprint often only as a link to arxiv.org. Any other doi.org link, an
+// erratum in a note or a dataset in the URL field, is read only when the entry
+// has neither; otherwise a Zenodo DOI would open the dataset, not the paper.
 function latexmlReference(item: PaperElement, index: number): Reference {
   const own = [...item.querySelectorAll('.ltx_bibblock')]
     .filter(block => !block.classList.contains('ltx_bib_cited') && !block.querySelector('.ltx_bib_links'));
@@ -319,9 +361,16 @@ function latexmlReference(item: PaperElement, index: number): Reference {
   const external = [...item.querySelectorAll('.ltx_bib_links .ltx_bib_external')]
     .map(link => clean(link.textContent).match(/^(\d{4}\.\d{4,5})(v\d+)?$/)?.[1])
     .find(Boolean);
+  const hrefs = [...item.querySelectorAll('a[href]')].map(a => a.getAttribute('href'));
+  const fieldDoi = [...item.querySelectorAll('.ltx_bib_links a.doi')].map(a => linkedDoi(a.getAttribute('href'))).find(Boolean);
+  const arxiv = facts.arxiv ?? (hrefs.map(href => normalizeArxivId(href).replace(/v\d+$/, '')).find(Boolean) || external);
+  const ids = referenceIds(
+    fieldDoi || facts.doi || (arxiv ? undefined : hrefs.map(href => linkedDoi(href)).find(Boolean)) || undefined,
+    arxiv,
+  );
   const split = blocks.length >= 2;
   const [authorLine = '', title = '', ...rest] = blocks;
-  const link = [...item.querySelectorAll('a[href]')].map(a => safeCatalogUrl(a.getAttribute('href'))).find(Boolean);
+  const link = hrefs.map(href => safeCatalogUrl(href)).find(Boolean);
   return {
     id: item.id,
     label: clean(item.querySelector('.ltx_tag_bibitem')?.textContent).replace(/^\[|\]$/g, '') || String(index + 1),
@@ -329,8 +378,8 @@ function latexmlReference(item: PaperElement, index: number): Reference {
     year: facts.year,
     title: split ? title.replace(/\.$/, '') : undefined,
     venue: split ? rest.join(' ').replace(/,?\s*(1[89]|20)\d{2}[a-z]?\.?\s*$/, '').replace(/\.$/, '') || undefined : undefined,
-    doi: facts.doi,
-    arxiv: facts.arxiv ?? external,
+    doi: ids.doi,
+    arxiv: ids.arxiv,
     url: link || undefined,
     text: split ? '' : all,
   };
@@ -520,9 +569,10 @@ function jatsReference(ref: PaperElement, index: number): Reference {
   const pages = [field('fpage'), field('lpage')].filter(Boolean).join('–');
   const venue = [field('source'), volume && `${volume}${issue ? `(${issue})` : ''}`, pages].filter(Boolean).join(', ');
   const title = field('article-title') || field('chapter-title') || undefined;
-  // A citation given as one punctuated line still names its DOI and year in it.
+  // A citation given as one punctuated line still names its DOI, arXiv id and year in it.
   const line = clean(citation.textContent);
   const facts = citationFacts(line);
+  const ids = referenceIds(pubId('doi') || facts.doi, facts.arxiv);
   return {
     id: ref.id,
     label: clean(ref.getElementsByTagName('label')[0]?.textContent).replace(/\.$/, '') || String(index + 1),
@@ -530,7 +580,8 @@ function jatsReference(ref: PaperElement, index: number): Reference {
     year: field('year') || facts.year,
     title,
     venue: venue || undefined,
-    doi: pubId('doi') || facts.doi,
+    doi: ids.doi,
+    arxiv: ids.arxiv,
     pmid: pubId('pmid') || undefined,
     url: safeCatalogUrl(citation.getElementsByTagName('ext-link')[0]?.getAttributeNS(XLINK, 'href')) || undefined,
     // A mixed citation without the fields reads as the punctuated line it is.

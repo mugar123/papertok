@@ -157,6 +157,7 @@ test('sends the paper with the reader\'s own highlights, then updates the same i
     [`users/${UID}/highlights/h1`]: { paperId: PAPER.id, kind: 'user', quote: 'A plain quote', note: 'My note', level: 'university', sectionId: 's1', paragraphIndex: 0 },
     [`users/${UID}/highlights/h2`]: { paperId: PAPER.id, kind: 'ai', quote: 'AI finding', note: 'Generated', level: 'university', sectionId: 's1', paragraphIndex: 1 },
     [`users/${UID}/highlights/h3`]: { paperId: PAPER.id, kind: 'user', quote: 'An original quote', note: 'Original note', level: 'full-text', sectionId: 's1', paragraphIndex: 2 },
+    [`users/${UID}/highlights/h4`]: { paperId: PAPER.id, kind: 'agent', quote: 'An agent quote', note: 'Agent note', level: 'full-text', sectionId: 's1', paragraphIndex: 3 },
   });
   await connected(admin);
   const upstream = stubFetch((_url, init) => (init.method === 'POST'
@@ -178,6 +179,7 @@ test('sends the paper with the reader\'s own highlights, then updates the same i
       + '<p><em>Quoted from the paper&#39;s original text.</em></p>\n'
       + '<blockquote><p>An original quote</p></blockquote><p>Original note</p>');
     assert.doesNotMatch(note.note, /AI finding/);
+    assert.doesNotMatch(note.note, /agent/i);
     assert.equal((upstream.calls[0].init.headers as Record<string, string>)['zotero-api-key'], 'api-key');
 
     upstream.calls.length = 0;

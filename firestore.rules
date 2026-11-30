@@ -601,7 +601,8 @@ service cloud.firestore {
           && validNonEmptyString(request.resource.data.paperId, 400)
           // A note's passage, up to several paragraphs of the paper (MAX_QUOTE_LENGTH).
           && validString(request.resource.data.quote, 10000)
-          && request.resource.data.quote.size() >= 8
+          // The paper's own text can be marked by a single symbol; a rewrite's passage is a phrase.
+          && request.resource.data.quote.size() >= (request.resource.data.level == 'full-text' ? 1 : 8)
           && validNonEmptyString(request.resource.data.sectionId, 40)
           && request.resource.data.createdAt == request.time
           // The id is a fingerprint of paperId among other fields, so a write
@@ -622,9 +623,15 @@ service cloud.firestore {
           // field: `kind` already answers "what sort of mark is this", the mark
           // colour and the annotation's origin are the same fact, and a new
           // field would have cost a new clause in a rule whose expression
-          // budget is already measured.
+          // budget is already measured. 'agent' is a highlight the reader's
+          // own agent made in the Mac app, at the reader's request.
           && (!('kind' in request.resource.data)
-            || request.resource.data.kind in ['user', 'ai', 'finding', 'method', 'caveat', 'number'])
+            || request.resource.data.kind in ['user', 'ai', 'agent', 'finding', 'method', 'caveat', 'number'])
+          // The agent's highlight of a passage has the id the reader's own has: it may
+          // create one or change its own, never write over the reader's.
+          && (request.resource.data.get('kind', 'user') != 'agent'
+            || resource == null
+            || resource.data.get('kind', 'user') == 'agent')
           && (!('note' in request.resource.data)
             || validString(request.resource.data.note, 2000))
           && (!('color' in request.resource.data)
@@ -632,7 +639,8 @@ service cloud.firestore {
           && (!('occurrence' in request.resource.data)
             || (request.resource.data.occurrence is int
               && request.resource.data.occurrence >= 1
-              && request.resource.data.occurrence <= 100))
+              // A symbol or a short word repeats more than a hundred times in a whole paper.
+              && (request.resource.data.level == 'full-text' || request.resource.data.occurrence <= 100)))
           && (!('paperTitle' in request.resource.data)
             || validString(request.resource.data.paperTitle, 1000))
           // A passage across paragraphs ends later in the same section.
@@ -712,17 +720,31 @@ service cloud.firestore {
       // the next one. The Worker deletes it on Disconnect, on a new connection
       // and with the account, past these rules. The rest of users/{uid}/orcid,
       // the pending ORCID sign-in, stays closed by the catch-all below.
+      // The same document keeps what For you learns from the account's
+      // publications (ENG-251, src/services/orcid-feed-seeds-service.ts):
+      // `feedSeeds`, up to 10 works to rank by, `feedKeys`, up to 1,000 names of
+      // works to leave out of the feed, and `feedAt`, when they were read. A
+      // write of them alone may create the document, so the decision lists
+      // may be missing.
       match /orcid/works {
         allow get: if ownsUserTree(userId);
         allow create, update: if ownsUserTree(userId)
-          && request.resource.data.keys().hasOnly(['connectedAt', 'mine', 'notMine', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['connectedAt', 'mine', 'notMine', 'updatedAt', 'feedSeeds', 'feedKeys', 'feedAt'])
           && request.resource.data.connectedAt is string
           && request.resource.data.connectedAt
             == get(/databases/$(database)/documents/users/$(userId)).data.get('orcid', {}).get('connectedAt', null)
-          && request.resource.data.mine is list
-          && request.resource.data.mine.size() <= 1000
-          && request.resource.data.notMine is list
-          && request.resource.data.notMine.size() <= 1000
+          && request.resource.data.get('mine', []) is list
+          && request.resource.data.get('mine', []).size() <= 1000
+          && request.resource.data.get('notMine', []) is list
+          && request.resource.data.get('notMine', []).size() <= 1000
+          && request.resource.data.get('feedSeeds', []) is list
+          && request.resource.data.get('feedSeeds', []).size() <= 10
+          && request.resource.data.get('feedKeys', []) is list
+          && request.resource.data.get('feedKeys', []).size() <= 1000
+          // `feedAt` is the server's time of the write that set it, or stays as stored.
+          && (!('feedAt' in request.resource.data)
+            || request.resource.data.feedAt == request.time
+            || (resource != null && 'feedAt' in resource.data && request.resource.data.feedAt == resource.data.feedAt))
           && request.resource.data.updatedAt == request.time;
       }
 

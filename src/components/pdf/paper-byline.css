@@ -1,4 +1,4 @@
-/* The authors and their places under a paper's title, in the paper viewer and the AI summary. */
+/* The authors and their institutions or places under a paper's title, in the paper viewer and the AI summary. */
 .ft-authors, .ft-affiliations {
   display: flex;
   flex-wrap: wrap;
@@ -22,6 +22,50 @@
 @media (hover: hover) and (pointer: fine) {
   .ft-authors a.ft-author:hover { background: color-mix(in srgb, var(--accent-secondary) 22%, transparent); }
 }
+
+.ft-institutions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ft-institution {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 6px 16px 6px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  font: 500 0.9rem/1.3 var(--font-body);
+  text-decoration: none;
+  transition: background-color 150ms ease;
+}
+.ft-institution-more { padding-inline: 16px; color: var(--text-secondary); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) {
+  .ft-institution:hover { background: color-mix(in srgb, var(--accent-secondary) 14%, var(--bg-sunken)); }
+}
+.ft-institution-logo {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-secondary) 14%, var(--bg-card));
+  color: var(--accent-secondary);
+  font: 700 0.56rem/1 var(--font-body);
+  letter-spacing: -0.01em;
+}
+/* A logo keeps its own shape: a wordmark widens the plate rather than shrinking to fit a square. */
+img.ft-institution-logo { width: auto; min-width: 28px; max-width: 88px; object-fit: contain; padding: 3px 5px; background: var(--bg-figure-plate); }
+img.ft-institution-logo[data-icon] { width: 28px; padding: 0; }
 
 .ft-author-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .ft-author-card-head { display: flex; gap: var(--space-3); align-items: center; }
