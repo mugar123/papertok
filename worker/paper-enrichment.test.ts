@@ -56,7 +56,7 @@ function providers(t: import('node:test').TestContext, { openAlexStatus = 200, s
         ...(url.searchParams.get('select')?.split(',').includes('referenced_works_count') && { referenced_works_count: referenceCount }),
         primary_topic: { id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' },
         topics: [{ id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' }],
-        authorships: [{ author: { id: 'https://openalex.org/A5023888391', display_name: 'Ana Pérez' }, institutions: [] }],
+        authorships: [{ author: { id: 'https://openalex.org/A5023888391', display_name: 'Ana Pérez' }, institutions: [{ id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', display_name: 'University of Technology Sydney' }] }],
         type: 'preprint',
         locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }],
       }] });
@@ -98,6 +98,8 @@ test('stored papers get what the feed used to add to every page, once; an unknow
   assert.equal(works['2610.11111'].paper.citationCountKnown, true);
   assert.equal(works['2610.11111'].paper.primaryTopic?.id, 'https://openalex.org/T10181');
   assert.ok(works['2610.11111'].paper.sources.enrichedBy.includes('openalex'));
+  assert.deepEqual(works['2610.11111'].paper.institutions, [{ id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', displayName: 'University of Technology Sydney' }]);
+  assert.deepEqual(works['2610.11111'].paper.authors, [{ name: 'Ana Pérez', id: 'https://openalex.org/A5023888391', affiliation: 'University of Technology Sydney' }]);
   assert.equal(works['2610.11111'].misses, 0);
   // OpenAlex did not know this one yet: unknown stays unknown, and it is asked again later.
   assert.equal(works['2610.22222'].paper.citationCountKnown, false);

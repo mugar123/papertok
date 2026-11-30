@@ -2163,10 +2163,53 @@ test('co-authors sharing a surname get their own ids, by position', () => {
     id: '2609.05134',
     authors: [{ name: 'Jing Wang', id: null }, { name: 'Jun Wang', id: null }],
   });
-  const merged = PaperBuilder.merge(base, {
-    authors: [{ name: 'Wang, J.', id: 'https://openalex.org/A1' }, { name: 'Wang, J.', id: 'https://openalex.org/A2' }],
-  }, 'openalex');
-  assert.deepEqual(merged.authors.map((a) => (a as PaperAuthor).id), ['https://openalex.org/A1', 'https://openalex.org/A2']);
+  const enrichment = {
+    authors: [{ name: 'Wang, J.', id: 'https://openalex.org/A1', affiliation: 'First University' }, { name: 'Wang, J.', id: 'https://openalex.org/A2', affiliation: 'Second University' }],
+  };
+  const expected = [{ name: 'Jing Wang', id: 'https://openalex.org/A1' }, { name: 'Jun Wang', id: 'https://openalex.org/A2' }];
+  const merged = PaperBuilder.merge(base, enrichment, 'openalex');
+  assert.deepEqual(merged.authors, expected);
+  assert.deepEqual(PaperBuilder.merge(merged, enrichment, 'openalex').authors, expected,
+    'repeating an ambiguous enrichment cannot turn positional ids into affiliation evidence');
+});
+
+test('work affiliations fill matching authors without changing their order, names or existing evidence', () => {
+  const base = PaperBuilder.create({ id: '2612.00001', authors: [
+    { name: 'Ada Lovelace', id: 'https://openalex.org/A1' },
+    { name: 'Grace Hopper', affiliation: 'Original University' },
+    { name: 'Katherine Johnson' },
+  ] });
+  const merged = PaperBuilder.merge(base, { authors: [
+    { name: 'Johnson, K.', id: null, affiliation: 'Third University' },
+    { name: 'Hopper, G.', id: 'https://openalex.org/A2', affiliation: 'Second University' },
+    { name: 'Lovelace, A.', id: 'https://openalex.org/A1', affiliation: 'First University' },
+  ] }, 'openalex');
+  assert.deepEqual(merged.authors, [
+    { name: 'Ada Lovelace', id: 'https://openalex.org/A1', affiliation: 'First University' },
+    { name: 'Grace Hopper', id: 'https://openalex.org/A2', affiliation: 'Original University' },
+    { name: 'Katherine Johnson', affiliation: 'Third University' },
+  ]);
+});
+
+test('an affiliation that could belong to two source authors changes neither author', () => {
+  const base = PaperBuilder.create({ id: '2612.00001', authors: [{ name: 'Jing Wang' }, { name: 'Jun Wang' }] });
+  const merged = PaperBuilder.merge(base, { authors: [{ name: 'Wang, J.', affiliation: 'A University' }] }, 'openalex');
+  assert.deepEqual(merged.authors, base.authors);
+});
+
+test('a conflicting author identity cannot supply an affiliation', () => {
+  const base = PaperBuilder.create({ id: '2612.00001', authors: [{ name: 'Ada Lovelace', id: 'https://openalex.org/A1' }] });
+  const merged = PaperBuilder.merge(base, { authors: [{ name: 'Lovelace, A.', id: 'https://openalex.org/A2', affiliation: 'Another University' }] }, 'openalex');
+  assert.deepEqual(merged.authors, base.authors);
+});
+
+test('an existing author identity does not bypass ambiguous affiliation names', () => {
+  const base = PaperBuilder.create({ id: '2612.00001', authors: [{ name: 'Jun Wang', id: 'https://openalex.org/A2' }] });
+  const merged = PaperBuilder.merge(base, { authors: [
+    { name: 'Wang, J.', id: 'https://openalex.org/A1', affiliation: 'First University' },
+    { name: 'Wang, J.', id: 'https://openalex.org/A2', affiliation: 'Second University' },
+  ] }, 'openalex');
+  assert.deepEqual(merged.authors, base.authors);
 });
 
 test('when the lists differ in length, an ambiguous name carries no id', () => {
