@@ -932,6 +932,14 @@
   background: var(--bg-sunken);
 }
 
+/* A logo is usually drawn on white (a JPG has no transparency): the circle is white too, so no box shows inside it. */
+.explorer-container--institution .ehc-wiki-image:not(:has(img[data-icon])) {
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.explorer-container--institution .ehc-wiki-image img:not([data-icon]) {
+  background: var(--bg-figure-plate);
+}
+
 /* A site icon is already a tile of its own: it fills the slot as a rounded square, not a circle. */
 .ehc-wiki-image:has(img[data-icon]) {
   border-radius: 16px;
@@ -939,7 +947,7 @@
 }
 .ehc-wiki-image img[data-icon] {
   padding: 0;
-  object-fit: cover;
+  object-fit: contain;
   background: var(--bg-figure-plate);
 }
 
