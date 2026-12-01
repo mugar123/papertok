@@ -444,7 +444,8 @@ async function reserveCallerGate(request: Request, quota: CacheOptions['callerMi
 // would leak this seat, with nothing left downstream to catch it.
 async function awaitSharedPace(ceiling: MinuteCeiling | undefined, env: WorkerEnv, origin: string) {
   if (!ceiling?.paced) return null;
-  const slot = await awaitUpstreamSlot(env.REQUEST_QUOTA_LEDGER, { namespace: ceiling.namespace });
+  // Adjacent clock seconds can be milliseconds apart; keep send windows a second apart too.
+  const slot = await awaitUpstreamSlot(env.REQUEST_QUOTA_LEDGER, { namespace: ceiling.namespace, spacingMs: 1000 });
   if (slot.accepted) return null;
   if (slot.code) {
     return json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {

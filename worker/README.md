@@ -1247,10 +1247,12 @@ The key's introductory rate limit is **1 RPS**, and Semantic Scholar applies it 
 five requests in one second, one is answered and four refused at once, with no `retry-after`
 (measured 2026-09-03). `S2_GLOBAL_MINUTE_LIMIT` (60, shared by `/sources/s2`, `/related` and `/enrich/s2`, the
 enrichment's abstract batch) is the same average and no say over which second, so all three
-keep a one-a-second beat
-(`worker/upstream-pace.ts`): a caller takes the first free second in the shared ledger and sleeps
-for it — at most 2.5 s of sleep, which does not count the handful of ledger round trips around it —
-and is refused here with `retry-after: 3` rather than upstream when none is free within that budget.
+share the pacing ledger in `worker/upstream-pace.ts`. Each reserved send window stays at least
+one second from the others, including across clock-second boundaries. The ledger allows 250 ms
+for delivery and timer delay; a caller that misses its window cannot send on that reservation.
+A caller waits at most 2.5 s, excluding the ledger round trips, and receives `retry-after: 3`
+when no window is available within that budget. This also applies to the agent's
+`find_similar_papers` call through `/related`; retries and minute allowances are unchanged.
 Any gate that refuses — the minute ceiling, the identity quota, the beat, the OpenAlex
 budget — gives back every unit an earlier gate had already taken for this request:
 `reserveGates` accumulates what each gate takes, and `cacheResponse` refunds all of it on a
@@ -1258,9 +1260,8 @@ refusal. A ledger that cannot be reached between two gates refunds the same unit
 `reserveGates` itself, which then re-throws so the router still answers with a 502. What is
 never refunded is a failed fetch: a timeout is a send the provider received and did not
 answer, and the ledger counts sends, not answers.
-Derived from the beat's own 2.5 s wait budget rather than written beside it, so the two cannot drift
-apart; the router's separate fallback of 2 s for a refusal Semantic Scholar itself sends speaks for
-the provider's one-second window and stays as it is.
+The pacing refusal's three-second wait is derived from its 2.5 s budget. The router's
+separate fallback for a provider refusal without `Retry-After` remains two seconds.
 A refusal Semantic Scholar does send is relayed with the same short wait from both routes;
 `/related` used to flatten every failure into a bare 502. Raising the ceiling does not help at
 1 RPS — asking Semantic Scholar for a higher limit is what does.
