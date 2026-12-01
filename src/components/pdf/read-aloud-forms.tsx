@@ -299,12 +299,15 @@ export default function ReadAloudForms({ loading, playing }: { loading: boolean;
     wake.current = resume;
     const resize = new ResizeObserver(resume);
     resize.observe(canvas);
+    const theme = new MutationObserver(resume);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     motion.addEventListener('change', resume);
     document.addEventListener('visibilitychange', resume);
     resume();
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
+      theme.disconnect();
       motion.removeEventListener('change', resume);
       document.removeEventListener('visibilitychange', resume);
     };
