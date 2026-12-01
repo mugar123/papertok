@@ -52,6 +52,13 @@ export async function loadReaderText() {
   return { HighlightedScientificText: text.default, ...katex, close };
 }
 
+export async function loadReadAloudForms() {
+  const { modules: [forms], close } = await loadModules<[
+    { default: Component<{ playing: boolean; loading: boolean }> },
+  ]>('/src/components/pdf/read-aloud-forms.tsx');
+  return { Forms: forms.default, close };
+}
+
 export async function loadReadAloud() {
   const { modules: [hook, firebase], close } = await loadModules<[
     { useReadAloud: (queue: SpokenPassage[], chapters: ReadAloudChapter[], callbacks: {

@@ -178,12 +178,12 @@ function project([x, y, z]: Vec3, yaw: number): Vec3 {
 type Scene = { pos: Float32Array; form: number; shownAt: number; t: number; level: number; bands: number[]; pump: number; tint: number };
 
 /** Every particle eases towards its place in the form at its own pace, so one form flows into the next. */
-function step(scene: Scene, seconds: number, speaking: boolean, loading: boolean, moving = true) {
+function step(scene: Scene, seconds: number, speaking: boolean, loading: boolean) {
   // Once the audio is there the cloud takes the brand's colours and its full size, in TINT_SECONDS.
   scene.tint = Math.min(1, Math.max(0, scene.tint + (loading ? -1 : 1) * (seconds / TINT_SECONDS)));
   // While the paper is prepared the cloud flows from form to form as its loading sign; paused, the
   // forms' own motion stops, so the play button is also what stills the cloud.
-  if (speaking || (loading && moving)) scene.t += seconds;
+  if (speaking || loading) scene.t += seconds;
   const next = Array.from({ length: BANDS }, (_, i) => 0.3 + 0.25 * Math.sin(scene.t * (speaking ? 1.6 : 1.1) + i * 1.9));
   next.forEach((value, i) => { scene.bands[i] = (scene.bands[i] ?? 0) * 0.88 + value * 0.12; });
   scene.level += ((speaking ? 0.2 : 0.1) - scene.level) * 0.02;
@@ -258,6 +258,7 @@ function render(sharp: HTMLCanvasElement, glow: HTMLCanvasElement, scene: Scene)
  */
 export default function ReadAloudForms({ loading, playing }: { loading: boolean; playing: boolean }) {
   const ready = !loading;
+  const wake = useRef<() => void>(() => {});
   const sharp = useRef<HTMLCanvasElement | null>(null);
   const glow = useRef<HTMLCanvasElement | null>(null);
   const scene = useRef<Scene>({ pos: new Float32Array(SETTINGS.particles * 3), form: 0, shownAt: 0, t: 0, level: 0.1, bands: [], pump: 1, tint: loading ? 0 : 1 });
@@ -266,31 +267,54 @@ export default function ReadAloudForms({ loading, playing }: { loading: boolean;
     if (!canvas || !behind) return undefined;
     const state = scene.current;
     const speaking = playing && ready;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      for (let settle = 0; settle < 120; settle++) step(state, 1 / 60, false, loading, false);
-      render(canvas, behind, state);
-      return undefined;
-    }
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let frame = 0;
     let last = performance.now();
+    let settleUntil = last;
     const tick = (now: number) => {
-      step(state, Math.min(0.1, (now - last) / 1000), speaking, loading);
+      frame = 0;
+      if (document.hidden) return;
+      if (motion.matches) {
+        state.tint = loading ? 0 : 1;
+        state.level = 0.1;
+        state.pump = 1;
+        state.bands = Array.from({ length: BANDS }, (_, i) => 0.3 + 0.25 * Math.sin(state.t * 1.1 + i * 1.9));
+        for (let i = 0; i < SETTINGS.particles; i++) {
+          state.pos.set(target(FORMS[state.form], i, SETTINGS.particles, state.t * PACE, state.level, state.bands), i * 3);
+        }
+      } else {
+        step(state, Math.min(0.1, (now - last) / 1000), speaking, loading);
+      }
       last = now;
       render(canvas, behind, state);
-      frame = requestAnimationFrame(tick);
+      if (!motion.matches && (speaking || loading || now < settleUntil)) frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const resume = () => {
+      cancelAnimationFrame(frame);
+      last = performance.now();
+      // Let the morph and colour transition settle, then leave the paused canvas alone.
+      settleUntil = last + 3_000;
+      frame = document.hidden ? 0 : requestAnimationFrame(tick);
+    };
+    wake.current = resume;
+    const resize = new ResizeObserver(resume);
+    resize.observe(canvas);
+    motion.addEventListener('change', resume);
+    document.addEventListener('visibilitychange', resume);
+    resume();
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      motion.removeEventListener('change', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
   }, [loading, playing, ready]);
   // A press moves the cloud on to the next form, as a beat does in the playground.
   const next = () => {
     const state = scene.current;
     state.form = (state.form + 1) % FORMS.length;
     state.shownAt = state.t;
-    if (sharp.current && glow.current && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      for (let settle = 0; settle < 120; settle++) step(state, 1 / 60, false, loading, false);
-      render(sharp.current, glow.current, state);
-    }
+    wake.current();
   };
   return (
     <button type="button" className="rd-podcast-visual rd-podcast-forms" onClick={next} aria-label="Show the next form" title="Next form">

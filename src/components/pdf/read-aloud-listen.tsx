@@ -157,11 +157,11 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
       setWord(spokenWordAt(text, starts, voice));
       // A tenth of a second is finer than the clock shows and coarse enough not to render every frame.
       if (span) setVoiceAt(Math.round((span.start + voice.fraction * (span.end - span.start)) * 10) / 10);
-      frame = requestAnimationFrame(tick);
+      if (playing) frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [item, live, span, starts]);
+  }, [item, live, playing, span, starts]);
   const sentence = item ? spokenSentence(item, word) : null;
 
   return (
