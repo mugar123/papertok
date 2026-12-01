@@ -830,6 +830,8 @@ test("get_paper falls back to OpenAlex whenever arXiv fails, and keeps arXiv's a
     if (url.includes('id_list=2603.05555')) return new Response(arxivFeed(''));
     if (filtered(url, '2603.01234')) return Response.json({ results: [{ ...OPENALEX_LAB_PREPRINT, primary_location: null, locations: [], doi: '10.48550/arXiv.2603.01234' }] });
     if (filtered(url, '2603.04321')) return Response.json({ results: [otherPreprint] });
+    // Asked by arXiv's own DOI once the filter did not find it, OpenAlex holds no such work.
+    if (url.startsWith('https://api.openalex.org/works/doi:10.48550/arxiv.2603.04321')) return Response.json({ error: 'Not found' }, { status: 404 });
     if (filtered(url, '2603.06666')) return Response.json({ error: 'Service unavailable' }, { status: 503 });
     throw new Error(`unexpected upstream ${url}`);
   }, async asked => {
@@ -855,6 +857,35 @@ test("get_paper falls back to OpenAlex whenever arXiv fails, and keeps arXiv's a
     ['openalex', 'UPSTREAM_UNAVAILABLE', 503],
     [undefined, 'UPSTREAM_UNAVAILABLE', 503],
   ]);
+});
+
+test("get_paper asks OpenAlex by arXiv's own DOI when its landing-page filter leaves the preprint out", async () => {
+  // As OpenAlex answered for arXiv:2503.13773 on 2026-11-28: the filter found
+  // nothing, and `works/doi:10.48550/arxiv.2503.13773` returned the work,
+  // whose record lists that landing page.
+  const work = { ...OPENALEX_LAB_PREPRINT, doi: 'https://doi.org/10.48550/arxiv.2603.01234', ids: { ...OPENALEX_LAB_PREPRINT.ids, arxiv: 'https://arxiv.org/abs/2603.01234' } };
+  const byDoi = 'https://api.openalex.org/works/doi:10.48550/arxiv.';
+  await withUpstream(url => {
+    if (url.startsWith('https://export.arxiv.org/api/query')) return new Response('Rate exceeded.', { status: 429, headers: { 'retry-after': '1' } });
+    if (url.startsWith('https://api.openalex.org/works?')) return Response.json({ results: [] });
+    if (url.startsWith(`${byDoi}2603.01234`)) return Response.json(work);
+    // A DOI OpenAlex answers with the work of another preprint, and one it does not hold.
+    if (url.startsWith(`${byDoi}2603.04321`)) return Response.json(work);
+    if (url.startsWith(byDoi)) return Response.json({ error: 'Not found' }, { status: 404 });
+    throw new Error(`unexpected upstream ${url}`);
+  }, async calls => {
+    const { answer } = await callTool(routeEnv(), 'get_paper', { id: '2603.01234' });
+    assert.equal(answer.result?.isError, undefined, JSON.stringify(answer.result?.structuredContent));
+    const paper = answer.result?.structuredContent?.paper as { id: string; arxivId: string; title: string };
+    assert.deepEqual([paper.id, paper.arxivId, paper.title], ['openalex:W4400000123', '2603.01234', 'Strained graphene in the lab']);
+    assert.deepEqual(answer.result?.structuredContent?.fallback, { from: 'arxiv', to: 'openalex', code: 'UPSTREAM_RATE_LIMITED' });
+    assert.deepEqual(calls.map(url => new URL(url).hostname), ['export.arxiv.org', 'api.openalex.org', 'api.openalex.org'], 'one lookup by DOI, after the filter');
+
+    for (const id of ['2603.04321', '2603.09876']) {
+      const missing = await callTool(routeEnv(), 'get_paper', { id });
+      assert.deepEqual(missing.answer.result?.structuredContent, { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 1 }, `${id}: arXiv's refusal stands`);
+    }
+  });
 });
 
 test('get_paper keeps a hundred authors, and a cut list says how many entries it left out', async () => {
@@ -1064,7 +1095,8 @@ test('invalid arguments are a tool error and reach no provider', async () => {
       ['search_papers', { query: ' ' }],
       ['search_papers', { query: 'graphene', sources: ['pubmed'] }],
       ['search_papers', { query: 'graphene', since: '2026-13-40' }],
-      ['search_papers', { query: 'graphene', limit: 500 }],
+      ['search_papers', { query: 'graphene', limit: 0 }],
+      ['search_papers', { query: 'graphene', limit: 2.5 }],
       ['search_papers', { query: 'graphene', extra: true }],
       ['get_paper', { id: 'not an id' }],
       // An address in the app, but no id OpenAlex or arXiv can answer.
@@ -1082,6 +1114,29 @@ test('invalid arguments are a tool error and reach no provider', async () => {
     const getPaper = listed.answer.result?.tools?.find(tool => tool.name === 'get_paper');
     assert.match(String(getPaper?.description), /PubMed id/);
     assert.deepEqual(calls, []);
+  });
+});
+
+test('search_papers reads a limit above ten as ten, as a model asking for twenty papers sends it', async () => {
+  // OpenAlex's page of ten and two preprints only arXiv lists: twelve papers found.
+  const works = Array.from({ length: 10 }, (_, index) => ({
+    ...OPENALEX_WORK,
+    id: `https://openalex.org/W44000010${index + 10}`,
+    doi: `https://doi.org/10.1234/limit.${index}`,
+    ids: {},
+    title: `Graphene strain study number ${index + 1}`,
+  }));
+  const preprint = (id: string, title: string) => ARXIV_LAB_ENTRY.replace('2603.01234', id).replace('Strained graphene in the lab', title);
+  const feed = arxivFeed(preprint('2603.02001', 'Graphene strain study of ripples') + preprint('2603.02002', 'Graphene strain study of folds'));
+  await withUpstream(url => {
+    if (url.startsWith('https://api.openalex.org/works?')) return Response.json({ results: works });
+    if (url.startsWith('https://export.arxiv.org/api/query')) return new Response(feed);
+    throw new Error(`unexpected upstream ${url}`);
+  }, async () => {
+    const { answer } = await callTool(routeEnv(), 'search_papers', { query: 'graphene strain study', limit: 20 });
+    assert.equal(answer.result?.isError, undefined, JSON.stringify(answer.result?.structuredContent));
+    assert.deepEqual(answer.result?.structuredContent?.unavailable, [], 'both sources answered');
+    assert.equal((answer.result?.structuredContent?.papers as unknown[]).length, 10);
   });
 });
 
@@ -1120,6 +1175,8 @@ test('a caller past its minute allowance is refused before any provider is asked
     assert.ok(refusal, 'the allowance ends');
     assert.equal(refusal.result?.structuredContent?.code, 'PROVIDER_RATE_LIMITED');
     assert.ok(Number(refusal.result?.structuredContent?.retryAfterSeconds) > 0);
+    // The other refusals share the code: this one says which allowance, and that the same call can be sent again.
+    assert.match(String(refusal.result?.structuredContent?.message), /^This address has made its 30 PaperTok calls of this minute\. .*send the call again/);
     const before = calls.length;
     await callTool(env, 'get_paper', { id: 'W4400000001' });
     assert.equal(calls.length, before, 'a refused call asks nothing upstream');
@@ -1186,6 +1243,7 @@ test("a tool takes arXiv's seat only when no reader has booked it, and books non
     await withUpstream(url => {
       if (url.startsWith('https://export.arxiv.org/api/query')) return new Response(arxivFeed(ARXIV_LAB_ENTRY));
       if (url.startsWith('https://api.openalex.org/works?')) return Response.json({ results: [OPENALEX_WORK] });
+      if (url.startsWith('https://api.openalex.org/works/doi:10.48550/arxiv.')) return Response.json({ error: 'Not found' }, { status: 404 });
       throw new Error(`unexpected upstream ${url}`);
     }, async calls => {
       const env = routeEnv();
@@ -1326,6 +1384,7 @@ test("a tool told to wait for arXiv's seat finds it open for the whole public pe
       if (url.startsWith('https://export.arxiv.org/api/query')) return new Response(arxivFeed(ARXIV_LAB_ENTRY));
       // OpenAlex has no record of the preprint, so get_paper returns arXiv's refusal.
       if (url.startsWith('https://api.openalex.org/works?')) return Response.json({ results: [] });
+      if (url.startsWith('https://api.openalex.org/works/doi:10.48550/arxiv.')) return Response.json({ error: 'Not found' }, { status: 404 });
       throw new Error(`unexpected upstream ${url}`);
     }, async () => {
       const env = routeEnv();
@@ -2046,9 +2105,10 @@ test('calls with an agent token share one allowance per account, whatever addres
     }
     const before = calls.length;
     for (const ip of [...addresses, '203.0.113.200']) {
-      const refused = structured<{ code: string; retryAfterSeconds: number }>((await callAs(env, 'alice-uid', 'get_paper', { id: 'W4400000001' }, ip)).answer);
+      const refused = structured<{ code: string; retryAfterSeconds: number; message: string }>((await callAs(env, 'alice-uid', 'get_paper', { id: 'W4400000001' }, ip)).answer);
       assert.equal(refused.code, 'PROVIDER_RATE_LIMITED', ip);
       assert.equal(refused.retryAfterSeconds, 60, 'the pinned clock is at the start of a minute');
+      assert.match(refused.message, /^This account has made its 30 PaperTok calls of this minute\./, ip);
     }
     assert.equal(calls.length, before, 'a refused call asks nothing upstream');
     // Another account at the same address has its own allowance, and so has the address itself.
@@ -2080,7 +2140,7 @@ test('invalid arguments to an account tool are a tool error and reach no provide
       ['find_similar_papers', {}],
       ['find_similar_papers', { id: 'not an id' }],
       ['find_similar_papers', { id: '10.1234/example.2026.1', limit: 0 }],
-      ['find_similar_papers', { id: '10.1234/example.2026.1', limit: 11 }],
+      ['find_similar_papers', { id: '10.1234/example.2026.1', limit: '10' }],
       ['find_similar_papers', { id: '10.1234/example.2026.1', uid: 'bob-uid' }],
       ['get_citation_graph', {}],
       ['get_citation_graph', { id: 'https://openreview.net/forum?id=5pShDP8LSm' }],
@@ -2180,6 +2240,11 @@ test('find_similar_papers cuts the recommendations at the limit and counts the r
     assert.deepEqual(result.omitted, { papers: 9 });
     const few = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '10.1234/example.2026.1', limit: 10 });
     assert.deepEqual(structured<{ omitted?: unknown }>(few.answer).omitted, { papers: 2 });
+    // A model asked for twenty similar papers sends twenty: it gets the ten a call returns, and the count of the rest.
+    const many = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '10.1234/example.2026.1', limit: 20 });
+    assert.equal(many.answer.result?.isError, undefined, JSON.stringify(structured(many.answer)));
+    const most = structured<{ papers: unknown[]; omitted?: unknown }>(many.answer);
+    assert.deepEqual([most.papers.length, most.omitted], [10, { papers: 2 }]);
   });
 });
 
@@ -3208,21 +3273,74 @@ test("an account's agents add two hundred papers a UTC day, and a call gives bac
   });
 });
 
-test('each paper a write tool looks up counts as a call of the account, so a call cannot ask for more than its minute', async () => {
+test("each paper a write tool looks up counts against the account's lookups of the minute, and the call once against its thirty calls", async () => {
+  await withWrites({}, async () => {
+    const env = accountEnv();
+    const getPaper = async (id: string) => (await writeAs(env, 'alice-uid', 'get_paper', { id })).answer;
+    // One call that looks up twenty-five papers is one of the minute's thirty calls.
+    assert.equal(structured<{ added: unknown[] }>((await writeAs(env, 'alice-uid', 'create_list', { name: 'First', paperIds: works(1, 25) })).answer).added.length, 25);
+    for (let call = 2; call <= 30; call += 1) assert.equal((await getPaper(`W${100 + call}`)).result?.isError, undefined, `call ${call}`);
+    const refusal = structured<{ code: string; message: string }>(await getPaper('W131'));
+    assert.equal(refusal.code, 'PROVIDER_RATE_LIMITED');
+    assert.match(refusal.message, /^This account has made its 30 PaperTok calls of this minute\./);
+  });
+});
+
+test('a list of fifty papers is made in one minute: a create_list and an add_papers_to_list of twenty-five each', async () => {
+  await withWrites({}, async store => {
+    const env = accountEnv();
+    // What an agent does first: searches and lookups of its own, which are calls and no lookups of a write tool.
+    for (let call = 1; call <= 20; call += 1) assert.equal((await writeAs(env, 'alice-uid', 'get_paper', { id: `W${100 + call}` })).answer.result?.isError, undefined, `call ${call}`);
+    const created = await writeAs(env, 'alice-uid', 'create_list', { name: 'Fifty', paperIds: works(1, 25) });
+    assert.equal(created.answer.result?.isError, undefined, JSON.stringify(structured(created.answer)));
+    const { list } = structured<{ list: { id: string } }>(created.answer);
+    const rest = await writeAs(env, 'alice-uid', 'add_papers_to_list', { listId: list.id, paperIds: works(26, 50) });
+    assert.equal(rest.answer.result?.isError, undefined, JSON.stringify(structured(rest.answer)));
+    const result = structured<{ list: { paperCount: number }; added: unknown[]; notAdded: unknown[] }>(rest.answer);
+    assert.deepEqual([result.list.paperCount, result.added.length, result.notAdded], [50, 25, []]);
+    assert.deepEqual((store.documents[`users/alice-uid/lists/${list.id}`] as { paperIds: string[] }).paperIds, works(1, 50).map(id => `openalex:${id}`));
+  });
+});
+
+test("the sixty-first paper or entity an account's write tools look up in a minute is refused, and nothing is written", async () => {
   await withWrites({}, async (store, calls) => {
     const env = accountEnv();
-    // One call and twenty-five lookups: twenty-six of the minute's thirty.
-    assert.equal(structured<{ added: unknown[] }>((await writeAs(env, 'alice-uid', 'create_list', { name: 'First', paperIds: works(1, 25) })).answer).added.length, 25);
-    const asked = providerCalls(calls).length;
-    const refused = await writeAs(env, 'alice-uid', 'create_list', { name: 'Second', paperIds: works(26, 30) });
-    assert.equal(refused.answer.result?.isError, true);
-    assert.deepEqual(structured(refused.answer), { code: 'PROVIDER_RATE_LIMITED', retryAfterSeconds: 60 });
-    assert.equal(providerCalls(calls).length, asked, 'no paper of a refused call is looked up');
-    assert.equal(store.commits.length, 1);
-    // The refused call was itself the twenty-seventh. A list with one paper takes two more, and a get_paper the last.
-    assert.equal((await writeAs(env, 'alice-uid', 'create_list', { name: 'Third', paperIds: ['W31'] })).answer.result?.isError, undefined);
-    assert.equal((await writeAs(env, 'alice-uid', 'get_paper', { id: 'W32' })).answer.result?.isError, undefined);
-    assert.equal(structured<{ code: string }>((await writeAs(env, 'alice-uid', 'get_paper', { id: 'W33' })).answer).code, 'PROVIDER_RATE_LIMITED');
+    const write = (name: string, args: unknown) => writeAs(env, 'alice-uid', name, args);
+    const passes = async (name: string, args: unknown) => assert.equal((await write(name, args)).answer.result?.isError, undefined, `${name} ${JSON.stringify(args)}`);
+    const refusedFor = async (name: string, args: unknown, lookups: number, left: number) => {
+      const asked = providerCalls(calls).length;
+      const commits = store.commits.length;
+      const refused = await write(name, args);
+      assert.equal(refused.answer.result?.isError, true, name);
+      const refusal = structured<{ code: string; limit: number; remaining: number; retryAfterSeconds: number; message: string }>(refused.answer);
+      assert.deepEqual([refusal.code, refusal.limit, refusal.remaining, refusal.retryAfterSeconds], ['PROVIDER_RATE_LIMITED', 60, left, 60], name);
+      // What the agent reads: which allowance, that this call did not fit in it, that nothing was written, and that it can be sent again.
+      assert.match(refusal.message, new RegExp(`look up 60 papers and entities a minute.* fewer than ${lookups} left\\. Nothing was written\\. .*send the call again`), name);
+      assert.equal(providerCalls(calls).length, asked, `${name}: nothing of a refused call is looked up`);
+      assert.equal(store.commits.length, commits, `${name}: and nothing is written`);
+    };
+    // Fifty-eight lookups: fifty papers and eight entities.
+    const { list } = structured<{ list: { id: string } }>((await write('create_list', { name: 'Fifty', paperIds: works(1, 25) })).answer);
+    await passes('add_papers_to_list', { listId: list.id, paperIds: works(26, 50) });
+    const authors = Array.from({ length: 8 }, (_, index) => ({ kind: 'author', id: `A${601 + index}` }));
+    await passes('create_feed', { name: 'Named', ingredients: [...authors, { kind: 'area', id: 'physics' }] });
+    // Three do not fit in the two that are left, and a refused call takes none of them.
+    await refusedFor('create_list', { name: 'More', paperIds: works(51, 53) }, 3, 2);
+    // The paper a feed is made from is the fifty-ninth, and one more paper the sixtieth.
+    await passes('create_feed', { name: 'From a paper', fromPaperId: 'W4400000001' });
+    await passes('add_papers_to_list', { listId: list.id, paperIds: ['W51'] });
+
+    await refusedFor('add_papers_to_list', { listId: list.id, paperIds: ['W52'] }, 1, 0);
+    await refusedFor('create_feed', { name: 'Another', ingredients: [{ kind: 'author', id: 'A5001' }, { kind: 'topic', id: 'T10001' }] }, 2, 0);
+    await refusedFor('create_feed', { name: 'From another', fromPaperId: 'W53' }, 1, 0);
+    // The calls are counted apart: a lookup that is a call of its own still passes.
+    await passes('get_paper', { id: 'W54' });
+    // The sixty are one account's: another account's write tool looks its papers up in the same minute.
+    assert.equal((await writeAs(env, 'bob-uid', 'create_list', { name: "Bob's", paperIds: ['W55'] })).answer.result?.isError, undefined);
+    // The next minute has sixty again.
+    minutesLater(1);
+    const later = structured<{ list: { paperCount: number } }>((await write('add_papers_to_list', { listId: list.id, paperIds: ['W52'] })).answer);
+    assert.equal(later.list.paperCount, 52);
   });
 });
 
@@ -3464,5 +3582,44 @@ test("an account's agents create twenty feeds a UTC day, and a call that creates
     assert.deepEqual(structured(refused.answer), { code: 'FEEDS_DAILY_LIMIT', limit: 20, remaining: 0, retryAfterSeconds: secondsToMidnight(0) });
     assert.equal(store.commits.length, 20);
     assert.equal(store.documents[FEEDS_PATH], undefined);
+  });
+});
+
+test('a call refused for the lookups of its minute gives back the list, the feed and the papers it had reserved of the day', async () => {
+  await withWrites({}, async store => {
+    const env = accountEnv();
+    const write = async (name: string, args: unknown) => (await writeAs(env, 'alice-uid', name, args)).answer;
+    const code = (answer: RpcAnswer) => structured<{ code?: string } | undefined>(answer)?.code;
+    // The minute's sixty lookups: fifty papers of one list and ten entities of one feed.
+    const { list } = structured<{ list: { id: string } }>(await write('create_list', { name: 'Fifty', paperIds: works(1, 25) }));
+    const add = (from: number, to: number) => write('add_papers_to_list', { listId: list.id, paperIds: works(from, to) });
+    assert.equal((await add(26, 50)).result?.isError, undefined);
+    const authors = Array.from({ length: 10 }, (_, index) => ({ kind: 'author', id: `A${601 + index}` }));
+    assert.equal((await write('create_feed', { name: 'Named', ingredients: [...authors, PHYSICS] })).result?.isError, undefined);
+    // Each of these reserved its part of the day before the minute refused its lookups.
+    for (const refused of [
+      await write('create_list', { name: 'More', paperIds: works(51, 75) }),
+      await add(51, 75),
+      await write('create_feed', { name: 'From a paper', fromPaperId: 'W4400000001' }),
+    ]) assert.equal(code(refused), 'PROVIDER_RATE_LIMITED');
+
+    // The day still has every paper but the fifty added: a hundred and fifty more, and not one after them.
+    for (const [minute, from] of [[1, 51], [2, 101], [3, 151]] as const) {
+      minutesLater(minute);
+      for (const first of [from, from + 25]) assert.equal((await add(first, first + 24)).result?.isError, undefined, `papers from W${first}`);
+    }
+    minutesLater(4);
+    assert.deepEqual(structured(await add(201, 201)), { code: 'PAPERS_DAILY_LIMIT', limit: 200, remaining: 0, retryAfterSeconds: secondsToMidnight(4) });
+    // Every list but the one made: nineteen more.
+    for (let made = 2; made <= 20; made += 1) assert.equal((await write('create_list', { name: `List ${made}` })).result?.isError, undefined, `list ${made}`);
+    assert.equal(code(await write('create_list', { name: 'List 21' })), 'LISTS_DAILY_LIMIT');
+    // And every feed but the one made. The reader deletes each, so the account never holds eight.
+    minutesLater(5);
+    for (let made = 2; made <= 20; made += 1) {
+      store.write(FEEDS_PATH, null);
+      assert.equal((await write('create_feed', { name: `Feed ${made}`, ingredients: [PHYSICS] })).result?.isError, undefined, `feed ${made}`);
+    }
+    store.write(FEEDS_PATH, null);
+    assert.equal(code(await write('create_feed', { name: 'Feed 21', ingredients: [PHYSICS] })), 'FEEDS_DAILY_LIMIT');
   });
 });
