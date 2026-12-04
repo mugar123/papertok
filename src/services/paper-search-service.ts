@@ -105,14 +105,17 @@ export function parseArxivSearch(value: unknown) {
   if (modern) {
     const [, yy, mm, number] = modern;
     const yymm = `${yy}${mm}`;
-    if (!validMonth(mm) || yymm < '0704' || (yymm >= '1501') !== (number.length === 5)) return null;
+    // Modern ids began in 0704 and cannot come from a later year than this one
+    // (`9912.12345` is the 1990s, which had none).
+    if (!validMonth(mm) || yymm < '0704' || yy > String(new Date().getUTCFullYear() % 100).padStart(2, '0') || /^0+$/.test(number) || (yymm >= '1501') !== (number.length === 5)) return null;
     return { arxivId: normalized, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
   }
-  const old = normalized.match(/^([a-z-]+)(?:\.[a-z0-9-]+)?\/((\d{2})(\d{2})\d{3}(?:v\d+)?)$/);
+  const old = normalized.match(/^([a-z-]+)(?:\.[a-z0-9-]+)?\/((\d{2})(\d{2})(\d{3})(?:v\d+)?)$/);
   if (!old) return null;
-  const [, archive, number, yy, mm] = old;
+  const [, archive, number, yy, mm, serial] = old;
   const yymm = `${yy}${mm}`;
-  if (!OLD_ARXIV_ARCHIVES.has(archive) || !validMonth(mm) || (yymm < '9108' && yymm > '0703')) return null;
+  // Each month's numbering started at 001.
+  if (!OLD_ARXIV_ARCHIVES.has(archive) || !validMonth(mm) || serial === '000' || (yymm < '9108' && yymm > '0703')) return null;
   return { arxivId: `${archive}/${number}`, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
 }
 

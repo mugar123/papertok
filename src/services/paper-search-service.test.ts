@@ -443,6 +443,10 @@ test('text that only looks like an arXiv id is searched as text', () => {
     '0612.1234', // before arXiv's modern ids began (0704)
     'hep-th/0801001', // after the old-style ids ended (0703)
     'hep-th/9107001', // before arXiv began (9108)
+    '9912.12345', // the 1990s had no modern ids
+    '8001.12345',
+    'hep-th/9901000', // each month's numbering started at 001
+    '2307.00000',
     'foo/0601001', // not one of arXiv's archives: arXiv answers with an "Error" entry
     'iso/0501234',
     'a1.b2/0601001',
