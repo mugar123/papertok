@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-11-20.9';
+export const PRIVACY_POLICY_VERSION = '2026-11-26.16';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -123,8 +123,101 @@ export const PRIVACY_POLICY_VERSION = '2026-11-20.9';
  * including guest choices awaiting sign-in.
  * Version 2026-11-20.8 adds the optional ORCID citation lookup for weekly emails.
  * Version 2026-11-20.9 adds the session sample for activity before a profile loads.
+ *
+ * Version 2026-11-23.10 adds the daily per-address share of the OpenAlex
+ * allowance, kept under a protected identifier derived from the address and the
+ * day and scheduled for deletion within three days, and says that Cloudflare's
+ * 30-day recovery history may keep a deleted request counter of any kind. It
+ * ships with #578 in the 23 November release batch, so this instant stands at
+ * the last moment of that day. If the merge slips to a later UTC day, move the
+ * page's "Last updated" date, this version and this instant to the merge day
+ * before merging, and lower this instant to the deployment's success time once
+ * it is live. Its summary also carries the point of the 20 November text that
+ * Pablo asked to repeat (rewrites and explanations by Anthropic may run outside
+ * the EU), which accounts without a notice record since 7 November may not have
+ * seen. The page text is live from the merge, but the notice waits for
+ * PRIVACY_NOTICE_SHOWN_FROM below: Pablo asked on 2026-11-23 that it appear no
+ * earlier than 30 November, with the 0.4 changes. That instant says when the
+ * dialog may open, not who is owed it: who is still decided by this instant.
+ *
+ * Version 2026-11-23.11 adds Voice in the reader (ENG-119): the paragraph text
+ * sent to Cartesia, or to ElevenLabs, which keeps it in its request history,
+ * when Cartesia cannot answer; the audio PaperTok stores in R2 and plays to
+ * every listener of the same paragraph; and the usage event that records only
+ * that a paper was read aloud. Asier authorized both providers and what they
+ * receive on 2026-11-17, first as version 2026-11-17. It ships with the
+ * read-aloud pull request after 2026-11-23.10, and its summary carries that
+ * version's points too, since the notice for 2026-11-23.10 has not opened yet.
+ * The same rule applies: if the merge slips to a later UTC day, move the page's
+ * date, this version and the instant below to the merge day before merging.
+ *
+ * Version 2026-11-24.12 says PaperTok no longer asks for or uses Essential and
+ * Curiosity choices, the feed mix or reading levels by area (ENG-229), and that
+ * saving interests removes what an account still holds. It also dates the
+ * page text #605 removed with AI translation (ENG-230): the translation request
+ * to Anthropic, its daily counter and the browser's remembered language. Both
+ * collect less, so the summary keeps the changes of 2026-11-23.10 and .11,
+ * whose notice has not opened yet, and this instant stays where they put it.
+ *
+ * Version 2026-11-24.13 takes out the page's three mentions of followed
+ * journals: a reader no longer follows a journal, and the journal follows
+ * stored are deleted. It also collects less, so the summary and this instant
+ * stay as 2026-11-24.12 left them.
+ *
+ * Version 2026-11-25.14 says the account also keeps the latest app version the
+ * fit survey was shown for, and deletes it with the account (ENG-249), so the
+ * survey is asked once per version across devices. Before, only each browser
+ * kept that version. It is one version string, no answer, used only to ask
+ * less often, so the summary and this instant stay as 2026-11-24.12 left them.
+ *
+ * Version 2026-11-26.15 describes the agent token of the MCP server (ENG-91):
+ * an AI assistant a reader connects to their account receives that account's
+ * lists and custom feed definitions when it asks, and its calls, and the
+ * requests for a token, are counted per account under an identifier derived
+ * from the account and the minute; requests for a token are counted per
+ * address too. With a token that was asked for with a write scope the
+ * assistant can create private lists and custom feeds in the account and add
+ * papers to private lists, which are stored as the reader's own are and
+ * counted per account and day; it cannot publish or delete. The reader can
+ * delete those lists and feeds, and the copies of the papers stay until the
+ * account is deleted, as the copies of the reader's own saves do. The Worker
+ * answers such a request once this version is deployed, and no code in this
+ * repository asks for a token yet. Nicolás decided on 2026-11-26 that the
+ * notice, which has not opened yet, announces it: the second bullet says it,
+ * and the third keeps the OpenAlex count and the Anthropic point without the
+ * deletion schedule and Cloudflare's recovery history, which stay on the page,
+ * so the three fit the dialog. This instant follows the rule above for a text
+ * that ships with its own pull request: Vercel reported #631 deployed at
+ * 10:01:15Z on 26 November, and the instant stands a few minutes later
+ * because that status does not say when papertok.app began serving it.
+ *
+ * Version 2026-11-26.16 describes the Mac app's chat with the reader's own
+ * agent (Claude Code, Codex or Antigravity): the messages, the open paper's
+ * text, the project's name and notes and the titles of its other chats go to
+ * that agent and from it to its provider, under the reader's own account with
+ * them; the agent can read the project's folder; the chats, notes and paper
+ * copies stay in the app's folder on that Mac, per account, until the project
+ * or the account is deleted there; and the account keeps the version of the
+ * Mac app's announcement of it that it was shown (`settings/agentIntro`,
+ * #633). Nicolás authorized storing and sending this on 2026-11-26. The
+ * notice's second bullet already announces the assistant a reader connects,
+ * the three bullets are at the dialog's limit, and what reaches PaperTok's
+ * servers is the key requests and MCP calls 2026-11-26.15 already describes
+ * and the one-version record, so the summary and this instant stay as
+ * 2026-11-26.15 left them.
  */
-export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-20T23:59:59Z';
+export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
+
+/**
+ * The earliest instant (ISO UTC) at which the in-app notice may open, read
+ * against the reader's own clock (privacyNoticeOwed in utils/nudges.ts). Until
+ * then nobody is owed it, and no account is asked for its record. A clock set
+ * ahead shows it early, one set behind shows it late; the page itself is
+ * unaffected. Release 0.4 replaces the once-per-account rule and decides what
+ * becomes of it; set a new one only when a notice has to wait for something the
+ * page does not.
+ */
+export const PRIVACY_NOTICE_SHOWN_FROM = '2026-11-30T00:00:00Z';
 
 /**
  * Notices through this version are retired for every account. A recorded
@@ -139,9 +232,9 @@ export const PRIVACY_NOTICE_BASELINE_VERSION = '2026-11-07';
 
 /** At most three short bullets, the dialog's whole message, in display order. */
 export const PRIVACY_POLICY_CHANGE: readonly string[] = [
-  'Anthropic may run rewrites/explanations outside the EU. Verified-email saves count per account/paper/UTC week (opt out: Settings→Privacy).',
-  'Analytics ties survey level/broad interests/answers/optional role to accounts and flags sessions with likes/saves/reads before profile load. Day 7–13 return marks stay local (PostHog visits).',
-  'Accounts keep Essential/Curiosity priorities, mix and area levels. Weekly citation mail uses ORCID on OpenAlex and My profile suggests interests, listing recent citations/coauthors unsaved.',
+  "When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia, or to ElevenLabs when Cartesia cannot answer, never your identity or your email; PaperTok stores the audio for anyone who listens to the same paragraph.",
+  'An AI assistant you connect to PaperTok can read your lists and custom feeds and, with permission, create private ones.',
+  'OpenAlex lookups now count per IP address each day, under a protected day identifier. Anthropic may run rewrites/explanations outside the EU.',
 ];
 
 /**
@@ -154,33 +247,27 @@ export const PRIVACY_POLICY_CHANGE_EVIDENCE: {
   clauses: readonly (readonly [said: string, onPage: RegExp])[];
   unsaid: readonly (readonly [claim: RegExp, why: string])[];
 } = {
-  lead: 'Anthropic',
+  // The changes since version 2026-11-20.9: Voice in the reader, the assistant
+  // a reader connects, the OpenAlex per-address count, and the Anthropic point.
+  lead: 'When you listen to a paper',
   clauses: [
+    ['When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia', /When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia/],
+    ['or to ElevenLabs when Cartesia cannot answer', /When Cartesia cannot answer, the text goes instead to ElevenLabs/],
+    ['never your identity or your email', /Both receive the text, never your identity or your email\./],
+    ['PaperTok stores the audio for anyone who listens to the same paragraph', /PaperTok's server stores the audio[^.]*plays it to anyone who listens to the same paragraph/],
+    ['count per IP address each day', /so that one address cannot use up the day's shared OpenAlex allowance: each address has 1,000 billed units and 3,000 lookups by identifier per UTC day/],
+    ['a protected day identifier', /a second identifier, derived the same way from the address and the current day/],
+    ['An AI assistant you connect to PaperTok', /If you connect an AI assistant to your PaperTok account/],
+    ['can read your lists and custom feeds', /the assistant can ask the MCP server for your lists, the papers in them and the definitions of your custom feeds/],
+    ['with permission, create private ones', /A key the app asks for with permission to write also lets the assistant create private lists and custom feeds in your account/],
     ['rewrites/explanations', /Paper explanations and rewrites are generated by a Claude language model/],
     ['outside the EU', /Anthropic may process the request in any region it serves, including outside the European Union/],
-    ['Accounts keep', /This data is stored in <strong>Google Firestore<\/strong>/],
-    ['Essential/Curiosity priorities, mix and area levels', /Your Essential or Curiosity choices, feed mix and reading levels by area/],
-    ['suggests interests', /suggests feed interests from the topics of your loaded publications/],
-    ['recent citations/coauthors', /papers from the last 12 months that cite your publications/],
-    ['unsaved', /PaperTok keeps neither list/],
-    ['coauthors', /coauthors you share two or more of those works with/],
-    ['Verified-email saves', /With a verified email, your saves count by default/],
-    ['count per account/paper/UTC week', /PaperTok links your account to each paper you save once per UTC week/],
-    ['opt out: Settings→Privacy', /Turn this off in Settings → Privacy to exclude future saves/],
-    ['Analytics ties survey level/broad interests/answers/optional role to accounts', /With usage analytics on, PaperTok links survey events to your account/],
-    ['level/broad interests', /events include your reading level and broad areas of interest, such as Physics, when available/],
-    ['answers/optional role', /Submitting the survey records your answers, including your role if you chose one/],
-    ['Day 7–13 return marks stay local', /Only your browser keeps the mark for a return 7 to 13 days after your first real use/],
-    ['flags sessions with likes/saves/reads before profile load', /records once per session if you like, save or read a paper while signed in before your recommendation profile loads/],
-    ['PostHog visits', /using the first-use and visit events already sent to PostHog/],
-    ['Weekly citation mail uses ORCID on OpenAlex', /PaperTok sends your iD and the OpenAlex work identifiers it checks to OpenAlex/],
-    ['Weekly citation mail', /the weekly email can also list new papers that cite your work/],
   ],
   unsaid: [
-    [/sent to analytics/i, 'the new preferences are not analytics fields'],
-    [/anonymous/i, 'survey events are linked to the signed-in account'],
-    [/required role/i, 'readers can skip the role question'],
-    [/stops measuring returns/i, 'the existing visit events still measure returns'],
-    [/authors can see|published totals/i, 'this release only collects contributions'],
+    [/\bPDF\b|full text|account|uid/i, 'the providers receive paragraph text only, nothing that identifies the reader'],
+    [/\bsince \d{1,2} [a-z]+/i, 'the summary says only what changed since the previous version'],
+    [/(stores?|keeps?|logs?|records?|counts?) (your|the) IP address/i, 'the counters hold a derived identifier, not the address'],
+    [/(is|are|gets?) deleted|deleted (after|within)/i, 'deletion is scheduled, and Cloudflare can run it late'],
+    [/PaperTok (reads|uses) the recovery history/i, 'PaperTok has no feature that reads the recovery history'],
   ],
 };

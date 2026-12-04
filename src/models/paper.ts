@@ -97,7 +97,9 @@ export interface PaperResearchResource {
 }
 
 export interface PaperFollowMatch {
-  // A journal is an OpenAlex source, followed by its `S…` id (ENG-123).
+  // A journal is an OpenAlex source, by its `S…` id (ENG-123): a custom feed's
+  // ingredient, which reaches the Worker's lanes as a follow. A reader no
+  // longer follows one.
   type: 'author' | 'topic' | 'institution' | 'project' | 'journal';
   canonicalId: string;
   displayName: string;
@@ -123,11 +125,19 @@ export interface PaperRecommendationScore {
   missingAbstract: number;
   diversityBoost: number;
   authorBoost: number;
-  // The follows the client's ranking boosts. A followed journal's papers come
+  // The follows the client's ranking boosts. A feed's journal's papers come
   // from its lane in the corpus (`_followedEntityMatches`) and get no boost.
   followedEntityMatches: Record<Exclude<PaperFollowMatch['type'], 'journal'>, boolean>;
   isExploration: boolean;
+  preferenceMatch?: { categoryId: string; primary: boolean };
   explanation: string;
+}
+
+export interface ConferenceMark {
+  id: string;
+  label: string;
+  year?: number;
+  evidence: 'arxiv-comment' | 'openreview';
 }
 
 /**
@@ -175,9 +185,12 @@ export interface Paper {
   journal?: string;
   // The OpenAlex source id (`S…`) of the journal that published the work, read
   // from OpenAlex's primary location when that source is a journal; absent
-  // otherwise. The lane of a followed journal is filed by it (ENG-123).
+  // otherwise. A journal's lane is filed by it (ENG-123).
   venueId?: string;
   conference?: string;
+  // Last update time of the corpus row, including updates to fields other than the conference mark.
+  corpusUpdatedAt?: number;
+  acceptedConference?: ConferenceMark;
   publisher?: string;
   // Providers retain their vocabulary (article, report, thesis, letter, etc.).
   publicationType?: string;
@@ -233,6 +246,11 @@ export interface Paper {
   _fetchedFor?: string[];
   // Request-scoped semantic relevance in [-1, 1], including explicit rejections.
   _semanticScore?: number;
+  // Captured with the response so a re-rank can still explain this score.
+  _semanticExampleKinds?: ReadonlyArray<'liked' | 'saved' | 'read'>;
+  // The Worker scored the paper closest to one of the reader's publications
+  // (ENG-251), not to an example of theirs: no reason names one.
+  _semanticFromSeed?: boolean;
   // Set by the corpus on a notable paper it adds to a page, which the feed
   // places (placeNotableCards): one of the most-cited papers of the reader's
   // categories.

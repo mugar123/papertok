@@ -138,6 +138,8 @@ a session can finish, lints the files changed on the branch and in the working t
   each of its clauses, in `src/legal/privacy-policy.ts`. The
   app shows that summary to eligible accounts in a dialog on /feed after onboarding.
   Until release 0.4, any record at or after the baseline settles later changes too.
+  A notice that must wait for a date opens no earlier than `PRIVACY_NOTICE_SHOWN_FROM`
+  (read against the reader's clock); it does not change who is owed it.
   As soon as the dialog opens, the current version is written to the account
   (`users/{uid}/settings/privacyNotice`, `src/services/privacy-notice-service.ts`) and to the
   browser, so Got it, Escape, the close button, a press outside and leaving /feed all settle it
@@ -152,6 +154,14 @@ a session can finish, lints the files changed on the branch and in the working t
   On a visit with a qualifying browser copy, the app uses the account transaction to
   copy the version actually shown if the account has no record or an older one.
   A failed write leaves the browser copy available to retry on a later visit.
+
+- The Mac app's one-time announcement of the reader's own agent keeps its record in its own
+  account document, like `privacyNotice`: `users/{uid}/settings/agentIntro`
+  (`{ shownVersion }`, a dated version). Deploy the Firestore rules for that document before
+  a Mac app build that reads it; until then the read is refused, and the app must keep the
+  announcement shut when the read fails. `privacy.html` describes the record (in the table
+  of what the account keeps and in what account deletion removes) no later than the first
+  Mac app build that writes it.
 
 - For release 0.4, replace the once-per-account rule in
   [`privacyNoticeOwed`](src/utils/nudges.ts) with notices for material changes.

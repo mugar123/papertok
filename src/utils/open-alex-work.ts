@@ -126,17 +126,13 @@ function normalizeDoi(value: unknown) {
   return String(value || '').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
 }
 
-// The DOI as a path id the Worker relay accepts (`openAlexTargetUrl` in
-// worker/openalex-api.ts): letters, digits and `._:%|,-/`, at most 240
-// characters, nothing that decodes to `..`. `encodeURIComponent` leaves
-// `!'()*~` as they are, and SICI DOIs carry parentheses; the slash after the
-// DOI prefix stays a slash. A `.` or `..` segment would not reach the relay as
-// sent: the URL parser resolves it first, into another path. A DOI the relay
-// would refuse, or the parser rewrite, has no path id ('').
+// The relay checks the encoded id against its 240-character limit. Keep the
+// punctuation it accepts and encode parentheses for SICI DOIs.
 export function doiPathId(doi: string) {
   const id = `doi:${encodeURIComponent(doi)
     .replace(/[!'()*~]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%2F/gi, '/')}`;
+    .replace(/%(?:2C|2F|3A|7C)/g, escape => decodeURIComponent(escape))}`;
+  // URL parsing resolves dot segments between literal path separators.
   return id.length <= 240 && !doi.includes('..') && !doi.split('/').includes('.') ? id : '';
 }
 
@@ -169,7 +165,7 @@ export function getArxivIdFromWork(work: OpenAlexWork | null | undefined) {
  * The OpenAlex id (`S…`) of the journal that published a work: its primary
  * location's source, when OpenAlex types that source a journal. A repository
  * (arXiv, SSRN, Zenodo), a conference, a listed working-paper series (the
- * Explorer's rule for what a reader can follow) or a missing source gives none.
+ * Explorer's rule for what makes a journal feed) or a missing source gives none.
  */
 export function openAlexJournalId(work: OpenAlexWork | null | undefined) {
   const source = work?.primary_location?.source;
@@ -180,7 +176,7 @@ export function openAlexJournalId(work: OpenAlexWork | null | undefined) {
 
 /**
  * OpenAlex's own name for the journal `openAlexJournalId` gives, kept beside
- * the id so a card can name what it offers to follow (ENG-123). Absent without
+ * the id so the reader can name the journal it links to (ENG-123). Absent without
  * the id: the work's `journal` text can be another provider's.
  */
 export function openAlexJournalName(work: OpenAlexWork | null | undefined) {

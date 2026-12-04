@@ -212,7 +212,9 @@ that only the data is allowed to pick.
   the rail's own states.
   The reader may also pick `accent-teal`, `accent-sky`, `accent-violet` or
   `accent-rose` for a highlight in a paper's full text, as an alternative to
-  the default yellow; their `-soft` surfaces paint the mark.
+  the default yellow; their `-soft` surfaces paint the mark. A clicked
+  highlight is painted with its ink mixed 35% into that wash, and the dashed
+  rule of its entry in the notes sidebar turns solid.
 - **Link Blue** (`link-blue`): the secondary accent, for links in running text.
 
 ### Tertiary
@@ -310,12 +312,40 @@ full-height cards; each card is a sheet of type with an action rail beside it.
 - **The navbar** is 64px on desktop and 52px on a phone (`--nav-height`,
   `--nav-height-mobile`); `--nav-total` adds the top safe-area inset in one
   place, and everything that offsets from the bar reads it.
-- **The card on a phone** is top-anchored: kicker, chips, title and authors
-  under the bar, the abstract filling the middle, the actions at the foot where
+- **The card on a phone** is top-anchored: kicker, the conference pill when
+  there is one, title and authors under the bar, the abstract filling
+  the middle, the actions at the foot where
   the thumb is. Only the abstract yields height, except on a card with the
   publisher's page, whose head rows yield after the panel and scroll (Cards /
   Containers, "A card with no abstract"). On a tablet the column stops at a
   40rem reading measure.
+- **The kicker** reads field · reason · year · citations.
+  It wraps as needed, with dots only between visible items. The reason
+  (`utils/feed-reason.ts`) uses `--text-secondary`. A notable
+  For You card reads "Highly cited in [field]" when its lane identifies a
+  taxonomy leaf and it has at least 100 known citations. Otherwise it shows
+  "You follow [name]" if a follow matches, or no reason.
+  On other cards a matching follow comes first. "Because you follow [name]"
+  credits only a follow that fetched the card in Following or For You.
+  All other matches read "You follow [name]", including matches in custom
+  feeds and follows that only boosted the card's score.
+  On a scored For You card, "Similar to papers you liked" (saved, liked or
+  saved, engaged with) names the examples sent with its page. It needs a
+  cosine of at least 0.65 to the closest example, and similarity must outweigh
+  each of the card's own signals. Area preference and affinity do not compete.
+  A remaining For You card reads "In your area" when the reader picked its
+  primary category or a leaf that includes its OpenAlex primary topic.
+  Otherwise, "Also in [category]" names the first picked category the card
+  was fetched for, then the first picked secondary category if needed. A pick
+  with the same label as the displayed field reads "In your area". Only picks
+  with a taxonomy label qualify.
+  The Worker's `acceptedConference` supplies the conference mark: a pill on a
+  line of its own under the kicker, so only an accepted paper's head grows.
+  It is built like a status chip in the blue tint (wash, hairline, ink, mono,
+  a seal icon) with fully rounded ends, and a long name wraps inside it. It
+  reads "Accepted at NeurIPS 2026", or "Accepted at NeurIPS" when the
+  conference year is unknown. About this paper repeats the same pill under
+  the Status chips. A preprint keeps its preprint status.
 - **Spacing** runs on `--space-1 … --space-24` (4px steps up to 2rem, then
   wider). Tight inside a group, generous between groups.
 
@@ -409,7 +439,9 @@ solid plate, never on the pattern (`.btn-engraved` / `.btn-halftone` in
 
 ### Chips
 - **Style:** `1px` border, `sm` radius, mono or small Inter, tinted from the
-  field (`color-mix` of `--area-accent`) or from a status tint.
+  field (`color-mix` of `--area-accent`) or from a status tint. The conference
+  pill is the one fully rounded chip, so it reads as a label of the paper
+  rather than one more status chip.
 - **State:** toggles are `aria-pressed` chips (`toggle.ts`); a toggle group's
   `value` is always an array.
 
@@ -432,39 +464,43 @@ solid plate, never on the pattern (`.btn-engraved` / `.btn-halftone` in
   the panel is the first row to yield, down to 0px. When the rows above the
   action row are taller than the card, the head's rows give way after the
   panel and scroll, and the action row stays whole at the sheet's foot,
-  covering nothing. Beside `Read in plain words` the link is its
-  `ArrowSquareOut` glyph alone at every width, named and titled "Publisher's
-  page (opens in a new tab)", so Source and `Read in plain words` keep their
-  slots where the row has room for them, and that row draws no lock at any
-  width. On a phone it is also the glyph alone, with the same name, in a row
-  too narrow for its word beside Source. Beside Source it has no title: in
-  most rows its word shows, and a title would only repeat the name. On a
-  phone the three share a line when they fit;
-  otherwise Source takes the first line and the other two the second. On a
+  covering nothing. On a phone it is its `ArrowSquareOut` glyph alone, named
+  "Publisher's page (opens in a new tab)", in a row too narrow for its word
+  beside Source. It has no title: in most rows its word shows, and a title
+  would only repeat the name. On a
   screen short enough for the rail to reach the
   row, the row stops short of the rail. While the feed still asks a source
   for the abstract, the link holds its place in the row unseen, so the row
   keeps its shape when the wait ends with no abstract.
-- **Settings › Feeds** (`settings/feeds-settings-page.tsx`), reached from
-  Discovery: a `New feed` button over the reader's feeds in tab order, as
-  ruled rows. Each row has the feed's name in the serif, its ingredients on one
-  mono line cut with an ellipsis, and ghost `Edit`, `Move up`, `Move down` and
-  `Delete` buttons, each named for its feed. These buttons do what the tab's
-  menu does, so no command needs a right click or a long press. A move at an
-  end is disabled, and a saved move is announced with the feed's new position.
+- **The Feeds window** (`settings/feeds-dialog.tsx`), opened by Edit feeds in
+  Settings › Discovery: the Interests window's frame, header and footer on a
+  desktop, a settings sheet as tall as its content on a phone. The reader's
+  feeds in tab order as rows split by hairlines: the position in mono (`01`),
+  the feed's name in the serif, then a mono line with the order in capitals
+  and the ingredients cut with an ellipsis. Each row ends in four ghost icon
+  buttons named for its feed: Move up, Move down, Edit in `--accent-success`
+  and Delete in `--accent-danger`; on a phone they sit under the name at
+  44px. The footer counts the feeds against the limit and holds `New feed`,
+  disabled at the limit. These buttons do what the tab's menu does, so no
+  command needs a right click or a long press. A move at an end is disabled,
+  and a saved move is announced with the feed's new position. Edit and Delete
+  open the feed window and the delete confirmation over it, and focus comes
+  back to the button that opened them.
 - **Help** (`help/help-page.tsx`, its words in `help-guide.ts`) at `/help`: what
-  each button and gesture does, in the Settings page's style, with the section
-  links in place of its menu. It is a public page: a
+  each button and gesture does, in the Settings layout. It is a public page: a
   visitor reaches it from the Help icon in the welcome's bar, a signed-in reader
-  from the last entry of the Settings menu. It is set in sections of ruled rows. A row with a
-  glyph puts it in a 40px tile beside the control's name, which is the row's
+  from the last entry of the Settings menu. A signed-in reader keeps that menu,
+  rail and phone switcher alike; a visitor gets the page alone, across the
+  settings column. It has no list of its sections: it is read from top to
+  bottom.
+  It is set in sections of ruled rows. A row with a glyph puts it in a 40px
+  tile beside the control's name, which is the row's
   heading, so the tile is decoration. A row with no glyph (text controls,
   gestures) takes the whole width. Under each sentence two mono stamps say what
   the control spends (amber for an AI use or a public-list change, neutral for
   nothing) and whether it needs an account. A section whose controls are all
   behind sign-in says so once under its intro instead. The page opens with a
-  legend of the stamps and links to its sections; a link moves focus to that
-  section's heading.
+  legend of the stamps.
 
 ### Inputs / Fields
 - **Style:** a hairline frame on paper, near-square.
@@ -515,6 +551,16 @@ solid plate, never on the pattern (`.btn-engraved` / `.btn-halftone` in
   authors, journals and a keyword, and suggestions from the reader's own topics. The
   order is two radio cards, Newest first and Best match for you. A limit or a
   taken name is said in a line inside the form.
+- **The Follows window** (`settings/following-settings-page.tsx`): on a
+  desktop, a dialog over Settings › Discovery drawn like the interests editor,
+  with the follow types down a `pill` tab rail, each with its count, beside
+  the list. `/settings/following` opens it, so the email updates window's link
+  lands on it too. It keeps one height and only the list scrolls.
+  Closing it goes back where it was opened from, and a followed page opened
+  from the list waits for it to leave. While it is open, an unfollow's Undo
+  sits in a line held at the top of the list instead of a toast, which would
+  be outside the dialog's focus trap. On a phone the same list is a full
+  page from a link, and a sheet from Settings.
 - **Delete confirmation** (`custom-feeds/delete-feed-dialog.tsx`): an alert
   dialog titled with the feed's name and one sentence saying likes and saved
   papers stay, with `outline` Cancel and `destructive` Delete feed. While it
@@ -524,7 +570,7 @@ solid plate, never on the pattern (`.btn-engraved` / `.btn-halftone` in
   open sends the reader to For you.
 - **`drawer.tsx`:** the bottom sheet a thumb dismisses (swipe, snap points). On
   a phone a menu becomes a drawer of 52px rows.
-- **`popover.tsx`**, **`sheet.tsx`**, **`tooltip.tsx`**, **`tabs.tsx`**
+- **`popover.tsx`**, **`tooltip.tsx`**, **`tabs.tsx`**
   (`line` with the yellow underline, `pill` on a sunken track), and the form
   controls (`switch`, `checkbox`, `radio-group`, `select`, `input`,
   `textarea`).
@@ -584,28 +630,65 @@ arrow above the title, with the reading time under the title when the paper's
 text can be read and the paper's links (DOI, code, data) to its right; below
 come the status chips, topics and funding that are not on the card face;
 topics and funding are ruled rows, the field's rule in its ink and its topics'
-in a lighter one. The journal OpenAlex identifies and the institutions of the authors that
-carry a verified id come as ruled rows, each name with the Follow control (the
-first five institutions, then `Show all`); a paper with neither has no such
-section. Its heading and sections come in from the right one after
+in a lighter one. The institutions of the authors that carry a verified id
+come as ruled rows, each name with the Follow control (the first five, then
+`Show all`); a paper with none has no such section. Its heading and sections come in from the right one after
 another, and the back arrow brings the actions in from the left; opening the
 menu moves nothing inside it. The full-text reader's dock offers the same
 options, from the card that opened it, as the card that grows out of the dock
 (where Contents also opens); a topic or project opened from there opens in a
-new tab. The plain-words reader uses the same dock (`pdf/paper-info.tsx`) with
-Contents, the reading level, Annotations, AI highlights and the original
-paper, and without the card's options, which it has no card to take from. Its
+new tab. Both readers use `pdf/reading-dock.tsx` for Notes and the
+original-paper link. The paper viewer's top bar holds up to three tabs, Paper,
+Listen and AI summary, each where it applies, with a chip that slides to the one
+chosen (`pdf/reading-tabs.tsx`). The view left goes at once, and the one chosen
+is opaque from the start, so two texts never show through each other. Paper and
+AI summary stay in place under a veil of the page colour that fades out over 220ms
+(120ms linear with reduced motion): a long paper holds too many nodes to move.
+Listen arrives from its side of the bar, its contents sliding 16px in and fading
+up over 220ms (opacity only with reduced motion). A view under another tab is
+skipped with `content-visibility: hidden`, which keeps its scroll; `inert` is the
+fallback where that is missing. The covered paper’s scroll region also leaves the
+keyboard tab order. The Listen animation’s direction is scoped to the podcast,
+so changing it does not invalidate styles across the paper. Summary styles load
+with the viewer, before a large article is laid out. With reduced motion, the
+podcast visual computes each static shape directly instead of simulating its
+arrival frames. Cards have no AI summary button: the
+viewer’s tab is the way in. The summary module loads during browser idle time after
+full text resolves; this does not mount the summary or request AI generation.
+Display equations with source MathML or an image retain that visual until they
+enter the viewport, then receive their typeset rendering. TeX-only equations
+render eagerly so their printed form is always available. Inline formulas also
+render eagerly because their text participates in saved annotation anchors. Switching
+to Paper keeps the dialog and its history entry mounted; it does not reveal the feed. The Listen tab
+opens the podcast (`pdf/read-aloud-listen.tsx`), with its download in the bar's corner, which reads the paper's text aloud:
+the paper's title over a particle visual, the sentence being read as a caption,
+and a player with speed, 15-second skips and a timeline cut into the paper's
+sections; its chapters open in a panel beside it, full screen on a phone. Opening
+the tab prepares three passages from the starting position (or the remaining
+passages for a shorter ending). While it does, the visual fills the room the paper's title and the
+tab's foot leave it, flowing from form to form every 2.5 seconds in the mesh's grey, and "Preparing
+your paper" sits at the foot over a running bar; no percentage is shown. Once they are in, the
+visual settles into its place from a larger size and fades into the brand's colours over 400ms, and
+the player and the caption arrive. With reduced motion the visual holds one form, the bar stands
+still at half opacity, and the change of size and colour is a short fade.
+Play becomes available when it is ready, without starting automatically;
+system playback controls respect the same initial buffer. Two
+background requests keep loading the rest. A jump to uncached audio shows
+“Loading this passage…” while the controls remain available. The download button's tooltip says how many parts are ready. The
+AI summary has no audio; it keeps its reading level and AI highlights
+alongside the shared tools. When opened from a paper card, it also receives the card's options and
+Zotero action; saved-summary history has no card actions. Its
 notes are the full-text reader's notes panel and its selection opens the same
 highlight editor, whose second way out is Explain this to me.
 
 Follow (`ui/follow-toggle.tsx`) speaks the rail's language wherever an author,
-institution, project, topic or journal can be followed: a row of About this paper, the Explorer header, beside a
+institution, project or topic can be followed: a row of About this paper, the Explorer header, beside a
 Share glyph drawn the same way in the neutral rail, and search results. It is
 an icon alone at every width, a 24px `UserCirclePlus` in `--accent-sky` on a
 40px tap area, a `UserCircleMinus` filled once followed, pulsing on the press
 like Like and Save; "Follow" is its name and its `title` says Following once on.
 On pages a feed can be made from (an area, a topic, a keyword search, an author
-with an OpenAlex id, a followable journal), the Explorer header also carries a text button after
+with an OpenAlex id, a journal other than a working-paper series), the Explorer header also carries a text button after
 Share, `Make it a feed`: an `outline` `sm` button with a `Plus` glyph.
 
 ### Status Screens (signature)

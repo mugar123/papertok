@@ -129,8 +129,26 @@ test('the onboarding contract simulates a new profile with all optional onboardi
   assert.deepEqual(onboarding.testCase.request.resource.data, {
     onboardingComplete: true,
     preferences: ['cs.AI'],
-    interestMix: 'mostly-work',
-    areaPreferences: { ai: { priority: 'curiosity', level: 'beginner' } },
-    readingPreferences: { aiExplanationLevel: 'beginner', language: 'en', languagePreferenceSet: true },
+    readingPreferences: {
+      aiExplanationLevel: 'beginner',
+      language: 'en',
+      languagePreferenceSet: true,
+      readAloudFromPosition: true,
+    },
   });
+});
+
+test('the write contract covers retired interest removal, ORCID feed seeds, and agent records', () => {
+  const cases = new Map(firestoreWriteCases().map(entry => [entry.label, entry.testCase]));
+  const interests = cases.get('interest settings');
+  assert.ok(interests);
+  assert.equal('interestMix' in interests.request.resource.data, false);
+  assert.equal('areaPreferences' in interests.request.resource.data, false);
+  assert.equal((interests.resource?.data as Record<string, unknown> | undefined)?.interestMix, 'mostly-work');
+  assert.equal(cases.get('ORCID feed seeds')?.request.method, 'create');
+  assert.equal(cases.get('ORCID feed seeds')?.resource, null);
+  assert.equal(cases.get('agent intro setting')?.request.path.endsWith('/settings/agentIntro'), true);
+  assert.equal(cases.get('fit survey setting')?.request.path.endsWith('/settings/pmfSurvey'), true);
+  assert.equal(cases.get('agent highlight creation')?.expectation, 'ALLOW');
+  assert.equal(cases.get('agent highlight over reader highlight')?.expectation, 'DENY');
 });

@@ -1,3 +1,4 @@
+import { mergeFeedEvidence } from '../src/models/paper-evidence.ts';
 import type { Paper, PaperFollowMatch } from '../src/models/paper.ts';
 import type { OpenAlexLocation } from '../src/services/adapters/open-alex-types.ts';
 import type { KeptRanking, RankingCache } from './paper-store.ts';
@@ -266,15 +267,18 @@ test('a listing without a real title is not filed, and does not rename the store
   assert.deepEqual(rows(db, 'SELECT paper FROM works').map(row => JSON.parse(String(row.paper)).title), ['A cardiology trial']);
 });
 
-test('a record that names two stored papers folds them into one, keeping one id and every lane', async () => {
+test('a record that names two stored papers folds them into one, keeping the arXiv acceptance, one id and every lane', async () => {
   const { env, db } = corpus();
   const journal = { ...mapOpenAlexWork({ id: 'https://openalex.org/W1', doi: 'https://doi.org/10.1000/sparse', title: 'Sparse attention for long documents (journal version)', publication_date: '2026-10-12' })!, doi: '10.1000/sparse' };
-  await ingestPapers(env, [{ paper: arxivRecord, lanes: [] }, { paper: journal, lanes: ['bio.comp'] }], { now: NOW });
+  const mark = { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' as const };
+  await ingestPapers(env, [{ paper: { ...arxivRecord, acceptedConference: mark }, lanes: [] }], { now: NOW });
+  await ingestPapers(env, [{ paper: journal, lanes: ['bio.comp'] }], { now: NOW + 1 });
   assert.equal(rows(db, 'SELECT id FROM works').length, 2, 'nothing yet says they are one paper');
   const bridge = { ...journal, id: 'openalex:W2', arxivId: '2610.11111' };
-  await ingestPapers(env, [{ paper: bridge, lanes: [] }], { now: NOW });
+  await ingestPapers(env, [{ paper: bridge, lanes: [] }], { now: NOW + 2 });
   const works = rows(db, 'SELECT id, paper FROM works');
   assert.equal(works.length, 1);
+  assert.deepEqual(JSON.parse(String(works[0].paper)).acceptedConference, mark);
   assert.deepEqual(rows(db, 'SELECT DISTINCT work_id FROM work_keys').map(row => row.work_id), [works[0].id], 'every key names the remaining row');
   assert.deepEqual(rows(db, 'SELECT lane FROM work_lanes ORDER BY lane').map(row => row.lane), ['bio.comp', 'cs.CL', 'cs.LG']);
 });
@@ -718,10 +722,66 @@ test('a page ranks its lanes by the liked papers, says what each was found under
   assert.deepEqual(rows(db, "SELECT key FROM work_keys WHERE key = 'arxiv:2610.00001'").length, 1, 'past its date, still ranked by');
 });
 
-// D3 (Pablo, 2026-10-25): at most 10 followed journals a reader. A journal's
-// lane costs the harvest a list call a night whoever follows it, so the cap
-// holds where the lanes are made, whatever a client stored.
-test('a request serves at most 10 followed journals, and still its other follows', () => {
+// ENG-251: the reader's publications rank as likes, and a paper one of them
+// scores best says so, so the app names no like as the reason for it.
+test("a paper closest to one of the reader's publications says so, and one closest to a like does not", async () => {
+  const { env, db } = corpus();
+  const paper = (id: string, title: string, published: string) => ({ ...arxivRecord, id, arxivId: id, title, published });
+  await ingestPapers(env, [
+    { paper: paper('2610.00001', 'Liked paper', '2026-07-30T00:00:00.000Z'), lanes: ['q-bio.BM'] },
+    { paper: paper('2610.00004', 'The reader’s own paper', '2026-07-30T00:00:00.000Z'), lanes: ['q-bio.BM'] },
+    { paper: paper('2610.00002', 'Close to the like', '2026-10-02T00:00:00.000Z'), lanes: ['q-bio.BM'] },
+    { paper: paper('2610.00003', 'Close to the publication', '2026-10-03T00:00:00.000Z'), lanes: ['q-bio.BM'] },
+    { paper: paper('2610.00005', 'Opposite to the publication', '2026-10-01T00:00:00.000Z'), lanes: ['q-bio.BM'] },
+  ], { now: NOW });
+  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id;
+  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
+  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
+  insert.run(idOf('2610.00001') as number, vector([1, 0]));
+  insert.run(idOf('2610.00004') as number, vector([0, 1]));
+  insert.run(idOf('2610.00002') as number, vector([1, 0.05]));
+  insert.run(idOf('2610.00003') as number, vector([0.05, 1]));
+  insert.run(idOf('2610.00005') as number, vector([0, -1]));
+  const ask = (seedIds?: string[]) => readFeedPage(env, parseFeedRequest({
+    categories: ['q-bio.BM'], positiveIds: ['2610.00001', '2610.00004'], pageSize: 5, ...(seedIds ? { seedIds } : {}),
+  }), { now: NOW });
+  const marks = (page: Awaited<ReturnType<typeof ask>>) => Object.fromEntries(page.map(item => [item.id, item._semanticFromSeed === true]));
+  assert.deepEqual(marks(await ask(['2610.00004'])), { '2610.00002': false, '2610.00003': true, '2610.00005': false });
+  // Without seeds nothing is marked, and the same papers rank in the same order.
+  const plain = await ask();
+  assert.deepEqual(marks(plain), { '2610.00002': false, '2610.00003': false, '2610.00005': false });
+  assert.deepEqual(plain.map(item => item.id), (await ask(['2610.00004'])).map(item => item.id));
+  // A publication alone marks every paper, even one at a cosine of -1 to it.
+  const seedOnly = await readFeedPage(env, parseFeedRequest({ categories: ['q-bio.BM'], positiveIds: ['2610.00004'], seedIds: ['2610.00004'], pageSize: 5 }), { now: NOW });
+  assert.ok(seedOnly.length > 0 && seedOnly.every(item => item._semanticFromSeed === true));
+  // A rank an order keeps keeps its score and mark together when a later
+  // page, sent without the publication, ranks again: the mark says where that
+  // score came from.
+  const kept = new Map<string, KeptRanking>();
+  const cache: RankingCache = {
+    get: async key => kept.get(key) ?? null,
+    put: async (key, ranking) => { kept.set(key, { ...ranking, ranks: ranking.ranks.slice(0, ranking.served), final: false }); },
+  };
+  const paged = async (page: number, seedIds?: string[]) => readFeedPage(env, parseFeedRequest({
+    categories: ['q-bio.BM'], positiveIds: ['2610.00001', '2610.00004'], page, pageSize: 1, ...(seedIds ? { seedIds } : {}),
+  }), { now: NOW, cache });
+  const [first] = await paged(0, ['2610.00004']);
+  await paged(1);
+  const [entry] = [...kept.values()];
+  const firstRank = entry.ranks[0]!;
+  assert.equal(firstRank.workId, idOf(first.id.replace(/^arxiv:/, '')));
+  assert.equal(first._semanticFromSeed, true, 'the first card is the one close to the publication');
+  assert.equal(firstRank.fromSeed, true);
+  assert.equal(firstRank.semanticScore, first._semanticScore);
+  // A seed that is not among the examples is ignored.
+  assert.deepEqual(parseFeedRequest({ positiveIds: ['a'], seedIds: ['a', 'b', 7] }).seedIds, ['a']);
+  assert.deepEqual(parseFeedRequest({ positiveIds: ['a'] }).seedIds, []);
+});
+
+// D3 (Pablo, 2026-10-25): at most 10 journals a request. A journal's lane
+// costs the harvest a list call a night whichever feed asks for it, so the cap
+// holds where the lanes are made, whatever a client sent.
+test('a request serves at most 10 journals, and still its other follows', () => {
   const journals = Array.from({ length: 12 }, (_, index) => ({ type: 'journal', canonicalId: `S${1000 + index}`, displayName: `Journal ${index}` }));
   const author = { type: 'author', canonicalId: 'A5023888391', displayName: 'Wei Zhang' };
   const { follows } = parseFeedRequest({ categories: [], follows: [...journals, author] });
@@ -818,6 +878,99 @@ test("a reader of any leaf of an area is served the area's journal articles, fil
 
 // A paper filed only under the lanes given, by its own title.
 const lanePaper = (id: string, title: string, published = '2026-10-15T00:00:00.000Z') => ({ ...arxivRecord, id, arxivId: id, title, published, allCategories: [], categories: [] });
+
+// Three candidates with the same date and vector. The liked work is outside their lane.
+async function qualityCorpus() {
+  const { env, db } = corpus();
+  const ids = ['2610.00081', '2610.00082', '2610.00083'];
+  const liked = '2610.00084';
+  const published = daysFromNow(-2, NOW);
+  const titles = ['Graph coloring', 'Random walks', 'Network flows', 'Sparse matrices'];
+  await ingestPapers(env, [...ids, liked].map((id, index) => ({
+    paper: lanePaper(id, titles[index], published), lanes: id === liked ? [] : ['cs.LG'],
+  })), { now: NOW });
+  for (const id of [...ids, liked]) {
+    db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
+      .run(quantize(id === liked ? [1, 0] : [3, 4]), `arxiv:${id}`);
+  }
+  const groups = [{ categories: ['cs.LG'], weight: 1 }];
+  const read = (body: Parameters<typeof parseFeedRequest>[0], now = NOW) =>
+    readFeedPage(env, parseFeedRequest(body), { now });
+  const addQuality = () => db.prepare(`INSERT INTO work_quality (work_id, published, hf_upvotes, author_bonus, hf_bonus, score)
+    SELECT work_id, ?, 1, 0, 0.01, 0.01 FROM work_keys WHERE key = ?`).run(published, `arxiv:${ids[2]}`);
+  return { env, db, ids, liked, published, groups, read, addQuality };
+}
+
+test('For You raises a tied paper with quality while preserving the other ties and each semantic score', async () => {
+  for (const withLikes of [false, true]) {
+    const { ids, liked, groups, read, addQuality } = await qualityCorpus();
+    const request = { groups: groups.map(group => ({ ...group, positiveIds: withLikes ? [liked] : [] })) };
+    const before = await read(request);
+    assert.deepEqual(before.map(paper => paper.id), ids);
+    if (withLikes) assert.ok(before.every(paper => paper._semanticScore! > 0));
+    addQuality();
+    assert.deepEqual(await read(request), [before[2], before[0], before[1]]);
+  }
+});
+
+test('a full quality signal bridges one day of recency but leaves a paper published today ahead', async () => {
+  const { env, db } = corpus();
+  const ids = ['2610.00091', '2610.00092', '2610.00093'];
+  await ingestPapers(env, ids.map((id, index) => ({
+    paper: lanePaper(id, ['Sparse matrices', 'Network flows', 'Random walks'][index], daysFromNow(-index, NOW)),
+    lanes: ['cs.LG'],
+  })), { now: NOW });
+  db.prepare(`INSERT INTO work_quality (work_id, published, max_h_index, hf_upvotes, author_bonus, hf_bonus, score)
+    SELECT work_id, published, 91, 20, 0.034, 0.016, 0.05 FROM work_lanes
+    WHERE lane = 'cs.LG' AND work_id = (SELECT work_id FROM work_keys WHERE key = ?)`).run(`arxiv:${ids[2]}`);
+  const page = await readFeedPage(env, parseFeedRequest({ groups: [{ categories: ['cs.LG'], weight: 1 }] }), { now: NOW });
+  assert.deepEqual(page.map(paper => paper.id), [ids[0], ids[2], ids[1]]);
+});
+
+test('a fresh For You ranking drops the bonus when a paper reaches five citations between harvests', async () => {
+  const { env, ids, published, groups, read, addQuality } = await qualityCorpus();
+  addQuality();
+  for (const citationCount of [4, 5]) {
+    const paper = { ...lanePaper(ids[2], 'Network flows', published), citationCount, citationCountKnown: true };
+    await ingestPapers(env, [{ paper, lanes: ['cs.LG'] }], { now: NOW });
+    const page = await read({ groups });
+    assert.equal(page.find(row => row.id === ids[2])?.citationCount, citationCount);
+    assert.deepEqual(page.map(row => row.id), citationCount === 4 ? [ids[2], ids[0], ids[1]] : ids);
+  }
+});
+
+test('only the recent main feed uses quality, until exactly 90 days after publication', async () => {
+  const { db, ids, groups, read, published, addQuality } = await qualityCorpus();
+  addQuality();
+  const categories = ['cs.LG'];
+  const follows = [{ type: 'topic', canonicalId: 'cs.LG', displayName: 'Machine learning' }];
+  for (const request of [
+    { categories, exact: true }, { groups, order: 'daily' }, { groups, order: 'relevance' },
+    { categories, follows }, { groups, follows }, { categories },
+  ]) {
+    assert.deepEqual((await read(request)).map(paper => paper.id), ids, JSON.stringify(request));
+  }
+  // Folding a journal listing into an arXiv work can leave a later date in its lane.
+  db.prepare("UPDATE work_lanes SET published = ? WHERE lane = 'cs.LG'").run(daysFromNow(1, Date.parse(published)));
+  const cutoff = Date.parse(published) + 90 * 86_400_000;
+  assert.deepEqual((await read({ groups }, cutoff - 1)).map(paper => paper.id), [ids[2], ids[0], ids[1]]);
+  for (const now of [cutoff, cutoff + 86_400_000]) {
+    assert.deepEqual((await read({ groups }, now)).map(paper => paper.id), ids);
+  }
+});
+
+test('a main feed resumed after the quality change keeps the served paper and ranks the rest again', async () => {
+  const { env, ids, groups, addQuality } = await qualityCorpus();
+  const stored = new Map<string, KeptRanking>();
+  const cache: RankingCache = { get: async key => stored.get(key) ?? null, put: async (key, ranking) => { stored.set(key, ranking); } };
+  const page = async (number: number) => (await readFeedPage(env, parseFeedRequest({ groups, pageSize: 1, page: number }), { now: NOW, cache })).map(paper => paper.id);
+  assert.deepEqual(await page(0), [ids[0]]);
+  // The digest the deployed Worker gave this request before it read quality.
+  for (const entry of stored.values()) entry.rankedBy = '4ba86b047e6bc29d0e619896b249f1dcd8052146eb58dcea72f23b6b2d2673fd';
+  addQuality();
+  assert.deepEqual(await page(1), [ids[2]]);
+  assert.deepEqual(await page(2), [ids[1]]);
+});
 
 // A feed shows a paper on the first day any of its lanes held it: a followed
 // author's lane listing it days after the category did does not bring it back on top.
@@ -1414,10 +1567,10 @@ test('interest groups take turns on the page by weight, and a paper two groups r
   assert.deepEqual(ids([ranks(), ranks(1), ranks(11, 12, 13)], [3, 5, 1]), [1, 11, 12, 13], 'a group without papers left gives up its turns');
 });
 
-test('a 90/10 mix gives a sparse interest its turn and fills the rest of the page', () => {
-  const essential = Array.from({ length: 15 }, (_, index) => ({ workId: index + 1, lanes: [] }));
-  const curiosity = [{ workId: 101, lanes: [] }];
-  const page = interleaveByWeight([essential, curiosity], [9, 1]).slice(0, 15);
+test('a 9-to-1 weighting gives a sparse group its turn and fills the rest of the page', () => {
+  const heavy = Array.from({ length: 15 }, (_, index) => ({ workId: index + 1, lanes: [] }));
+  const sparse = [{ workId: 101, lanes: [] }];
+  const page = interleaveByWeight([heavy, sparse], [9, 1]).slice(0, 15);
   assert.deepEqual(page.map(candidate => candidate.workId), [1, 2, 3, 4, 5, 101, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 });
 
@@ -3556,6 +3709,29 @@ test("an enrichment step's papers are written back however long their text, with
   assert.equal(rows(db, "SELECT id FROM works WHERE paper ->> 'citationCount' = 7").length, 500);
 });
 
+test('a late rewrite advances beyond the intermediate row already on a card', async () => {
+  const { env, db } = corpus();
+  const mark = { id: 'S4306419637', label: 'ICLR', evidence: 'openreview' as const };
+  await ingestPapers(env, [{ paper: { ...arxivRecord, acceptedConference: mark }, lanes: [] }], { now: NOW });
+  const [row] = rows(db, 'SELECT id, paper FROM works');
+  const id = Number(row.id);
+  const before = JSON.parse(String(row.paper)) as Paper;
+  const read = () => JSON.parse(String(rows(db, 'SELECT paper FROM works')[0].paper)) as Paper;
+  await rewriteWorks(env, [{ id, before, after: { ...before, citationCount: 4 } }], NOW + 1000);
+  const shown = read();
+  assert.equal(shown.corpusUpdatedAt, NOW + 1000);
+  assert.deepEqual(shown.acceptedConference, mark);
+  await rewriteWorks(env, [{ id, before, after: { ...before, acceptedConference: undefined } }], NOW + 1);
+  const late = read();
+  assert.equal(late.corpusUpdatedAt, NOW + 1001);
+  assert.equal(mergeFeedEvidence([shown], [late])[0].acceptedConference, undefined);
+  await rewriteWorks(env, [{ id, before, after: { ...before, citationCount: 5 } }], NOW + 2);
+  assert.equal(read().acceptedConference, undefined, 'an unrelated stale enrichment keeps the withdrawal');
+  await rewriteWorks(env, [{ id, before: late, after: { ...late, acceptedConference: mark } }], NOW + 3);
+  await rewriteWorks(env, [{ id, before: late, after: { ...late, citationCount: 6 } }], NOW + 4);
+  assert.deepEqual(read().acceptedConference, mark, 'an unrelated stale enrichment keeps a later confirmation');
+});
+
 test('a stored row keeps the merged citation count and drops the OpenAlex payload', async () => {
   const { env, db } = corpus();
   await ingestPapers(env, [{ paper: arxivRecord, lanes: ['cs.LG'] }], { now: NOW });
@@ -3972,6 +4148,29 @@ test('a page without likes reads the vectors of its newest candidates only, and 
   assert.equal(kept.length, 1);
   assert.equal(kept[0].final, false);
   assert.equal(kept[0].decided, 500);
+});
+
+test('deciding vectors account for quality even when a rejected copy is last by date', async t => {
+  const { env, db, rejections } = coldPageCorpus();
+  // Quality can put the oldest paper in the diversity pool until its vector
+  // reveals that it duplicates the rejection.
+  const last = db.prepare("SELECT work_id FROM work_lanes WHERE lane = 'cs.LG' ORDER BY published, work_id DESC LIMIT 1").get()!.work_id;
+  db.prepare(`INSERT OR REPLACE INTO work_vectors (work_id, embedding)
+    SELECT ?, embedding FROM work_vectors JOIN work_keys USING (work_id) WHERE key = ?`).run(last, `arxiv:${rejections[0]}`);
+  db.prepare(`INSERT INTO work_quality (work_id, published, max_h_index, hf_upvotes, author_bonus, hf_bonus, score)
+    SELECT work_id, published, 91, 20, 0.034, 0.016, 0.05 FROM work_lanes WHERE work_id = ? AND lane = 'cs.LG'`).run(last);
+  const count = vectorRowsRead(t, env.PAPER_STORE!);
+  const request = { groups: [{ categories: ['cs.LG'], weight: 1 }], negativeIds: [rejections[0]] };
+  const kept: KeptRanking[] = [];
+  const cache: RankingCache = { get: async () => null, put: async (_key, ranking) => { kept.push(ranking); } };
+  await readFeedPage(env, parseFeedRequest(request), { now: NOW, cache });
+  const partialReads = count();
+  await readFeedPage(env, parseFeedRequest({ ...request, seen: feedSeenFilter([]), skipsSeen: true }), { now: NOW, cache });
+  assert.ok(partialReads < count() - partialReads, 'the numbered page skipped vectors');
+  const through = kept[0].decided;
+  assert.ok(through && through < kept[0].ranks.length);
+  const prefix = (ranking: KeptRanking) => ranking.ranks.slice(0, through).map(rank => [rank?.workId, rank?.semanticScore]);
+  assert.deepEqual(prefix(kept[0]), prefix(kept[1]));
 });
 
 // The slow-request line (`FeedTimings`) of a page without likes: each round

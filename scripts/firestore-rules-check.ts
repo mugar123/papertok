@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { areasForInterests, normalizeInterestSettings } from '../src/utils/area-preferences.ts';
 import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPTS } from '../src/utils/author-metrics.ts';
 import { interestPreferencesWrite, onboardingProfileWrite } from '../src/utils/profile-writes.ts';
 import { normalizeReadingPreferences } from '../src/utils/user-settings.ts';
@@ -134,31 +133,50 @@ function contractCase(label: string, path: string, data: object, options: {
 
 export function firestoreWriteCases() {
   const preferences = ['cs.AI'];
-  const settings = normalizeInterestSettings({
-    interestMix: 'mostly-work', areaPreferences: { ai: { priority: 'curiosity', level: 'beginner' } },
-  }, areasForInterests(preferences));
-  const reading = normalizeReadingPreferences({ aiExplanationLevel: 'beginner', languagePreferenceSet: true });
-  const profile = onboardingProfileWrite(preferences, settings, reading);
+  const reading = normalizeReadingPreferences({
+    aiExplanationLevel: 'beginner', languagePreferenceSet: true, readAloudFromPosition: true,
+  });
+  const profile = onboardingProfileWrite(preferences, reading);
+  const legacyProfile = {
+    ...profile,
+    interestMix: 'mostly-work',
+    areaPreferences: { ai: { priority: 'curiosity', level: 'beginner' } },
+  };
   // The worker stores this as a string. The simulator promotes ISO strings to
   // timestamps, so use an opaque string to exercise the connection equality.
   const connectedAt = 'smoke-orcid-connection';
   const consent = `/${AUTHOR_METRIC_CONSENT}/saves`;
   const accountMocks = [mockLookup('exists', userPath, true), mockLookup('get', userPath, { data: profile })];
+  const orcidMocks = [mockLookup('get', userPath, { data: { orcid: { connectedAt } } })];
+  const agentHighlight = {
+    paperId: 'smoke-paper', level: 'full-text', language: 'en', sectionId: 'b12', paragraphIndex: 0,
+    quote: 'Smoke passage', kind: 'agent', createdAt: time,
+  };
   return [
     contractCase('onboarding profile creation', '', profile, { method: 'create' }),
-    contractCase('minimal onboarding profile creation', '', onboardingProfileWrite(preferences, {}, null), { method: 'create' }),
+    contractCase('minimal onboarding profile creation', '', onboardingProfileWrite(preferences, null), { method: 'create' }),
     contractCase('onboarding profile creation with a frozen email', '', { ...profile, email: 'smoke@example.test' }, { method: 'create', deny: true }),
     contractCase('onboarding profile creation with an invalid interest mix', '', { ...profile, interestMix: 'invalid' }, { method: 'create', deny: true }),
     contractCase('onboarding profile merge', '', profile),
     contractCase('another account’s onboarding profile', '', profile, { deny: true, actor: 'papertok-other-smoke-user' }),
-    contractCase('interest settings', '', { ...profile, ...interestPreferencesWrite(['cs.LG'], ['cs.AI'], ['cs.LG'], settings, settings) }, { before: profile }),
+    contractCase('interest settings', '', { ...profile, ...interestPreferencesWrite(['cs.LG'], ['cs.AI'], ['cs.LG']) }, { before: legacyProfile }),
     contractCase('email digest setting', '', { ...profile, emailDigestOptIn: true }, { before: profile }),
     contractCase('privacy notice setting', '/settings/privacyNotice', { shownVersion: '2026-11-06' }),
+    contractCase('agent intro setting', '/settings/agentIntro', { shownVersion: '2026-11-26' }),
+    contractCase('fit survey setting', '/settings/pmfSurvey', { askedVersion: '0.3.0' }),
     contractCase('following updates setting', '/settings/followingUpdates', { seenIds: ['smoke-paper'], updatedAt: time }),
     contractCase('custom feeds setting', '/settings/customFeeds', { feeds: [], updatedAt: time }),
     // The simulator interprets RFC 3339 strings as timestamps in comparisons with request.time.
     contractCase('ORCID work decisions', '/orcid/works', { connectedAt, mine: ['openalex:W1'], notMine: ['openalex:W2'], updatedAt: time }, {
-      functionMocks: [mockLookup('get', userPath, { data: { orcid: { connectedAt } } })],
+      functionMocks: orcidMocks,
+    }),
+    contractCase('ORCID feed seeds', '/orcid/works', {
+      connectedAt, feedSeeds: [{ id: 'openalex:W1', category: 'cs.AI' }], feedKeys: ['openalex:W1'],
+      feedAt: time, updatedAt: time,
+    }, { method: 'create', functionMocks: orcidMocks }),
+    contractCase('agent highlight creation', '/highlights/smoke-agent-highlight', agentHighlight, { method: 'create' }),
+    contractCase('agent highlight over reader highlight', '/highlights/smoke-user-highlight', agentHighlight, {
+      before: { paperId: 'smoke-paper', kind: 'user' }, deny: true,
     }),
     contractCase('author metrics consent', consent, { enabled: true, changedAt: time }, { functionMocks: accountMocks }),
     contractCase('author metrics receipt', `/${AUTHOR_METRIC_RECEIPTS}/00000000-0000-4000-8000-000000000000`, {
@@ -172,7 +190,12 @@ export function firestoreWriteCases() {
     ] }),
     contractCase('paper interaction', '/interactions/smoke-paper', {
       liked: true, saved: true, readLater: false, paperTitle: 'Smoke fixture', paperAuthors: ['Test Author'],
-      paperCategory: 'cs.AI', timestamp: time,
+      paperCategory: 'cs.AI',
+      paper: {
+        acceptedConference: { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' },
+        corpusUpdatedAt: 100,
+      },
+      timestamp: time,
     }),
   ];
 }

@@ -131,6 +131,7 @@ export async function authenticatedWorkerFetch(input: string | URL, options: Req
   const currentUser = auth.currentUser;
   if (!currentUser) throw new WorkerApiAuthError();
   const token = await currentUser.getIdToken();
+  if (auth.currentUser !== currentUser) throw new WorkerApiAuthError();
   const headers = new Headers(options.headers || {});
   headers.set('authorization', `Bearer ${token}`);
   // Every caller but `publicListService` passed a signal of its own, and that one
