@@ -130,6 +130,7 @@ test('each ORCID route has an hourly limit per account', async () => {
   const disconnect = () => handleOrcidRequest(request('/orcid/disconnect'), ENV, ORIGIN, { admin, now });
   const limit = { code: 'ORCID_WRITE_LIMIT', status: 429, retryAfter: '3600' };
   try {
+    // Removing a connected iD spends no attempt.
     for (let i = 0; i < 6; i++) {
       const state = (await connect(admin)).searchParams.get('state');
       await complete(admin, state);
@@ -137,6 +138,8 @@ test('each ORCID route has an hourly limit per account', async () => {
     }
     const writes = admin.commits.length;
     await assert.rejects(connect(admin), limit);
+    // Disconnects with nothing connected do.
+    for (let i = 0; i < 6; i++) assert.deepEqual(await disconnect(), { orcid: null });
     await assert.rejects(disconnect(), limit);
     assert.equal(admin.commits.length, writes);
     await connect(admin, { uid: BOB });
@@ -153,7 +156,7 @@ test('each ORCID route has an hourly limit per account', async () => {
 });
 
 
-test('empty disconnects spend no writes and linked accounts can disconnect after the general budget fills', async () => {
+test('empty disconnects spend no writes and linked accounts can disconnect after the daily write limit fills', async () => {
   const admin = memoryAdmin({
     [`users/${ALICE}`]: { onboardingComplete: true, orcid: { id: IDENTIFIER } },
     [`users/${ALICE}/orcid/link`]: { stateHash: 'pending', createdAt: NOW },
@@ -188,9 +191,9 @@ test('empty disconnects spend no writes and linked accounts can disconnect after
     assert.deepEqual(admin.documents[`users/${ALICE}`], { onboardingComplete: true });
     assert.equal(admin.documents[`users/${ALICE}/orcid/link`], undefined);
     assert.equal(admin.documents[`users/${ALICE}/orcid/works`], undefined);
-    for (let i = 0; i < 99; i++) await disconnect(`linked-${i}`);
-    await assert.rejects(disconnect('linked-99'), dailyLimit);
-    assert.equal(admin.commits.flat().length, 1500);
+    for (let i = 0; i < 100; i++) assert.deepEqual(await disconnect(`linked-${i}`), { orcid: null });
+    assert.equal(admin.commits.flat().length, 1200 + 3 + 300);
+    assert.ok(Object.values(admin.documents).every(document => !document.orcid));
   } finally {
     upstream.restore();
   }
@@ -232,14 +235,100 @@ test('the global callback attempt limit stops reads across accounts', async () =
   }
 });
 
-test('without the ledger no ORCID write is attempted', async () => {
-  const admin = memoryAdmin();
+test('without the ledger, connecting is not configured and only a connected iD can be removed', async () => {
+  const admin = memoryAdmin({ [`users/${BOB}/orcid/link`]: { stateHash: 'pending', createdAt: NOW } });
   const upstream = stubFetch(() => orcidAnswer());
+  const env = { ...ENV, REQUEST_QUOTA_LEDGER: undefined };
+  const notConfigured = { code: 'ORCID_NOT_CONFIGURED', status: 503 };
   try {
-    await assert.rejects(handleOrcidRequest(request('/orcid/connect'), { ...ENV, REQUEST_QUOTA_LEDGER: undefined }, ORIGIN, { admin }), {
-      code: 'ORCID_FAILED', status: 503,
-    });
+    await assert.rejects(handleOrcidRequest(request('/orcid/connect'), env, ORIGIN, { admin }), notConfigured);
+    await assert.rejects(handleOrcidRequest(request('/orcid/complete', ALICE, { code: 'Q70Y3A', state: 'state' }), env, ORIGIN, { admin }), notConfigured);
+    assert.equal(upstream.lookups.length, 0, 'the session is not read');
+    // Bob has only a pending state to clean up, which waits for the ledger.
+    await assert.rejects(handleOrcidRequest(request('/orcid/disconnect', BOB), env, ORIGIN, { admin }), notConfigured);
     assert.equal(admin.commits.length, 0);
+    assert.equal(upstream.calls.length, 0);
+  } finally {
+    upstream.restore();
+  }
+});
+
+/** A ledger binding whose every reservation answers with `answer`. */
+function fixedLedger(answer: () => Promise<Response>) {
+  return { idFromName: (name: string) => name, get: () => ({ fetch: answer }) } as unknown as typeof ENV.REQUEST_QUOTA_LEDGER;
+}
+
+function connectedAlice() {
+  return memoryAdmin({
+    [`users/${ALICE}`]: { onboardingComplete: true, orcid: { id: IDENTIFIER, name: 'Josiah Carberry', host: 'orcid.org', connectedAt: '2026-11-18T10:01:00.000Z' } },
+    [`users/${ALICE}/orcid/link`]: { stateHash: 'abc', createdAt: NOW },
+    [`users/${ALICE}/orcid/works`]: { mine: ['doi:10.1000/a'], notMine: ['openalex:W2'] },
+  });
+}
+const ALICE_DISCONNECT = [`users/${ALICE}`, `users/${ALICE}/orcid/link`, `users/${ALICE}/orcid/works`];
+
+test('a connected reader can always remove the iD, whatever the ledger says', async () => {
+  const upstream = stubFetch(() => new Response('unexpected', { status: 500 }));
+  const ledgers = {
+    missing: undefined,
+    refusing: fixedLedger(async () => Response.json({ accepted: false, scope: 'global', globalUsage: 1_000_000 })),
+    unreachable: fixedLedger(async () => { throw new Error('ledger down'); }),
+    failing: fixedLedger(async () => new Response('error', { status: 500 })),
+  };
+  try {
+    for (const [name, ledger] of Object.entries(ledgers)) {
+      const admin = connectedAlice();
+      const disconnect = () => handleOrcidRequest(request('/orcid/disconnect'), { ...ENV, REQUEST_QUOTA_LEDGER: ledger }, ORIGIN, { admin });
+      assert.deepEqual(await disconnect(), { orcid: null }, name);
+      assert.deepEqual(admin.documents, { [`users/${ALICE}`]: { onboardingComplete: true } }, name);
+      assert.deepEqual(admin.commits, [ALICE_DISCONNECT], `${name}: the iD, its pending state and decisions go together`);
+    }
+
+    // An account that has spent its hourly disconnect attempts still removes an iD connected afterwards.
+    const admin = memoryAdmin({ [`users/${ALICE}`]: { onboardingComplete: true } });
+    const disconnect = () => handleOrcidRequest(request('/orcid/disconnect'), ENV, ORIGIN, { admin });
+    for (let i = 0; i < 6; i++) await disconnect();
+    await assert.rejects(disconnect(), { code: 'ORCID_WRITE_LIMIT', status: 429 });
+    await admin.commit([mergeWrite(admin.name(['users', ALICE]), { orcid: { id: IDENTIFIER } }, { mustExist: false })]);
+    assert.deepEqual(await disconnect(), { orcid: null });
+    assert.deepEqual(admin.documents, { [`users/${ALICE}`]: { onboardingComplete: true } });
+    assert.equal(upstream.calls.length, 0);
+  } finally {
+    upstream.restore();
+  }
+});
+
+test('disconnect reads and commits once more when another write changed the account, at no cost to the reader', async () => {
+  const upstream = stubFetch(() => new Response('unexpected', { status: 500 }));
+  /** Someone else writes the account just before each of the first `busy` disconnect commits. */
+  const contended = (busy: number) => {
+    const admin = connectedAlice();
+    let attempts = 0;
+    return {
+      ...admin,
+      attempts: () => attempts,
+      async commit(writes: FirestoreWrite[]) {
+        if (attempts++ < busy) await admin.commit([mergeWrite(admin.name(['users', ALICE]), { theme: 'dark' }, { mustExist: false })]);
+        return admin.commit(writes);
+      },
+    };
+  };
+  try {
+    const ledger = inMemoryQuotaLedger();
+    const env = { ...ENV, REQUEST_QUOTA_LEDGER: ledger.binding };
+    const once = contended(1);
+    assert.deepEqual(await handleOrcidRequest(request('/orcid/disconnect'), env, ORIGIN, { admin: once }), { orcid: null });
+    assert.equal(once.attempts(), 2);
+    assert.deepEqual(once.documents, { [`users/${ALICE}`]: { onboardingComplete: true, theme: 'dark' } });
+    assert.equal(ledger.calls.length, 0, 'neither attempt reserved anything');
+
+    // Only once: a second conflict is reported, and nothing was removed.
+    const twice = contended(2);
+    await assert.rejects(handleOrcidRequest(request('/orcid/disconnect'), env, ORIGIN, { admin: twice }), { status: 409 });
+    assert.equal(twice.attempts(), 2);
+    assert.equal((twice.documents[`users/${ALICE}`].orcid as { id: string }).id, IDENTIFIER);
+    assert.ok(twice.documents[`users/${ALICE}/orcid/works`]);
+    assert.equal(ledger.calls.length, 0);
   } finally {
     upstream.restore();
   }
@@ -427,16 +516,18 @@ test('disconnect removes an iD completed between its pending-state and account r
   assert.deepEqual(admin.documents, { [`users/${ALICE}`]: { onboardingComplete: true } });
 });
 
-test('empty disconnect preserves decisions for a connection created after its account read', async () => {
+test('empty disconnect preserves decisions for a connection created after its last account read', async () => {
   const admin = memoryAdmin();
   const upstream = stubFetch(() => orcidAnswer());
   const decisions = { mine: ['doi:10.1000/a'] };
+  let accountReads = 0;
   try {
     const disconnecting = {
       ...admin,
       async getDocument<T>(segments: string[]) {
         const document = await admin.getDocument<T>(segments);
-        if (segments.length === 2) {
+        // The first read finds nothing connected; the second confirms it after the cleanup snapshot.
+        if (segments.length === 2 && ++accountReads === 2) {
           const state = (await connect(admin)).searchParams.get('state');
           await complete(admin, state);
           const name = admin.name(['users', ALICE, 'orcid', 'works']);
@@ -446,6 +537,7 @@ test('empty disconnect preserves decisions for a connection created after its ac
       },
     };
     assert.deepEqual(await handleOrcidRequest(request('/orcid/disconnect'), ENV, ORIGIN, { admin: disconnecting }), { orcid: null });
+    assert.equal(accountReads, 2);
     assert.deepEqual(admin.documents[`users/${ALICE}/orcid/works`], decisions);
   } finally {
     upstream.restore();
@@ -518,6 +610,34 @@ test("ORCID refusing PaperTok's credentials says the client is not set up; refus
   }
 });
 
+test('a refused exchange logs only a fixed category, never what ORCID wrote', async () => {
+  const marker = 'Josiah-0000-0002-1825-0097-Q70Y3A';
+  const cases: Array<[Response, string]> = [
+    [Response.json({ error: 'invalid_client', error_description: marker }, { status: 401 }), 'client'],
+    [Response.json({ error: `invalid_grant ${marker}`, error_description: marker }, { status: 400 }), 'code'],
+    [new Response(marker, { status: 400 }), 'code'],
+  ];
+  const warn = console.warn;
+  const logged: unknown[][] = [];
+  console.warn = (...args: unknown[]) => { logged.push(args); };
+  try {
+    for (const [response, refused] of cases) {
+      const admin = memoryAdmin();
+      const upstream = stubFetch(() => response);
+      try {
+        const state = (await connect(admin)).searchParams.get('state');
+        await assert.rejects(complete(admin, state));
+      } finally {
+        upstream.restore();
+      }
+      assert.deepEqual(logged.pop(), ['ORCID refused the code exchange', { status: response.status, refused }]);
+    }
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(logged.length, 0);
+});
+
 test('without a client, or with an unknown environment, every route answers not configured before reading the session', async () => {
   const upstream = stubFetch(() => orcidAnswer());
   try {
@@ -550,7 +670,7 @@ test('disconnecting forgets the iD, any pending state and the decisions about it
   }
   assert.deepEqual(connectedAccount.documents, { [`users/${ALICE}`]: { onboardingComplete: true } });
   assert.deepEqual(newAccount.documents, {});
-  assert.deepEqual(connectedAccount.commits, [[`users/${ALICE}`, `users/${ALICE}/orcid/link`, `users/${ALICE}/orcid/works`]]);
+  assert.deepEqual(connectedAccount.commits, [ALICE_DISCONNECT]);
 });
 
 test('only POST is answered', async () => {

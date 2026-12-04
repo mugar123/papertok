@@ -31,3 +31,10 @@ test('supports provider error objects without exposing their raw message', () =>
     'The browser blocked the sign-in window.',
   );
 });
+
+test('an ORCID change refused by the daily or hourly limit says to try again later', () => {
+  assert.equal(
+    getUiErrorMessage({ code: 'ORCID_WRITE_LIMIT' }, 'ORCID_FAILED'),
+    'PaperTok has reached a limit for ORCID account changes. Try again later.',
+  );
+});
