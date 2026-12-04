@@ -12,6 +12,7 @@ import { primeAIUses } from './services/paper-rewrite-service.ts'
 import PageTransition from './components/layout/page-transition.tsx'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
 import { useOverlayHistory } from './hooks/use-overlay-history.ts'
+import useIsPhone from './hooks/use-is-phone.ts'
 import { INITIAL_ACCOUNT_SCOPE, accountScopeKey, nextAccountScope } from './utils/account-scope.ts'
 import { feedResumeMemory } from './utils/feed-resume-memory.ts'
 import { clearAuthReturn, isInAppPath, offerAuthReturn, takeAuthReturn } from './utils/auth-return.ts'
@@ -38,6 +39,7 @@ import GuestWelcome from './components/public/guest-welcome.tsx'
 import AuthPrompt from './components/public/auth-prompt.tsx'
 import { normalizeAuthReason } from './components/public/auth-prompt-copy.ts'
 import { getPublicPaperPath, isPublicRoutePath, keepsNavbarPath, legacyPaperRedirect, readablePaperPath } from './utils/public-navigation.ts'
+import { routePageKey } from './utils/route-metadata.ts'
 import { connectionIsFrugal, lazyWithPreload } from './utils/lazy-preload.ts'
 import { reloadIfBehindDeploy } from './utils/service-worker-updates.ts'
 // Loaded eagerly: they remove the one-time OAuth values (Zotero's verifier,
@@ -79,7 +81,6 @@ const RecentFeedPage = lazyWithPreload(() => import('./components/recent/recent-
 const CustomFeedPage = lazyWithPreload(() => import('./components/custom-feeds/custom-feed-page.tsx'))
 const SettingsPage = lazyWithPreload(() => import('./components/settings/settings-page.tsx'))
 const FollowingSettingsPage = lazyWithPreload(() => import('./components/settings/following-settings-page.tsx'))
-const FeedsSettingsPage = lazyWithPreload(() => import('./components/settings/feeds-settings-page.tsx'))
 const HelpPage = lazyWithPreload(() => import('./components/help/help-page.tsx'))
 const PublicPaperPage = lazyWithPreload(() => import('./components/public/public-paper-page.tsx'))
 const PublicListPage = lazyWithPreload(() => import('./components/lists/public-list-page.tsx'))
@@ -194,9 +195,10 @@ function AppContent() {
   // which cannot work it out for itself, because it is kept mounted inside a
   // <Routes> still providing the location it was rendered for.
   const pageTransitionCustom = usePageTransitionCustom()
+  const isPhone = useIsPhone()
   const { user, loading: authLoading, onboardingComplete, profileLoadError, reopenSignIn } = useAuth()
   const normalizedPathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '')
-  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following', '/settings/feeds']
+  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following']
   // The paper, list and entity pages keep the app chrome for a signed-in
   // user — reaching a paper from a list, a list from someone's shared link,
   // or an author from a card, must not feel like leaving the app. Measured
@@ -315,6 +317,10 @@ function AppContent() {
       // main.jsx, and the feed coming back from the top — which read as the
       // whole feed reloading.
       SettingsPage.preload().catch(() => {})
+      // Help is the last entry in Settings, and the step to it has no
+      // transition: the settings page goes in the same frame, so an
+      // unfetched chunk would leave the screen empty until it arrived.
+      HelpPage.preload().catch(() => {})
       // My lists is the account menu's other door; unpreloaded, its first
       // open slid in an empty page and filled it afterwards.
       ListsPage.preload().catch(() => {})
@@ -384,7 +390,7 @@ function AppContent() {
           `initial` on the app's first render. */}
       <PageTransitionCustomProvider value={pageTransitionCustom}>
       <AnimatePresence mode="sync" initial={false} custom={pageTransitionCustom}>
-        <Routes location={location} key={location.pathname.startsWith('/settings/') ? '/settings' : location.pathname}>
+        <Routes location={location} key={routePageKey(location.pathname)}>
           {/* The sign-in page is gone; the address still works for old links
               and bookmarks: the onboarding, with the sign-in dialog open. */}
           {/* The entry address, by its own route rather than the wildcard
@@ -431,8 +437,9 @@ function AppContent() {
               </ProtectedRoute>
             }
           />
+          {/* The lists, and with an id one list of the account's opened on them. */}
           <Route
-            path="/lists"
+            path="/lists/:listId?"
             element={
               <ProtectedRoute>
                 <PageTransition>
@@ -567,17 +574,9 @@ function AppContent() {
             element={
               <ProtectedRoute>
                 <PageTransition>
-                  <FollowingSettingsPage />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/settings/feeds"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <FeedsSettingsPage />
+                  {/* Wider than a phone the follows are a dialog over
+                      Discovery, which stays mounted as it opens and closes. */}
+                  {isPhone ? <FollowingSettingsPage /> : <SettingsPage page="discovery" />}
                 </PageTransition>
               </ProtectedRoute>
             }
@@ -612,7 +611,6 @@ function AppContent() {
             element={
               <PageTransition>
                 <EntityExplorer
-                  translationEnabled={false}
                   publicMode={!user}
                   onAuthRequired={requestAuthentication}
                   onSaveToList={user ? openSaveModal : requestAuthentication}

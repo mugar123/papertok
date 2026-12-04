@@ -1,14 +1,21 @@
-import type { KeyboardEvent, ReactNode, Ref } from 'react';
+import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react';
 import type { Paper } from '../../models/paper.ts';
+import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { RewriteSection, ClientRewriteMeta } from '../../services/paper-rewrite-service.ts';
 import type { PassageAnnotation } from '../../hooks/use-passage-annotations.ts';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
 interface PaperReaderProps {
+  card?: { paper: Paper; menu: ReaderMenu };
   paper: Partial<Paper>; onClose: () => void;
-  originRect?: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'> | null;
   closeRef?: Ref<() => void> | null;
   /** The level to open at instead of the reader's default (the summary history opens the one it lists). */
   initialLevel?: ReadingLevel;
+  /** Opens the paper itself, when the reader is one of two tabs with the paper viewer. */
+  onPaperTab?: () => void;
+  /** Drawn inside the paper viewer as its AI summary tab, rather than as a dialog of its own. */
+  embedded?: boolean;
+  /** Inside the viewer, how a menu action leaves: the viewer closes, then the action runs. */
+  onLeave?: (then: () => void) => void;
 }
 export type ReaderCopy = typeof COPY.en;
 import { useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -19,7 +26,6 @@ import {
   Flask,
   GraduationCap,
   Highlighter,
-  NotePencil,
   Plant,
   Sparkle,
   X,
@@ -48,14 +54,13 @@ import {
 import { normalizeLatexText, proseSourceOffset } from '../../utils/latex.ts';
 import { HIGHLIGHT_MIN_QUOTE_LENGTH, buildRangeAnchor, buildSelectionAnchor } from '../../utils/text-highlights.ts';
 import { useAuth } from '../../context/auth-context.tsx';
-import { resolveReadingLevel } from '../../utils/area-preferences.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { analyticsSessionContext } from '../../services/analytics-session.ts';
 import { documentVisibility } from '../pdf/viewer-outcome.ts';
 import { startReaderTime } from './reader-time.ts';
 import { safeDoiUrl, safeExternalUrl } from '../../utils/external-url.ts';
 import { journalExplorerLink } from '../../utils/explorer-paths.ts';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import Petri from '../onboarding/petri.tsx';
@@ -64,19 +69,34 @@ import { Toggle } from '../ui/toggle.ts';
 import { toast } from 'sonner';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.tsx';
 import { NotesSidebar, PassageEditor } from '../pdf/viewer-notes.tsx';
-import { PaperDock } from '../pdf/paper-info.tsx';
-import { OutlineList } from '../pdf/full-text-outline.tsx';
+import { ReadingDock } from '../pdf/reading-dock.tsx';
+import { OutlineList, OutlineRail } from '../pdf/full-text-outline.tsx';
+import { PassageHandles } from '../pdf/passage-handles.tsx';
+import { overlapping, quoteOffsets, replacingHighlights } from '../pdf/passage-range.ts';
 import { useOutlineActive } from '../pdf/use-outline.ts';
-import { ListRowAuthors } from '../lists/list-row.tsx';
+import { PaperAuthors } from '../pdf/paper-byline.tsx';
+import { ReadingTabs } from '../pdf/reading-tabs.tsx';
+import { acceptedConferenceText } from '../../utils/paper-status.ts';
 import HighlightedScientificText from './highlighted-scientific-text.tsx';
 import UsesCount from './uses-count.tsx';
 import ThinkingDots from './thinking-dots.tsx';
+import '../ui/tag.css';
 import './paper-reader.css';
 import './annotations.css';
 import { EASE_OUT, EASE_OUT_EXPO, MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
 
 const outlineTarget = (sectionIndex: number) => `rd-section-${sectionIndex}`;
+
+/** The pending passage as it is drawn: from its first provisional mark to its last. */
+function pendingRange(scroll: HTMLElement) {
+  const marks = scroll.querySelectorAll('.rd-mark--pending');
+  if (!marks.length) return null;
+  const range = document.createRange();
+  range.setStartBefore(marks[0]);
+  range.setEndAfter(marks[marks.length - 1]);
+  return range;
+}
 const SELECTION_SETTLE_MS = 200;
 
 const paragraphAround = (node: Node | null) => {
@@ -88,28 +108,28 @@ const LEVEL_ICONS = { beginner: Plant, university: GraduationCap, researcher: Fl
 
 const COPY = {
   en: {
-    title: 'Read in plain words',
+    title: 'AI summary',
     close: 'Close reader',
     level: 'Level',
-    writing: 'Rewriting the paper',
+    writing: 'Writing the summary',
     writingHint: 'Sections appear as they are written.',
     cached: 'Free to reopen',
-    cachedTitle: 'A rewrite made earlier, reused: no AI use was spent.',
-    adaptationTag: 'AI adaptation',
+    cachedTitle: 'A summary written earlier, reused: no AI use was spent.',
+    adaptationTag: 'AI summary',
     original: 'View the original paper',
-    adaptation: 'AI adaptation generated from the full text. It does not replace the original article.',
+    adaptation: 'AI summary written from the full text. It does not replace the original article.',
     stages: {
       saved: 'Looking for your saved summary',
       source: 'Downloading the paper',
       reading: 'The model is reading the paper',
-      writing: 'Rewriting the paper',
+      writing: 'Writing the summary',
     },
     retry: 'Try again',
-    incomplete: 'The rewrite stopped before finishing. You can try again.',
+    incomplete: 'The summary stopped before finishing. You can try again.',
     reusedNote: 'Written earlier and reused, so it spent no AI use. Writing it again spends one.',
     writeAgain: 'Write it again',
     writeAgainFailed: (reason: string) => `${reason}. The summary above was not replaced.`,
-    writeAgainIncomplete: 'The new rewrite stopped before finishing',
+    writeAgainIncomplete: 'The new summary stopped before finishing',
     sections: 'sections',
     annotations: 'Annotations',
     toggleAnnotations: 'Show annotations',
@@ -119,13 +139,9 @@ const COPY = {
     settings: 'Settings',
     annotateParagraphInstructions: 'Press Enter to open annotation options for this paragraph: highlight it, write a note on it, or ask the AI to explain it.',
     annotateParagraphBadge: 'Enter: annotate',
-    explainThis: 'Explain this to me',
     oneUse: '1 use',
     noUsesLeftShort: 'no uses',
     noUsesLeft: 'Today’s AI uses have run out.',
-    usesLeftLine: (left: number, total?: number | null) => (total
-      ? `${left} of ${total} AI uses left today.`
-      : `${left} AI ${left === 1 ? 'use' : 'uses'} left today.`),
     reading: 'Reading the passage',
     originMine: 'Yours',
     originAi: 'AI',
@@ -147,7 +163,7 @@ const ERROR_COPY = {
     },
     AI_AUTH_REQUIRED: {
       title: 'You need to sign in',
-      body: 'Rewriting papers with AI is a feature for signed-in accounts.',
+      body: 'AI summaries are a feature for signed-in accounts.',
     },
     AI_QUOTA_EXHAUSTED: {
       title: 'Today’s uses have run out',
@@ -158,7 +174,7 @@ const ERROR_COPY = {
       body: 'The ceiling is the model provider’s, not yours: your own uses are untouched. It usually frees up before long.',
     },
     AI_NOT_CONFIGURED: {
-      title: 'Rewriting is not available',
+      title: 'AI summaries are not available',
       body: 'This feature is not switched on here yet. It is not the paper’s fault.',
     },
     AI_TIMEOUT: {
@@ -170,8 +186,8 @@ const ERROR_COPY = {
       body: 'Too many requests at once. Wait a moment and try again.',
     },
     AI_INVALID_PAPER: {
-      title: 'This paper cannot be put in plain words',
-      body: 'The PDF does not carry enough text to rewrite. Usually a scan, or a one-page article.',
+      title: 'This paper cannot be summarized',
+      body: 'The PDF does not carry enough text to summarize. Usually a scan, or a one-page article.',
     },
     AI_INVALID_RESPONSE: {
       title: 'The model answered in another format',
@@ -289,11 +305,9 @@ const GHOST_LINES = Object.freeze([
 ]);
 
 /*
- * The reader's own entrance and exit — growing out of the button that opened
- * it, collapsing back into it, the floating chrome a beat behind — are CSS
- * now, on the `[data-open]` / `[data-closed]` attributes the Base UI Dialog
- * sets (see `.rd[data-open]` in paper-reader.css). The origin still comes from
- * the card: it travels as the `--rd-origin` variable set on the shell below.
+ * The reader's own entrance and exit, the floating chrome a beat behind, are
+ * CSS, on the `[data-open]` / `[data-closed]` attributes the Base UI Dialog
+ * sets (see `.rd[data-open]` in paper-reader.css).
  */
 
 /**
@@ -371,8 +385,23 @@ function InfoTag({ className, info, children }: { className: string; info: strin
   );
 }
 
-export default function PaperReader({ paper, onClose, originRect = null, closeRef = null, initialLevel }: PaperReaderProps) {
-  const { user, readingPreferences, interestSettings } = useAuth();
+function JournalLink({ journal, onClose, onLeave }: {
+  journal: NonNullable<ReturnType<typeof journalExplorerLink>>;
+  onClose: () => void;
+  onLeave?: (then: () => void) => void;
+}) {
+  const navigate = useNavigate();
+  return <Link to={journal.path} className="rd-tag rd-tag--link" onClick={(event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (onLeave) {
+      event.preventDefault();
+      onLeave(() => { void navigate(journal.path); });
+    } else onClose();
+  }}>{journal.name}</Link>;
+}
+
+export default function PaperReader({ paper, card, onClose, closeRef = null, initialLevel, onPaperTab, embedded = false, onLeave }: PaperReaderProps) {
+  const { user, readingPreferences } = useAuth();
   const uid = user?.uid;
   const { trackEvent, consent } = useAnalyticsConsent();
   const prefersReducedMotion = useReducedMotion();
@@ -383,12 +412,18 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
   // own copy of it.
   const paragraphHintId = useId();
 
-  const [level, setLevel] = useState(() => resolveReadingLevel(paper, interestSettings, initialLevel, readingPreferences.aiExplanationLevel));
-  const [sections, setSections] = useState<Array<RewriteSection & { reveal?: boolean }>>([]);
+  const [level, setLevel] = useState(() => initialLevel ?? readingPreferences.aiExplanationLevel);
+  const [sections, setSections] = useState<RewriteSection[]>([]);
+  const [revealingSections, setRevealingSections] = useState<Set<RewriteSection>>(() => new Set());
   const [meta, setMeta] = useState<ClientRewriteMeta | null>(null);
   const [status, setStatus] = useState('idle');
   const [error, setError] = useState<Pick<PaperRewriteError, 'code' | 'quota'> | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  // Set when a mouse-up turned the selection into a pending passage (pickSelection), so the
+  // click that follows it does not open the notes and close the editor that just opened.
+  const selectionTaken = useRef(0);
+  // The passage while its handles are dragged; it becomes the pending one when they are let go.
+  const [draggedRange, setDraggedRange] = useState<Range | null>(null);
   const [showAiMarks, setShowAiMarks] = useState(true);
   /**
    * The day's AI allowance, read without spending any of it. `meta.remainingUses`
@@ -427,8 +462,13 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
    * the `[data-closed]` animation ends — and `onOpenChangeComplete(false)` is
    * the one moment the card is told. The card keeps its one-line mount.
    */
+  const afterClose = useRef<(() => void) | null>(null);
+  // The Paper tab closes the reader the way its X does, so the press ends on the reader rather
+  // than on whatever is under it once it is gone, and then hands over to the paper.
+  const toPaper = useRef(false);
   const [open, setOpen] = useState(true);
-  const requestClose = useCallback(() => setOpen(false), []);
+  // Inside the viewer there is no dialog of its own to play a leave: closing is the viewer's.
+  const requestClose = useCallback(() => (embedded ? onClose() : setOpen(false)), [embedded, onClose]);
   const readerOpenTracked = useRef(false);
   useEffect(() => {
     if (readerOpenTracked.current) return;
@@ -457,8 +497,9 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
 
   const supportsRewrite = canRewritePaper(paper);
   const paperId = paper?.id || paper?.doi || paper?.arxivId || '';
-  // The way to a journal's Follow (ENG-123): its name opens its Explorer page.
+  // The journal's name opens its Explorer page (ENG-123).
   const journal = journalExplorerLink(paper);
+  const acceptedAt = acceptedConferenceText(paper);
 
   const load = useCallback(async (targetLevel: string, {
     force = false,
@@ -469,6 +510,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
     rewriteOf = null as { sections: RewriteSection[]; meta: ClientRewriteMeta } | null,
   } = {}) => {
     const regenerate = Boolean(rewriteOf);
+    setRevealingSections(new Set());
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -525,7 +567,10 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
         // that was already there. Only the fresh one gets the wipe; a cached
         // rewrite arrives all at once and must not stage a whole paper's worth
         // of animation nobody asked to watch.
-        onSection: (section) => setSections(current => [...current, { ...section, reveal: !replayed }]),
+        onSection: (section) => {
+          setSections(current => [...current, section]);
+          if (!replayed) setRevealingSections(current => new Set([...current, section]));
+        },
         onProgress: ({ stage: nextStage }) => setStage(nextStage),
       });
       void trackEvent('paper_rewrite_result', {
@@ -662,14 +707,10 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
    * memory and softens the type on some GPUs for an effect that is over.
    */
   useEffect(() => {
-    if (!sections.some(section => section.reveal)) return undefined;
-    const timerId = setTimeout(() => {
-      setSections(current => (current.some(section => section.reveal)
-        ? current.map(section => (section.reveal ? { ...section, reveal: false } : section))
-        : current));
-    }, REVEAL_SETTLE_MS);
+    if (revealingSections.size === 0) return undefined;
+    const timerId = setTimeout(() => setRevealingSections(new Set()), REVEAL_SETTLE_MS);
     return () => clearTimeout(timerId);
-  }, [sections]);
+  }, [revealingSections]);
 
   useEffect(() => {
     if (!uid) return undefined;
@@ -724,26 +765,23 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
    * already see.
    */
   const handleSelection = useCallback((
+    range: Range,
     sectionId: string,
     paragraphIndex: number,
     paragraphText: string,
     paragraphNode: HTMLElement,
     end?: { paragraphIndex: number; text: string; node: HTMLElement; between: string[] },
   ) => {
-    if (!uid) return;
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
-    const range = selection.getRangeAt(0);
+    if (!uid) return false;
     // Offsets first, the selected string only as a fallback: the string is
     // wrong wherever the selection touched a formula, but it is still the right
     // answer for anything the offset walk could not map.
     const anchor = anchorFromSelection(range, paragraphNode, paragraphText)
-      || buildSelectionAnchor(selection.toString());
-    if (!anchor) return;
+      || buildSelectionAnchor(range.toString());
+    if (!anchor) return false;
     const endAnchor = end ? anchorFromSelection(range, end.node, end.text) : null;
     const spans = end && endAnchor ? { end, endAnchor } : null;
     const rect = range.getBoundingClientRect();
-    selection.removeAllRanges();
     beginAnnotation({
       sectionId,
       paragraphIndex,
@@ -763,6 +801,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
         right: rect.right,
       },
     });
+    return true;
   }, [beginAnnotation, uid]);
 
   /**
@@ -824,19 +863,17 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
    * ENDS. Releases over the menu, the rail or a text field find no
    * paragraph and do nothing, as before.
    */
-  const pickSelection = useCallback(() => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  /** A range of the text, from a selection or the handles, as the pending passage. */
+  const annotateRange = useCallback((range: Range) => {
     setFailedNote(null);
     setAnnotationOrigin(null);
-    const range = selection.getRangeAt(0);
     const start = range.startContainer;
     const paragraph = paragraphAround(start) || paragraphAround(range.endContainer);
-    if (!paragraph || !scrollRef.current?.contains(paragraph)) return;
+    if (!paragraph || !scrollRef.current?.contains(paragraph)) return false;
     const sectionId = paragraph.dataset.section!;
     const paragraphIndex = Number(paragraph.dataset.paragraph);
     const text = paragraphTextFor(sectionId, paragraphIndex);
-    if (text === null) return;
+    if (text === null) return false;
     // A selection that runs into later paragraphs of the same section is one
     // passage; one that crosses into another section stops where it started.
     const last = paragraphAround(range.endContainer);
@@ -846,10 +883,19 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
       : null;
     const between = [];
     for (let index = paragraphIndex + 1; index < lastIndex; index += 1) between.push(paragraphTextFor(sectionId, index) ?? '');
-    handleSelection(sectionId, paragraphIndex, text, paragraph, last && lastText !== null
+    return handleSelection(range, sectionId, paragraphIndex, text, paragraph, last && lastText !== null
       ? { paragraphIndex: lastIndex, text: lastText, node: last, between }
       : undefined);
   }, [handleSelection, paragraphTextFor]);
+  const pickSelection = useCallback(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+    if (!annotateRange(selection.getRangeAt(0))) return;
+    // The editor takes the selection's place, and the click this mouse-up is about to
+    // fire belongs to the selection, not to a mark under it.
+    selection.removeAllRanges();
+    selectionTaken.current = performance.now();
+  }, [annotateRange]);
   useEffect(() => {
     if (touch) return undefined;
     document.addEventListener('mouseup', pickSelection);
@@ -887,6 +933,29 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
     () => sortAnnotations(annotations.annotations.filter(item => item.level !== FULL_TEXT_LEVEL), sectionOrder),
     [annotations.annotations, sectionOrder],
   );
+  // The highlight the reader clicked, as in the viewer: it opens the notes at its entry.
+  // Derived against the list, so a deleted one simply drops out.
+  const [picked, setPicked] = useState<string | null>(null);
+  const activeNote = orderedAnnotations.some(item => item.id === picked) ? picked : null;
+  const openHighlightAt = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // The click a mouse-up fires comes at once; a later one is the reader's own.
+    const fromSelection = performance.now() - selectionTaken.current < 400;
+    selectionTaken.current = 0;
+    if (fromSelection || event.detail > 1 || window.getSelection()?.isCollapsed === false) return;
+    const mark = (event.target as Element).closest<HTMLElement>('[data-highlight-id]');
+    const id = mark?.dataset.highlightId ?? null;
+    // An AI note hidden by the AI highlights switch is not there to click.
+    const hit = id !== null && !(mark?.classList.contains('rd-mark--ai') && !showAiMarks) && orderedAnnotations.some(item => item.id === id);
+    setPicked(hit ? id : null);
+    if (!hit) return;
+    setNotesOpen(true);
+    // As in the viewer: on a phone the notes cover the text, so focus goes to them.
+    const paragraph = mark?.closest('[data-passage]');
+    requestAnimationFrame(() => {
+      if (window.matchMedia('(max-width: 719px)').matches) document.querySelector<HTMLElement>('#reader-notes .vn-side-title')?.focus();
+      else paragraph?.scrollIntoView({ block: 'nearest' });
+    });
+  };
   // The place in the margin where the answer being written will be filed.
   const answerAt = useMemo(
     () => answerSlot(orderedAnnotations, annotations.askedAt, sectionOrder),
@@ -900,12 +969,24 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
    * steps back to all of them. Left alone, each of those hid the answer the
    * reader had just spent a use on.
    */
+  // As in the viewer: a passage over the reader's own highlights in its paragraph replaces
+  // them, keeping their notes.
   const saveAnnotation = async (note: string, color: HighlightColor) => {
     const passage = annotations.pending;
-    const saved = note ? await annotations.saveNote(note, color) : await annotations.highlight(color);
+    const text = passage && !passage.endQuote ? paragraphTextFor(passage.sectionId, passage.paragraphIndex) : null;
+    // Without an occurrence on either side, a quote said twice in the paragraph could match
+    // the wrong one, so only quotes the paragraph holds once take part.
+    const once = (quote: string) => text !== null && quoteOffsets(text, quote, 1) === null;
+    const { note: words, replaced } = replacingHighlights(note, passage && text !== null && once(passage.quote)
+      ? overlapping(text, passage, orderedAnnotations.filter(item => item.kind === 'user' && !item.endQuote
+        && item.sectionId === passage.sectionId && item.paragraphIndex === passage.paragraphIndex && once(item.quote)))
+      : []);
+    const saved = words ? await annotations.saveNote(words, color) : await annotations.highlight(color);
     if (saved) {
       setFailedNote(null);
       annotationOrigin?.focus({ preventScroll: true });
+      const removed = await Promise.all(replaced.filter(item => item.id !== saved.id).map(item => annotations.remove(item.id)));
+      if (!removed.every(Boolean)) toast.error('Saved, but the old highlight could not be removed. Try deleting it.');
       return;
     }
     if (passage) beginAnnotation(passage);
@@ -913,9 +994,9 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
   };
 
   const { ask: askAnnotation } = annotations;
-  const askAboutPassage = useCallback(() => {
+  const askAboutPassage = useCallback((question = '') => {
     setNotesOpen(true);
-    return askAnnotation();
+    return askAnnotation(question);
   }, [askAnnotation]);
 
   const userHighlightIndex = useMemo(() => {
@@ -1045,15 +1126,6 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
   const errorPose = providerQuota ? 'thinking' : ERROR_POSES[shownError as keyof typeof ERROR_POSES] || 'upset';
   const canRetry = supportsRewrite && (providerQuota || !UNRETRYABLE_ERRORS.has(shownError!));
 
-  /* The reader grows from wherever it was opened. `.rd` is `inset: 0`, so its
-     own box is the viewport and the button's viewport coordinates are already
-     the right origin — no measuring, no offset parent to correct for. Handed
-     to the stylesheet as `--rd-origin`, which the arrival and the leave
-     keyframes read as their `transform-origin`. */
-  const transformOrigin = originRect
-    ? `${originRect.left + originRect.width / 2}px ${originRect.top + originRect.height / 2}px`
-    : '50% 62%';
-
   const usesQuota = quota && !quota.unlimited && quota.dailyLimit ? { left: quota.remainingUses, limit: quota.dailyLimit } : null;
   // The seed draws the pill but never refuses a use: it may be yesterday's.
   const quotaConfirmed = quota !== null && quota !== seededQuota;
@@ -1096,7 +1168,11 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
     clearAskError();
   }, [askError, clearAskError]);
 
-  return (
+  /* As the viewer's AI summary tab, the reader is a region of the viewer's own dialog, which
+     already owns the focus trap, Escape and the scrim; opened from a card, it is a dialog. */
+  const shell = (body: ReactNode) => (embedded ? (
+    <div className="rd rd--embedded" role="region" aria-label={copy.title}>{body}</div>
+  ) : (
     /* A full-screen Base UI Dialog: modal (FeedContainer's scroll guard reads
        the `aria-modal` it sets), with pointer dismissal off because a surface
        that covers the viewport has no outside to press — and the selection
@@ -1106,7 +1182,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
     <Dialog
       open={open}
       onOpenChange={(next) => { if (!next) requestClose(); }}
-      onOpenChangeComplete={(next) => { if (!next) onClose(); }}
+      onOpenChangeComplete={(next) => { if (!next) { if (toPaper.current && onPaperTab) onPaperTab(); else onClose(); afterClose.current?.(); } }}
       modal
       disablePointerDismissal
     >
@@ -1116,9 +1192,15 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
         showClose={false}
         initialFocus={closeButtonRef}
         aria-label={copy.title}
-        style={{ '--rd-origin': transformOrigin }}
       >
-          <header className="rd-topbar">
+        {body}
+      </DialogContent>
+    </Dialog>
+  ));
+
+  return shell(<>
+          {/* As the viewer's tab, the viewer's own bar stays above the reader, its tabs and close included. */}
+          {!embedded && <header className="rd-topbar">
             <Button
               ref={closeButtonRef}
               variant="ghost"
@@ -1130,8 +1212,14 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
               <X size={18} aria-hidden="true" />
             </Button>
             {/* The bar names the paper once the document's own title has scrolled
-                away, rising in from below; it leaves the way it came. */}
-            <AnimatePresence initial={false}>
+                away, rising in from below; it leaves the way it came. Opened as the
+                viewer's tab, the bar holds the two tabs instead. */}
+            {onPaperTab ? <ReadingTabs current="summary" onChange={(view) => {
+              if (view !== 'paper') return;
+              if (embedded) { onPaperTab(); return; }
+              toPaper.current = true;
+              requestClose();
+            }} /> : <AnimatePresence initial={false}>
               {!titleInView && (
                 <motion.p
                   key="title"
@@ -1144,8 +1232,8 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
                   <ScientificText>{paper?.title}</ScientificText>
                 </motion.p>
               )}
-            </AnimatePresence>
-          </header>
+            </AnimatePresence>}
+          </header>}
 
         {/* The viewer's stage: the notes take the right of it, and the paper and its dock move over. */}
         <div className="pdf-stage rd-stage" data-notes-open={notesOpen || undefined}>
@@ -1153,17 +1241,18 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
           ref={scrollRefCallback}
           className="rd-scroll"
           onScroll={() => annotations.dismiss()}
+          onClick={openHighlightAt}
         >
           <article className="rd-doc" data-ai-marks={showAiMarks ? undefined : 'hidden'}>
             {/* The one title in the app that used to be printed raw: every other
                 surface sends it through the same renderer, so a paper called
                 "the $\mu$-Deformed Model" arrived here still wearing its dollars. */}
-            {(usesQuota || sections.length > 0 || paper?.year || journal) && (
+            {(usesQuota || sections.length > 0 || paper?.year || journal || acceptedAt) && (
               <div className="rd-doc-tags">
                 {usesQuota && (
                   <span className="rd-tag rd-tag--ai rd-uses" role="status">
                     <Sparkle size={12} aria-hidden="true" />
-                    <UsesCount left={usesQuota.left} limit={usesQuota.limit} copy={copy} />
+                    <UsesCount left={usesQuota.left} limit={usesQuota.limit} />
                   </span>
                 )}
                 {sections.length > 0 && (
@@ -1173,25 +1262,9 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
                   </InfoTag>
                 )}
                 {paper?.year && <span className="rd-tag">{paper.year}</span>}
+                {acceptedAt && <span className="rd-tag">{acceptedAt}</span>}
                 {journal && (
-                  <Link
-                    to={journal.path}
-                    className="rd-tag rd-tag--link"
-                    // The reader leaves for the page, which may be the one
-                    // under it when it opened from that journal's Explorer page.
-                    // As with the Similar layer's links, the reader's history
-                    // entry stays under the new page: Back from it shows the
-                    // feed, and a second Back lands on the same feed URL and
-                    // seems to do nothing (use-overlay-history.ts). A
-                    // replacing navigation would remove it but give the page the
-                    // feed's history index, which the Explorer's back arrow and
-                    // the page transition read.
-                    onClick={(event) => {
-                      if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) requestClose();
-                    }}
-                  >
-                    {journal.name}
-                  </Link>
+                  <JournalLink journal={journal} onClose={requestClose} onLeave={embedded ? onLeave : undefined} />
                 )}
                 {meta?.cached && <InfoTag className="rd-tag" info={copy.cachedTitle}>{copy.cached}</InfoTag>}
               </div>
@@ -1200,7 +1273,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
             {/* The rule under the byline closes the head even with no authors to
                 list, as when a summary reopens from the history. */}
             <div className="rd-doc-byline">
-              {(paper?.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
+              {paper && <PaperAuthors paper={paper} />}
             </div>
 
             {/* Pointed at by every paragraph's `aria-describedby` below,
@@ -1242,7 +1315,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
                     key={section.id || sectionIndex}
                     id={outlineTarget(sectionIndex)}
                     className="rd-section"
-                    data-reveal={section.reveal ? '' : undefined}
+                    data-reveal={revealingSections.has(section) ? '' : undefined}
                   >
                     <div className="rd-section-head">
                       <span className="rd-section-kind">
@@ -1264,6 +1337,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
                         <p
                           key={paragraphIndex}
                           className="rd-p"
+                          data-passage={`${section.id}:${paragraphIndex}`}
                           data-section={section.id}
                           data-paragraph={paragraphIndex}
                           data-annotatable={uid ? '' : undefined}
@@ -1373,14 +1447,33 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
 
         </div>
 
+        {outline.items.length > 0 && <OutlineRail {...outline} />}
+
+        {/* As in the viewer: handles on the pending passage's ends move them a character at a
+            time, and where they settle becomes the passage, through the selection's own path. */}
+        {!touch && scrollElement && annotations.pending && (
+          <PassageHandles
+            key={`${annotations.pending.sectionId}:${annotations.pending.paragraphIndex}:${annotations.pending.quote}`}
+            root={scrollElement}
+            range={() => draggedRange ?? pendingRange(scrollElement)}
+            onMove={setDraggedRange}
+            onEnd={(range) => {
+              setDraggedRange(null);
+              if (range) annotateRange(range);
+            }}
+          />
+        )}
+
         <NotesSidebar
           id="reader-notes"
           open={notesOpen}
           passages={orderedAnnotations}
+          active={activeNote}
           withAi
           thinking={annotations.busy === 'asking' ? { at: answerAt ?? 0, label: copy.reading } : null}
           onGoTo={(passage) => {
             if (scrollElement && getComputedStyle(scrollElement).visibility === 'hidden') setNotesOpen(false);
+            setPicked(passage.id);
             goToPassage(passage);
           }}
           onRemove={(id) => { void annotations.remove(id); }}
@@ -1394,13 +1487,24 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
           </Button>
         )}
 
-        <PaperDock scroll={scrollElement} contents={outline.items.length > 0 ? close => <OutlineList {...outline} onPick={close} /> : null}>
+        <ReadingDock
+          title={`${paper.title ?? 'Paper'} — AI summary`} paper={card?.paper}
+          scroll={scrollElement} spoken={null} canListen={false}
+          notes={{ id: 'reader-notes', open: notesOpen, count: orderedAnnotations.length, onOpenChange: setNotesOpen }}
+          originalUrl={originalUrl}
+          menu={card ? { paper: card.paper, doc: null, fromCard: card.menu, onLeave: then => {
+            if (embedded && onLeave) { onLeave(then); return; }
+            afterClose.current = then;
+            requestClose();
+          } } : undefined}
+          contents={outline.items.length > 0 ? close => <OutlineList {...outline} onPick={close} /> : null}
+        >
           <Select
             items={PAPER_REWRITE_LEVELS.map(option => ({ value: option.id, label: option.label }))}
             value={level}
             onValueChange={(next) => { if (next) setLevel(next); }}
           >
-            <SelectTrigger size="sm" className="rd-dock-level" aria-label={copy.level} title={copy.level}>
+            <SelectTrigger size="sm" className="rd-dock-level" aria-label={`${copy.level}: ${PAPER_REWRITE_LEVELS.find(option => option.id === level)?.label ?? level}`} title={copy.level}>
               {(() => {
                 const LevelIcon = LEVEL_ICONS[level];
                 return LevelIcon && <LevelIcon size={18} aria-hidden="true" />;
@@ -1420,17 +1524,6 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
             </SelectContent>
           </Select>
           <Toggle
-            className="pdf-dock-toggle pdf-dock-notes"
-            pressed={notesOpen}
-            onPressedChange={setNotesOpen}
-            aria-label={copy.annotations}
-            aria-controls="reader-notes"
-            title={copy.toggleAnnotations}
-          >
-            <NotePencil size={18} aria-hidden="true" />
-            <span className="pdf-dock-label">{copy.annotations}</span>
-          </Toggle>
-          <Toggle
             className="pdf-dock-toggle"
             pressed={showAiMarks}
             onPressedChange={setShowAiMarks}
@@ -1440,12 +1533,7 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
             <Highlighter size={18} aria-hidden="true" />
             <span className="pdf-dock-label">{copy.aiMarks}</span>
           </Toggle>
-          {originalUrl && (
-            <Button variant="ghost" size="icon" render={<a href={originalUrl} target="_blank" rel="noopener noreferrer" />} aria-label={copy.original} title={copy.original}>
-              <ArrowSquareOut size={18} aria-hidden="true" />
-            </Button>
-          )}
-        </PaperDock>
+        </ReadingDock>
         </div>
 
         {/* Over the selection, as in the paper viewer: highlight it, with a note
@@ -1461,19 +1549,16 @@ export default function PaperReader({ paper, onClose, originRect = null, closeRe
             returnFocus={annotationOrigin}
             sheet={touch}
             ask={{
-              label: copy.explainThis,
               price: quota?.unlimited ? null
-                : quota?.dailyLimit ? <UsesCount left={quota.remainingUses} limit={quota.dailyLimit} copy={copy} />
+                : quota?.dailyLimit ? <UsesCount left={quota.remainingUses} limit={quota.dailyLimit} />
                   : canSpendUse ? copy.oneUse : copy.noUsesLeftShort,
               disabled: !canSpendUse,
               title: canSpendUse ? undefined : copy.noUsesLeft,
-              onAsk: () => { void askAboutPassage(); },
+              onAsk: (question) => { void askAboutPassage(question); },
             }}
             onSave={(note, color) => { void saveAnnotation(note, color); }}
             onCancel={() => { setFailedNote(null); annotations.dismiss(); }}
           />
         )}
-      </DialogContent>
-    </Dialog>
-  );
+  </>);
 }
