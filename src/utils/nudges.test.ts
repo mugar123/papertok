@@ -915,6 +915,11 @@ test('the ORCID notice stays on every route but My profile, and goes away once a
   assert.equal(on('/feed', true), null, 'a connection made while it was up puts it away');
 });
 
+test('the ORCID notice is not on screen while the reader is not signed in and ready', () => {
+  // A failed profile load clears readerReady while the pick stays.
+  assert.equal(noticeOnScreen({ picked: ORCID_NUDGE_ID, signedIn: false, pathname: '/feed', privacyOwed: false }), null);
+});
+
 test('an ORCID answer in another tab hides an invitation already picked in this tab', () => {
   const storage = fakeStorage();
   const on = () => noticeOnScreen({

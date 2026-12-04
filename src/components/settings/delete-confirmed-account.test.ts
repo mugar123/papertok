@@ -94,6 +94,7 @@ test('this browser forgets the ORCID notice answer of the deleted account only',
 test('a deletion that fails forgets nothing: the account still exists and has read this version', async () => {
   const storage = fakeStorage();
   rememberPrivacyNotice('uid-a', '2026-10-26', storage);
+  rememberOrcidNudgeAnswer('uid-a', storage);
   await assert.rejects(deleteConfirmedAccount({
     reauthenticate: () => Promise.resolve('uid-a'),
     onSignedIn: () => {},
@@ -102,6 +103,7 @@ test('a deletion that fails forgets nothing: the account still exists and has re
     storage,
   }), /ACCOUNT_DELETION_FAILED/);
   assert.equal(readPrivacyNoticeAck('uid-a', storage), '2026-10-26');
+  assert.equal(orcidNudgeAnswered('uid-a', storage), true);
 });
 
 test('a sign-in that fails deletes nothing and reaches the caller', async () => {

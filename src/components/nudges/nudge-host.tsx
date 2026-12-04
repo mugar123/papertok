@@ -108,7 +108,7 @@ const COPY = {
     dismiss: 'Dismiss and do not show again',
     'orcid-connect': {
       title: 'Connect your ORCID iD',
-      body: 'See your public works on My profile and help shape For you. If you get the weekly email, it includes papers that cite your work when available.',
+      body: 'See your public works on My profile. They can help shape For you. If you get the weekly email, it includes papers that cite your work when available.',
       cta: 'Open My profile',
     },
     'email-down': {

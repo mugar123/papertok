@@ -443,10 +443,11 @@ export function visitNudgeCandidates({ emailProblem, surveyDue, orcidOffered, di
  * it or leaves the feed, although opening it recorded it as told. The survey
  * dialog follows the same rules, with `surveyDue` (pmfSurveyDue) in place of
  * `privacyOwed`. The ORCID notice stays on every route but My profile until
- * the reader connects or answers it, including an answer in another tab.
+ * the reader connects or answers it, including an answer in another tab, and
+ * only while the reader is signed in and ready (a profile retry hides it).
  */
 export function noticeOnScreen({ picked, signedIn, pathname, privacyOwed, surveyDue = false, dialogOpen = false, orcidConnected = false, orcidAnswered = false }: { picked: string | null; signedIn: boolean; pathname: string; privacyOwed: boolean; surveyDue?: boolean; dialogOpen?: boolean; orcidConnected?: boolean; orcidAnswered?: boolean }) {
-  if (picked === ORCID_NUDGE_ID) return orcidConnected || orcidAnswered || pathname.replace(/\/+$/, '').toLowerCase() === '/profile' ? null : picked;
+  if (picked === ORCID_NUDGE_ID) return !signedIn || orcidConnected || orcidAnswered || pathname.replace(/\/+$/, '').toLowerCase() === '/profile' ? null : picked;
   if (picked !== PRIVACY_NOTICE_ID && picked !== PMF_SURVEY_ID) return picked;
   const owed = picked === PRIVACY_NOTICE_ID ? privacyOwed : surveyDue;
   return signedIn && isFeedPath(pathname) && (owed || dialogOpen) ? picked : null;
