@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactNode } from 'react';
 import type { Block, Cell, FullText, Inline, Reference } from '../../utils/full-text.ts';
-import { blockInlines } from '../../utils/full-text.ts';
+import { blockInlines, referenceSearchTitle } from '../../utils/full-text.ts';
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getKatex, loadKatex } from '../../utils/katex-loader.ts';
 import { getTemml, loadTemml, temmlMarkup } from '../../utils/temml-loader.ts';
@@ -211,7 +211,8 @@ function ReferenceLinks({ reference }: { reference: Reference }) {
 function ReferenceEntry({ reference }: { reference: Reference }) {
   const primary = referenceLinks(reference)[0];
   // With no identifier to open, the card searches PaperTok for its title instead of leading nowhere.
-  const search = !primary && reference.title ? searchPaperDestination({ title: reference.title }).path : null;
+  const searchTitle = primary ? '' : referenceSearchTitle(reference);
+  const search = searchTitle ? searchPaperDestination({ title: searchTitle }).path : null;
   return (
     <>
       <span className="ft-ref-meta">{referenceMeta(reference)}</span>
@@ -234,6 +235,9 @@ function ReferenceCard({ reference, lang, title, close }: { reference: Reference
     ? getPaperKey({ arxivId: reference.arxiv, doi: reference.doi, pmid: reference.pmid })
     : null;
   const path = paperKey ? getPublicPaperPath(paperKey) : null;
+  // A reference that names no paper PaperTok can open still leads to its title in search.
+  const searchTitle = path ? '' : referenceSearchTitle(reference);
+  const search = searchTitle ? searchPaperDestination({ title: searchTitle }).path : null;
   const { paper, loading, failed, retry } = useReferencePaper(paperKey);
   const { locale } = useLanguage();
   const facts = [
@@ -254,9 +258,10 @@ function ReferenceCard({ reference, lang, title, close }: { reference: Reference
       {failed && <p className="ft-peek-status" role="status">Details did not load. <button type="button" className="ft-peek-retry" onClick={retry}>Try again</button></p>}
       {/* Cut at three lines; the whole abstract is on the paper's page. */}
       {abstract && <div className="ft-peek-abstract"><p>{abstract}</p></div>}
-      {(path || links.length > 0) && (
+      {(path || search || links.length > 0) && (
         <p className="ft-peek-links">
           {path && <a href={path} target="_blank" rel="noopener noreferrer">Open in PaperTok<NewTabHint /></a>}
+          {search && <a href={search} target="_blank" rel="noopener noreferrer">Search PaperTok<NewTabHint /></a>}
           {links.map(link => <a key={link.href} href={link.href} target="_blank" rel="noopener noreferrer">{link.text}<ArrowSquareOut size={14} aria-hidden="true" /><NewTabHint /></a>)}
         </p>
       )}

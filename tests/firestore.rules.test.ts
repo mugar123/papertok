@@ -33,9 +33,13 @@ import { normalizeReadingPreferences } from '../src/utils/user-settings.ts';
 import { createFollowEntity, createFollowKey } from '../src/utils/following.ts';
 import { buildSummaryHistoryQuery, buildSummaryWrite, SUMMARY_HISTORY_PAGE_SIZE } from '../src/services/saved-summary-service.ts';
 import { privacyNoticeRecord } from '../src/services/privacy-notice-service.ts';
+import { pmfSurveyRecord } from '../src/services/pmf-survey-service.ts';
 import { orcidWorkDecisionWrite } from '../src/services/orcid-work-decisions-service.ts';
+import { feedSeedsWrite } from '../src/services/orcid-feed-seeds-store.ts';
 import { PRIVACY_POLICY_VERSION } from '../src/legal/privacy-policy.ts';
+import { WRITTEN_ARXIV_COPY, WRITTEN_FALLBACK_COPY, WRITTEN_OPENALEX_COPY, writtenFeeds, writtenList } from '../worker/test-support/mcp-written-documents.ts';
 import {
+  arrayUnion,
   deleteDoc,
   deleteField,
   doc,
@@ -688,6 +692,39 @@ test('an account with an ORCID iD keeps its own decisions about the works attrib
   }));
 });
 
+// What For you learns from the account's publications (ENG-251), kept in the
+// same document as the decisions and written as the app writes it.
+test('an account with an ORCID iD keeps the publications For you ranks by, beside its decisions', async () => {
+  await reset();
+  await seedLegacyUserDoc({ orcid: ORCID });
+  const db = asAlice();
+  const ref = doc(db, 'users', ALICE, 'orcid', 'works');
+  const seeds = { seeds: [{ id: 'openalex:W1', category: 'cs.CV' }, { id: '2401.12345', category: '' }], keys: ['doi:10.1000/a', 'openalex:W1', 'arxiv:2401.12345'] };
+  // A first write of the publications alone creates the document, with no decision lists.
+  await assertSucceeds(setDoc(ref, feedSeedsWrite(ORCID.connectedAt, seeds), { merge: true }));
+  await assertSucceeds(setDoc(ref, orcidWorkDecisionWrite(ORCID.connectedAt, ['doi:10.1000/a'], 'mine'), { merge: true }));
+  await assertSucceeds(setDoc(ref, feedSeedsWrite(ORCID.connectedAt, { seeds: seeds.seeds.slice(0, 1), keys: seeds.keys }), { merge: true }));
+  const stored = await assertSucceeds(getDoc(ref));
+  assert.deepEqual(stored.get('mine'), ['doi:10.1000/a']);
+  assert.deepEqual(stored.get('feedSeeds'), [{ id: 'openalex:W1', category: 'cs.CV' }]);
+
+  // Nobody else reads or writes them.
+  await assertFails(setDoc(doc(asBob(), 'users', ALICE, 'orcid', 'works'), feedSeedsWrite(ORCID.connectedAt, seeds), { merge: true }));
+  await assertFails(setDoc(doc(asGuest(), 'users', ALICE, 'orcid', 'works'), feedSeedsWrite(ORCID.connectedAt, seeds), { merge: true }));
+  // At most 10 publications and 1,000 names, as lists, with a time for `feedAt`.
+  const many = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `openalex:W${index}`, category: '' }));
+  await assertFails(setDoc(ref, feedSeedsWrite(ORCID.connectedAt, { seeds: many(11), keys: [] }), { merge: true }));
+  await assertFails(setDoc(ref, feedSeedsWrite(ORCID.connectedAt, { seeds: [], keys: Array.from({ length: 1001 }, (_, index) => `doi:10.1000/${index}`) }), { merge: true }));
+  await assertFails(setDoc(ref, { ...feedSeedsWrite(ORCID.connectedAt, seeds), feedKeys: 'doi:10.1000/a' }, { merge: true }));
+  await assertFails(setDoc(ref, { ...feedSeedsWrite(ORCID.connectedAt, seeds), feedAt: 'yesterday' }, { merge: true }));
+  // Only the server's time: a reader cannot date their publications to keep them from being read again.
+  await assertFails(setDoc(ref, { ...feedSeedsWrite(ORCID.connectedAt, seeds), feedAt: new Date(Date.UTC(2099, 0, 1)) }, { merge: true }));
+  // Only for the connection the account holds now, and not without one.
+  await assertFails(setDoc(ref, feedSeedsWrite('2026-01-01T00:00:00.000Z', seeds), { merge: true }));
+  await seedLegacyUserDoc();
+  await assertFails(setDoc(ref, feedSeedsWrite(ORCID.connectedAt, seeds), { merge: true }));
+});
+
 test('no decision about attributed works is kept without a connected ORCID iD', async () => {
   // Disconnect clears the iD before it deletes the decisions, so a write that
   // crosses it is refused rather than left behind.
@@ -1136,7 +1173,7 @@ test('P19: a field outside the allowlist is refused', async () => {
   await assertSucceeds(setDoc(highlightRef(db), highlightBody()));
 });
 
-test('P19: a quote under eight characters or over ten thousand is refused', async () => {
+test('P19: a rewrite quote under eight characters or over ten thousand is refused', async () => {
   await reset();
   const db = asAlice();
   await assertFails(setDoc(highlightRef(db), highlightBody({ quote: 'siete c' })));
@@ -1147,6 +1184,22 @@ test('P19: a quote under eight characters or over ten thousand is refused', asyn
   // either bound fails here first.
   await assertSucceeds(setDoc(highlightRef(db), highlightBody({ quote: 'a'.repeat(8) })));
   await assertSucceeds(setDoc(highlightRef(db), highlightBody({ quote: 'a'.repeat(10000) })));
+});
+
+test('P19: only the owner can save even a single full-text character', async () => {
+  await reset();
+  const alice = asAlice();
+  const short = highlightBody({ level: 'full-text', quote: 'β' });
+  await assertSucceeds(setDoc(highlightRef(alice), short));
+  await assertSucceeds(setDoc(highlightRef(alice, 'cross'), highlightBody({
+    level: 'full-text', quote: '.', endSectionId: 'b3', endQuote: 'Next paragraph',
+  })));
+  await assertFails(setDoc(highlightRef(alice), highlightBody({ level: 'full-text', quote: '' })));
+  await assertFails(setDoc(highlightRef(alice), highlightBody({ level: 'full-text', quote: 'a'.repeat(10001) })));
+  for (const db of [asBob(), asGuest()]) {
+    await assertFails(setDoc(highlightRef(db), short));
+    await assertFails(getDoc(highlightRef(db)));
+  }
 });
 
 test('P19: paragraphIndex is a whole number from zero to one hundred', async () => {
@@ -1251,6 +1304,59 @@ test('P20: an annotation the model wrote is storable, and only from the known ki
   await assertFails(setDoc(highlightRef(db, 'a3'), highlightBody({ kind: 'AI' })));
 });
 
+test('P21: a highlight the reader\'s agent made is storable, with or without a note', async () => {
+  // The Mac app's agent highlights the open paper at the reader's request
+  // (src/components/pdf/agent-passage.ts). Its marks are the reader's own, told
+  // apart by this one value, so a rule that refused it would drop every one of
+  // them at the write while the page still showed them.
+  await reset();
+  const db = asAlice();
+  const fullText = (extra: Record<string, unknown>) => highlightBody({ level: 'full-text', language: 'en', sectionId: 'b12', paragraphIndex: 0, ...extra });
+  await assertSucceeds(setDoc(highlightRef(db, 'g1'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'g2'), fullText({ kind: 'agent', color: 'teal', note: 'The main result: accuracy rises with depth.' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'g3'), fullText({ kind: 'agent', endSectionId: 'b14', endQuote: 'the end', occurrence: 2 })));
+  await assertFails(setDoc(highlightRef(db, 'g4'), fullText({ kind: 'Agent' })));
+  await assertFails(setDoc(highlightRef(db, 'g5'), fullText({ kind: 'agents' })));
+});
+
+test('P21: the agent never writes over a highlight the reader made of the same passage', async () => {
+  // Both land on one id (buildHighlightId leaves `kind` out), so a write the app thought
+  // was new would otherwise replace the reader's highlight and lose its note.
+  await reset();
+  const db = asAlice();
+  const fullText = (extra: Record<string, unknown>) => highlightBody({ level: 'full-text', language: 'en', sectionId: 'b12', paragraphIndex: 0, ...extra });
+  await assertSucceeds(setDoc(highlightRef(db, 'mine'), fullText({ kind: 'user', note: 'My note' })));
+  await assertFails(setDoc(highlightRef(db, 'mine'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'legacy'), fullText({})));
+  await assertFails(setDoc(highlightRef(db, 'legacy'), fullText({ kind: 'agent' })));
+  // Its own highlight it may give a note, and the reader may make it theirs.
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'agent' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'agent', note: 'Why it matters.' })));
+  await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'user', note: 'Now mine.' })));
+});
+
+test('P21: the heaviest highlight an agent can write is a clean allow, written and written again', async () => {
+  await reset();
+  const heaviest = () => setDoc(highlightRef(asAlice()), highlightBody({
+    paperId: 'a'.repeat(400),
+    level: 'full-text',
+    language: 'en',
+    sectionId: 'a'.repeat(40),
+    quote: 'a'.repeat(10000),
+    note: 'a'.repeat(2000),
+    paperTitle: 'a'.repeat(1000),
+    paragraphIndex: 0,
+    endSectionId: 'b'.repeat(40),
+    endQuote: 'a'.repeat(10000),
+    kind: 'agent',
+    color: 'rose',
+    occurrence: 1000,
+  }));
+  await assertSucceeds(heaviest());
+  // The update also reads the stored copy's kind.
+  await assertSucceeds(heaviest());
+});
+
 test('P20: an AI annotation at full length is still a clean allow', async () => {
   // The same expression-budget guard as the highlight below, for the shape the
   // annotation route actually writes: a 'ai' kind with a note on it.
@@ -1330,9 +1436,10 @@ test('P19: a highlight colour is one the viewer paints, or absent', async () => 
   await assertFails(setDoc(highlightRef(db), highlightBody({ color: 3 })));
 });
 
-test('P19: a later occurrence of the same words is a whole number from 1 to 100, or absent', async () => {
+test('P19: summaries limit repeated quotes to 100 occurrences and original papers allow more', async () => {
   await reset();
   const db = asAlice();
+  await assertSucceeds(setDoc(highlightRef(db), highlightBody({ level: 'full-text', quote: '0', occurrence: 101 })));
   for (const occurrence of [1, 100]) {
     await assertSucceeds(setDoc(highlightRef(db), highlightBody({ occurrence })));
   }
@@ -1933,6 +2040,85 @@ test('ENG-196: recording it changes nothing in the user document', async () => {
 });
 
 // =========================================================================
+// The Mac app's announcement of the reader's own agent: the account's record
+// of the newest version it was shown, so it does not return on another Mac.
+// The Mac app writes { shownVersion } with a dated version such as these.
+// =========================================================================
+
+const agentIntroDoc = (db: ReturnType<typeof asAlice>, uid = ALICE) => doc(db, 'users', uid, 'settings', 'agentIntro');
+
+test('agent announcement: the owner records and reads the version shown', async () => {
+  await reset();
+  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26' }));
+  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2027-01-15.2' }));
+  const record = await assertSucceeds(getDoc(agentIntroDoc(asAlice())));
+  assert.equal(record.get('shownVersion'), '2027-01-15.2');
+});
+
+test('agent announcement: no other account and no guest reads or writes it, and the client cannot delete it', async () => {
+  await reset();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(agentIntroDoc(context.firestore()), { shownVersion: '2026-11-26' });
+  });
+  await assertFails(getDoc(agentIntroDoc(asBob())));
+  await assertFails(getDoc(agentIntroDoc(asGuest())));
+  await assertFails(setDoc(agentIntroDoc(asBob()), { shownVersion: '2026-11-26' }));
+  await assertFails(setDoc(agentIntroDoc(asGuest()), { shownVersion: '2026-11-26' }));
+  await assertFails(deleteDoc(agentIntroDoc(asAlice())));
+});
+
+test('agent announcement: the record holds one version string and nothing else', async () => {
+  await reset();
+  for (const shownVersion of ['', 'yes', '2026-11-2', '2026-11-26.', '2026-11-26.12345', ' 2026-11-26', `2026-11-26${'0'.repeat(20)}`, 20261126, true, null, ['2026-11-26'], { v: '2026-11-26' }]) {
+    await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion }));
+  }
+  await assertFails(setDoc(agentIntroDoc(asAlice()), {}));
+  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26', setUp: true }));
+  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26', agents: ['claude'] }));
+  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26.1234' }));
+});
+
+// =========================================================================
+// ENG-249: the account's own record of the newest app version the fit survey
+// opened for, so the survey does not return on another device.
+// =========================================================================
+
+const pmfSurveyDoc = (db: ReturnType<typeof asAlice>, uid = ALICE) => doc(db, 'users', uid, 'settings', 'pmfSurvey');
+
+test('ENG-249: the owner records and reads the app version the survey opened for, as the app writes it', async () => {
+  await reset();
+  await assertSucceeds(setDoc(pmfSurveyDoc(asAlice()), pmfSurveyRecord('0.3.0')));
+  await assertSucceeds(setDoc(pmfSurveyDoc(asAlice()), pmfSurveyRecord('0.10.2')));
+  const record = await assertSucceeds(getDoc(pmfSurveyDoc(asAlice())));
+  assert.equal(record.get('askedVersion'), '0.10.2');
+});
+
+test('ENG-249: no other account and no guest reads or writes it, and the client cannot delete it', async () => {
+  await reset();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(pmfSurveyDoc(context.firestore()), { askedVersion: '0.3.0' });
+  });
+  await assertFails(getDoc(pmfSurveyDoc(asBob())));
+  await assertFails(getDoc(pmfSurveyDoc(asGuest())));
+  await assertFails(setDoc(pmfSurveyDoc(asBob()), pmfSurveyRecord('0.4.0')));
+  await assertFails(setDoc(pmfSurveyDoc(asGuest()), pmfSurveyRecord('0.4.0')));
+  await assertFails(deleteDoc(pmfSurveyDoc(asAlice())));
+  for (const db of [asAlice(), asBob(), asGuest()]) {
+    await assertFails(getDocs(collection(db, 'users', ALICE, 'settings')));
+  }
+});
+
+test('ENG-249: the record holds one app version and nothing else, no answer among it', async () => {
+  await reset();
+  for (const askedVersion of ['', 'garbage', '0.3.0-beta', 'v0.3.0', '0.3.', ' 0.3.0', '0.3.0 ', '1.2.3.4.5', '12345', 3, null]) {
+    await assertFails(setDoc(pmfSurveyDoc(asAlice()), { askedVersion }));
+  }
+  await assertFails(setDoc(pmfSurveyDoc(asAlice()), {}));
+  await assertFails(setDoc(pmfSurveyDoc(asAlice()), { askedVersion: '0.3.0', disappointment: 'very' }));
+  await assertSucceeds(setDoc(pmfSurveyDoc(asAlice()), { askedVersion: '1.2.3.4' }));
+});
+
+// =========================================================================
 // Custom feeds: every feed an account defines lives in one document.
 // =========================================================================
 
@@ -2004,4 +2190,57 @@ test('library rules reject malformed conference marks and corpus revisions on bo
       await assertFails(write({ acceptedConference: mark }));
     }
   }
+});
+
+test("the documents the MCP write tools make stay the owner's to read, edit and delete", async () => {
+  await reset();
+  // The Worker writes these with the service account, which passes no rule.
+  // They are stated once, in worker/test-support/mcp-written-documents.ts:
+  // worker/mcp-server.test.ts asserts the Worker writes exactly them, so a
+  // change in what it writes reaches this test through that file.
+  const list = writtenList('list_0a1b2c3d4e5f60718293a4b5');
+  const feeds = writtenFeeds('0a1b2c3d4e5f6071');
+  // A copy arXiv answered for, one OpenAlex answered for (with its
+  // `primaryTopic` map and DOI), and one OpenAlex answered for arXiv, whose
+  // classification is the app's unknown: '' and no categories.
+  const copies = [
+    ['2603.01234', WRITTEN_ARXIV_COPY],
+    ['openalex:W4400000001', WRITTEN_OPENALEX_COPY],
+    ['2603.09999', WRITTEN_FALLBACK_COPY],
+  ] as const;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const admin = context.firestore();
+    await setDoc(doc(admin, 'users', ALICE, 'lists', list.id), list);
+    for (const [id, copy] of copies) await setDoc(doc(admin, 'users', ALICE, 'savedPapers', id), copy);
+    await setDoc(doc(admin, 'users', ALICE, 'settings', 'customFeeds'), feeds);
+  });
+
+  const db = asAlice();
+  const listRef = doc(db, 'users', ALICE, 'lists', list.id);
+  const feedsRef = doc(db, 'users', ALICE, 'settings', 'customFeeds');
+  assert.equal((await assertSucceeds(getDoc(listRef))).data()?.name, list.name);
+  // The app's own writes to them: the edit window, a paper saved to the list, a second feed.
+  await assertSucceeds(updateDoc(listRef, { name: 'Renamed', emoji: 'Atom', color: 'teal', updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(listRef, { paperIds: arrayUnion('2604.00001'), updatedAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(feedsRef, { feeds: [...feeds.feeds, { ...feeds.feeds[0], id: 'abcdefgh1234', name: 'Second' }], updatedAt: serverTimestamp() }));
+  for (const [id, copy] of copies) {
+    const copyRef = doc(db, 'users', ALICE, 'savedPapers', id);
+    assert.deepEqual((await assertSucceeds(getDoc(copyRef))).data(), copy, id);
+    // The copy as the Worker wrote it is one the rules would take from the
+    // owner too, as a new document.
+    await assertSucceeds(setDoc(doc(db, 'users', ALICE, 'savedPapers', `again-${id}`), copy));
+    // The reader's own save of the same paper merges into it, and a late
+    // OpenAlex topic is added to it (feed-context.tsx).
+    const { summary, ...paper } = { summary: undefined, ...copy };
+    await assertSucceeds(setDoc(copyRef, copyForMergeWrite(buildSavedPaperPayload({ ...paper, id, abstract: summary }, serverTimestamp())), { merge: true }));
+    await assertSucceeds(updateDoc(copyRef, { primaryTopic: { id: 'https://openalex.org/T10001', display_name: 'Graphene and two-dimensional materials' } }));
+    await assertFails(getDoc(doc(asBob(), 'users', ALICE, 'savedPapers', id)));
+    await assertSucceeds(deleteDoc(copyRef));
+  }
+  // Another account reads and writes none of them.
+  await assertFails(getDoc(doc(asBob(), 'users', ALICE, 'lists', list.id)));
+  await assertFails(updateDoc(doc(asBob(), 'users', ALICE, 'lists', list.id), { name: 'Taken' }));
+  await assertFails(getDoc(doc(asBob(), 'users', ALICE, 'settings', 'customFeeds')));
+  await assertSucceeds(deleteDoc(listRef));
+  await assertSucceeds(deleteDoc(feedsRef));
 });

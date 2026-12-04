@@ -429,6 +429,8 @@ export function normalizeAnalyticsPath(pathname = '/') {
   if (/^\/public\/list\/[^/]+$/.test(path)) return '/public/list/:id';
   // The account's own feed: its id stays out of the report.
   if (/^\/feeds\/[^/]+$/.test(path)) return '/feeds/:id';
+  // One of the account's own lists, and its id likewise.
+  if (/^\/lists\/[^/]+$/.test(path)) return '/lists/:id';
 
   return '/unknown';
 }
@@ -851,7 +853,11 @@ export async function identifyAnalyticsUser(user: AnalyticsUser | null) {
   client.identify(user.uid);
 }
 
-function canSendAnalytics() {
+/**
+ * Whether this address sends analytics at all: production only. Localhost and
+ * Vercel previews send nothing, so the fit survey is not offered there either.
+ */
+export function canSendAnalytics() {
   return typeof window !== 'undefined' && ANALYTICS_HOSTS.has(globalThis.location?.hostname);
 }
 

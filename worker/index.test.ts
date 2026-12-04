@@ -5086,3 +5086,83 @@ test("readers cannot spend the harvest's part of the day: past their own a reade
     assert.equal((await opened('10.1000/b')).status, 429);
   });
 });
+
+test('desktop citation pages include overlapping provider records once and continue past fifty in both directions', async () => {
+  const work = (id: string) => ({ id: `https://openalex.org/${id}`, title: id, doi: `10.1000/${id.toLowerCase()}` });
+  const refs = Array.from({ length: 53 }, (_, i) => `W${100 + i}`);
+  const cites = Array.from({ length: 57 }, (_, i) => `W${200 + i}`);
+  await withCountedUpstream(address => {
+    const url = new URL(String(address));
+    if (url.hostname.includes('opencitations')) return Response.json(url.pathname.includes('/citations/')
+      ? [{ citing: 'openalex:W200' }, { citing: 'openalex:W900' }] : [{ cited: 'openalex:W100' }]);
+    if (url.pathname.startsWith('/works/doi:')) return Response.json({
+      id: 'https://openalex.org/W1', cited_by_count: 250, referenced_works: refs.map(id => work(id).id),
+    });
+    if (url.searchParams.get('filter') === 'cites:W1') {
+      const first = url.searchParams.get('cursor') === '*';
+      return Response.json({ results: (first ? cites.slice(0, 50) : cites.slice(50)).map(work),
+        meta: { next_cursor: first ? 'next' : null } });
+    }
+    const ids = url.searchParams.get('filter')?.split(':')[1].split('|') ?? [];
+    return Response.json({ results: ids.map(work) });
+  }, async () => {
+    await withIdentityAndCacheStore(async () => {
+      const read = (suffix: string) => reportApi.fetch(new Request(CITATION_GRAPH_URL + suffix, { headers: SIGNED_IN }), AUTHENTICATED_ENV);
+      assert.equal((await read('&page=-1')).status, 400);
+      type Page = { references: { title: string }[]; citations: { title: string }[]; nextPage: object | null };
+      const first = await (await read('&page=1')).json<Page>();
+      assert.deepEqual(first.nextPage, { page: 2, cursor: 'next', references: true, citations: true });
+      assert.equal(first.references.length, 50);
+      assert.equal(first.citations.length, 51);
+      assert.ok(first.citations.some(item => item.title === 'W900'));
+      const last = await (await read('&page=2&cursor=next')).json<Page>();
+      assert.deepEqual(last.references.map(item => item.title), refs.slice(50));
+      assert.deepEqual(last.citations.map(item => item.title), cites.slice(50));
+      assert.equal(last.nextPage, null);
+    });
+  });
+});
+
+test('a desktop citation page asks for the citing index while OpenAlex looks the work up, and past 300 citations reads OpenAlex alone', async () => {
+  const work = (id: string) => ({ id: `https://openalex.org/${id}`, title: id, doi: `10.1000/${id.toLowerCase()}` });
+  let answerWork!: () => void;
+  const workLookup = new Promise<void>(resolve => { answerWork = resolve; });
+  let workAnswered = false;
+  let citingIndexBeforeWork = false;
+  let citingIndexSignal: AbortSignal | null | undefined;
+  await withCountedUpstream(async (address, options) => {
+    const url = new URL(String(address));
+    if (url.hostname.includes('opencitations')) {
+      if (!url.pathname.includes('/citations/')) return Response.json([]);
+      citingIndexBeforeWork = !workAnswered;
+      citingIndexSignal = options?.signal;
+      return Response.json([{ citing: 'openalex:W900' }]);
+    }
+    if (url.pathname.startsWith('/works/doi:')) {
+      await workLookup;
+      workAnswered = true;
+      return Response.json({ id: 'https://openalex.org/W1', cited_by_count: 350, referenced_works: [] });
+    }
+    if (url.searchParams.get('filter') === 'cites:W1') {
+      return Response.json({ results: Array.from({ length: 50 }, (_, i) => work(`W${200 + i}`)), meta: { next_cursor: 'next' } });
+    }
+    const ids = url.searchParams.get('filter')?.split(':')[1].split('|') ?? [];
+    return Response.json({ results: ids.map(work) });
+  }, async calls => {
+    await withIdentityAndCacheStore(async () => {
+      const answer = reportApi.fetch(new Request(CITATION_GRAPH_URL + '&page=1', { headers: SIGNED_IN }), AUTHENTICATED_ENV);
+      // The work lookup is held until the citing index has been asked for, or until it is clear it will not be.
+      for (let turn = 0; turn < 50 && !calls.some(call => call.includes('/index/v2/citations/')); turn++) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      answerWork();
+      const page = await (await answer).json<{ citations: { title: string }[]; counts: { citations: number }; nextPage: object | null }>();
+      assert.equal(page.citations.length, 50);
+      assert.ok(!page.citations.some(item => item.title === 'W900'));
+      assert.equal(page.counts.citations, 350);
+      assert.deepEqual(page.nextPage, { page: 2, cursor: 'next', references: false, citations: true });
+    });
+  });
+  assert.ok(citingIndexBeforeWork, 'a slow work lookup must not delay the citing index');
+  assert.ok(citingIndexSignal?.aborted, 'the index it will not read is not downloaded to the end');
+});

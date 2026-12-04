@@ -42,11 +42,13 @@ import { PaperStoreError } from './paper-store.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { FeedTimings } from './feed-timings.ts';
 import { handlePdfProxy } from './pdf-proxy.ts';
+import { INSTITUTION_LOGO_PATH, handleInstitutionLogo } from './institution-logo.ts';
 import { handleRelated, handleSemanticScholar } from './semantic-scholar.ts';
 import { handleScopus } from './scopus-api.ts';
 import { handlePhysicsLiterature } from './physics-api.ts';
 import { handleShareRoute } from './share-route.ts';
 import { MCP_PATH, handleMcpRequest } from './mcp-server.ts';
+import { AGENT_TOKEN_PATH, AgentTokenError, handleAgentTokenRequest } from './agent-token.ts';
 import { getConfigurationHealth, handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
 import {
   handleBioRxiv,
@@ -271,6 +273,26 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       captureWorkerException(error);
       console.error('MCP request failed', error);
       return json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }, 500, { 'cache-control': 'no-store' });
+    }
+  }
+  // Mints the token an agent presents to `/mcp` for a signed-in reader
+  // (worker/agent-token.ts). The app asks for it, so the Origin must be ours.
+  if (url.pathname === AGENT_TOKEN_PATH) {
+    if (!origin || !allowedOrigins(env).has(origin)) {
+      return json({ code: 'ORIGIN_NOT_ALLOWED' }, 403, { 'cache-control': 'no-store' });
+    }
+    const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
+    if (request.method !== 'POST') return json({ code: 'METHOD_NOT_ALLOWED' }, 405, { ...headers, allow: 'POST' });
+    try {
+      return json(await handleAgentTokenRequest(request, env), 200, headers);
+    } catch (error) {
+      captureWorkerException(error);
+      const known = error instanceof AgentTokenError || error instanceof WorkerAuthError;
+      if (!known) console.error('Agent token request failed', error);
+      return json({ code: known ? error.code : 'AGENT_TOKEN_FAILED' }, known ? error.status : 502, {
+        ...headers,
+        ...(error instanceof AgentTokenError && error.retryAfter ? { 'retry-after': error.retryAfter } : {}),
+      });
     }
   }
   if (url.pathname === '/notifications/unsubscribe' && ['GET', 'POST'].includes(request.method)) {
@@ -662,6 +684,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
     } catch (error) {
       captureWorkerException(error);
       return upstreamFailureResponse('/oa', error as ProviderError, origin, env, 'Open-access lookup unavailable');
+    }
+  }
+  if (url.pathname === INSTITUTION_LOGO_PATH) {
+    try {
+      return await handleInstitutionLogo(request, env);
+    } catch (error) {
+      captureWorkerException(error);
+      return json({ code: 'LOGO_UNAVAILABLE' }, 502, { ...corsHeaders(origin, env), 'cache-control': 'no-store' });
     }
   }
   if (url.pathname === '/pdf') {

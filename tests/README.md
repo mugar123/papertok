@@ -55,7 +55,8 @@ denial messages can mention the limit for unrelated reasons, so only `allowed`
 is a reliable signal when a test measures headroom.
 
 Publishing a list exceeded this budget with one realistic paper, which is why
-the Worker writes public lists. `P19: the heaviest highlight a reader can write is a clean allow`
-and `P20: an AI annotation at full length is still a clean allow` write the
-largest highlight the rules admit. If a change to `firestore.rules` makes either
+the Worker writes public lists. `P19: the heaviest highlight a reader can write is a clean allow`,
+`P20: an AI annotation at full length is still a clean allow` and
+`P21: the heaviest highlight an agent can write is a clean allow, written and written again` write the
+largest highlight the rules admit. If a change to `firestore.rules` makes any of them
 fail, the highlights rule has run out of budget.
