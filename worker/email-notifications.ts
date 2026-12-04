@@ -155,6 +155,7 @@ const SUBSCRIPTION_KEY_RENEWALS_PER_RUN = 60;
 // stored is `done:` and when it finished).
 const LINK_EXPIRY_SWEEP_KEY = 'notification:schedule:link-expiry-sweep';
 const LINK_EXPIRY_SWEEP_PAGE_SIZE = 100;
+const LINK_EXPIRY_SWEEP_CONCURRENCY = 5;
 const LINK_EXPIRY_SWEEP_DONE = 'done:';
 const LINK_EXPIRY_SWEEP_REST_MS = 30 * 24 * 60 * 60 * 1000;
 const SCHEDULE_STATUS_KEY = 'notification:schedule:last-run';
@@ -1472,7 +1473,7 @@ async function deleteScheduleIndex(env: WorkerEnv, uid: string, deleted?: Set<st
   const after = await acknowledgeCleanup(env, uid, await deleteJournaledKeys(env, uid, slot, deleted));
   if (after?.cleanup?.length || (phase1 && after?.migratable)) return;
   if (phase1) {
-    if (known?.indexKept) await env.NOTIFICATION_STORE!.delete(indexKey);
+    if (known?.indexKept) await kvWrite(() => env.NOTIFICATION_STORE!.delete(indexKey));
     // In phase 1 a key that holds the record itself is not an index.
     if (await readKvRecord(env, uid)) return;
   } else if ((after ?? slot).migratable) {
@@ -1483,7 +1484,7 @@ async function deleteScheduleIndex(env: WorkerEnv, uid: string, deleted?: Set<st
     // cancellation's write and put its record at this key.
     return;
   }
-  await env.NOTIFICATION_STORE!.delete(indexKey);
+  await kvWrite(() => env.NOTIFICATION_STORE!.delete(indexKey));
   const { slot: now } = await callSubscriptionStore(env, uid, { action: 'read' });
   if (now.subscription?.enabled || (!phase1 && now.cleanup?.length)) await env.NOTIFICATION_STORE!.put(indexKey, JSON.stringify({ uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS });
 }
@@ -1521,10 +1522,12 @@ export async function purgeEmailSubscription(env: WorkerEnv, uid: string, keys =
   // acknowledged, in one more request, and while any remain: it is how a
   // later request or the cron finds them.
   const journaled = Boolean(slot.cleanup?.length);
-  await Promise.all([...keys].filter(pending => !journaled || pending !== key).map(pending => env.NOTIFICATION_STORE!.delete(pending)));
+  await Promise.all([...keys].filter(pending => !journaled || pending !== key).map(pending => (
+    pending === key ? kvWrite(() => env.NOTIFICATION_STORE!.delete(pending)) : env.NOTIFICATION_STORE!.delete(pending)
+  )));
   if (!journaled) return { purged: true };
   const after = await acknowledgeCleanup(env, uid, await deleteJournaledKeys(env, uid, slot, keys));
-  if (!after?.cleanup?.length) await env.NOTIFICATION_STORE.delete(key);
+  if (!after?.cleanup?.length) await kvWrite(() => env.NOTIFICATION_STORE!.delete(key));
   return { purged: true };
 }
 
@@ -3598,31 +3601,36 @@ async function persistScheduleCursor(store: KVNamespace, cursor: string | undefi
 }
 
 type ListedKey = { name: string; expiration?: number };
+type RenewalBudget = { left: number; links: Set<string> };
 
 /**
  * Renews the expiry of a reader's KV keys while their subscription is active:
- * the schedule's key and the unsubscribe-link index. `active` is what the
+ * the unsubscribe-link index and the schedule's key. `active` is what the
  * schedule's read showed; this checks it again in the object.
  *
  * Active in phase 1 means a record that is on, with the object open at the
  * version the record carries (not behind, see readPhase1Slot), or an index for
- * a subscription the object holds. The renewal writes the record it just read;
- * the object is read again after the writes, and a cancellation (unsubscribe,
- * account deletion) that landed in between has the keys deleted once more,
- * except the schedule key while the cleanup journal lists entries, as the
- * cancellation does. A save that lands in between may find its record replaced
- * by the one renewed, which then reads as behind until the app's next sync
- * writes it again, as after a save whose KV write failed. In phase 2, where the
- * object is the record, the schedule key of a subscription the object holds is
- * written as its `{"uid"}` index, whatever the read returned.
+ * a subscription the object holds. Whenever the object holds a subscription
+ * (phase 2, or phase 1 after a rollback), the schedule key is written as its
+ * `{"uid"}` index, even where KV still held a record. The unsubscribe link is
+ * written before the schedule key, even when it is currently missing, so a
+ * failed link write keeps the schedule key due in the next window and a lost
+ * link recovers. The object is read again after the writes, and a cancellation
+ * (unsubscribe, account deletion) that landed in between has both keys deleted
+ * once more, except the schedule key while the cleanup journal lists entries,
+ * as the cancellation does. A save that lands in between may find its record
+ * replaced by the one renewed, which then reads as behind until the app's next
+ * sync writes it again, as after a save whose KV write failed.
  *
  * A key the list shows without an expiry, written before keys had one, gets one
- * whatever the subscription's state, so none stays for good, except a phase 1
- * record whose object a cancellation closed: it is a copy the cancellation was
- * deleting, perhaps returned by a cached read, so it is deleted rather than
- * written back. An inactive reader's key that already expires is left to expire.
+ * unless the object holds no subscription and a cancellation closed it (with
+ * pending cleanup it writes only the `{"uid"}` index, never a personal record;
+ * otherwise phase 2 leaves the deleted key alone and phase 1 deletes a record)
+ * or the KV value is a parsed record without an unsubscribe token (never
+ * written back; phase 1 deletes one without an expiry unless cleanup is
+ * pending). An inactive reader's key that already expires is left to expire.
  */
-async function renewSubscriptionKeys(env: WorkerEnv, key: ListedKey, now: Date, active: boolean, renewals: { left: number }) {
+async function renewSubscriptionKeys(env: WorkerEnv, key: ListedKey, now: Date, active: boolean, renewals: RenewalBudget) {
   const left = key.expiration ? key.expiration - now.getTime() / 1000 : undefined;
   if (left !== undefined && (!active || left >= SUBSCRIPTION_KEY_RENEW_BELOW_SECONDS)) return;
   if (renewals.left <= 0) return;
@@ -3639,26 +3647,53 @@ async function renewSubscriptionKeys(env: WorkerEnv, key: ListedKey, now: Date, 
   } catch {
     // Not a value this Worker wrote: it only gets an expiry.
   }
-  const record = phase1 && value && typeof value === 'object' && Object.keys(value).some(field => field !== 'uid') ? value as Subscription : null;
-  if (record && !before.migratable) {
-    if (left === undefined && !before.cleanup?.length) await kvWrite(() => store.delete(key.name));
+  const parsed = value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).some(field => field !== 'uid')
+    ? value as Subscription
+    : null;
+  const record = phase1 && !before.subscription ? parsed : null;
+  if (!before.subscription && !before.migratable) {
+    if (before.cleanup?.length) {
+      // Cleanup is pending: keep only the index with an expiry, never a personal record.
+      if (left === undefined) await kvWrite(() => store.put(key.name, JSON.stringify({ uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS }));
+      return;
+    }
+    if (!phase1) return;
+    if (record) {
+      if (left === undefined) await kvWrite(() => store.delete(key.name));
+      return;
+    }
+    if (left === undefined) await kvWrite(() => store.put(key.name, raw, { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS }));
+    return;
+  }
+  if (!before.subscription && parsed && (typeof parsed.unsubscribeToken !== 'string' || !parsed.unsubscribeToken)) {
+    // A parsed record without an unsubscribe token cannot be moved or
+    // unsubscribed from (readKvRecord/readSubscriptionSlot). Never write it
+    // back; in phase 2 readSubscriptionSlot already deleted it, and a cached
+    // read may still return it here.
+    if (before.cleanup?.length) {
+      if (left === undefined) await kvWrite(() => store.put(key.name, JSON.stringify({ uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS }));
+    } else if (phase1 && left === undefined) {
+      await kvWrite(() => store.delete(key.name));
+    }
     return;
   }
   const live = record
     ? Boolean(record.enabled) && (Number(record.revision) || 0) === before.version
     : Boolean(before.subscription?.enabled);
   if (left !== undefined && !live) return;
-  const written = !phase1 && before.subscription ? JSON.stringify({ uid }) : raw;
+  const written = before.subscription ? JSON.stringify({ uid }) : raw;
   const token = live ? (record ?? before.subscription)?.unsubscribeToken : undefined;
   const linkKey = token ? `${UNSUBSCRIBE_PREFIX}${token}` : '';
-  const linked = Boolean(linkKey) && await store.get(linkKey) === uid;
+  if (linkKey) {
+    renewals.links.add(linkKey);
+    await kvWrite(() => store.put(linkKey, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS }));
+  }
   await kvWrite(() => store.put(key.name, written, { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS }));
-  if (linked) await kvWrite(() => store.put(linkKey, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS }));
-  if (!live && !record) return;
+  if (!live && !parsed) return;
   const { slot: after } = await callSubscriptionStore(env, uid, { action: 'read' });
-  if (record ? after.migratable : after.subscription) return;
+  if (after.subscription || after.migratable) return;
   if (!after.cleanup?.length) await kvWrite(() => store.delete(key.name));
-  if (linked) await kvWrite(() => store.delete(linkKey));
+  if (linkKey) await kvWrite(() => store.delete(linkKey));
 }
 
 /**
@@ -3666,12 +3701,14 @@ async function renewSubscriptionKeys(env: WorkerEnv, key: ListedKey, now: Date, 
  * window: those written before links expired, and any a Worker from before
  * this one writes after a rollback. Once it has passed every link it rests for
  * LINK_EXPIRY_SWEEP_REST_MS and then starts again. The link of an active
- * subscription is renewed with its reader's keys (renewSubscriptionKeys). A
- * link a cancellation deletes while this reads it can be put back, now with an
- * expiry: it points at no subscription, and the next POST from that link
+ * subscription is renewed with its reader's keys (renewSubscriptionKeys); links
+ * written by renewal in this run (`skipKeys`) are skipped so eventual
+ * consistency in KV `list` does not collide with them within the same second.
+ * A link a cancellation deletes while this reads it can be put back, now with
+ * an expiry: it points at no subscription, and the next POST from that link
  * removes it.
  */
-async function sweepUnexpiringLinks(store: KVNamespace, now: Date) {
+async function sweepUnexpiringLinks(store: KVNamespace, now: Date, skipKeys: ReadonlySet<string>) {
   const state = cleanText(await store.get(LINK_EXPIRY_SWEEP_KEY), 2_000);
   const finished = state.startsWith(LINK_EXPIRY_SWEEP_DONE);
   if (finished && now.getTime() - Number(state.slice(LINK_EXPIRY_SWEEP_DONE.length)) < LINK_EXPIRY_SWEEP_REST_MS) return;
@@ -3685,10 +3722,13 @@ async function sweepUnexpiringLinks(store: KVNamespace, now: Date) {
     await store.delete(LINK_EXPIRY_SWEEP_KEY);
     return;
   }
-  await Promise.all((page.keys as ListedKey[]).filter(key => !key.expiration).map(async (key) => {
+  const pending = (page.keys as ListedKey[]).filter(key => !key.expiration && !skipKeys.has(key.name));
+  const results = await mapWithConcurrency(pending, LINK_EXPIRY_SWEEP_CONCURRENCY, async (key) => {
     const uid = await store.get(key.name);
-    if (uid !== null) await store.put(key.name, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS });
-  }));
+    if (uid !== null) await kvWrite(() => store.put(key.name, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS }));
+  });
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
   await store.put(LINK_EXPIRY_SWEEP_KEY, page.list_complete || !page.cursor ? `${LINK_EXPIRY_SWEEP_DONE}${now.getTime()}` : page.cursor);
 }
 
@@ -3784,7 +3824,7 @@ async function processScheduledSubscription(
   key: ListedKey,
   now: Date,
   openAlexRequests: OpenAlexRequests,
-  renewals: { left: number },
+  renewals: RenewalBudget,
 ): Promise<ScheduledOutcome> {
   const phase1 = subscriptionInKv(env) ? await readPhase1Slot(env, subscriptionUid(key.name)) : undefined;
   const record = await loadSubscriptionRecord(env, key.name, phase1);
@@ -3798,7 +3838,8 @@ async function processScheduledSubscription(
   const outcome = await processLoadedSubscription(env, key, now, openAlexRequests, record);
   await renewSubscriptionKeys(env, key, now, Boolean(record?.subscription.enabled && !record.behind), renewals).catch((error: unknown) => {
     // A fixed code, never the message: a KV error can name the key, and so the
-    // reader's uid or unsubscribe token. The key is still due in the next window.
+    // reader's uid or unsubscribe token. Writing the link first keeps the
+    // schedule key due in the next window when renewal fails.
     console.warn('Could not renew the expiry of an email subscription key', error instanceof EmailNotificationError ? error.code : 'EMAIL_KEY_RENEWAL_FAILED');
   });
   // A listed key whose KV read returned nothing counts too, when the object
@@ -4058,7 +4099,7 @@ export async function runEmailNotificationSchedule(env: WorkerEnv, scheduledTime
   // One per run, never module-level: the isolate outlives the run, so a shared
   // map would hand one run's answers to the next and grow without bound.
   const openAlexRequests: OpenAlexRequests = new Map();
-  const renewals = { left: SUBSCRIPTION_KEY_RENEWALS_PER_RUN };
+  const renewals: RenewalBudget = { left: SUBSCRIPTION_KEY_RENEWALS_PER_RUN, links: new Set() };
   let inventoryComplete = false;
   while (!inventoryComplete) {
     const elapsed = Date.now() - startedAt;
@@ -4121,7 +4162,7 @@ export async function runEmailNotificationSchedule(env: WorkerEnv, scheduledTime
     if (!batch.length && !cursor) inventoryComplete = true;
   }
   try {
-    await sweepUnexpiringLinks(env.NOTIFICATION_STORE, now);
+    await sweepUnexpiringLinks(env.NOTIFICATION_STORE, now, renewals.links);
   } catch {
     // A fixed message, never the error's: a KV error can name a link's key.
     console.warn('Could not give the unsubscribe links an expiry');
