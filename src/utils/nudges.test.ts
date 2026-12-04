@@ -915,6 +915,20 @@ test('the ORCID notice stays on every route but My profile, and goes away once a
   assert.equal(on('/feed', true), null, 'a connection made while it was up puts it away');
 });
 
+test('an ORCID answer in another tab hides an invitation already picked in this tab', () => {
+  const storage = fakeStorage();
+  const on = () => noticeOnScreen({
+    picked: ORCID_NUDGE_ID,
+    signedIn: true,
+    pathname: '/feed',
+    privacyOwed: false,
+    orcidAnswered: orcidNudgeAnswered('uid-a', storage),
+  });
+  assert.equal(on(), ORCID_NUDGE_ID);
+  rememberOrcidNudgeAnswer('uid-a', storage);
+  assert.equal(on(), null);
+});
+
 test('the ORCID notice answer belongs to the account: one answering leaves the other asked, and it outlives a sign-out', () => {
   const storage = fakeStorage();
   assert.equal(orcidNudgeAnswered('uid-a', storage), false);
@@ -938,4 +952,27 @@ test('a profile painted from the cache without an iD, whose server read failed, 
   assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: profileServerConfirmed(fromCache) })), false, 'a read the cache answered is not the word of the server either');
   const answered = profileReadOutcome({ status: 'fulfilled', value: { metadata: { fromCache: false } } }, true);
   assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: profileServerConfirmed(answered) })), true, 'the server answer settles it');
+});
+
+test('ENG-249: a nudge choice waits for the account answer on the fit survey, and an owed privacy notice does not', () => {
+  const after = readingMinutePassed(VISIT_START);
+  const waiting = chooseVisitNotice(after, { gates: ON_FEED, privacyOwed: false, surveyPending: true, eligible: ['email-down'] });
+  assert.equal(waiting, after, 'nothing is chosen while the account is being asked');
+  const answered = chooseVisitNotice(waiting, { gates: ON_FEED, privacyOwed: false, eligible: [PMF_SURVEY_ID], random: () => 0 });
+  assert.equal(answered.picked, PMF_SURVEY_ID, 'the survey is chosen once the account says it was not asked');
+  const owed = chooseVisitNotice(VISIT_START, { gates: ON_FEED, privacyOwed: true, surveyPending: true });
+  assert.equal(owed.picked, PRIVACY_NOTICE_ID, 'an owed privacy notice is chosen at once');
+});
+
+test('the ORCID notice waits for the account survey read before taking the visit slot', () => {
+  const after = readingMinutePassed(VISIT_START);
+  const choose = (surveyPending: boolean, surveyDue: boolean) => chooseVisitNotice(after, {
+    gates: ON_FEED,
+    privacyOwed: false,
+    surveyPending,
+    eligible: visitNudgeCandidates({ emailProblem: false, surveyDue, orcidOffered: true }),
+  });
+  assert.equal(choose(true, false), after);
+  assert.equal(choose(false, true).picked, PMF_SURVEY_ID);
+  assert.equal(choose(false, false).picked, ORCID_NUDGE_ID);
 });
