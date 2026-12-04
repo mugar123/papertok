@@ -125,6 +125,41 @@ async function settleArxivPaper(answer: ArxivAnswer, bareId: string, openAlex?: 
   }
 }
 
+/**
+ * The paper an arXiv id names, for a search result: the first record arXiv or
+ * OpenAlex answers with, both asked at once. Unlike `loadArxivPaper`, nothing
+ * waits for enrichment: the search has 5 s for its whole answer, and the
+ * reader page enriches the paper when it opens.
+ *
+ * Null only when both answered and neither holds the paper. When neither found
+ * it and arXiv failed, arXiv's failure rejects, since a refused lookup is not
+ * a missing paper. (OpenAlex's own failures already resolve to null.)
+ */
+export async function findArxivPaper(arxivId: string, {
+  signal,
+  fetchArxiv = fetchPapersByIds,
+  fetchViaOpenAlex = fetchPaperByArxivIdViaOpenAlex,
+}: {
+  signal?: AbortSignal;
+  fetchArxiv?: (ids: string[]) => Promise<Paper[]>;
+  fetchViaOpenAlex?: (id: string) => Promise<{ paper: Paper } | null>;
+} = {}): Promise<Paper | null> {
+  signal?.throwIfAborted();
+  const bareId = arxivId.replace(/v\d+$/i, '');
+  const arxiv = Promise.resolve().then(() => fetchArxiv([arxivId])).then(papers => papers[0] || null);
+  const openAlex = Promise.resolve().then(() => fetchViaOpenAlex(bareId)).then(found => (found ? withArxivPdf(found.paper, bareId) : null));
+  const found = Promise.any([arxiv, openAlex].map(answer => answer.then(paper => paper ?? Promise.reject(new Error('not found')))))
+    .catch(async () => {
+      const [arxivAnswer] = await Promise.allSettled([arxiv, openAlex]);
+      if (arxivAnswer.status === 'rejected') throw arxivAnswer.reason;
+      return null;
+    });
+  if (!signal) return found;
+  return Promise.race([found, new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  })]);
+}
+
 // The PDF link is derived from the arXiv id we were asked for, since OpenAlex
 // only sometimes carries one.
 function withArxivPdf(paper: Paper, bareId: string): Paper {

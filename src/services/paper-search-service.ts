@@ -8,7 +8,7 @@ import { searchPapers as searchArxivPapers } from './arxiv-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 import { fetchWorkerSourceJson } from './worker-api-client.ts';
 import { mergeRankedPapers } from './paper-search-merge.ts';
-import { fetchOpenReviewPaper, loadArxivPaper } from './paper-lookup.ts';
+import { fetchOpenReviewPaper, findArxivPaper } from './paper-lookup.ts';
 import { normalizeSearchText } from '../utils/search-relevance.ts';
 import { getPaperKey, normalizeArxivId, normalizeOpenReviewId } from '../utils/public-navigation.ts';
 import { settleWithin } from '../utils/async-timing.ts';
@@ -52,9 +52,11 @@ import { settleWithin } from '../utils/async-timing.ts';
  * A pasted arXiv link or id (`arxiv.org/abs/2307.09288`, `/pdf/…`, `/html/…`,
  * `arXiv:2307.09288`, `hep-th/9901001`) is the same case for arXiv: as text,
  * the link matched nothing, because OpenAlex and arXiv's `all:"…"` compare it
- * with titles and abstracts. It is looked up by id through `loadArxivPaper`,
- * the reader's own lookup (arXiv, with OpenAlex's copy when arXiv is slow or
- * refuses), and its failure names arXiv as the provider.
+ * with titles and abstracts. It is looked up by id through `findArxivPaper`
+ * (arXiv and OpenAlex at once, the first record either holds), and its
+ * failure names arXiv as the provider. A bare id may be text someone meant to
+ * search, so it is looked up beside the text search, and the paper it names
+ * leads the results when there is one.
  */
 export const PAPER_SEARCH_LIMIT = 10;
 export const ARXIV_SEARCH_LIMIT = 10;
@@ -69,20 +71,40 @@ const openAlexAdapter = new OpenAlexAdapter();
 
 const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|format)\/([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
 
+const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
+
 /**
- * The arXiv id a search names, or ''. A link on arxiv.org (abstract, PDF,
- * HTML or format page, query and fragment dropped), an `arXiv:` id or a bare
- * one. A modern id must have the digits of its month: four after the dot
- * until December 2014, five from January 2015. So a half-typed `2307.0928`
- * is not looked up as a paper that cannot exist, and searches as text.
+ * The arXiv id a search names, and whether the search said it was one (a link
+ * or an `arXiv:` prefix) rather than typed a bare id. Null when it names none.
+ *
+ * Accepted: a link on arxiv.org (abstract, PDF, HTML or format page, query
+ * and fragment dropped), an `arXiv:` id or a bare one. The id has to be one
+ * arXiv could have issued: a modern `YYMM.N…` from 0704 on, with a real month
+ * and the month's digit count (four after the dot until 1412, five from 1501),
+ * so neither `2023.12345` nor a half-typed `2307.0928` is taken for one; an
+ * old-style `archive/YYMMNNN` from 9108 to 0703. Its subject class is dropped
+ * (`math.AG/0601001` is `math/0601001`): arXiv and OpenAlex know the paper
+ * only under the archive.
  */
-export function arxivIdFromSearchText(value: unknown) {
+function parseArxivSearch(value: unknown) {
   const text = String(value || '').trim();
   const linked = text.match(ARXIV_LINK);
-  const arxivId = normalizeArxivId(linked ? linked[1] : text);
-  const modern = arxivId.match(/^(\d{4})\.(\d+)/);
-  if (modern && (Number(modern[1]) >= 1501) !== (modern[2].length === 5)) return '';
-  return arxivId;
+  const arxivId = normalizeArxivId(linked ? linked[1] : text).replace(/^([a-z-]+)\.[a-z-]+\//, '$1/');
+  if (!arxivId) return null;
+  const modern = arxivId.match(/^(\d{2})(\d{2})\.(\d+)/);
+  if (modern) {
+    const [, yy, mm, number] = modern;
+    if (!validMonth(mm) || `${yy}${mm}` < '0704' || (`${yy}${mm}` >= '1501') !== (number.length === 5)) return null;
+  } else {
+    const [, yy = '', mm = ''] = arxivId.match(/\/(\d{2})(\d{2})/) || [];
+    if (!validMonth(mm) || (yy < '91' && `${yy}${mm}` > '0703')) return null;
+  }
+  return { arxivId, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
+}
+
+/** The arXiv id a search names (`parseArxivSearch`), or ''. */
+export function arxivIdFromSearchText(value: unknown) {
+  return parseArxivSearch(value)?.arxivId || '';
 }
 
 /**
@@ -115,7 +137,7 @@ export const DEFAULT_PAPER_SEARCH_PROVIDERS = Object.freeze({
     return openReviewSearchPapers(data?.notes || []);
   },
   findOpenReviewPaper: (id: string) => fetchOpenReviewPaper(id, { timeoutMs: OPENREVIEW_SEARCH_TIMEOUT_MS }),
-  findArxivPaper: (id: string) => loadArxivPaper(id),
+  findArxivPaper: (id: string, options?: { signal?: AbortSignal }) => findArxivPaper(id, options),
 });
 
 interface PaperSearchProviders {
@@ -124,7 +146,7 @@ interface PaperSearchProviders {
   // Optional so a caller that injects its own two sources asks nobody else.
   searchOpenReview?(query: string, limit: number): Promise<Paper[] | void>;
   findOpenReviewPaper?(id: string): Promise<Paper | null>;
-  findArxivPaper?(id: string): Promise<Paper | null>;
+  findArxivPaper?(id: string, options?: { signal?: AbortSignal }): Promise<Paper | null>;
 }
 
 function papersFrom(value: Paper[] | { papers: Paper[] } | void) {
@@ -154,15 +176,24 @@ export async function searchPapersAcrossSources(query: unknown, {
     return paper ? [paper] : [];
   }
 
-  const arxivId = arxivIdFromSearchText(term);
-  if (arxivId && providers.findArxivPaper) {
-    const lookup = await settleWithin(Promise.resolve().then(() => providers.findArxivPaper?.(arxivId)), arxivTimeoutMs);
+  // A link or an `arXiv:` id says what it is: its paper is the whole answer.
+  // A bare id may have been meant as text, so it is looked up beside the text
+  // search, inside the same deadline, and its paper leads when there is one.
+  const arxivSearch = parseArxivSearch(term);
+  const findArxivPaper = providers.findArxivPaper;
+  const arxivLookup = arxivSearch && findArxivPaper
+    ? settleWithin(Promise.resolve().then(() => findArxivPaper(arxivSearch.arxivId, { signal })), arxivTimeoutMs)
+    : null;
+  if (arxivSearch?.explicit && arxivLookup) {
+    const lookup = await arxivLookup;
+    if (signal?.aborted) throw signal.reason;
     if (lookup.status === 'fulfilled') return lookup.value ? [lookup.value] : [];
     const error = lookup.status === 'rejected' && lookup.reason instanceof Error
       ? lookup.reason
       : Object.assign(new Error('Could not look up the arXiv paper', { cause: lookup.status === 'rejected' ? lookup.reason : undefined }), {
         name: lookup.status === 'timed_out' ? 'TimeoutError' : 'Error',
       });
+    // Named in the outage notice as arXiv's, like OpenReview's above.
     throw Object.assign(error, { searchSource: 'arxiv' });
   }
 
@@ -186,6 +217,12 @@ export async function searchPapersAcrossSources(query: unknown, {
     ...(openReview.status === 'fulfilled' ? papersFrom(openReview.value) : []),
   ];
   const results = mergeRankedPapers(term, openAlexPapers, otherPapers, { limit, minimumTitleScore: comparableTitle ? 80 : 0 });
+  const named = arxivLookup ? await arxivLookup : null;
+  if (named?.status === 'fulfilled' && named.value && arxivSearch) {
+    const bareId = arxivSearch.arxivId.replace(/v\d+$/, '');
+    const others = results.filter(paper => normalizeArxivId(paper.arxivId).replace(/v\d+$/, '') !== bareId);
+    return [named.value, ...others].slice(0, limit);
+  }
   if (results.length === 0) {
     if (openAlex.status === 'rejected') throw openAlex.reason;
     if (openAlex.status === 'timed_out') throw new DOMException('Paper search timed out', 'TimeoutError');

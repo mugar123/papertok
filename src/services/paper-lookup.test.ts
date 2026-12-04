@@ -6,7 +6,7 @@ import test from 'node:test';
 import { arxivPaper } from './arxiv-records.ts';
 import { encodePaperKey, parsePaperKey } from '../utils/public-navigation.ts';
 import { openAlexClient } from './open-alex-client.ts';
-import { fetchOpenReviewPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
+import { fetchOpenReviewPaper, findArxivPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
 
 // PAP-88: the public paper page opens a DOI as one OpenAlex work, which is
 // free and never refused by the Worker's budget. It used to ask for a works
@@ -207,4 +207,66 @@ test('when OpenAlex does not know the paper, a slow arXiv is waited for and noth
   const paper = await loadArxivPaper('1409.0473', { pageWaitMs, fetchArxiv: arxivAfter(300, () => [arxivRecord('1409.0473')]) });
   assert.equal(asked.length, 1);
   assert.equal(paper?.primaryCategory, 'cs.CL');
+});
+
+const searchPaper = (arxivId: string, title: string): Paper => ({
+  id: arxivId,
+  arxivId,
+  title,
+  abstract: '',
+  authors: [{ name: 'Someone Else' }],
+  sources: { primary: 'arxiv', enrichedBy: [] },
+});
+
+test('a searched arXiv id takes the first record either source holds, without waiting for the other', async () => {
+  const slow = new Promise<never>(() => {});
+  const fromArxiv = await findArxivPaper('2307.09288v2', {
+    fetchArxiv: async ids => [searchPaper(ids[0], 'Llama 2')],
+    fetchViaOpenAlex: () => slow,
+  });
+  assert.equal(fromArxiv?.title, 'Llama 2');
+  const fromOpenAlex = await findArxivPaper('2307.09288', {
+    fetchArxiv: () => slow,
+    fetchViaOpenAlex: async id => ({ paper: searchPaper(id, 'Llama 2 (OpenAlex)') }),
+  });
+  assert.equal(fromOpenAlex?.title, 'Llama 2 (OpenAlex)');
+  assert.equal(fromOpenAlex?.pdfUrl, 'https://arxiv.org/pdf/2307.09288');
+});
+
+test('a searched arXiv id neither source holds is null, but a refused arXiv is a failure', async () => {
+  assert.equal(await findArxivPaper('2401.99999', { fetchArxiv: async () => [], fetchViaOpenAlex: async () => null }), null);
+  await assert.rejects(
+    findArxivPaper('2401.99999', {
+      fetchArxiv: async () => { throw Object.assign(new Error('arXiv returned 429'), { status: 429 }); },
+      fetchViaOpenAlex: async () => null,
+    }),
+    /429/,
+  );
+  // OpenAlex holds it: arXiv's refusal costs nothing.
+  const paper = await findArxivPaper('2307.09288', {
+    fetchArxiv: async () => { throw new Error('arXiv returned 429'); },
+    fetchViaOpenAlex: async id => ({ paper: searchPaper(id, 'Llama 2') }),
+  });
+  assert.equal(paper?.title, 'Llama 2');
+});
+
+test('a cancelled search asks nobody, and one cancelled while waiting stops waiting', async () => {
+  let asked = 0;
+  await assert.rejects(
+    findArxivPaper('2307.09288', {
+      signal: AbortSignal.abort(),
+      fetchArxiv: async () => { asked += 1; return []; },
+      fetchViaOpenAlex: async () => { asked += 1; return null; },
+    }),
+    (error: Error) => error.name === 'AbortError',
+  );
+  assert.equal(asked, 0);
+  const controller = new AbortController();
+  const waiting = findArxivPaper('2307.09288', {
+    signal: controller.signal,
+    fetchArxiv: () => new Promise(() => {}),
+    fetchViaOpenAlex: () => new Promise(() => {}),
+  });
+  controller.abort();
+  await assert.rejects(waiting, (error: Error) => error.name === 'AbortError');
 });
