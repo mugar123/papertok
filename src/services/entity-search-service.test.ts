@@ -229,6 +229,22 @@ test('a chosen type is searched alone, and a type opened later is asked for then
   assert.deepEqual(snapshot.results.papers, [paper]);
 });
 
+test('a pasted arXiv link is answered by the search alone, a confirmed miss included', async () => {
+  const citing: Paper = { ...paper, id: 'openalex:W77', title: 'Follow-up to arXiv:2401.99999', abstract: 'Extends https://arxiv.org/abs/2401.99999.' };
+  for (const query of ['arXiv:2401.99999', 'https://arxiv.org/abs/2401.99999']) {
+    const updates: SearchSnapshot[] = [];
+    const result = await searchEntities(query, {
+      knownPapers: [citing],
+      signal: new AbortController().signal,
+      timeouts,
+      sources: { ...emptySources, papers: async () => [] },
+      onUpdate: snapshot => updates.push(snapshot),
+    }).ask('papers');
+    assert.deepEqual(updates[0].results.papers, [], query);
+    assert.deepEqual(result.results.papers, [], query);
+  }
+});
+
 test('the paper a pasted arXiv id names stays first above loaded papers that only mention the id', async () => {
   const named: Paper = { ...paper, id: '2307.09288', arxivId: '2307.09288', title: 'Llama 2: Open Foundation and Fine-Tuned Chat Models' };
   const mentions = Array.from({ length: 10 }, (_, index): Paper => ({ ...paper, id: `openalex:W${index + 10}`, title: `Results for 2307.09288 number ${index}` }));

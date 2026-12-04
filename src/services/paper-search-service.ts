@@ -74,6 +74,15 @@ const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|h
 
 const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
 
+// The archives arXiv's old-style ids (to March 2007) were filed under. The
+// list is closed: arXiv answers any other `word/YYMMNNN` with an error entry.
+const OLD_ARXIV_ARCHIVES = new Set([
+  'acc-phys', 'adap-org', 'alg-geom', 'ao-sci', 'astro-ph', 'atom-ph', 'bayes-an', 'chao-dyn', 'chem-ph',
+  'cmp-lg', 'comp-gas', 'cond-mat', 'cs', 'dg-ga', 'funct-an', 'gr-qc', 'hep-ex', 'hep-lat', 'hep-ph',
+  'hep-th', 'math', 'math-ph', 'mtrl-th', 'nlin', 'nucl-ex', 'nucl-th', 'patt-sol', 'physics', 'plasm-ph',
+  'q-alg', 'q-bio', 'quant-ph', 'solv-int', 'supr-con',
+]);
+
 /**
  * The arXiv id a search names, and whether the search said it was one (a link
  * or an `arXiv:` prefix) rather than typed a bare id. Null when it names none.
@@ -83,24 +92,28 @@ const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
  * arXiv could have issued: a modern `YYMM.N…` from 0704 on, with a real month
  * and the month's digit count (four after the dot until 1412, five from 1501),
  * so neither `2023.12345` nor a half-typed `2307.0928` is taken for one; an
- * old-style `archive/YYMMNNN` from 9108 to 0703. Its subject class is dropped
- * (`math.AG/0601001` is `math/0601001`): arXiv and OpenAlex know the paper
- * only under the archive.
+ * old-style `archive/YYMMNNN` from 9108 to 0703, in one of arXiv's archives.
+ * Its subject class is dropped (`math.AG/0601001` is `math/0601001`): arXiv
+ * and OpenAlex know the paper only under the archive.
  */
-function parseArxivSearch(value: unknown) {
+export function parseArxivSearch(value: unknown) {
   const text = String(value || '').trim();
   const linked = text.match(ARXIV_LINK);
-  const arxivId = normalizeArxivId(linked ? linked[1] : text).replace(/^([a-z-]+)\.[a-z-]+\//, '$1/');
-  if (!arxivId) return null;
-  const modern = arxivId.match(/^(\d{2})(\d{2})\.(\d+)/);
+  const normalized = normalizeArxivId(linked ? linked[1] : text);
+  if (!normalized) return null;
+  const modern = normalized.match(/^(\d{2})(\d{2})\.(\d+)/);
   if (modern) {
     const [, yy, mm, number] = modern;
-    if (!validMonth(mm) || `${yy}${mm}` < '0704' || (`${yy}${mm}` >= '1501') !== (number.length === 5)) return null;
-  } else {
-    const [, yy = '', mm = ''] = arxivId.match(/\/(\d{2})(\d{2})/) || [];
-    if (!validMonth(mm) || (yy < '91' && `${yy}${mm}` > '0703')) return null;
+    const yymm = `${yy}${mm}`;
+    if (!validMonth(mm) || yymm < '0704' || (yymm >= '1501') !== (number.length === 5)) return null;
+    return { arxivId: normalized, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
   }
-  return { arxivId, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
+  const old = normalized.match(/^([a-z-]+)(?:\.[a-z0-9-]+)?\/((\d{2})(\d{2})\d{3}(?:v\d+)?)$/);
+  if (!old) return null;
+  const [, archive, number, yy, mm] = old;
+  const yymm = `${yy}${mm}`;
+  if (!OLD_ARXIV_ARCHIVES.has(archive) || !validMonth(mm) || (yymm < '9108' && yymm > '0703')) return null;
+  return { arxivId: `${archive}/${number}`, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
 }
 
 /** An arXiv id without its version or an old-style id's subject class. */

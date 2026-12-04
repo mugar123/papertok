@@ -2,7 +2,7 @@ import type { Paper } from '../models/paper.ts';
 import type { OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from './adapters/open-alex-types.ts';
 import type { Project } from './open-aire-service.ts';
 import { searchProjects } from './open-aire-service.ts';
-import { arxivIdFromSearchText, searchPapersAcrossSources } from './paper-search-service.ts';
+import { parseArxivSearch, searchPapersAcrossSources } from './paper-search-service.ts';
 import { searchAuthors, searchConcepts, searchInstitutions, enrichAuthorInstitutionLocalization } from './open-alex-service.ts';
 import { authorProminenceWeight, authorSearchValues, filterRelevantSearchResults, isOrganisationAuthorRecord } from '../utils/search-relevance.ts';
 import { PaperBuilder } from './paper-builder.ts';
@@ -65,7 +65,13 @@ export interface EntitySearch {
 export function searchEntities(query: string, {
   signal, onUpdate, knownPapers = [], sources = providers, timeouts = SECTION_TIMEOUTS,
 }: { signal: AbortSignal; knownPapers?: Paper[]; onUpdate: (snapshot: SearchSnapshot) => void; sources?: SearchProviders; timeouts?: typeof SECTION_TIMEOUTS }): EntitySearch {
-  const localPapers = rankPaperSearchResults(query, knownPapers.filter(paper => scorePaperSearchMatch(query, paper) >= 80)).slice(0, 10);
+  // A pasted arXiv link or `arXiv:` id names one paper: the search's answer is
+  // the whole answer, a confirmed miss included, so no loaded paper that only
+  // cites it is suggested.
+  const arxivSearch = parseArxivSearch(query);
+  const localPapers = arxivSearch?.explicit
+    ? []
+    : rankPaperSearchResults(query, knownPapers.filter(paper => scorePaperSearchMatch(query, paper) >= 80)).slice(0, 10);
   let snapshot: SearchSnapshot = { results: { ...EMPTY_SEARCH.results, papers: localPapers }, pending: [...SEARCH_SECTIONS], issues: [] };
   const publish = () => { if (!signal.aborted) onUpdate(snapshot); };
   publish();
@@ -92,10 +98,9 @@ export function searchEntities(query: string, {
   const reveal = (outcome: Awaited<ReturnType<typeof search>>) => {
     snapshot = {
       results: { ...snapshot.results, [outcome.section]: outcome.section === 'papers' && localPapers.length > 0
-        // A pasted arXiv id or link names its paper, which the search put
-        // first; ranking by title would put papers that only mention the id
-        // above it.
-        ? (arxivIdFromSearchText(query)
+        // A bare arXiv id leads with its paper; ranking by title would put
+        // loaded papers that only mention the id above it.
+        ? (arxivSearch
           ? PaperBuilder.deduplicate([...outcome.items as Paper[], ...localPapers])
           : rankPaperSearchResults(query, PaperBuilder.deduplicate([...localPapers, ...outcome.items as Paper[]]))).slice(0, 10)
         : outcome.items },

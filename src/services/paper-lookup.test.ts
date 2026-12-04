@@ -267,6 +267,8 @@ test('a cancelled search asks nobody, and one cancelled while waiting stops wait
     fetchArxiv: () => new Promise(() => {}),
     fetchViaOpenAlex: () => new Promise(() => {}),
   });
+  // Both requests are in flight before the cancellation.
+  await new Promise(resolve => setTimeout(resolve, 0));
   controller.abort();
   await assert.rejects(waiting, (error: Error) => error.name === 'AbortError');
 });

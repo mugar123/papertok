@@ -428,6 +428,8 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['math.AG/0601001', 'math/0601001'],
     ['https://arxiv.org/abs/cs.AI/0601001v2', 'cs/0601001v2'],
     ['cond-mat/0703001', 'cond-mat/0703001'],
+    ['hep-th/9108001', 'hep-th/9108001'],
+    ['math-ph/0601001', 'math-ph/0601001'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -440,6 +442,11 @@ test('text that only looks like an arXiv id is searched as text', () => {
     '1234.5678',
     '0612.1234', // before arXiv's modern ids began (0704)
     'hep-th/0801001', // after the old-style ids ended (0703)
+    'hep-th/9107001', // before arXiv began (9108)
+    'foo/0601001', // not one of arXiv's archives: arXiv answers with an "Error" entry
+    'iso/0501234',
+    'a1.b2/0601001',
+    'https://arxiv.org/abs/foo/0601001',
     'llama 2',
     'https://arxiv.org/list/cs.CL/recent',
     'https://notarxiv.org/abs/2307.09288',
@@ -520,17 +527,25 @@ test('an arXiv that cannot be reached for a pasted link rejects and names itself
 
 test('a cancelled search for a pasted link rejects with the cancellation, not an arXiv outage', async () => {
   const controller = new AbortController();
+  let asked = false;
   const searching = searchPapersAcrossSources('https://arxiv.org/abs/2307.09288', {
     signal: controller.signal,
     providers: {
       ...providersWith(),
       findArxivPaper: (_id: string, { signal }: { signal?: AbortSignal } = {}) => new Promise<null>((_resolve, reject) => {
+        asked = true;
+        if (signal?.aborted) { reject(signal.reason); return; }
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
       }),
     },
   });
+  // Cancelled while the lookup is in flight, not before it starts.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(asked);
+  const startedAt = Date.now();
   controller.abort();
   await assert.rejects(searching, (error: Error & { searchSource?: string }) => error.name === 'AbortError' && error.searchSource === undefined);
+  assert.ok(Date.now() - startedAt < 1_000, 'the cancellation ends the wait, not the search deadline');
 });
 
 test('the default providers look a pasted arXiv id up', () => {
