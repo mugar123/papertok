@@ -739,7 +739,11 @@
         site's data. It also keeps a copy of the app version you were last shown the survey
         for, which your account keeps too, so the survey is shown once per version on any
         device; the copy stays in this browser also after you sign out, and is removed when
-        you clear the site's data or delete the account from Settings in this browser. While usage analytics is
+        you clear the site's data or delete the account from Settings in this browser.
+        PaperTok records whether you answered the ORCID invitation only in this browser,
+        under your account identifier, so it can skip the invitation. The record stays
+        after sign-out. Clearing the site's data or deleting the account from Settings in
+        this browser removes it. While usage analytics is
         enabled, PostHog also keeps an
         identifier and your choice in a cookie and in local storage, as described under
         Analytics. When the browser blocks the Google or GitHub sign-in window, the tab goes
