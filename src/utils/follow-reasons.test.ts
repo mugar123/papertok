@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type { FollowEntity } from './following.ts';
+import { getFollowDisplayName } from './follow-display-name.ts';
 import { feedReason } from './feed-reason.ts';
 import { followedOnCard } from './follow-reasons.ts';
 
@@ -13,15 +15,20 @@ function followLabel(...args: Parameters<typeof followedOnCard>) {
   return feedReason({}, followedOnCard(...args), 'following', 'Research Paper')?.text ?? null;
 }
 
-test('a card with several follows names one, authors before topics before journals', () => {
+test('a card with several follows names one, authors before topics before institutions before projects', () => {
   assert.equal(
-    followLabel([match('journal'), match('topic'), match('author', 'Emmy Noether')], null, all),
+    followLabel([match('project'), match('topic'), match('author', 'Emmy Noether')], null, all),
     'Because you follow Emmy Noether',
   );
-  assert.equal(followLabel([match('journal'), match('topic')], null, all), 'Because you follow The topic');
-  assert.equal(followLabel([match('journal'), match('project'), match('institution')], null, all), 'Because you follow The institution');
-  assert.equal(followLabel([match('journal'), match('project')], null, all), 'Because you follow The project');
-  assert.equal(followLabel([match('journal')], null, all), 'Because you follow The journal');
+  assert.equal(followLabel([match('project'), match('topic')], null, all), 'Because you follow The topic');
+  assert.equal(followLabel([match('project'), match('institution')], null, all), 'Because you follow The institution');
+  assert.equal(followLabel([match('project')], null, all), 'Because you follow The project');
+});
+
+// A custom feed's journal comes back as a match of its lane, but no journal is
+// followed, so it names no card.
+test('a journal match names no follow', () => {
+  assert.equal(followLabel([match('journal')], null, all), null);
 });
 
 test('a followed author found on the card is named before a request match of another type', () => {
@@ -50,6 +57,65 @@ test('a match that carries its id for a name has no name to show', () => {
 });
 
 test('the reader\'s stored follow names the match before the name the corpus echoed', () => {
-  assert.equal(followLabel([match('topic', 'Old name')], null, all, () => 'New name'), 'Because you follow New name');
+  assert.equal(followLabel([match('topic', 'Old name')], null, all, () => match('topic', 'New name')), 'Because you follow New name');
   assert.equal(followLabel([match('topic', 'Old name')], null, all, () => undefined), 'Because you follow Old name');
+});
+
+test('a stored follow without a display name falls back to the corpus name, then the type', () => {
+  const stored = { type: 'topic', canonicalId: 'topic-1' } as FollowEntity;
+  assert.equal(followLabel([match('topic', 'Optics')], null, all, () => stored), 'Because you follow Optics');
+  assert.equal(followLabel([match('topic', 'topic-1')], null, all, () => stored), 'Because you follow this topic');
+});
+
+test('a non-string or blank English label leaves the stored name usable', () => {
+  for (const labelEn of [42, '   ']) {
+    const metadata: Record<string, unknown> = { labelEn };
+    const stored = { ...match('topic', 'Optics'), metadata };
+    assert.equal(followLabel([match('topic', 'Old name')], null, all, () => stored), 'Because you follow Optics');
+  }
+});
+
+test('a For You card names a legacy topic follow in English', () => {
+  const stored = { type: 'topic' as const, canonicalId: 'physics', displayName: 'Física' };
+  const echoed = { ...stored, displayName: 'Physics' };
+  const followed = followedOnCard([echoed], null, all, () => stored);
+  assert.equal(feedReason({}, followed, 'feed', 'Quantum Physics')?.text, 'Because you follow Physics');
+});
+
+test('a named corpus match resolves by topic id when there is no stored follow', () => {
+  const topic = { type: 'topic' as const, canonicalId: 'physics', displayName: 'Física' };
+  assert.equal(followLabel([topic], null, all), 'Because you follow Physics');
+  assert.equal(followLabel([{ ...topic, displayName: 'physics' }], null, all), 'Because you follow this topic');
+});
+
+test('the canonical taxonomy label takes precedence over a stored English label', () => {
+  const echoed = { type: 'topic' as const, canonicalId: 'physics', displayName: 'physics' };
+  const stored = { ...echoed, displayName: 'Física', metadata: { labelEn: 'Physical sciences' } };
+  assert.equal(followLabel([echoed], null, all, () => stored), 'Because you follow Physics');
+});
+
+test('keywords keep the text the reader typed, including capitalization', () => {
+  for (const text of ['ondas de luz', 'pHySiCs']) {
+    const keyword = { type: 'topic' as const, canonicalId: 'query-1234abcd', displayName: text, metadata: { query: text, labelEn: 'Waves' } };
+    assert.equal(followLabel([keyword], null, all), `Because you follow ${text}`);
+  }
+});
+
+test('the digest resolves keyword text and prefers a supplied English label', () => {
+  const keyword = { type: 'topic' as const, canonicalId: 'query-1234abcd', displayName: 'pHySiCs' };
+  assert.equal(getFollowDisplayName(keyword, 'digest'), 'Physics');
+  assert.equal(getFollowDisplayName({ ...keyword, metadata: { labelEn: 'Physical sciences' } }, 'digest'), 'Physical sciences');
+});
+
+test('a legacy topic outside the taxonomy keeps its name even if the id looks like words', () => {
+  const topic = { type: 'topic' as const, canonicalId: 'old-subject-17', displayName: 'Ondas de materia' };
+  assert.equal(followLabel([topic], null, all), 'Because you follow Ondas de materia');
+});
+
+test('an institution uses its English name and authors and projects keep their names', () => {
+  const institution = { ...match('institution', 'Universidad de Salamanca'), metadata: { localizedNames: { en: 'University of Salamanca' } } };
+  assert.equal(followLabel([institution], null, all), 'Because you follow University of Salamanca');
+  for (const entity of [match('author', 'Óscar Díaz'), match('project', 'Luz y Materia')]) {
+    assert.equal(followLabel([entity], null, all), `Because you follow ${entity.displayName}`);
+  }
 });

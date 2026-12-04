@@ -1,4 +1,4 @@
-import type { Paper, PaperAuthor, PaperFollowMatch } from '../models/paper.ts';
+import type { Paper, PaperAuthor } from '../models/paper.ts';
 import { isDigestFollow, type FollowEntity } from '../utils/following.ts';
 type NotificationPaper = Partial<Paper>;
 export interface NotificationPreferences { enabled?: boolean; maxPapers?: number; frequency?: string; language?: string; email?: string; lastSentAt?: string | null; lastTestAt?: string | null }
@@ -8,13 +8,12 @@ interface EmailHealth { configured?: boolean; available?: boolean; provider?: st
 import { auth } from './firebase.ts';
 import { authenticatedWorkerFetch, trustedWorkerUrl } from './worker-api-client.ts';
 import { areaKeyForPaper } from '../utils/area-accent.ts';
-import { getLocalizedInstitutionName } from '../utils/institution-localization.ts';
+import { getFollowDisplayName } from '../utils/follow-display-name.ts';
 import {
   isOpaqueQueryTopicText,
   MAX_QUERY_TOPIC_CATEGORY_IDS,
   MAX_QUERY_TOPIC_LENGTH,
   MAX_QUERY_TOPIC_SOURCE_LENGTH,
-  resolvePaperTopic,
 } from '../utils/topic-navigation.ts';
 
 export class EmailNotificationServiceError extends Error {
@@ -32,24 +31,6 @@ function apiBase() {
   const value = import.meta.env.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '');
   if (!value) throw new EmailNotificationServiceError('EMAIL_NOT_CONFIGURED');
   return value;
-}
-
-function localizedFollowName(follow: Partial<FollowEntity>) {
-  if (follow.type === 'institution') {
-    return getLocalizedInstitutionName({
-      display_name: follow.displayName,
-      metadata: follow.metadata,
-    }) || follow.displayName;
-  }
-
-  if (follow.type === 'topic') {
-    const localizedMetadataLabel = follow.metadata?.labelEn;
-    const localTopic = resolvePaperTopic(follow.canonicalId)
-      || resolvePaperTopic(follow.displayName);
-    return localizedMetadataLabel || localTopic?.label || follow.displayName;
-  }
-
-  return follow.displayName;
 }
 
 function cleanMetadataText(value: unknown, maxLength: number) {
@@ -76,7 +57,7 @@ export function serializeFollowForNotifications(follow: Partial<FollowEntity> = 
   return {
     type: follow.type,
     canonicalId: follow.canonicalId,
-    displayName: localizedFollowName(follow),
+    displayName: getFollowDisplayName(follow, 'digest'),
     externalIds: {
       ...(follow.externalIds?.ror ? { ror: follow.externalIds.ror } : {}),
       ...(follow.externalIds?.orcid ? { orcid: follow.externalIds.orcid } : {}),
@@ -168,15 +149,12 @@ export async function getEmailNotificationHealth() {
 }
 
 /**
- * Whether the reader follows anything the weekly digest is built from. A
- * journal is not (D6), so a reader who follows only journals gets the digest
- * from their chosen categories or connected ORCID iD.
+ * Whether the reader follows anything the weekly digest is built from: every
+ * type a reader can follow (`DIGEST_FOLLOW_TYPES`).
  */
 export function hasDigestFollows(follows: readonly Partial<FollowEntity>[]) {
   return follows.some(isDigestFollow);
 }
-
-const isJournalMatch = (match: PaperFollowMatch | string) => typeof match !== 'string' && match.type === 'journal';
 
 /**
  * The body of a preferences save. The digest is weekly for everyone; the
@@ -202,11 +180,7 @@ export function buildNotificationPreferencesPayload(preferences: NotificationPre
     // English-only must not keep the emails in Spanish.
     language: 'en',
     follows: follows.filter(isDigestFollow).slice(0, 40).map(follow => serializeFollowForNotifications(follow)),
-    // A paper that matches journals only is not in the digest. Any other
-    // match keeps it, a legacy string match included: the Worker drops that
-    // match (`sanitizeFollow`) and keeps the paper, as before journals.
     previewItems: previewItems
-      .filter(paper => !paper._followedEntityMatches?.length || !paper._followedEntityMatches.every(isJournalMatch))
       .slice(0, 20)
       .map(paper => serializeUpdateForNotifications(paper)),
     ...(interests ? { interests: [...new Set(interests)].sort() } : {}),

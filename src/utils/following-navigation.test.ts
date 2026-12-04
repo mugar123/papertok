@@ -24,13 +24,6 @@ test('uses the display name for a legacy author follow', () => {
   );
 });
 
-test("a followed journal opens the Explorer's page of its OpenAlex source", () => {
-  assert.equal(
-    getFollowedEntityPath({ type: 'journal', canonicalId: 'S23254222', displayName: 'American Economic Review' }),
-    '/explorer/source/S23254222?name=American+Economic+Review',
-  );
-});
-
 test('keeps project navigation metadata and rejects unsupported entities', () => {
   assert.equal(
     getFollowedEntityPath({
@@ -42,4 +35,25 @@ test('keeps project navigation metadata and rejects unsupported entities', () =>
     '/explorer/project/10101?name=Project+Atlas&funder=ERC',
   );
   assert.equal(getFollowedEntityPath({ type: 'source' as never }), '/settings/following');
+});
+
+test('the Explorer receives the English name for its loading heading', () => {
+  const path = getFollowedEntityPath({
+    type: 'topic', canonicalId: 'T123', displayName: 'Física', metadata: { labelEn: 'Physics' },
+  });
+  assert.equal(path, '/explorer/topic/T123?name=Physics');
+});
+
+test('a keyword route keeps the text its search uses', () => {
+  const path = getFollowedEntityPath({
+    type: 'topic', canonicalId: 'query-1234abcd', displayName: 'ondas', metadata: { labelEn: 'Waves' },
+  });
+  assert.equal(path, '/explorer/topic/query-1234abcd?name=ondas');
+});
+
+test('a taxonomy route opens under the canonical English label', () => {
+  const path = getFollowedEntityPath({
+    type: 'topic', canonicalId: 'physics', displayName: 'Física', metadata: { labelEn: 'Physical sciences' },
+  });
+  assert.equal(path, '/explorer/topic/physics?name=Physics');
 });

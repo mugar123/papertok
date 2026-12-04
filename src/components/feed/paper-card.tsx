@@ -1,4 +1,4 @@
-import type { ComponentProps, MouseEvent, SyntheticEvent, TransitionEvent } from 'react';
+import type { MouseEvent, SyntheticEvent, TransitionEvent } from 'react';
 import type { Icon, IconWeight } from '@phosphor-icons/react';
 import type { Paper, PaperAuthor, PaperResearchResource } from '../../models/paper.ts';
 type OpenCopy = Awaited<ReturnType<typeof findOpenAccessCopy>>;
@@ -35,7 +35,6 @@ export interface PaperCardProps {
   titleAs?: 'h1' | 'h2';
   publicMode?: boolean;
   onAuthRequired?: (reason: string) => void;
-  translationEnabled?: boolean;
   /**
    * The surface this card's events report. Required: a host that left it out
    * used to report 'feed', which counted Search and Lists opens as For You.
@@ -46,13 +45,14 @@ export interface PaperCardProps {
   abstractLoading?: boolean;
 }
 
-import { useSyncExternalStore, useState, useRef, useCallback, useLayoutEffect, useMemo, useEffect, useEffectEvent, useId, memo, lazy, Suspense } from 'react';
-import { createPortal } from 'react-dom';
+import { useState, useRef, useCallback, useLayoutEffect, useMemo, useEffect, useEffectEvent, useId, useSyncExternalStore, memo, Suspense } from 'react';
+import { askPaperVoiced, isPaperVoiced, subscribeVoicedPapers } from '../../services/read-aloud-service.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import {
   ArrowLeft,
   ArrowRight,
   ArrowSquareOut,
+  Headphones,
   BookmarkSimple,
   Brain,
   Building,
@@ -75,23 +75,21 @@ import {
   Heart,
   Heartbeat,
   Lightning,
-  Lock,
   LockKey,
   LockKeyOpen,
   NotePencil,
   Package,
   Planet,
+  SealCheck,
   Sigma,
   TestTube,
   Intersect,
-  Sparkle,
   TrendUp,
   UserCheck,
   Warning,
   X,
 } from '@phosphor-icons/react';
 import { useSimilarFeed } from '../../hooks/use-similar-feed.ts';
-import { useOverlayHistory } from '../../hooks/use-overlay-history.ts';
 import { useIsPageArriving } from '../../hooks/use-page-arrival.ts';
 import ScientificText from '../scientific-text.ts';
 import { Button } from '../ui/button.tsx';
@@ -111,13 +109,12 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 // in the cascade to win them.
 import { Drawer, DrawerClose, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import AbstractSheet from './abstract-sheet.tsx';
-import { PaperTranslationButton, PaperTranslationPicker, PaperTranslationStatus, TranslatedPaperText } from './paper-translation.tsx';
-import { usePaperTranslation } from '../../hooks/use-paper-translation.ts';
 import { SourceAttribution } from '../ui/source-attribution.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import PaperMenu from './paper-menu.tsx';
 import type { ReaderCard, ReaderMenu } from './paper-menu.tsx';
 import { paperActions, shareMethod } from './paper-actions.ts';
+import { useZoteroAction } from '../pdf/use-zotero-action.ts';
 import { followedOnCard } from '../../utils/follow-reasons.ts';
 import { feedReason } from '../../utils/feed-reason.ts';
 import { AboutFollows } from './about-follows.tsx';
@@ -137,8 +134,8 @@ import { useAuth } from '../../context/auth-context.tsx';
 import { getRelatedResearchResources } from '../../services/data-cite-service.ts';
 import { getHuggingFaceResearchResources } from '../../services/hugging-face-service.ts';
 import { resolvePaperTopic, topicExplorerPath } from '../../utils/topic-navigation.ts';
-import { rewriteUseHint } from './rewrite-use-hint.ts';
-import { canRewritePaper, getCachedRewrite, lastKnownAIUses, subscribeAIUses } from '../../services/paper-rewrite-service.ts';
+import { markSeparatorLineEnds } from './separator-line-ends.ts';
+import '../ui/tag.css';
 import { getPaperFigures, peekPaperFigures } from '../../services/paper-figure-service.ts';
 import { areaAccentForPaper, areaKeyForPaper } from '../../utils/area-accent.ts';
 import { acceptedConferenceText, accessStatusForPaper, accessTagForPaper, reviewTagForPaper } from '../../utils/paper-status.ts';
@@ -214,15 +211,6 @@ function ClippedName({ name }: { name: string }) {
     </Tooltip>
   );
 }
-
-// The reader drags in the annotations layer, LaTeX export and their CSS
-// (paper-reader.css, annotations.css, Export.css — ~53 KB raw source, ~28 KB
-// once minified) — none of it belongs in the boot graph when most sessions
-// never tap "read". It opens over a card that has already painted, so there
-// is nothing to placehold while the chunk loads; `fallback={null}` is
-// correct here, unlike the route-level `RouteFallback` used for `app.tsx`'s
-// lazy routes.
-const PaperReader = lazy(() => import('../reader/paper-reader.tsx'));
 
 // One quiet watermark per research area, engraved in the head of the sheet.
 // It replaces the old animated icon constellation: the same visual cue about
@@ -436,7 +424,6 @@ const PaperCard = memo(function PaperCard({
   titleAs = 'h2',
   publicMode = false,
   onAuthRequired,
-  translationEnabled = true,
   analyticsSurface,
   position,
   abstractLoading = false,
@@ -461,7 +448,6 @@ const PaperCard = memo(function PaperCard({
   // and scrolls inside the card (2026-10-17). Wider windows unfold in place.
   // There the title opens the same sheet, whether or not the abstract is clipped.
   const [showAbstractSheet, setShowAbstractSheet] = useState(false);
-  const [focusTranslationPicker, setFocusTranslationPicker] = useState(false);
   const closeAbstractSheet = useCallback(() => setShowAbstractSheet(false), []);
   const coarsePointer = useMemo(() => {
     try { return window.matchMedia('(pointer: coarse)').matches; } catch { return false; }
@@ -496,23 +482,6 @@ const PaperCard = memo(function PaperCard({
   // Once the connections have stood in the slot, the abstract coming back is
   // a swap, not the card's arrival: it slides in and does not replay that.
   const [slotSwapped, setSlotSwapped] = useState(false);
-  const [showReader, setShowReader] = useState(false);
-  // Back closes the reader instead of leaving PaperTok: see use-overlay-history.ts.
-  // It must ASK the reader to close (its own `requestClose`, which the X and
-  // Escape also use) rather than unmount it here — the dialog owns `open` and
-  // tells this card only once its leave has played. `setShowReader(false)` is
-  // the fallback for the one window where there is nothing to ask: the lazy
-  // chunk has not mounted yet, so the ref is still empty.
-  const readerCloseRef = useRef<(() => void) | null>(null);
-  const requestReaderClose = useCallback(() => {
-    if (readerCloseRef.current) readerCloseRef.current();
-    else setShowReader(false);
-  }, []);
-  useOverlayHistory(showReader, requestReaderClose, 'reader');
-  /* Where the reader should grow from. The rewrite button's rectangle at the
-     moment it was pressed, so the full-screen reader can open out of it and
-     collapse back into it rather than appearing from nowhere. */
-  const [readerOrigin, setReaderOrigin] = useState<ComponentProps<typeof PaperReader>['originRect']>(null);
   const [pendingRelatedPaper, setPendingRelatedPaper] = useState<Paper | null>(null);
   const [selectedRelatedPaper, setSelectedRelatedPaper] = useState<Paper | null>(null);
   const [isClosingRelatedCard, setIsClosingRelatedCard] = useState(false);
@@ -549,9 +518,14 @@ const PaperCard = memo(function PaperCard({
   // played over a card that had already stopped moving.
   const [figures, setFigures] = useState(() => peekPaperFigures(paper)?.slice(0, 4) ?? []);
   const { followedByType, isFollowing } = useFollowing();
-  const { institution, user, readingPreferences, interestSettings } = useAuth();
-  const { language, locale } = useLanguage();
-  const quota = useSyncExternalStore(subscribeAIUses, () => lastKnownAIUses(user?.uid));
+  const { institution, user } = useAuth();
+  // Stored audio for every paragraph, which listening spends none of the day's papers on.
+  const hasCitations = paper.citationCountKnown || (paper.citationCount ?? 0) > 0;
+  const voiced = useSyncExternalStore(subscribeVoicedPapers, () => Boolean(user) && isPaperVoiced(paper.id));
+  useEffect(() => {
+    if (user) askPaperVoiced(paper.id);
+  }, [paper.id, user]);
+  const { language } = useLanguage();
   const { trackEvent } = useAnalyticsConsent();
   // Not `useNavigate`: that subscribes every mounted card to the location
   // (hooks/use-stable-navigate.ts says what it cost).
@@ -570,7 +544,7 @@ const PaperCard = memo(function PaperCard({
       paper?._followedEntityMatches,
       followedAuthor,
       isFollowing,
-      match => followedByType[match.type]?.find(entity => entity.canonicalId === match.canonicalId)?.displayName,
+      match => followedByType[match.type]?.find(entity => entity.canonicalId === match.canonicalId),
     ),
     [paper?._followedEntityMatches, followedAuthor, isFollowing, followedByType],
   );
@@ -831,6 +805,17 @@ const PaperCard = memo(function PaperCard({
   // above that rule: held at its closed height, the glyph stays put behind
   // the names instead of sliding down with the rule.
   const watermarkRef = useRef<HTMLSpanElement | null>(null);
+  // A separator the row wraps after is left hanging at the end of its line, as "2020 ·", so it is hidden there.
+  const metaRef = useRef<HTMLDivElement | null>(null);
+  // Late citation counts can change the line breaks; the observer covers resizes.
+  useLayoutEffect(() => markSeparatorLineEnds(metaRef.current), [paper.id, paper.citationCount, paper.year]);
+  useEffect(() => {
+    const meta = metaRef.current;
+    if (!meta) return undefined;
+    const observer = new ResizeObserver(() => markSeparatorLineEnds(meta));
+    observer.observe(meta);
+    return () => observer.disconnect();
+  }, []);
   const holdWatermark = () => {
     const mark = watermarkRef.current;
     if (!mark || mark.style.height) return;
@@ -929,13 +914,13 @@ const PaperCard = memo(function PaperCard({
     return () => clearTimeout(land);
   }, [slotAway, prefersReducedMotion]);
 
-  const toggleExpanded = (e: SyntheticEvent, newState: boolean, allowShort = false) => {
+  const toggleExpanded = (e: SyntheticEvent, newState: boolean) => {
     e.stopPropagation();
     // A panel that hides nothing has nothing to open. Without this, tapping an
     // abstract that fits whole flipped `expanded` on, and the toggle — reserved
     // beneath it, invisible — came up saying "Show less" for a panel that had
     // never been anything but open (measured 2026-09-18, guest feed, desktop).
-    if (newState && abstractClipped !== true && !allowShort) return;
+    if (newState && abstractClipped !== true) return;
     if (newState) pinSheet();
     // Only opening travels. Closing is done reading, and the panel is simply
     // back at its first line (2026-10-17): no height travel, no scroll back.
@@ -1171,15 +1156,15 @@ const PaperCard = memo(function PaperCard({
 
   // The clipped abstract's door on a phone: the sheet, not the fold. Once the
   // panel is open (a fine pointer got it there) the toggle closes it as ever.
-  const readsInSheet = (coarsePointer || isPhone) && !expanded;
+  const readsInSheet = (coarsePointer || isPhone) && abstractClipped === true && !expanded;
   const titleOpensSheet = (coarsePointer || isPhone) && Boolean(abstractText);
-  const openAbstract = (e: SyntheticEvent, allowShort = false) => {
-    if (readsInSheet && (abstractClipped === true || allowShort)) {
+  const openAbstract = (e: SyntheticEvent) => {
+    if (readsInSheet) {
       e.stopPropagation();
       setShowAbstractSheet(true);
       return;
     }
-    toggleExpanded(e, !expanded, allowShort);
+    toggleExpanded(e, !expanded);
   };
 
   const handleAbstractTransitionEnd = (event: TransitionEvent) => {
@@ -1271,22 +1256,6 @@ const PaperCard = memo(function PaperCard({
   const requireAuthentication = useCallback((action: string) => {
     onAuthRequired?.(action);
   }, [onAuthRequired]);
-  const requestTranslationSignIn = () => {
-    closeAbstractSheet();
-    requireAuthentication('paper_translation');
-  };
-  const translation = usePaperTranslation(
-    paper,
-    user?.uid,
-    translationEnabled && Boolean(user || onAuthRequired),
-    requestTranslationSignIn,
-  );
-  const translatedText = translation.current.showing ? translation.current.translation : undefined;
-  const sourceLanguage = translation.current.translation?.sourceLanguage;
-  // Describes «Leer en simple» to a guest: it needs an account. A
-  // description, not part of the name, so the name stays what the button
-  // shows (WCAG 2.5.3, see the button).
-  const rewriteHintId = useId();
   const TitleTag = titleAs === 'h1' ? 'h1' : 'h2';
 
   // Marking a paper read used to fade the whole card out and, 1.5 s later,
@@ -1315,6 +1284,13 @@ const PaperCard = memo(function PaperCard({
     [paper, followed, analyticsSurface, categoryLabel],
   );
   const acceptedAt = acceptedConferenceText(paper);
+  // The same pill on the card, under its kicker, and in About this paper under Status.
+  const acceptedPill = acceptedAt ? (
+    <span className="pc-chip pc-accepted" data-tone="blue">
+      <SealCheck size={12} weight="bold" aria-hidden="true" />
+      {acceptedAt}
+    </span>
+  ) : null;
   const paperTopicTags = useMemo(
     () => buildPaperTopicTags({
       categories: paper.categories,
@@ -1350,6 +1326,7 @@ const PaperCard = memo(function PaperCard({
     if (path) openPath(event, path);
   }, [analyticsSurface, openPath, position, publicMode, trackEvent]);
   const [menuView, setMenuView] = useState<'closed' | 'actions' | 'about'>('closed');
+  const zotero = useZoteroAction(paper, publicMode ? null : user?.uid, menuView === 'actions');
   const [readTime, setReadTime] = useState<{ paperId: string; minutes: number } | null>(null);
   useEffect(() => {
     if (menuView !== 'about' || readTime?.paperId === paper.id || !fullTextQuery(paper)) return;
@@ -1413,7 +1390,7 @@ const PaperCard = memo(function PaperCard({
   // a control in the card: two quick presses on the map are not a like.
   const handleDoubleTap = useCallback((event: MouseEvent) => {
     if (event?.target instanceof Node && !cardRef.current?.contains(event.target)) return;
-    if (event?.target instanceof Element && event.target.closest('.related-sheet, .paper-translation-button, .paper-translation-picker')) return;
+    if (event?.target instanceof Element && event.target.closest('.related-sheet')) return;
     const now = Date.now();
     if (now - lastTap.current < 300) {
       if (!isLiked) {
@@ -1669,22 +1646,6 @@ const PaperCard = memo(function PaperCard({
   const reviewTag = reviewTagForPaper(paper);
   const accessTag = accessTagForPaper(paper, { openCopy: resolvedOpenCopy });
   const researchResources = linkedResources.paperId === paper.id ? linkedResources.items : [];
-  const readablePaper = useMemo(() => resolvedOpenCopy ? {
-    ...paper,
-    openAccess: true,
-    openAccessPdfUrl: resolvedOpenCopy.pdfUrl || paper.openAccessPdfUrl,
-  } : paper, [paper, resolvedOpenCopy]);
-  const canRequestRewrite = canRewritePaper(readablePaper);
-  const rewriteHint = canRequestRewrite && !publicMode && user && isCardVisible
-    ? rewriteUseHint({
-      paper: readablePaper,
-      interestSettings,
-      globalLevel: readingPreferences.aiExplanationLevel,
-      isCached: level => Boolean(getCachedRewrite(readablePaper, level)),
-      quota: navigator.onLine ? quota : null,
-      locale,
-    })
-    : '';
 
   // Never the library link: it only opens for readers at that institution.
   const bestAvailableUrl = safeExternalUrl(resolvedOpenCopy?.pdfUrl)
@@ -1782,15 +1743,11 @@ const PaperCard = memo(function PaperCard({
   // on its side that panel is 0px tall, and no touch reaches a link in it.
   // This row keeps its height and its place (paper-card.css), so the link is
   // here at every size and nothing measures the panel to decide where it
-  // goes. It is a link drawn as the row's outline button. Beside "Read in
-  // plain words", and where the row has no room for its word, it shows the
-  // glyph alone (paper-card.css), so its name is set here: the full label
-  // and the new tab at every width, which contains the word a phone shows
-  // (WCAG 2.5.3). Beside "Read in plain words" it is always the glyph, and
-  // the same words are its `title`, so a pointer resting on it reads where
-  // it goes, as on the reader's link to the original. Beside Source alone it
-  // shows its word, except in a phone's row too narrow for it, so it has no
-  // `title`: with the word showing, a title only repeats the name as its
+  // goes. It is a link drawn as the row's outline button. Where the row has
+  // no room for its word, it shows the glyph alone (paper-card.css), so its
+  // name is set here: the full label and the new tab at every width, which
+  // contains the word a phone shows (WCAG 2.5.3). It has no `title`: with the
+  // word showing, a title only repeats the name as its
   // description. While the feed still asks a source for the abstract, the
   // link holds its place in the row unseen (`--pending`): the row then has
   // the shape it keeps when the wait ends with none, and no control moves
@@ -1804,7 +1761,6 @@ const PaperCard = memo(function PaperCard({
       role="link"
       render={<a href={publisher.url} target="_blank" rel="noopener noreferrer" />}
       aria-label={publisherName}
-      title={canRequestRewrite ? publisherName : undefined}
       onClick={swallowClick}
     >
       <ArrowSquareOut size={16} aria-hidden="true" />
@@ -1914,7 +1870,7 @@ const PaperCard = memo(function PaperCard({
       })()}
     </AnimatePresence>
             </div>
-            {acceptedAt && <p className="pc-about-accepted">{acceptedAt}</p>}
+            {acceptedPill && <p className="pc-about-accepted">{acceptedPill}</p>}
           </section>
           {topicItems.length > 0 && (
             <section className="pc-about-section">
@@ -1943,7 +1899,7 @@ const PaperCard = memo(function PaperCard({
               </ul>
             </section>
           )}
-          <AboutFollows paper={paper} onAuthRequired={() => requireAuthentication('follow')} onOpenSettings={(inReader) => { if (inReader) window.open('/settings/following', '_blank', 'noopener'); else navigate('/settings/following'); }} />
+          <AboutFollows paper={paper} onAuthRequired={() => requireAuthentication('follow')} />
     </>
   );
   useLayoutEffect(() => {
@@ -2045,100 +2001,106 @@ const PaperCard = memo(function PaperCard({
             />
           )}
         </div>
-        <div className="pc-meta">
-          {primaryTopic ? (
-            <button
-              type="button"
-              className="pc-masthead-field pc-topic-link"
-              onClick={(event) => openTopic(event, primaryTopic)}
-              title={`${'Explore'} ${categoryLabel}`}
-            >
-              {categoryLabel}
-            </button>
-          ) : categoryLabel && (
-            <span className="pc-masthead-field">{categoryLabel}</span>
-          )}
-          {/* Each item brings the dot in front of it. A paper can have no
-              year (a PubMed record printed next year), and a dot after the
-              field then stood beside an empty date. */}
-          {reason && (
-            <>
-              {categoryLabel && <span className="pc-meta-dot">·</span>}
-              <span className="pc-feed-reason">
-                {reason.kind === 'follow' && reason.followType === 'author' && <UserCheck size={12} aria-hidden="true" />} {reason.text}
-              </span>
-            </>
-          )}
-          {paper.year ? (
-            <>
-              {(categoryLabel || reason) && <span className="pc-meta-dot">·</span>}
-              <span className="pc-date">{paper.year}</span>
-            </>
-          ) : null}
-          {acceptedAt && (
-            <>
-              {(categoryLabel || reason || paper.year) ? <span className="pc-meta-dot">·</span> : null}
-              <span className="pc-accepted">{acceptedAt}</span>
-            </>
-          )}
-
-          {(paper.citationCountKnown || paper.citationCount! > 0) && (
-            <>
-              {/* El modificador es lo que le da a este punto el mismo fundido
-                  que al chip: los dos montan juntos, y cuando el
-                  enriquecimiento se pasa del techo montan tarde juntos. */}
-              {(categoryLabel || reason || paper.year || acceptedAt) ? <span className="pc-meta-dot pc-meta-dot--citations">·</span> : null}
-              {paper.sources?.primary === 'scopus' && paper.scopusCitedByUrl ? (
-                <a
-                  className="pc-citations"
-                  href={safeExternalUrl(paper.scopusCitedByUrl) || undefined}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(event) => event.stopPropagation()}
-                  aria-label={`${paper.citationCount!.toLocaleString('en-US')} ${'citations on Scopus'}`}
-                >
-                  {paper.citationCount!.toLocaleString('en-US')} {'citations on Scopus'}
-                </a>
-              ) : (
-                <span className="pc-citations">
-                  {paper.citationCount!.toLocaleString('en-US')} {'citations'}
+        <div ref={metaRef} className="pc-meta">
+          <div className="pc-meta-items">
+            {primaryTopic ? (
+              <button
+                type="button"
+                className="pc-masthead-field pc-topic-link"
+                onClick={(event) => openTopic(event, primaryTopic)}
+                title={`${'Explore'} ${categoryLabel}`}
+              >
+                {categoryLabel}
+              </button>
+            ) : categoryLabel && (
+              <span className="pc-masthead-field">{categoryLabel}</span>
+            )}
+            {/* Each item brings the dot in front of it. A paper can have no
+                year (a PubMed record printed next year), and a dot after the
+                field then stood beside an empty date. */}
+            {reason && (
+              <>
+                {categoryLabel && <span className="pc-meta-dot">·</span>}
+                <span className="pc-feed-reason">
+                  {reason.kind === 'follow' && reason.followType === 'author' && <UserCheck size={12} aria-hidden="true" />} {reason.text}
                 </span>
-              )}
-            </>
-          )}
-          {(studyTypeLabel || trialUrl) && (
-            <div className="pc-evidence">
-              {studyTypeLabel && <span>{studyTypeLabel}</span>}
-              {trialUrl && (
-                <a
-                  href={trialUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`${paper.trialRegistration} on ClinicalTrials.gov (opens in a new tab)`}
-                  onClick={event => event.stopPropagation()}
-                >
-                  {paper.trialRegistration}
-                </a>
-              )}
-            </div>
-          )}
+              </>
+            )}
+            {paper.year ? (
+              <>
+                {(categoryLabel || reason) && <span className="pc-meta-dot">·</span>}
+                <span className="pc-date">{paper.year}</span>
+              </>
+            ) : null}
+            {hasCitations && (
+              <>
+                {/* The modifier gives this dot the chip's fade: the two mount
+                    together, and when enrichment runs past the ceiling they
+                    mount late together. */}
+                {(categoryLabel || reason || paper.year) ? <span className="pc-meta-dot pc-meta-dot--citations">·</span> : null}
+                {paper.sources?.primary === 'scopus' && paper.scopusCitedByUrl ? (
+                  <a
+                    className="pc-citations"
+                    href={safeExternalUrl(paper.scopusCitedByUrl) || undefined}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(event) => event.stopPropagation()}
+                    aria-label={`${paper.citationCount!.toLocaleString('en-US')} ${'citations on Scopus'}`}
+                  >
+                    {paper.citationCount!.toLocaleString('en-US')} {'citations on Scopus'}
+                  </a>
+                ) : (
+                  <span className="pc-citations">
+                    {paper.citationCount!.toLocaleString('en-US')} {'citations'}
+                  </span>
+                )}
+              </>
+            )}
+            {voiced && (
+              <>
+                {(categoryLabel || reason || paper.year || hasCitations) ? <span className="pc-meta-dot">·</span> : null}
+                <span className="pc-voiced">
+                  <Headphones size={12} weight="bold" aria-hidden="true" /> Audio ready
+                  <span className="visually-hidden">, free to listen</span>
+                </span>
+              </>
+            )}
+            {(studyTypeLabel || trialUrl) && (
+              <div className="pc-evidence">
+                {studyTypeLabel && <span>{studyTypeLabel}</span>}
+                {trialUrl && (
+                  <a
+                    href={trialUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`${paper.trialRegistration} on ClinicalTrials.gov (opens in a new tab)`}
+                    onClick={event => event.stopPropagation()}
+                  >
+                    {paper.trialRegistration}
+                  </a>
+                )}
+              </div>
+            )}
+            {/* A line of its own under the kicker's items, read after them and before the title. */}
+            {acceptedPill && <span className="pc-accepted-row">{acceptedPill}</span>}
+          </div>
         </div>
 
         {/* On a phone the title opens the abstract sheet, which shows it
             whole; only when there is an abstract to show under it. */}
         {titleOpensSheet ? (
-          <TitleTag className="pc-title pc-title--opens" lang={sourceLanguage ?? 'en'}>
+          <TitleTag className="pc-title pc-title--opens" lang="en">
             <button
               type="button"
               className="pc-title-btn"
               aria-haspopup="dialog"
               onClick={(event) => { event.stopPropagation(); setShowAbstractSheet(true); }}
             >
-              <span className="pc-title-text" dir="auto"><ScientificText>{paper.title}</ScientificText></span>
+              <span className="pc-title-text"><ScientificText>{paper.title}</ScientificText></span>
             </button>
           </TitleTag>
         ) : (
-          <TitleTag className="pc-title" lang={sourceLanguage ?? 'en'} dir="auto">
+          <TitleTag className="pc-title" lang="en">
             <ScientificText>{paper.title}</ScientificText>
           </TitleTag>
         )}
@@ -2290,9 +2252,7 @@ const PaperCard = memo(function PaperCard({
                 lang="en"
                 {...abstractSwap}
               >
-                {translatedText
-                  ? <TranslatedPaperText translation={translatedText} />
-                  : <span lang={sourceLanguage} dir="auto"><ScientificText>{abstractText}</ScientificText></span>}
+                <ScientificText>{abstractText}</ScientificText>
                 {/* Inside the words it credits, so it is in the panel from
                     their first frame and leaves with them: mounted on the
                     clipped verdict instead, it would be a late line on the
@@ -2363,39 +2323,17 @@ const PaperCard = memo(function PaperCard({
             frames in pushed the abstract, the authors and the title 25 px up
             in one frame, in the middle of their arrival. */}
         {abstractText && (
-          <div className="pc-abstract-tools">
-            <button
-              type="button"
-              className={`pc-abstract-toggle${abstractClipped === true || expanded || translation.eligible ? '' : ' pc-abstract-toggle--reserved'}`}
-              aria-expanded={readsInSheet ? undefined : expanded}
-              aria-haspopup={readsInSheet ? 'dialog' : undefined}
-              aria-controls={readsInSheet ? undefined : abstractId}
-              onClick={event => openAbstract(event, translation.eligible)}
-            >
-              {expanded ? <span key="less">Show less</span> : <span key="full">Read full abstract</span>}
-            </button>
-            <PaperTranslationButton
-              state={translation}
-              onAuthRequired={requestTranslationSignIn}
-              onChooseLanguage={() => {
-                if (readsInSheet) setShowAbstractSheet(true);
-                else {
-                  setFocusTranslationPicker(true);
-                  setExpanded(true);
-                }
-              }}
-            />
-          </div>
+        <button
+          type="button"
+          className={`pc-abstract-toggle${abstractClipped === true || expanded ? '' : ' pc-abstract-toggle--reserved'}`}
+          aria-expanded={readsInSheet ? undefined : expanded}
+          aria-haspopup={readsInSheet ? 'dialog' : undefined}
+          aria-controls={readsInSheet ? undefined : abstractId}
+          onClick={openAbstract}
+        >
+          {expanded ? <span key="less">Show less</span> : <span key="full">Read full abstract</span>}
+        </button>
         )}
-        {expanded && (
-          <PaperTranslationPicker
-            key={translation.scope}
-            state={translation}
-            focusRequested={focusTranslationPicker}
-            onFocus={() => setFocusTranslationPicker(false)}
-          />
-        )}
-        <PaperTranslationStatus state={translation} announce={!showAbstractSheet} />
         </motion.div>
         )}
         </AnimatePresence>
@@ -2411,53 +2349,11 @@ const PaperCard = memo(function PaperCard({
             read is the decision, sharing and related work are afterthoughts.
             On a card with no abstract the publisher's page comes last. */}
         <div className="pc-action-bar">
-          <div className={`pc-action-primary${publisherAction && canRequestRewrite ? ' pc-action-primary--three' : ''}`}>
+          <div className="pc-action-primary">
             {readAction}
 
-            {canRequestRewrite && (
-              <Button
-                variant="brand"
-                className="pc-action-simple"
-                aria-describedby={publicMode || rewriteHint ? rewriteHintId : undefined}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (publicMode) {
-                    requireAuthentication('paper_rewrite');
-                    return;
-                  }
-                  const bounds = event.currentTarget.getBoundingClientRect();
-                  setReaderOrigin({
-                    left: bounds.left,
-                    top: bounds.top,
-                    width: bounds.width,
-                    height: bounds.height,
-                  });
-                  setShowReader(true);
-                }}
-              >
-                {/* Sin `aria-label`. Este botón dibuja DOS rótulos y enseña uno
-                    u otro según el ancho, así que un `aria-label` fijo no puede
-                    contener a los dos: el que había («Leer este paper en
-                    simple») no contenía a ninguno, y fallaba 2.5.3 tanto a 1440
-                    como a 390. Sin él, el nombre lo pone el rótulo que de
-                    verdad está puesto — «Leer en simple» ancho, «Simple»
-                    estrecho — y no puede desviarse de lo que se lee. */}
-                <Sparkle size={16} />
-                <span className="pc-action-label">{'Read in plain words'}</span>
-                <span className="pc-action-label--short">{'Simple'}</span>
-                {publicMode && <Lock size={13} className="pc-action-lock" aria-hidden="true" />}
-              </Button>
-            )}
-            {canRequestRewrite && publicMode && (
-              <span id={rewriteHintId} className="visually-hidden">
-                {'Needs a free account'}
-              </span>
-            )}
             {publisherAction}
           </div>
-          {canRequestRewrite && !publicMode && (
-            <small id={rewriteHintId} className="pc-rewrite-hint" role="status">{rewriteHint}</small>
-          )}
 
         </div>
         </div>
@@ -2566,6 +2462,7 @@ const PaperCard = memo(function PaperCard({
             onToggleRead: handleMarkAsRead,
             onNotInterested: handleNotInterested,
             notInterestedHint,
+            zotero,
           })}
           trigger={(
             <button
@@ -2660,7 +2557,7 @@ const PaperCard = memo(function PaperCard({
           mounted here for as long as it is open and unmounted on `onClose`,
           which the sheet only calls once its exit has played. */}
       {showAbstractSheet && (
-        <AbstractSheet paper={paper} onClose={closeAbstractSheet} translation={translation} />
+        <AbstractSheet paper={paper} onClose={closeAbstractSheet} />
       )}
 
       {showRelated && !relatedInline && (
@@ -2673,22 +2570,6 @@ const PaperCard = memo(function PaperCard({
             onSelectPaper={selectRelatedPaper}
           />
         </Suspense>
-      )}
-      {showReader && createPortal(
-        // The reader opens over a card that already painted, so there is no
-        // layout to hold a place for — fallback={null} is a deliberate no-op
-        // while the chunk downloads (a first open only; the browser caches it).
-        <Suspense fallback={null}>
-          <PaperReader
-            key={user?.uid}
-            paper={readablePaper}
-            originRect={readerOrigin}
-            closeRef={readerCloseRef}
-            onClose={() => setShowReader(false)}
-          />
-        </Suspense>,
-        document.body,
-        'papertok-paper-reader',
       )}
       {/* A related paper opens as a full-screen Base UI Dialog over this
           card. The primitive owns the focus trap, Escape and the restore to
@@ -2733,7 +2614,6 @@ const PaperCard = memo(function PaperCard({
                 hideScrollHint
                 publicMode={publicMode}
                 onAuthRequired={onAuthRequired}
-                translationEnabled={translationEnabled}
                 analyticsSurface="connections"
               />
             </div>

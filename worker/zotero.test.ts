@@ -141,7 +141,7 @@ test('labels original-text highlights without attributing them to a rewrite', ()
 test('labels each plain-words highlight with its reading level', () => {
   for (const [level, label] of [['beginner', 'Beginner'], ['university', 'University'], ['researcher', 'Researcher']]) {
     assert.equal(highlightsNote('A Paper', [{ quote: 'Rewritten quote', note: '', level }]),
-      `<h1>PaperTok highlights: A Paper</h1>\n<p><em>Quoted from PaperTok&#39;s plain-words version (${label}), not from the original text.</em></p>\n<blockquote><p>Rewritten quote</p></blockquote>`);
+      `<h1>PaperTok highlights: A Paper</h1>\n<p><em>Quoted from PaperTok&#39;s AI summary (${label}), not from the original text.</em></p>\n<blockquote><p>Rewritten quote</p></blockquote>`);
   }
 });
 
@@ -157,6 +157,7 @@ test('sends the paper with the reader\'s own highlights, then updates the same i
     [`users/${UID}/highlights/h1`]: { paperId: PAPER.id, kind: 'user', quote: 'A plain quote', note: 'My note', level: 'university', sectionId: 's1', paragraphIndex: 0 },
     [`users/${UID}/highlights/h2`]: { paperId: PAPER.id, kind: 'ai', quote: 'AI finding', note: 'Generated', level: 'university', sectionId: 's1', paragraphIndex: 1 },
     [`users/${UID}/highlights/h3`]: { paperId: PAPER.id, kind: 'user', quote: 'An original quote', note: 'Original note', level: 'full-text', sectionId: 's1', paragraphIndex: 2 },
+    [`users/${UID}/highlights/h4`]: { paperId: PAPER.id, kind: 'agent', quote: 'An agent quote', note: 'Agent note', level: 'full-text', sectionId: 's1', paragraphIndex: 3 },
   });
   await connected(admin);
   const upstream = stubFetch((_url, init) => (init.method === 'POST'
@@ -173,11 +174,12 @@ test('sends the paper with the reader\'s own highlights, then updates the same i
     assert.match(item.key, /^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$/);
     assert.equal(note.parentItem, item.key);
     assert.equal(note.note, '<h1>PaperTok highlights: A Paper</h1>\n'
-      + '<p><em>Quoted from PaperTok&#39;s plain-words version (University), not from the original text.</em></p>\n'
+      + '<p><em>Quoted from PaperTok&#39;s AI summary (University), not from the original text.</em></p>\n'
       + '<blockquote><p>A plain quote</p></blockquote><p>My note</p>\n'
       + '<p><em>Quoted from the paper&#39;s original text.</em></p>\n'
       + '<blockquote><p>An original quote</p></blockquote><p>Original note</p>');
     assert.doesNotMatch(note.note, /AI finding/);
+    assert.doesNotMatch(note.note, /agent/i);
     assert.equal((upstream.calls[0].init.headers as Record<string, string>)['zotero-api-key'], 'api-key');
 
     upstream.calls.length = 0;
