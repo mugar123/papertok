@@ -25,7 +25,6 @@ import { CollisionNote, PreparingNote, ProviderSpinner } from './provider-sign-i
 import Petri from '../onboarding/petri.tsx';
 import PetriStamp from '../onboarding/petri-stamp.tsx';
 import { normalizeGuestAreas, normalizeGuestTopics, saveGuestInterests } from '../../utils/guest-interests.ts';
-import type { InterestSettings } from '../../utils/area-preferences.ts';
 import { institutionDomainOf } from '../../utils/institution-domain.ts';
 import { DigestPreview, LibraryPreview, WelcomeReadingChoice, WelcomeInboxChoice, WelcomeProjectSupport, WelcomeUniversityChoice } from './guest-welcome-preferences.tsx';
 import { AreaPicker, SubtopicsPicker, WelcomeCopy, WelcomeShell } from './welcome-shell.tsx';
@@ -88,7 +87,7 @@ const COPY = {
       title: 'You read science the way you scroll.',
       beats: [
         { title: 'One paper per screen', body: 'Title, authors and abstract. Swipe for the next one.' },
-        { title: 'Read it in plain words', body: 'With a free account, many can be read in plain words.' },
+        { title: 'Read its AI summary', body: 'With a free account, many have an AI summary.' },
         { title: 'Your feed learns', body: 'What you like and save decides what you see.' },
       ],
       cta: 'Choose my topics',
@@ -109,7 +108,7 @@ const COPY = {
     reading: {
       kicker: 'Your reading, your way',
       title: 'How deep do you want to go?',
-      lede: 'Choose your default for Read in plain words. Start simple, or keep the scientific depth.',
+      lede: 'Choose the level your AI summaries start at. Start simple, or keep the scientific depth.',
       cta: 'Continue',
     },
     inbox: {
@@ -174,7 +173,7 @@ function SwipeDemo({ still }: { still: boolean }) {
   );
 }
 
-function PlainWordsDemo({ still }: { still: boolean }) {
+function SummaryDemo({ still }: { still: boolean }) {
   // The dense abstract gives way to three short highlighted lines.
   return (
     <div className="gw-demo gw-demo--plain" aria-hidden="true">
@@ -272,7 +271,7 @@ function LearnDemo({ still }: { still: boolean }) {
   );
 }
 
-const BEAT_DEMOS = [SwipeDemo, PlainWordsDemo, LearnDemo];
+const BEAT_DEMOS = [SwipeDemo, SummaryDemo, LearnDemo];
 
 // One gesture in the row. It keeps its box from the first frame — the well
 // is drawn empty until its turn — so nothing shifts as the three arrive, and
@@ -327,7 +326,6 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   const waiting = readiness !== 'ready';
   const preparingId = useId();
   const [selected, setSelected] = useState(() => new Set<string>());
-  const [interestSettings, setInterestSettings] = useState<InterestSettings>({});
   const [selectedTopics, setSelectedTopics] = useState(() => new Set<string>());
   const [expandedAreas, setExpandedAreas] = useState(() => new Set<string>());
   const toggleExpanded = (key: string) => setExpandedAreas((previous) => {
@@ -383,7 +381,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   const finish = () => {
     if (selected.size === 0) return;
     const areas = normalizeGuestAreas(Array.from(selected));
-    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, ...(emailDigest ? { emailDigestConsent: DIGEST_CONSENT_FROM_SIGNUP } : {}), institutionEmail, ...interestSettings });
+    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, ...(emailDigest ? { emailDigestConsent: DIGEST_CONSENT_FROM_SIGNUP } : {}), institutionEmail });
     onSignIn?.();
   };
 
@@ -547,7 +545,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
       )}
       {step === 'support' && <WelcomeProjectSupport />}
 
-      {isTopics && <AreaPicker selected={selected} onToggle={toggleArea} label={copy.topics.areasLabel} settings={interestSettings} onSettingsChange={setInterestSettings} />}
+      {isTopics && <AreaPicker selected={selected} onToggle={toggleArea} label={copy.topics.areasLabel} />}
 
       {isSubtopics && (
         <SubtopicsPicker

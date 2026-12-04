@@ -63,7 +63,6 @@ const STATIC_ANALYTICS_PATHS = new Set([
   '/help',
   '/settings',
   '/settings/discovery',
-  '/settings/feeds',
   '/settings/following',
   '/settings/notifications',
   '/settings/privacy',
@@ -126,8 +125,8 @@ const CATEGORIES: Readonly<Record<string, Set<string>>> = Object.freeze({
   acquisition_channel: new Set(['direct', 'organic_search', 'organic_social', 'referral', 'email', 'paid', 'other']),
   content_type: new Set(['paper', 'author', 'institution', 'project', 'topic', 'list', 'signup_cta', 'other']),
   destination: new Set(['publisher', 'pdf', 'doi', 'arxiv', 'other']),
-  // A fixed label for every follow type; a journal's id stays out (`followChangeEvent`).
-  entity_type: new Set(['author', 'institution', 'project', 'topic', 'journal']),
+  // A fixed label for every follow type.
+  entity_type: new Set(['author', 'institution', 'project', 'topic']),
   language: new Set(['en', 'es']),
   method: new Set(['google', 'github', 'email', 'link', 'native', 'clipboard', 'other']),
   rewrite_result: new Set(['success', 'incomplete', 'error', 'cancelled']),
@@ -208,6 +207,7 @@ const EVENT_PARAMETER_SCHEMAS = Object.freeze({
   // event at all.
   paper_rewrite: { level: 'rewrite_level', surface: 'surface', ...PAPER_DETAIL },
   reader_open: { surface: 'surface' },
+  read_aloud_start: { surface: 'surface' },
   paper_rewrite_result: { level: 'rewrite_level', surface: 'surface', result: 'rewrite_result', cached: 'boolean', duration_ms: 'duration', error_code: 'rewrite_error' },
   auth_prompt_view: { reason: 'auth_reason', surface: 'surface' },
   auth_result: { method: 'method', surface: 'surface', result: 'auth_result', error_code: 'auth_error' },
@@ -429,6 +429,8 @@ export function normalizeAnalyticsPath(pathname = '/') {
   if (/^\/public\/list\/[^/]+$/.test(path)) return '/public/list/:id';
   // The account's own feed: its id stays out of the report.
   if (/^\/feeds\/[^/]+$/.test(path)) return '/feeds/:id';
+  // One of the account's own lists, and its id likewise.
+  if (/^\/lists\/[^/]+$/.test(path)) return '/lists/:id';
 
   return '/unknown';
 }
@@ -851,7 +853,11 @@ export async function identifyAnalyticsUser(user: AnalyticsUser | null) {
   client.identify(user.uid);
 }
 
-function canSendAnalytics() {
+/**
+ * Whether this address sends analytics at all: production only. Localhost and
+ * Vercel previews send nothing, so the fit survey is not offered there either.
+ */
+export function canSendAnalytics() {
   return typeof window !== 'undefined' && ANALYTICS_HOSTS.has(globalThis.location?.hostname);
 }
 

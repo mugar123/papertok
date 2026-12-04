@@ -282,7 +282,7 @@ export function highlightsNote(title: string, highlights: ZoteroHighlight[]) {
       let source = 'Quote source not recorded.';
       if (h.level === 'full-text') source = "Quoted from the paper's original text.";
       else if (Object.hasOwn(LEVEL_LABELS, h.level)) {
-        source = `Quoted from PaperTok's plain-words version (${LEVEL_LABELS[h.level]}), not from the original text.`;
+        source = `Quoted from PaperTok's AI summary (${LEVEL_LABELS[h.level]}), not from the original text.`;
       }
       return `<p><em>${escapeHtml(source)}</em></p>\n<blockquote><p>${escapeHtml(h.quote)}</p></blockquote>${h.note ? `<p>${escapeHtml(h.note)}</p>` : ''}`;
     }),
@@ -298,7 +298,8 @@ async function readHighlights(admin: Admin, uid: string, paperId: string): Promi
   });
   return rows
     .map(row => row.data)
-    .filter(data => data.kind !== 'ai' && typeof data.quote === 'string' && data.quote.trim())
+    // The reader's own highlights only: not the AI's explanations, nor what the reader's agent marked in the Mac app.
+    .filter(data => data.kind !== 'ai' && data.kind !== 'agent' && typeof data.quote === 'string' && data.quote.trim())
     .sort((a, b) => String(a.sectionId).localeCompare(String(b.sectionId)) || Number(a.paragraphIndex) - Number(b.paragraphIndex))
     .map(data => ({
       quote: [data.quote, data.endQuote].filter(part => typeof part === 'string' && part.trim()).join(' … '),

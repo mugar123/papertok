@@ -142,9 +142,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
   const followSignature = useMemo(() => getFollowingSignature(followedEntities), [followedEntities]);
   const previewSignature = useMemo(() => items.slice(0, 20).map(item => item.updateKey || item.id || item.doi).join('|'), [items]);
   const notificationDataReady = !followsLoading && !followsError;
-  // Journals do not count: a reader who follows only journals is told that
-  // journals are not in the email (emailFollowsNotice), and no save, sync or
-  // opt-in sends an empty follow list.
+  // No save, sync or opt-in sends an empty follow list.
   const hasFollows = hasDigestFollows(followedEntities);
   // The reader's chosen categories fill the digest while nothing it covers is
   // followed (ENG-163). Only their leaf ids reach the Worker.
@@ -528,7 +526,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
 
   // A yes given under the earlier welcome text ("Starts with your first
   // follow") waits in the profile (`emailDigestPending`) and keeps that
-  // promise: at the first follow other than a journal it goes to the server
+  // promise: at the first follow it goes to the server
   // through the same gated request, so a decision the reader made since, on
   // any device, declines it. Once per session. The flag is deleted on any
   // answer and on a refusal no retry changes (legacyFlagSettles); anything

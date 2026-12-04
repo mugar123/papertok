@@ -26,7 +26,7 @@ flowchart TD
     Web -->|"SDK / REST"| Rules
     Rules --> Firestore
     Web -->|"ID token on protected routes"| Worker
-    Agents -->|"POST /mcp · public, read-only"| Worker
+    Agents -->|"POST /mcp · read-only; account tools, some writing, with an agent token"| Worker
     Worker -->|"Verify identity"| Auth
     Worker -->|"Privileged operations"| Firestore
     Worker --> Providers
@@ -97,8 +97,9 @@ flowchart TD
   restoration and revalidates in the background. A confirmed missing list clears
   that entry; a failed refresh leaves the already-read list visible. Reloads
   and new history entries read afresh.
-- The navbar calendar icon opens the public `/conferences` route.
-  `/conferences/:editionId` opens a public event page. Both routes use the
+- `/conferences` is the public conference calendar and
+  `/conferences/:editionId` a public event page. Nothing in the app links to
+  them until after the 0.4 release; they open by direct link. Both routes use the
   static [edition registry](src/data/conferences.ts) and the Vercel SPA rewrite.
 - [vercel.json](vercel.json) serves SPA routes, proxies Firebase auth and
   analytics paths, and sends supported public-page crawlers to Worker share
@@ -108,9 +109,16 @@ flowchart TD
   [worker/index.ts](worker/index.ts) handles requests and schedules;
   [router.ts](worker/router.ts) dispatches HTTP routes.
   Route and handler checks enforce methods, origins and identity as applicable.
-  [mcp-server.ts](worker/mcp-server.ts) serves `/mcp`, a public, read-only MCP
-  server whose tools call the provider routes in-process
-  ([contract](worker/README.md#mcp-server)).
+  [mcp-server.ts](worker/mcp-server.ts) serves `/mcp`, an MCP server whose
+  tools call the provider routes in-process. Without a credential it is public
+  and read-only. With an agent token, which
+  [agent-token.ts](worker/agent-token.ts) mints at `/mcp/token` for a signed-in
+  reader, it also reads that account's lists and custom feeds from Firestore.
+  A token that asked for a write scope can also create private lists and
+  custom feeds there and add papers to private lists, with the Firestore
+  service account; it publishes and deletes nothing
+  ([contract](worker/README.md#mcp-server)). The lists page opens one of the
+  account's lists at `/lists/:listId`, the address those tools return.
 - [provider-runtime.ts](worker/provider-runtime.ts) owns shared provider
   caching, deadlines and quota reservations. Durable Objects own atomic quotas,
   email delivery reservations and rewrite sessions. The per-account
@@ -198,7 +206,7 @@ flowchart TD
     Vectors["Workers AI · paper embeddings"]
     Corpus[("D1 · papers, lanes and vectors")]
     Quality[("D1 · author h-index cache and paper quality")]
-    API["/store/papers · recency and vector similarity"]
+    API["/store/papers · feed ranking"]
     Feed["FeedContext · client scoring and unread queue"]
     Custom["Custom feed page · one feed's exact lanes"]
     Recent["Most recent page · the reader's topics by day, unseen only"]
@@ -209,7 +217,8 @@ flowchart TD
     Trigger --> Harvest --> Sources --> Corpus
     Harvest --> Vectors --> Corpus
     Corpus --> Vectors
-    Harvest -->|Nightly, after enrichment| Quality
+    Harvest -->|Nightly, after filing area papers| Quality
+    Quality -->|Stored score for recent For You ranking| API
     Corpus --> API --> Feed --> UI
     API --> Custom --> UI
     API --> Recent --> UI
@@ -232,15 +241,17 @@ provider for every reader. [paper-sources.ts](worker/paper-sources.ts) and
 [paper-enrichment.ts](worker/paper-enrichment.ts) populate it using the shared
 [Paper](src/models/paper.ts) contract and
 [PaperBuilder](src/services/paper-builder.ts). Harvesting and embedding have
-separate bounded steps. After enrichment, [paper-quality.ts](worker/paper-quality.ts)
+separate bounded steps. After area filing, [paper-quality.ts](worker/paper-quality.ts)
 computes the stored signals from the paper bylines, OpenAlex author metrics
-and Hugging Face votes.
+and Hugging Face votes. For You reads the stored score with its lane candidates
+and adds 40% of it to the recent ranking for papers under 90 days old with
+fewer than five known citations. The bonus is at most 0.02.
 
 The Worker records a conference when the arXiv author attributes the paper to it
 or OpenReview assigns it a matching venue. OpenAlex source IDs can span main and
 companion proceedings, so OpenAlex attribution is deferred. The corpus, feed and
 library copies carry the resulting `acceptedConference`. The [harvest contract](worker/README.md#conference-evidence)
-covers event years, measured coverage and the one-off arXiv reload.
+covers event years, measured coverage and the arXiv reload after recognizer changes.
 Every save of a corpus paper also writes `corpusUpdatedAt`. Deploy compatible
 Firestore rules before the app and retain them through an app rollback so
 documents that carry this field can still be saved.

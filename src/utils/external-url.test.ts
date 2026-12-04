@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isTrustedInlinePdfUrl, safeDoiUrl, safeExternalUrl } from './external-url.ts';
+import { isTrustedInlinePdfUrl, linkedDoi, safeDoiUrl, safeExternalUrl } from './external-url.ts';
 
 test('accepts only credential-free HTTPS external URLs', () => {
   assert.equal(safeExternalUrl('https://example.org/paper'), 'https://example.org/paper');
@@ -92,4 +92,27 @@ test('a resolver link names the DOI in its path, not in its query or fragment', 
   assert.equal(safeDoiUrl('https://doi.org/10.1234/report%20'), 'https://doi.org/10.1234/report');
   assert.equal(safeDoiUrl('https://doi.org/10.1234/50%off ?x'), 'https://doi.org/10.1234/50%25off');
   assert.equal(safeDoiUrl('https://doi.org/?10.1234/a'), '');
+});
+
+// Captured: the first three links are the "External Links: Document" hrefs of
+// references in arXiv's HTML for 2611.28409 and 2611.34213 (2026-11-28).
+test('reads the DOI a doi.org link names, including a resolver link wrapped in another', () => {
+  assert.equal(linkedDoi('https://dx.doi.org/10.1038/26216'), '10.1038/26216');
+  assert.equal(linkedDoi('http://dx.doi.org/10.1103/PhysRevLett.81.1562'), '10.1103/PhysRevLett.81.1562');
+  assert.equal(linkedDoi('https://dx.doi.org/https%3A//doi.org/10.1146/annurev.psych.53.100901.135114'), '10.1146/annurev.psych.53.100901.135114');
+  assert.equal(linkedDoi('https://doi.org/10.1000/1?noredirect'), '10.1000/1');
+  assert.equal(linkedDoi('https://doi.org/10.1234/a%3Fb'), '10.1234/a?b');
+  // A DOI field that kept the citation's closing period (synthetic).
+  assert.equal(linkedDoi('https://dx.doi.org/10.1103/PhysRevLett.81.1562.'), '10.1103/PhysRevLett.81.1562');
+  // An ASCE DOI ends in its own parenthesis; an unmatched one is the citation's.
+  assert.equal(linkedDoi('https://doi.org/10.1061/(ASCE)0733-9399(1999)125:6(659)'), '10.1061/(ASCE)0733-9399(1999)125:6(659)');
+  assert.equal(linkedDoi('https://doi.org/10.1038/26216).'), '10.1038/26216');
+  // A decoded space ends a DOI in a paper key too, so it names none.
+  assert.equal(linkedDoi('https://doi.org/10.1234/a%20b'), '');
+  // A link elsewhere, a bare DOI, a fragment or a resolver with no DOI names nothing.
+  assert.equal(linkedDoi('https://arxiv.org/abs/2211.09527'), '');
+  assert.equal(linkedDoi('10.1038/26216'), '');
+  assert.equal(linkedDoi('#S1.p1.1'), '');
+  assert.equal(linkedDoi('https://doi.org/'), '');
+  assert.equal(linkedDoi(null), '');
 });
