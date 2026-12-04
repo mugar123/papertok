@@ -228,3 +228,17 @@ test('a chosen type is searched alone, and a type opened later is asked for then
   assert.deepEqual(snapshot.pending, ['institutions', 'topics', 'projects']);
   assert.deepEqual(snapshot.results.papers, [paper]);
 });
+
+test('the paper a pasted arXiv id names stays first above loaded papers that only mention the id', async () => {
+  const named: Paper = { ...paper, id: '2307.09288', arxivId: '2307.09288', title: 'Llama 2: Open Foundation and Fine-Tuned Chat Models' };
+  const mentions = Array.from({ length: 10 }, (_, index): Paper => ({ ...paper, id: `openalex:W${index + 10}`, title: `Results for 2307.09288 number ${index}` }));
+  const result = await searchEntities('2307.09288', {
+    knownPapers: mentions,
+    signal: new AbortController().signal,
+    timeouts,
+    sources: { ...emptySources, papers: async () => [named] },
+    onUpdate: () => {},
+  }).ask('papers');
+  assert.equal(result.results.papers[0].id, named.id);
+  assert.equal(result.results.papers.length, 10);
+});

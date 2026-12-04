@@ -270,3 +270,16 @@ test('a cancelled search asks nobody, and one cancelled while waiting stops wait
   controller.abort();
   await assert.rejects(waiting, (error: Error) => error.name === 'AbortError');
 });
+
+test('a search cancelled right after it started sends neither request', async () => {
+  let asked = 0;
+  const controller = new AbortController();
+  const searching = findArxivPaper('2307.09288', {
+    signal: controller.signal,
+    fetchArxiv: async () => { asked += 1; return []; },
+    fetchViaOpenAlex: async () => { asked += 1; return null; },
+  });
+  controller.abort();
+  await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
+  assert.equal(asked, 0);
+});

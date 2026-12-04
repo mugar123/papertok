@@ -536,3 +536,27 @@ test('a cancelled search for a pasted link rejects with the cancellation, not an
 test('the default providers look a pasted arXiv id up', () => {
   assert.equal(typeof DEFAULT_PAPER_SEARCH_PROVIDERS.findArxivPaper, 'function');
 });
+
+test('the paper a bare id names is shown once, even when a text result shares only its DOI or its subject class', async () => {
+  const named = { ...arxivPaper('math/0601001v3', 'A theorem'), doi: '10.1000/journal.1' };
+  const found = await searchPapersAcrossSources('math.AG/0601001', {
+    providers: {
+      ...providersWith({
+        openAlex: [openAlexPaper('W1', 'A theorem', { doi: '10.1000/journal.1' }), openAlexPaper('W2', 'Something else')],
+        arxiv: [arxivPaper('math.AG/0601001', 'A theorem')],
+      }),
+      findArxivPaper: async () => named,
+    },
+  });
+  assert.equal(found[0].arxivId, 'math/0601001v3');
+  assert.deepEqual(found.filter(paper => paper.title === 'A theorem').length, 1);
+});
+
+test('a bare id whose lookup arXiv refused, with no text match either, rejects as arXiv\'s', async () => {
+  await assert.rejects(
+    searchPapersAcrossSources('2401.99999', {
+      providers: { ...providersWith(), findArxivPaper: async () => { throw new Error('arXiv returned 429'); } },
+    }),
+    (error: Error & { searchSource?: string }) => /429/.test(error.message) && error.searchSource === 'arxiv',
+  );
+});

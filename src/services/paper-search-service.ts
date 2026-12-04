@@ -8,6 +8,7 @@ import { searchPapers as searchArxivPapers } from './arxiv-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 import { fetchWorkerSourceJson } from './worker-api-client.ts';
 import { mergeRankedPapers } from './paper-search-merge.ts';
+import { PaperBuilder } from './paper-builder.ts';
 import { fetchOpenReviewPaper, findArxivPaper } from './paper-lookup.ts';
 import { normalizeSearchText } from '../utils/search-relevance.ts';
 import { getPaperKey, normalizeArxivId, normalizeOpenReviewId } from '../utils/public-navigation.ts';
@@ -102,6 +103,24 @@ function parseArxivSearch(value: unknown) {
   return { arxivId, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
 }
 
+/** An arXiv id without its version or an old-style id's subject class. */
+function canonicalArxivId(value: unknown) {
+  return normalizeArxivId(value).replace(/v\d+$/, '').replace(/^([a-z-]+)\.[a-z-]+\//, '$1/');
+}
+
+/**
+ * The error a failed arXiv lookup rejects with, named arXiv's in the outage
+ * notice (search-outage.ts), like OpenReview's for a pasted OpenReview link.
+ */
+function arxivLookupError(lookup: { status: 'rejected'; reason: unknown } | { status: 'timed_out' }) {
+  const error = lookup.status === 'rejected' && lookup.reason instanceof Error
+    ? lookup.reason
+    : Object.assign(new Error('Could not look up the arXiv paper', { cause: lookup.status === 'rejected' ? lookup.reason : undefined }), {
+      name: lookup.status === 'timed_out' ? 'TimeoutError' : 'Error',
+    });
+  return Object.assign(error, { searchSource: 'arxiv' });
+}
+
 /** The arXiv id a search names (`parseArxivSearch`), or ''. */
 export function arxivIdFromSearchText(value: unknown) {
   return parseArxivSearch(value)?.arxivId || '';
@@ -188,13 +207,7 @@ export async function searchPapersAcrossSources(query: unknown, {
     const lookup = await arxivLookup;
     if (signal?.aborted) throw signal.reason;
     if (lookup.status === 'fulfilled') return lookup.value ? [lookup.value] : [];
-    const error = lookup.status === 'rejected' && lookup.reason instanceof Error
-      ? lookup.reason
-      : Object.assign(new Error('Could not look up the arXiv paper', { cause: lookup.status === 'rejected' ? lookup.reason : undefined }), {
-        name: lookup.status === 'timed_out' ? 'TimeoutError' : 'Error',
-      });
-    // Named in the outage notice as arXiv's, like OpenReview's above.
-    throw Object.assign(error, { searchSource: 'arxiv' });
+    throw arxivLookupError(lookup);
   }
 
   const openAlexController = new AbortController();
@@ -218,10 +231,14 @@ export async function searchPapersAcrossSources(query: unknown, {
   ];
   const results = mergeRankedPapers(term, openAlexPapers, otherPapers, { limit, minimumTitleScore: comparableTitle ? 80 : 0 });
   const named = arxivLookup ? await arxivLookup : null;
+  if (signal?.aborted) throw signal.reason;
   if (named?.status === 'fulfilled' && named.value && arxivSearch) {
-    const bareId = arxivSearch.arxivId.replace(/v\d+$/, '');
-    const others = results.filter(paper => normalizeArxivId(paper.arxivId).replace(/v\d+$/, '') !== bareId);
-    return [named.value, ...others].slice(0, limit);
+    // The paper the id names, once: `deduplicate` joins a text result that
+    // shares its DOI or arXiv id into the first record, which is this one, and
+    // the canonical id catches a record still filed under its subject class.
+    const namedId = canonicalArxivId(arxivSearch.arxivId);
+    const others = results.filter(paper => canonicalArxivId(paper.arxivId) !== namedId);
+    return PaperBuilder.deduplicate([named.value, ...others]).slice(0, limit);
   }
   if (results.length === 0) {
     if (openAlex.status === 'rejected') throw openAlex.reason;
@@ -232,6 +249,8 @@ export async function searchPapersAcrossSources(query: unknown, {
         searchSource: 'arxiv',
       });
     }
+    // Nothing matched as text either, so a refused lookup is the answer.
+    if (named && named.status !== 'fulfilled') throw arxivLookupError(named);
   }
   return results;
 }

@@ -146,8 +146,15 @@ export async function findArxivPaper(arxivId: string, {
 } = {}): Promise<Paper | null> {
   signal?.throwIfAborted();
   const bareId = arxivId.replace(/v\d+$/i, '');
-  const arxiv = Promise.resolve().then(() => fetchArxiv([arxivId])).then(papers => papers[0] || null);
-  const openAlex = Promise.resolve().then(() => fetchViaOpenAlex(bareId)).then(found => (found ? withArxivPdf(found.paper, bareId) : null));
+  // Each request starts a microtask later; one cancelled by then is not sent.
+  // A request already sent is not cancelled: it is shared in flight with
+  // other callers and lands in the caches the reader page reads.
+  const ask = <T>(request: () => Promise<T>) => Promise.resolve().then(() => {
+    signal?.throwIfAborted();
+    return request();
+  });
+  const arxiv = ask(() => fetchArxiv([arxivId])).then(papers => papers[0] || null);
+  const openAlex = ask(() => fetchViaOpenAlex(bareId)).then(found => (found ? withArxivPdf(found.paper, bareId) : null));
   const found = Promise.any([arxiv, openAlex].map(answer => answer.then(paper => paper ?? Promise.reject(new Error('not found')))))
     .catch(async () => {
       const [arxivAnswer] = await Promise.allSettled([arxiv, openAlex]);

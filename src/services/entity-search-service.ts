@@ -2,7 +2,7 @@ import type { Paper } from '../models/paper.ts';
 import type { OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from './adapters/open-alex-types.ts';
 import type { Project } from './open-aire-service.ts';
 import { searchProjects } from './open-aire-service.ts';
-import { searchPapersAcrossSources } from './paper-search-service.ts';
+import { arxivIdFromSearchText, searchPapersAcrossSources } from './paper-search-service.ts';
 import { searchAuthors, searchConcepts, searchInstitutions, enrichAuthorInstitutionLocalization } from './open-alex-service.ts';
 import { authorProminenceWeight, authorSearchValues, filterRelevantSearchResults, isOrganisationAuthorRecord } from '../utils/search-relevance.ts';
 import { PaperBuilder } from './paper-builder.ts';
@@ -92,7 +92,12 @@ export function searchEntities(query: string, {
   const reveal = (outcome: Awaited<ReturnType<typeof search>>) => {
     snapshot = {
       results: { ...snapshot.results, [outcome.section]: outcome.section === 'papers' && localPapers.length > 0
-        ? rankPaperSearchResults(query, PaperBuilder.deduplicate([...localPapers, ...outcome.items as Paper[]])).slice(0, 10)
+        // A pasted arXiv id or link names its paper, which the search put
+        // first; ranking by title would put papers that only mention the id
+        // above it.
+        ? (arxivIdFromSearchText(query)
+          ? PaperBuilder.deduplicate([...outcome.items as Paper[], ...localPapers])
+          : rankPaperSearchResults(query, PaperBuilder.deduplicate([...localPapers, ...outcome.items as Paper[]]))).slice(0, 10)
         : outcome.items },
       pending: snapshot.pending.filter(section => section !== outcome.section),
       issues: [...snapshot.issues, ...(outcome.issue ? [outcome.issue] : [])],
