@@ -32,10 +32,25 @@ export function useOutlineActive(items: OutlineItem[], scroll: HTMLElement | nul
   const update = () => {
     if (!scroll) return;
     const line = scroll.getBoundingClientRect().top + scroll.clientHeight / 4;
-    setActive(items.findLastIndex(item => {
-      const heading = document.getElementById(item.target);
-      return heading !== null && heading.getBoundingClientRect().top <= line;
-    }));
+    // Both readers supply headings in document order. Read only the headings needed
+    // to locate the section, without measuring the rest of a long paper on every scroll.
+    let first = 0;
+    let end = items.length;
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2);
+      const heading = document.getElementById(items[middle].target);
+      if (!heading) {
+        // A streamed section may not have mounted yet.
+        setActive(items.findLastIndex(item => {
+          const element = document.getElementById(item.target);
+          return element !== null && element.getBoundingClientRect().top <= line;
+        }));
+        return;
+      }
+      if (heading.getBoundingClientRect().top <= line) first = middle + 1;
+      else end = middle;
+    }
+    setActive(first - 1);
   };
   useScrollFrame(items.length > 0 ? scroll : null, update);
   const settle = useEffectEvent(update);

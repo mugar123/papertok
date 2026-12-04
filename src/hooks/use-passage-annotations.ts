@@ -1,10 +1,12 @@
 import type { Paper } from '../models/paper.ts';
 import type { HighlightColor, UserHighlight } from '../services/user-highlight-service.ts';
 import type { ProductAnalyticsEvent } from '../services/analytics-service.ts';
-export interface PassageSelection { sectionId: string; paragraphIndex: number; quote: string; endParagraphIndex?: number; endQuote?: string; text?: string; context?: string; quoteStart?: number; quoteEnd?: number; occurrence?: number; anchor?: { left: number; top: number; bottom: number; right: number } }
+export interface PassageSelection { sectionId: string; paragraphIndex: number; quote: string; endParagraphIndex?: number; endQuote?: string; endSectionId?: string; text?: string; context?: string; quoteStart?: number; quoteEnd?: number; occurrence?: number; anchor?: { left: number; top: number; bottom: number; right: number } }
 export type PassageAnnotation = Omit<UserHighlight, 'paperTitle'> & { paperTitle?: string; fresh?: boolean; unsaved?: boolean };
 interface AnnotationOptions {
   uid?: string | null; paper?: Partial<Paper> | null; paperId: string; level: string; language: string;
+  /** The reading level the AI writes at, when the stored level is not one (the full text's). */
+  aiLevel?: string;
   trackEvent?: (name: ProductAnalyticsEvent, params: Record<string, unknown>) => unknown;
 }
 
@@ -55,11 +57,18 @@ export const FRESH_SETTLE_MS = 700;
 /** One frozen empty list, so "nothing to show" is a stable identity. */
 const EMPTY: readonly PassageAnnotation[] = Object.freeze([]);
 
+/** Where a passage ends when it runs past where it starts: a later paragraph of the rewrite, or a later block of the paper's text. */
+function passageEnd({ endParagraphIndex, endSectionId, endQuote }: PassageSelection) {
+  if (endSectionId !== undefined) return { endSectionId, endQuote };
+  return endParagraphIndex === undefined ? {} : { endParagraphIndex, endQuote };
+}
+
 export function usePassageAnnotations({
   uid,
   paper,
   paperId,
   level,
+  aiLevel = level,
   language,
   trackEvent,
 }: AnnotationOptions) {
@@ -150,8 +159,7 @@ export function usePassageAnnotations({
       sectionId: pending.sectionId,
       paragraphIndex: pending.paragraphIndex,
       quote: pending.quote,
-      endParagraphIndex: pending.endParagraphIndex,
-      endQuote: pending.endQuote,
+      ...passageEnd(pending),
       occurrence: pending.occurrence,
       kind,
       note,
@@ -173,7 +181,7 @@ export function usePassageAnnotations({
     if (saved) trackEvent?.('paper_highlight', { surface: 'reader', level, paper_id: paperId });
     setPending(null);
     return saved;
-  }, [level, paper?.title, paperId, store, trackEvent]);
+  }, [level, paperId, store, trackEvent]);
 
   const saveNote = useCallback(async (text: string, color?: HighlightColor) => {
     const note = String(text || '').trim();
@@ -187,9 +195,9 @@ export function usePassageAnnotations({
     } finally {
       setBusy(IDLE);
     }
-  }, [level, paper?.title, paperId, store, trackEvent]);
+  }, [level, paperId, store, trackEvent]);
 
-  const ask = useCallback(async () => {
+  const ask = useCallback(async (question = '') => {
     if (!pending) return null;
     // The passage is captured before the request goes out: the menu closes
     // immediately, and what the request is about must not depend on state the
@@ -208,7 +216,8 @@ export function usePassageAnnotations({
       const answer = await annotatePassage(paper, {
         quote: passage.text ?? passage.quote,
         context: passage.context,
-        level,
+        question,
+        level: aiLevel,
         language,
         signal: controller.signal,
       });
@@ -221,8 +230,7 @@ export function usePassageAnnotations({
         sectionId: passage.sectionId,
         paragraphIndex: passage.paragraphIndex,
         quote: passage.quote,
-        endParagraphIndex: passage.endParagraphIndex,
-        endQuote: passage.endQuote,
+        ...passageEnd(passage),
         kind: 'ai',
         note: answer.note,
       });
@@ -239,7 +247,7 @@ export function usePassageAnnotations({
           sectionId: passage.sectionId,
           paragraphIndex: passage.paragraphIndex,
           quote: passage.quote,
-          ...(passage.endParagraphIndex === undefined ? {} : { endParagraphIndex: passage.endParagraphIndex, endQuote: passage.endQuote }),
+          ...passageEnd(passage),
           kind: 'ai',
           note: answer.note,
           fresh: true,
@@ -258,7 +266,7 @@ export function usePassageAnnotations({
     } finally {
       setBusy(IDLE);
     }
-  }, [language, level, paper, paperId, pending, scheduleSettle, setLoaded, trackEvent, uid]);
+  }, [aiLevel, language, level, paper, paperId, pending, scheduleSettle, setLoaded, trackEvent, uid]);
 
   const remove = useCallback(async (annotationId: string) => {
     if (!annotationId) return false;

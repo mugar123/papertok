@@ -1,15 +1,17 @@
-import type { Ref } from 'react';
+import type { MouseEvent as ReactMouseEvent, Ref } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
-import { lazy, Suspense, useEffect, useEffectEvent, useImperativeHandle, useMemo, useState, useRef, useCallback } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useImperativeHandle, useMemo, useState, useRef, useCallback, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { EASE_OUT, MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import { useFeed } from '../../context/feed-context.tsx';
-import { ArrowSquareOut, Eye, EyeSlash, FilePdf, Highlighter, NotePencil, TextAlignLeft, X } from '@phosphor-icons/react';
+import { Highlighter, TextAlignLeft, X } from '@phosphor-icons/react';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import { Button } from '../ui/button.tsx';
-import { Toggle } from '../ui/toggle.ts';
+import { readShowAbstract, subscribeShowAbstract } from '../../utils/reader-preferences.ts';
 import './pdf-viewer.css';
+import '../reader/paper-reader.css';
+import '../reader/annotations.css';
 import { safeDoiUrl, safeExternalUrl } from '../../utils/external-url.ts';
 import { pdfLinksForPaper, pdfRelayUrl } from '../../utils/paper-open-targets.ts';
 import { getFullText } from '../../services/full-text-service.ts';
@@ -17,8 +19,8 @@ import type { FullText } from '../../utils/full-text.ts';
 import FullTextArticle from './full-text-article.tsx';
 import { OutlineList, OutlineRail } from './full-text-outline.tsx';
 import { useOutline } from './use-outline.ts';
-import { PaperDock } from './paper-info.tsx';
-import ZoteroButton from './zotero-button.tsx';
+import { skipsCoveredView } from './covered-view.ts';
+import { ReadingDock } from './reading-dock.tsx';
 import ViewerLoading from './viewer-loading.tsx';
 import { NewTabHint } from './new-tab-hint.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
@@ -26,7 +28,19 @@ import { useAuth } from '../../context/auth-context.tsx';
 import { analyticsSessionContext } from '../../services/analytics-session.ts';
 import { documentVisibility, startViewerTracking, viewerOutcome } from './viewer-outcome.ts';
 import { NotesSidebar, PassageEditor } from './viewer-notes.tsx';
+import { PassageHandles } from './passage-handles.tsx';
+import type { PassageSelection } from './passage-range.ts';
+import { annotationRange, passageAt, passageFromRange } from './passage-range.ts';
+import type { PassageAnnotation } from '../../hooks/use-passage-annotations.ts';
+import UsesCount from '../reader/uses-count.tsx';
 import { usePaintedPassages, useTouchSelection, useViewerNotes } from './use-viewer-notes.ts';
+import { fullTextListen } from './read-aloud.ts';
+import { ReadingTabs, type ReadingView } from './reading-tabs.tsx';
+import { canRewritePaper } from '../../services/paper-rewrite-service.ts';
+import { passageQuote } from '../../services/user-highlight-service.ts';
+import { connectionIsFrugal, lazyWithPreload } from '../../utils/lazy-preload.ts';
+
+const PaperReader = lazyWithPreload(() => import('../reader/paper-reader.tsx'));
 
 // pdf.js is about 1.8 MB with its worker, and only a touch screen draws pages
 // itself: a desktop never downloads it.
@@ -41,6 +55,9 @@ const PAPER_API_BASE_URL = import.meta.env?.VITE_PAPER_API_BASE_URL?.replace(/\/
  * also owns what the old overlay did by hand — the focus trap, Escape, the
  * scroll lock and the restore to the button that opened it.
  */
+/** The viewer's tabs in the bar's order, which sets the side a view arrives from. */
+const VIEW_ORDER: readonly ReadingView[] = ['paper', 'listen', 'summary'];
+
 export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { paper: Paper; menu: ReaderMenu; onClose: () => void; closeRef?: Ref<() => void> | null }) {
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [showFallback, setShowFallback] = useState(false);
@@ -52,7 +69,7 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   const [view, setView] = useState<'text' | 'pdf'>('text');
   const showsText = Boolean(fullText) && view === 'text';
   const [textScroll, setTextScroll] = useState<HTMLDivElement | null>(null);
-  const [abstractShown, setAbstractShown] = useState(false);
+  const abstractShown = useSyncExternalStore(subscribeShowAbstract, readShowAbstract);
   const outline = useOutline(fullText, textScroll, abstractShown);
   const [titleInText, setTitleInText] = useState(true);
   const textScrollRef = useCallback((element: HTMLDivElement | null) => {
@@ -112,11 +129,6 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   const handlePagesUndrawable = useCallback(() => setDrawFailed(true), []);
   const [pagesDrawn, setPagesDrawn] = useState(false);
   const handlePagesDrawn = useCallback(() => setPagesDrawn(true), []);
-  const showPdf = () => {
-    setIframeLoaded(false);
-    setShowFallback(false);
-    setView('pdf');
-  };
 
   const { trackPdfBounce } = useFeed();
   const startTimeRef = useRef<number | null>(null);
@@ -124,8 +136,7 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   // The X and Escape land here, so the bounce is counted once, whichever it was.
   const handleClose = useCallback(() => {
     if (!open) return;
-    const elapsed = (Date.now() - startTimeRef.current!) / 1000;
-    if (elapsed < 5) {
+    if (startTimeRef.current !== null && Date.now() - startTimeRef.current < 5000) {
       void trackPdfBounce(paper);
     }
     setOpen(false);
@@ -134,8 +145,8 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   const leaveThen = useCallback((then: () => void) => {
     if (!open) return;
     afterClose.current = then;
-    setOpen(false);
-  }, [open]);
+    handleClose();
+  }, [handleClose, open]);
 
   useEffect(() => {
     startTimeRef.current = Date.now();
@@ -174,7 +185,14 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   // A change of consent or account while open drops the session (viewer-outcome.ts):
   // `consent` and `uid` drop it at once, and `analyticsSessionContext` checks again at each send.
   const { trackEvent, consent } = useAnalyticsConsent();
-  const uid = useAuth().user?.uid ?? '';
+  const { user, readingPreferences } = useAuth();
+  // The tab chosen, and the side the view it shows arrives from: a tab to the right comes in from
+  // the right. The view left goes at once, so two texts never show through each other.
+  const [tab, setTab] = useState<{ view: ReadingView; from: number; turn: number }>({ view: 'paper', from: 0, turn: 0 });
+  const choose = (view: ReadingView) => setTab(current => (current.view === view ? current
+    : { view, from: Math.sign(VIEW_ORDER.indexOf(view) - VIEW_ORDER.indexOf(current.view)), turn: current.turn + 1 }));
+  const canSummarize = Boolean(user) && canRewritePaper(paper);
+  const uid = user?.uid ?? '';
   const sendViewerEvent = useEffectEvent((name: Parameters<typeof trackEvent>[0], params: Record<string, unknown>, stillValid: () => boolean) => {
     void trackEvent(name, params, stillValid);
   });
@@ -212,10 +230,66 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
   }, [outcome]);
 
   const notesOn = Boolean(uid) && showsText;
-  const notes = useViewerNotes(paper, uid);
+  const notes = useViewerNotes(paper, uid, readingPreferences?.aiExplanationLevel ?? 'university');
   const touchPassage = useTouchSelection(notesOn && coarsePointer && !notes.pending ? textScroll : null);
   const [notesOpen, setNotesOpen] = useState(false);
-  usePaintedPassages(notesOn ? textScroll : null, notes.passages, notes.pending);
+  // The passage while its handles are dragged; it becomes the pending one when they are let go.
+  const [dragged, setDragged] = useState<PassageSelection | null>(null);
+  // The highlight under the mouse, painted a shade darker.
+  const [hoveredPassage, setHoveredPassage] = useState<string | null>(null);
+  // The bar the podcast's round button is placed in.
+  const [topbar, setTopbar] = useState<HTMLDivElement | null>(null);
+  usePaintedPassages(notesOn ? textScroll : null, notes.passages, dragged ?? notes.pending, notes.active, hoveredPassage);
+  // A note in the panel goes to its passage and marks it, as in the reader; on a phone the
+  // notes cover the text, so they close to show it.
+  const goToNote = (passage: PassageAnnotation) => {
+    const block = textScroll?.querySelector(`[data-passage="${CSS.escape(passage.sectionId)}"]`);
+    if (!block) return;
+    if (window.matchMedia('(max-width: 719px)').matches) setNotesOpen(false);
+    block.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    notes.pickId(passage.id);
+  };
+  // Over a highlight, a click opens the notes at it, so the pointer says so. The marks are
+  // painted ranges, not elements, so the stylesheet cannot reach them.
+  const pointAtHighlight = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const pointed = passageAt(event.target, notes.passages, event.clientX, event.clientY);
+    event.currentTarget.style.cursor = pointed ? 'pointer' : '';
+    setHoveredPassage(pointed?.id ?? null);
+  };
+  // A click on a highlight marks it and opens the notes at its entry. The text narrows as
+  // the notes open, so the passage is brought back into view; on a phone the notes cover
+  // the text, so focus goes to them rather than staying on text that is now hidden.
+  const openHighlightAt = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (window.getSelection()?.isCollapsed === false || !notes.pickAt(event.target, event.clientX, event.clientY)) return;
+    setNotesOpen(true);
+    const passage = (event.target as Element).closest('[data-passage]');
+    requestAnimationFrame(() => {
+      if (window.matchMedia('(max-width: 719px)').matches) document.querySelector<HTMLElement>('#viewer-notes .vn-side-title')?.focus();
+      else passage?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  // Read aloud: the paper's prose in PaperTok's voice, for a signed-in reader of an English text.
+  const spoken = useMemo(() => (fullText ? fullTextListen(fullText, { withAbstract: abstractShown }) : null), [fullText, abstractShown]);
+  // Listening needs the paper's English text, read as text, for a signed-in reader.
+  const listenable = Boolean(uid) && showsText && Boolean(spoken?.queue.length) && /^en\b/i.test(fullText?.lang ?? '');
+  // The same list while the same tabs apply: the tabs measure their layout when it changes.
+  const tabs = useMemo(() => VIEW_ORDER.filter(item => item === 'paper' || (item === 'summary' ? canSummarize : listenable)), [canSummarize, listenable]);
+  // A tab that is no longer offered (the text turned to the PDF, say) falls back to the paper.
+  const shown = tabs.includes(tab.view) ? tab.view : 'paper';
+  const summaryOpen = shown === 'summary';
+  useEffect(() => {
+    if (!canSummarize || fullText === undefined || connectionIsFrugal()) return;
+    const prepare = () => { void PaperReader.preload().catch(() => undefined); };
+    if ('requestIdleCallback' in window) {
+      const idle = window.requestIdleCallback(prepare);
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = setTimeout(prepare, 1000);
+    return () => clearTimeout(timer);
+  }, [canSummarize, fullText]);
+  // A tab no longer offered once the paper's text is in (the text turned to the PDF) is left for the paper.
+  if (fullText !== undefined && shown !== tab.view) setTab({ view: 'paper', from: 0, turn: tab.turn });
 
   return (
     <Dialog
@@ -236,14 +310,15 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
       >
         <div className="pdf-viewer">
           {/* Top bar */}
-          <div className="pdf-topbar">
+          <div className="pdf-topbar" ref={setTopbar}>
             <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label={'Close paper'} title={'Close'}>
               <X size={18} aria-hidden="true" />
             </DialogClose>
 
             {/* The bar names the paper once the article's own title has scrolled
-                away, rising in from below; it leaves the way it came. */}
-            <AnimatePresence initial={false}>
+                away, rising in from below; it leaves the way it came. Where the paper
+                has other tabs (an AI summary, Listen), the bar holds them instead. */}
+            {tabs.length > 1 ? <ReadingTabs current={shown} views={tabs} onChange={choose} /> : <AnimatePresence initial={false}>
               {!tucked && (
                 <motion.h3
                   key="title"
@@ -256,10 +331,11 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
                   {paper.title}
                 </motion.h3>
               )}
-            </AnimatePresence>
+            </AnimatePresence>}
           </div>
 
-          <div className="pdf-stage" data-notes-open={(notesOn && notesOpen) || undefined}>
+          {/* Under the AI summary tab the paper stays mounted, so its place waits, but out of reach. */}
+          <div className="pdf-stage" data-notes-open={(notesOn && notesOpen) || undefined} data-arrive={(shown === 'paper' && tab.turn > 0) || undefined} data-covered={shown === 'paper' ? undefined : shown} inert={summaryOpen && !skipsCoveredView}>
             {textFailed && (
               <div className="pdf-text-failed" role="status">
                 <p>The text of this paper could not be loaded right now.</p>
@@ -271,7 +347,7 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
             )}
 
             {fullText && showsText && (
-              <div className="ft-scroll" tabIndex={0} role="region" aria-label="Paper text" ref={textScrollRef} onMouseUp={notesOn && !coarsePointer ? () => notes.pick(textScroll) : undefined} onKeyUp={notesOn && !coarsePointer ? (event) => { if (event.key === 'Shift') notes.pick(textScroll); } : undefined} onKeyDown={notesOn ? (event) => {
+              <div className="ft-scroll" tabIndex={shown === 'paper' ? 0 : -1} role="region" aria-label="Paper text" ref={textScrollRef} onMouseUp={notesOn && !coarsePointer ? () => notes.pick(textScroll) : undefined} onClick={notesOn ? openHighlightAt : undefined} onMouseMove={notesOn && !coarsePointer ? pointAtHighlight : undefined} onMouseLeave={() => setHoveredPassage(null)} onKeyUp={notesOn && !coarsePointer ? (event) => { if (event.key === 'Shift') notes.pick(textScroll); } : undefined} onKeyDown={notesOn ? (event) => {
                 const block = event.target as HTMLElement;
                 if (event.key !== 'Enter' || !block.matches('[data-passage]')) return;
                 event.preventDefault();
@@ -281,19 +357,46 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
               </div>
             )}
             {fullText && showsText && <OutlineRail {...outline} />}
-            {notesOn && <NotesSidebar id="viewer-notes" open={notesOpen} passages={notes.passages} onRemove={(id) => { void notes.remove(id); }} onClose={() => setNotesOpen(false)} />}
+            {notesOn && <NotesSidebar id="viewer-notes" open={notesOpen} passages={notes.passages} active={notes.active} withAi thinking={notes.busy === 'asking' ? { at: 0, label: 'Reading the passage…' } : null} onGoTo={goToNote} onRemove={(id) => { void notes.remove(id); }} onClose={() => setNotesOpen(false)} />}
             {notesOn && notes.pending?.anchor && (
               <PassageEditor
                 sheet={coarsePointer}
                 key={`${notes.pending.sectionId}:${notes.pending.quote}`}
-                quote={notes.pending.quote}
+                quote={passageQuote(notes.pending)}
                 anchor={notes.pending.anchor}
                 busy={notes.busy !== 'idle'}
                 error={notes.failed !== null}
                 initialNote={notes.failed ?? ''}
                 returnFocus={notes.origin ?? textScroll}
                 onSave={(note, color) => { void notes.save(note, color); }}
+                ask={{
+                  price: notes.quota?.unlimited ? null
+                    : notes.quota?.dailyLimit
+                      ? <UsesCount left={notes.quota.remainingUses} limit={notes.quota.dailyLimit} />
+                      : notes.canAsk ? '1 use' : 'no uses',
+                  disabled: !notes.canAsk,
+                  title: notes.canAsk ? undefined : 'Today’s AI uses have run out.',
+                  onAsk: (question) => {
+                    setNotesOpen(true);
+                    void notes.ask(question);
+                  },
+                }}
                 onCancel={notes.dismiss}
+              />
+            )}
+            {notesOn && !coarsePointer && textScroll && notes.pending && (
+              <PassageHandles
+                root={textScroll}
+                range={() => {
+                  const shown = dragged ?? notes.pending;
+                  return shown ? annotationRange(textScroll, shown) : null;
+                }}
+                onMove={(range) => setDragged(passageFromRange(textScroll, range))}
+                onEnd={(range) => {
+                  setDragged(null);
+                  const passage = range && passageFromRange(textScroll, range);
+                  if (passage) notes.pickPassage(passage, notes.origin);
+                }}
               />
             )}
             {touchPassage && (
@@ -313,32 +416,16 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
 
             {/* The tools are the loaded paper's: none of them shows while it is asked for. */}
             {fullText !== undefined && (
-            <PaperDock scroll={showsText ? textScroll : null} menu={{ paper, doc: fullText, fromCard: menu, onLeave: leaveThen }} contents={showsText && outline.items.length > 0 ? close => <OutlineList {...outline} onPick={close} /> : null}>
-                {showsText && (fullText?.abstract.length ?? 0) > 0 && (
-                  <Toggle className="pdf-dock-toggle" pressed={abstractShown} onPressedChange={setAbstractShown} aria-label="Abstract" title={abstractShown ? 'Hide the abstract' : 'Show the abstract'}>
-                    {abstractShown ? <Eye size={18} aria-hidden="true" /> : <EyeSlash size={18} aria-hidden="true" />}
-                    <span className="pdf-dock-label">Abstract</span>
-                  </Toggle>
-                )}
-                {notesOn && (
-                  <Toggle className="pdf-dock-toggle pdf-dock-notes" pressed={notesOpen} onPressedChange={setNotesOpen} aria-label="Notes" aria-controls="viewer-notes" title={notesOpen ? 'Hide notes' : 'Show notes'}>
-                    <NotePencil size={18} aria-hidden="true" />
-                    <span className="pdf-dock-label">Notes</span>
-                    {notes.passages.length > 0 && <span className="pdf-dock-count">{notes.passages.length}</span>}
-                  </Toggle>
-                )}
-                {fullText && (
-                  <Button variant="ghost" size="icon" aria-label={showsText ? 'Show PDF' : 'Show text'} title={showsText ? 'Show PDF' : 'Show text'} onClick={showsText ? showPdf : () => setView('text')}>
-                    {showsText ? <FilePdf size={18} aria-hidden="true" /> : <TextAlignLeft size={18} aria-hidden="true" />}
-                  </Button>
-                )}
-                {uid && paper.id && <ZoteroButton key={`${uid}:${paper.id}`} paper={paper} uid={uid} />}
-                {dockUrl && (
-                  <Button variant="ghost" size="icon" aria-label={'Open in a new tab'} title={'Open in a new tab'} render={<a href={dockUrl} target="_blank" rel="noopener noreferrer" />}>
-                    <ArrowSquareOut size={18} aria-hidden="true" />
-                  </Button>
-                )}
-            </PaperDock>
+            <ReadingDock
+              title={paper.title} paper={paper} scroll={showsText ? textScroll : null}
+              spoken={spoken} topbar={topbar} canListen={listenable} listening={shown === 'listen'} arrivalFrom={tab.from * 16}
+              notes={notesOn ? { id: 'viewer-notes', open: notesOpen, count: notes.passages.length, onOpenChange: setNotesOpen } : null}
+              originalUrl={dockUrl}
+              menu={{ paper, doc: fullText, fromCard: menu, onLeave: leaveThen, viewActions: fullText && !showsText
+                ? [{ id: 'view', label: 'Show text', hint: 'The paper as text you can annotate and listen to', Icon: TextAlignLeft, onSelect: () => setView('text') }]
+                : [] }}
+              contents={showsText && outline.items.length > 0 ? close => <OutlineList {...outline} onPick={close} /> : null}
+            />
             )}
 
             {/* Over the iframe, which takes its place while it loads unseen. */}
@@ -397,6 +484,13 @@ export default function PDFViewer({ paper, menu, onClose, closeRef = null }: { p
             />}
           </div>
         </div>
+        {summaryOpen && (
+          <div className="pdf-summary">
+            <Suspense fallback={null}>
+              <PaperReader embedded paper={paper} card={{ paper, menu }} onClose={handleClose} onLeave={leaveThen} onPaperTab={() => choose('paper')} />
+            </Suspense>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
