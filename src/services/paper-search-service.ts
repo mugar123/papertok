@@ -8,9 +8,9 @@ import { searchPapers as searchArxivPapers } from './arxiv-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 import { fetchWorkerSourceJson } from './worker-api-client.ts';
 import { mergeRankedPapers } from './paper-search-merge.ts';
-import { fetchOpenReviewPaper } from './paper-lookup.ts';
+import { fetchOpenReviewPaper, loadArxivPaper } from './paper-lookup.ts';
 import { normalizeSearchText } from '../utils/search-relevance.ts';
-import { getPaperKey, normalizeOpenReviewId } from '../utils/public-navigation.ts';
+import { getPaperKey, normalizeArxivId, normalizeOpenReviewId } from '../utils/public-navigation.ts';
 import { settleWithin } from '../utils/async-timing.ts';
 
 /**
@@ -48,6 +48,13 @@ import { settleWithin } from '../utils/async-timing.ts';
  * id and the other two are not asked, since they would match its text against
  * titles. Its failure rejects, as there is nothing else to show, and names
  * OpenReview as the provider that failed.
+ *
+ * A pasted arXiv link or id (`arxiv.org/abs/2307.09288`, `/pdf/…`, `/html/…`,
+ * `arXiv:2307.09288`, `hep-th/9901001`) is the same case for arXiv: as text,
+ * the link matched nothing, because OpenAlex and arXiv's `all:"…"` compare it
+ * with titles and abstracts. It is looked up by id through `loadArxivPaper`,
+ * the reader's own lookup (arXiv, with OpenAlex's copy when arXiv is slow or
+ * refuses), and its failure names arXiv as the provider.
  */
 export const PAPER_SEARCH_LIMIT = 10;
 export const ARXIV_SEARCH_LIMIT = 10;
@@ -59,6 +66,24 @@ const OPENREVIEW_SEARCH_LIMIT = 10;
 export const OPENREVIEW_SEARCH_TIMEOUT_MS = 5_000;
 
 const openAlexAdapter = new OpenAlexAdapter();
+
+const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|format)\/([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
+
+/**
+ * The arXiv id a search names, or ''. A link on arxiv.org (abstract, PDF,
+ * HTML or format page, query and fragment dropped), an `arXiv:` id or a bare
+ * one. A modern id must have the digits of its month: four after the dot
+ * until December 2014, five from January 2015. So a half-typed `2307.0928`
+ * is not looked up as a paper that cannot exist, and searches as text.
+ */
+export function arxivIdFromSearchText(value: unknown) {
+  const text = String(value || '').trim();
+  const linked = text.match(ARXIV_LINK);
+  const arxivId = normalizeArxivId(linked ? linked[1] : text);
+  const modern = arxivId.match(/^(\d{4})\.(\d+)/);
+  if (modern && (Number(modern[1]) >= 1501) !== (modern[2].length === 5)) return '';
+  return arxivId;
+}
 
 /**
  * The notes of an OpenReview answer worth showing as search results.
@@ -90,6 +115,7 @@ export const DEFAULT_PAPER_SEARCH_PROVIDERS = Object.freeze({
     return openReviewSearchPapers(data?.notes || []);
   },
   findOpenReviewPaper: (id: string) => fetchOpenReviewPaper(id, { timeoutMs: OPENREVIEW_SEARCH_TIMEOUT_MS }),
+  findArxivPaper: (id: string) => loadArxivPaper(id),
 });
 
 interface PaperSearchProviders {
@@ -98,6 +124,7 @@ interface PaperSearchProviders {
   // Optional so a caller that injects its own two sources asks nobody else.
   searchOpenReview?(query: string, limit: number): Promise<Paper[] | void>;
   findOpenReviewPaper?(id: string): Promise<Paper | null>;
+  findArxivPaper?(id: string): Promise<Paper | null>;
 }
 
 function papersFrom(value: Paper[] | { papers: Paper[] } | void) {
@@ -125,6 +152,18 @@ export async function searchPapersAcrossSources(query: unknown, {
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { searchSource: 'openreview' });
     });
     return paper ? [paper] : [];
+  }
+
+  const arxivId = arxivIdFromSearchText(term);
+  if (arxivId && providers.findArxivPaper) {
+    const lookup = await settleWithin(Promise.resolve().then(() => providers.findArxivPaper?.(arxivId)), arxivTimeoutMs);
+    if (lookup.status === 'fulfilled') return lookup.value ? [lookup.value] : [];
+    const error = lookup.status === 'rejected' && lookup.reason instanceof Error
+      ? lookup.reason
+      : Object.assign(new Error('Could not look up the arXiv paper', { cause: lookup.status === 'rejected' ? lookup.reason : undefined }), {
+        name: lookup.status === 'timed_out' ? 'TimeoutError' : 'Error',
+      });
+    throw Object.assign(error, { searchSource: 'arxiv' });
   }
 
   const openAlexController = new AbortController();

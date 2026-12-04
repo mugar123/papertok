@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {
   ARXIV_SEARCH_TIMEOUT_MS,
   DEFAULT_PAPER_SEARCH_PROVIDERS,
+  arxivIdFromSearchText,
   openReviewSearchPapers,
   searchPapersAcrossSources,
 } from './paper-search-service.ts';
@@ -406,4 +407,83 @@ test('an OpenReview that cannot be reached for a pasted link rejects and names i
     }),
     (error: Error & { searchSource?: string }) => /returned 502/.test(error.message) && error.searchSource === 'openreview',
   );
+});
+
+test('an arXiv link or id names its paper, whatever page of arXiv it was copied from', () => {
+  const cases: Array<[string, string]> = [
+    ['https://arxiv.org/abs/2307.09288', '2307.09288'],
+    ['https://arxiv.org/abs/2307.09288v2', '2307.09288v2'],
+    ['http://www.arxiv.org/abs/2307.09288/', '2307.09288'],
+    ['arxiv.org/pdf/2307.09288v2.pdf', '2307.09288v2'],
+    ['https://arxiv.org/pdf/2307.09288', '2307.09288'],
+    ['https://arxiv.org/html/2307.09288v2#S3', '2307.09288v2'],
+    ['https://export.arxiv.org/abs/2307.09288?context=cs', '2307.09288'],
+    ['https://arxiv.org/format/2307.09288', '2307.09288'],
+    ['  https://arxiv.org/abs/hep-th/9901001v1  ', 'hep-th/9901001v1'],
+    ['arXiv:2307.09288', '2307.09288'],
+    ['2307.09288', '2307.09288'],
+    ['1412.6980', '1412.6980'],
+    ['math.AG/0601001', 'math.ag/0601001'],
+  ];
+  for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
+});
+
+test('text that only looks like an arXiv id is searched as text', () => {
+  for (const text of [
+    '2307.0928', // half-typed: 2023 ids have five digits after the dot
+    '1412.69801', // 2014 ids had four
+    'llama 2',
+    'https://arxiv.org/list/cs.CL/recent',
+    'https://notarxiv.org/abs/2307.09288',
+    'https://arxiv.org/abs/2307.09288 llama',
+    '10.48550/arXiv.2307.09288',
+  ]) assert.equal(arxivIdFromSearchText(text), '', text);
+});
+
+test('a pasted arXiv link is looked up by its id, and nobody is asked to match its text', async () => {
+  const asked: string[] = [];
+  const providers = {
+    searchOpenAlex: async () => { asked.push('openalex'); return { papers: [openAlexPaper('W1', 'Unrelated')] }; },
+    searchArxiv: async () => { asked.push('arxiv search'); return []; },
+    searchOpenReview: async () => { asked.push('openreview search'); return []; },
+    findArxivPaper: async (id: string) => {
+      asked.push(`arxiv ${id}`);
+      return id.startsWith('2307.09288') ? arxivPaper('2307.09288', 'Llama 2: Open Foundation and Fine-Tuned Chat Models') : null;
+    },
+  };
+  const found = await searchPapersAcrossSources('https://arxiv.org/abs/2307.09288v2', { providers });
+  assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
+  assert.deepEqual(await searchPapersAcrossSources('arXiv:2401.99999', { providers }), []);
+  assert.deepEqual(asked, ['arxiv 2307.09288v2', 'arxiv 2401.99999']);
+});
+
+test('a half-typed arXiv id is still searched as text', async () => {
+  const asked: string[] = [];
+  await searchPapersAcrossSources('2307.0928', {
+    providers: {
+      ...providersWith(),
+      findArxivPaper: async (id: string) => { asked.push(id); return null; },
+    },
+  });
+  assert.deepEqual(asked, []);
+});
+
+test('an arXiv that cannot be reached for a pasted link rejects and names itself as the provider', async () => {
+  await assert.rejects(
+    searchPapersAcrossSources('https://arxiv.org/abs/2307.09288', {
+      providers: { ...providersWith(), findArxivPaper: async () => { throw new Error('/arxiv returned 503'); } },
+    }),
+    (error: Error & { searchSource?: string }) => /returned 503/.test(error.message) && error.searchSource === 'arxiv',
+  );
+  await assert.rejects(
+    searchPapersAcrossSources('https://arxiv.org/abs/2307.09288', {
+      arxivTimeoutMs: 5,
+      providers: { ...providersWith(), findArxivPaper: () => new Promise(() => {}) },
+    }),
+    (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'arxiv',
+  );
+});
+
+test('the default providers look a pasted arXiv id up', () => {
+  assert.equal(typeof DEFAULT_PAPER_SEARCH_PROVIDERS.findArxivPaper, 'function');
 });
