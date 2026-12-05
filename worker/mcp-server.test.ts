@@ -2396,7 +2396,6 @@ const ALICE_LIBRARY = {
   'users/alice-uid/lists/thesis': { id: 'thesis', name: 'Thesis', emoji: '🎓', paperIds: [], createdAt: new Date('2026-09-02T08:00:00.000Z') },
   'users/alice-uid/savedPapers/2603.01234': {
     title: 'Strained graphene in the lab', authors: SEVEN_AUTHORS, published: '2026-03-01T10:00:00Z', arxivId: '2603.01234',
-    openAlexReferenceCount: 0,
     summary: 'We bend graphene and measure it.', primaryCategory: 'cond-mat.mes-hall', categories: ['cond-mat.mes-hall'],
     classificationVersion: 2, savedAt: new Date('2026-09-03T08:00:00.000Z'),
   },

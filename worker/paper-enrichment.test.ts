@@ -36,7 +36,7 @@ const unknownPreprint = { ...preprint, id: '2610.22222', arxivId: '2610.22222', 
 // An OpenAlex record whose DOI Crossref types as a book.
 const book = { ...mapOpenAlexWork({ id: 'https://openalex.org/W568341909', doi: 'https://doi.org/10.1007/978-3-540-76956-9', title: 'Mathematical Theory of Feynman Path Integrals', type: 'article', publication_date: '2026-10-01' })!, abstract: 'A book.' };
 
-function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false, referenceCount = 0 } = {}) {
+function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false, referenceCount = 0 }: { openAlexStatus?: number; shortWait?: boolean; referenceCount?: unknown } = {}) {
   const asked: string[] = [];
   const realFetch = globalThis.fetch;
   const realCaches = (globalThis as TestGlobals).caches;
@@ -111,7 +111,7 @@ test('stored papers get what the feed used to add to every page, once; an unknow
   assert.deepEqual([again.workIds, again.stop], [[], true], 'nothing is asked twice');
 });
 
-for (const count of [0, 24]) {
+for (const count of [0, 24, Number.MAX_SAFE_INTEGER]) {
   test(`nightly enrichment stores OpenAlex's reported ${count} references through a later listing`, async t => {
     const asked = providers(t, { referenceCount: count });
     const { env, db } = await corpus();
@@ -126,6 +126,17 @@ for (const count of [0, 24]) {
     const relisted = stored(db)[preprint.id].paper;
     assert.equal(relisted.title, revised.title);
     assert.equal(relisted.openAlexReferenceCount, count);
+  });
+}
+
+for (const value of [null, -1, 1.5, '7', Number.MAX_SAFE_INTEGER + 1]) {
+  test(`nightly enrichment stores no reference count when OpenAlex reports ${JSON.stringify(value)}`, async t => {
+    providers(t, { referenceCount: value });
+    const { env, db } = await corpus();
+    await enrichPending(env, 50, NOW);
+    const { paper } = stored(db)[preprint.id];
+    assert.equal(paper.citationCount, 7, 'the rest of the enrichment is stored');
+    assert.equal(Object.hasOwn(paper, 'openAlexReferenceCount'), false);
   });
 }
 
@@ -1012,6 +1023,79 @@ for (const [found, arxivAnswer, enrichedByOpenAlex] of [['an unretracted eprint'
     assert.equal(misses, enrichedByOpenAlex ? 0 : 1);
     assert.deepEqual(laneRows(db), []);
     assert.deepEqual(await (await readNotableCandidates(binding, [NOTABLE_LANE], NOW)).offered(), []);
+  });
+}
+
+// The preprint's journal article and the eprint OpenAlex holds apart, each
+// with the reference count OpenAlex reports for it (none for `undefined`).
+// Synthetic. The eprint often reports 0 while the article reports the list.
+const articleOfPreprint = (referenced: number | null | undefined, { retracted = false, onArxiv = true } = {}) => ({
+  id: 'https://openalex.org/W4400000011',
+  doi: 'https://doi.org/10.5555/sparse-attention',
+  type: 'article',
+  is_retracted: retracted,
+  cited_by_count: 9,
+  ...(referenced !== undefined && { referenced_works_count: referenced }),
+  locations: [{ landing_page_url: 'https://doi.org/10.5555/sparse-attention' }, ...(onArxiv ? [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }] : [])],
+});
+const eprintOfPreprint = (referenced: number | null | undefined) => ({
+  id: 'https://openalex.org/W4400000012',
+  doi: 'https://doi.org/10.48550/arxiv.2610.11111',
+  type: 'preprint',
+  is_retracted: false,
+  cited_by_count: 2,
+  ...(referenced !== undefined && { referenced_works_count: referenced }),
+  locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }],
+});
+
+const TWO_WORKS_OF_ONE_ARXIV_ID = [
+  { works: 'the article, then the eprint', answer: [articleOfPreprint(45), eprintOfPreprint(0)], count: 45, retracted: false },
+  { works: 'the eprint, then the article', answer: [eprintOfPreprint(0), articleOfPreprint(45)], count: 45, retracted: false },
+  { works: 'the retracted article, then the eprint', answer: [articleOfPreprint(0, { retracted: true }), eprintOfPreprint(45)], count: 45, retracted: true },
+  { works: 'the eprint, then the retracted article', answer: [eprintOfPreprint(45), articleOfPreprint(0, { retracted: true })], count: 45, retracted: true },
+  { works: 'a work reporting 0, then one reporting none', answer: [articleOfPreprint(0), eprintOfPreprint(null)], count: 0, retracted: false },
+];
+for (const { works, answer, count, retracted } of TWO_WORKS_OF_ONE_ARXIV_ID) {
+  test(`an arXiv id OpenAlex answers with ${works} stores the largest reference count reported`, async t => {
+    openAlexAnswers(t, answer);
+    const { binding, db } = testD1();
+    const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
+    await ingestPapers(env, [{ paper: preprint, lanes: [] }], { now: NOW });
+    await enrichPending(env, 50, NOW);
+    const { paper } = stored(db)[preprint.id];
+    assert.equal(paper.openAlexReferenceCount, count);
+    assert.equal(paper.publicationStatus === 'retracted', retracted);
+  });
+}
+
+// A paper asked by its arXiv id and by its journal's DOI, where OpenAlex holds
+// the article apart, without the arXiv location.
+for (const [arxivCount, doiCount] of [[0, 45], [45, 0]]) {
+  test(`a paper whose eprint reports ${arxivCount} references and whose journal DOI's work reports ${doiCount} stores 45`, async t => {
+    const filters: string[] = [];
+    const realFetch = globalThis.fetch;
+    const realCaches = (globalThis as TestGlobals).caches;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.hostname !== 'api.openalex.org') return Response.json({});
+      const filter = url.searchParams.get('filter') ?? '';
+      filters.push(filter.slice(0, filter.indexOf(':')));
+      const selected = url.searchParams.get('select')?.split(',') ?? [];
+      const works = filter.startsWith('doi:') ? [articleOfPreprint(doiCount, { onArxiv: false })] : [eprintOfPreprint(arxivCount)];
+      return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
+    });
+    (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
+    t.after(() => {
+      globalThis.fetch = realFetch;
+      if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
+      else (globalThis as TestGlobals).caches = realCaches;
+    });
+    const { binding, db } = testD1();
+    const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
+    await ingestPapers(env, [{ paper: { ...preprint, doi: '10.5555/sparse-attention' }, lanes: [] }], { now: NOW });
+    await enrichPending(env, 50, NOW);
+    assert.deepEqual(filters, ['locations.landing_page_url', 'doi']);
+    assert.equal(stored(db)[preprint.id].paper.openAlexReferenceCount, 45);
   });
 }
 

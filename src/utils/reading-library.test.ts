@@ -39,7 +39,7 @@ const storedCopies = (paper: Paper): Array<[string, Partial<Paper>]> => [
 ];
 
 test('like and save payloads omit the reference count OpenAlex reported', () => {
-  const paper = PaperBuilder.create({ id: '2610.11111', openAlexReferenceCount: 0 });
+  const paper = { ...PaperBuilder.create({ id: '2610.11111' }), openAlexReferenceCount: 0 };
   const liked = serializeInteractionPaper(paper, { personalLibrary: {}, libraryPapers: {} });
   assert.equal(Object.hasOwn(liked, 'openAlexReferenceCount'), false);
   assert.equal(Object.hasOwn(buildSavedPaperPayload(paper), 'openAlexReferenceCount'), false);

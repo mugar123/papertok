@@ -18,19 +18,6 @@ const work = (source: NonNullable<OpenAlexWork['primary_location']>['source']): 
   primary_location: { is_published: true, landing_page_url: 'https://doi.org/10.1257/aer.20260001', source },
 });
 
-test('enrichment keeps only non-negative safe integers as OpenAlex reference counts', () => {
-  for (const count of [0, 37, Number.MAX_SAFE_INTEGER]) {
-    const mapped = mapOpenAlexEnrichmentWork({ ...work(null), referenced_works_count: count });
-    assert.equal(mapped!.enrichment.openAlexReferenceCount, count);
-  }
-  const missing = mapOpenAlexEnrichmentWork(work(null));
-  assert.equal(Object.hasOwn(missing!.enrichment, 'openAlexReferenceCount'), false);
-  for (const value of [null, -1, 1.5, '7', Number.MAX_SAFE_INTEGER + 1]) {
-    const mapped = mapOpenAlexEnrichmentWork(Object.assign(work(null), { referenced_works_count: value }));
-    assert.equal(Object.hasOwn(mapped!.enrichment, 'openAlexReferenceCount'), false);
-  }
-});
-
 test('a work without a landing page links to doi.org with every character of its DOI', () => {
   // OpenAlex writes the resolver before the DOI's characters unencoded (a
   // lookup on 2026-11-16); this real Wiley DOI ends in `#`. The work is synthetic.

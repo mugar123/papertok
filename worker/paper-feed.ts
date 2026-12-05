@@ -319,6 +319,13 @@ function readBody<T>(request: Request) {
   });
 }
 
+// The reference count OpenAlex reported stays in the stored row; the route
+// does not serve it. The papers are copies read for this answer.
+function withoutReportedReferenceCount(papers: Paper[]) {
+  for (const paper of papers) delete paper.openAlexReferenceCount;
+  return papers;
+}
+
 /**
  * `POST /store/papers`: a page of corpus papers for the reader's categories,
  * follows and likes, or with `ids`, the corpus's copies of those papers. A
@@ -354,7 +361,7 @@ export async function handleCorpusFeed(
       .catch(error => console.warn('Paper store could not add asked papers', error));
     const papers = await readPapersByIds(env, ids);
     timings?.since('ids', started);
-    return { papers };
+    return { papers: withoutReportedReferenceCount(papers) };
   }
   const query = parseFeedRequest(body);
   if (query.categories.length === 0 && query.follows.length === 0) {
@@ -438,7 +445,7 @@ export async function handleCorpusFeed(
     if ((kept?.[1].final || kept?.[1].decided !== undefined) && cache && !waiting && !added) await cache.put(...kept);
   }).catch(error => console.warn('Paper store follow-up failed', error)));
   return {
-    papers,
+    papers: withoutReportedReferenceCount(papers),
     ...(query.skipsSeen ? { skipsSeen: true as const } : {}),
     ...(saysMore ? { more: ranksLeft && query.page < FEED_LAST_PAGE } : {}),
     // The app trusts `_semanticFromSeed` only from a Worker that says it marks it (ENG-251).
