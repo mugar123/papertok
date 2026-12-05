@@ -151,7 +151,6 @@ async function answerCorpusFeed(
   const headers = { ...corsHeaders(origin, env), 'cache-control': 'private, no-store' };
   try {
     const answer = await handleCorpusFeed(request, env, identity, context ? work => context.waitUntil(work) : undefined, timings);
-    for (const paper of answer.papers) delete paper.openAlexReferenceCount;
     return { response: json(answer, 200, headers) };
   } catch (error) {
     if (error instanceof PaperStoreError) {

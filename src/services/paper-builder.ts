@@ -280,7 +280,6 @@ export class PaperBuilder {
       citationCountKnown: data.citationCountKnown
         ?? (data.citationCount !== undefined || data.citationsCount !== undefined),
       referenceCount: data.referenceCount || 0,
-      ...(data.openAlexReferenceCount !== undefined && { openAlexReferenceCount: data.openAlexReferenceCount }),
       concepts: data.concepts || [],
       topics: data.topics || [],
       primaryTopic: data.primaryTopic || data.primary_topic || null,
