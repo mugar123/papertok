@@ -216,6 +216,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
     : undefined;
 
   const abstract = usableOpenAlexAbstract(work);
+  const count = work.referenced_works_count;
   return {
     openAlexId,
     arxivId,
@@ -228,6 +229,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
       primaryTopic: work.primary_topic || null,
       citationCount: Number.isFinite(work.cited_by_count) ? work.cited_by_count! : 0,
       citationCountKnown: Number.isFinite(work.cited_by_count),
+      ...(typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && { openAlexReferenceCount: count }),
       related_works: work.related_works || [],
       publicationType: work.type || work.primary_location?.source?.type || 'preprint',
       publicationStatus: openAlexPublicationStatus(work),

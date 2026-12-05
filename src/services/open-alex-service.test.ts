@@ -1027,7 +1027,7 @@ test('the mapped authorships are capped, in authorship order', () => {
   assert.ok(JSON.stringify(mapped!.enrichment).length < 20_000, 'and the entry stays far under the persistent cap');
 });
 
-test('the enrichment request asks OpenAlex for the authorships', async () => {
+test('browser enrichment requests authorships and leaves reference counts to the harvest', async () => {
   // Without this field the ids never reach the browser at all, and the card
   // has to send the reader through the name door. OpenAlex refuses subfield
   // selection (`authorships.author.id` answers 400), so it is all or nothing.
@@ -1040,7 +1040,9 @@ test('the enrichment request asks OpenAlex for the authorships', async () => {
   try {
     await enrichPapersBatch(['W7000000003']);
     assert.equal(urls.length, 1);
-    assert.ok(new URL(urls[0]).searchParams.get('select')!.split(',').includes('authorships'), urls[0]);
+    const fields = new URL(urls[0]).searchParams.get('select')!.split(',');
+    assert.ok(fields.includes('authorships'), urls[0]);
+    assert.equal(fields.includes('referenced_works_count'), false, urls[0]);
   } finally {
     openAlexClient.fetchImpl = realFetch;
   }
