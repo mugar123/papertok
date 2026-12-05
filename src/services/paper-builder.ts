@@ -280,6 +280,7 @@ export class PaperBuilder {
       citationCountKnown: data.citationCountKnown
         ?? (data.citationCount !== undefined || data.citationsCount !== undefined),
       referenceCount: data.referenceCount || 0,
+      ...(data.openAlexReferenceCount !== undefined && { openAlexReferenceCount: data.openAlexReferenceCount }),
       concepts: data.concepts || [],
       topics: data.topics || [],
       primaryTopic: data.primaryTopic || data.primary_topic || null,
@@ -497,6 +498,9 @@ export class PaperBuilder {
     }
     if (enrichmentData.referenceCount !== undefined) {
       merged.referenceCount = Math.max(merged.referenceCount || 0, enrichmentData.referenceCount);
+    }
+    if (enrichmentData.openAlexReferenceCount !== undefined) {
+      merged.openAlexReferenceCount = Math.max(merged.openAlexReferenceCount ?? 0, enrichmentData.openAlexReferenceCount);
     }
 
     // An author with an OpenAlex id opens their page in one request; without

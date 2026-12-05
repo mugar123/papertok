@@ -36,7 +36,7 @@ const unknownPreprint = { ...preprint, id: '2610.22222', arxivId: '2610.22222', 
 // An OpenAlex record whose DOI Crossref types as a book.
 const book = { ...mapOpenAlexWork({ id: 'https://openalex.org/W568341909', doi: 'https://doi.org/10.1007/978-3-540-76956-9', title: 'Mathematical Theory of Feynman Path Integrals', type: 'article', publication_date: '2026-10-01' })!, abstract: 'A book.' };
 
-function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false } = {}) {
+function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false, referenceCount = 0 } = {}) {
   const asked: string[] = [];
   const realFetch = globalThis.fetch;
   const realCaches = (globalThis as TestGlobals).caches;
@@ -53,6 +53,7 @@ function providers(t: import('node:test').TestContext, { openAlexStatus = 200, s
         id: 'https://openalex.org/W4400000001',
         ids: { arxiv: 'https://arxiv.org/abs/2610.11111' },
         cited_by_count: 7,
+        ...(url.searchParams.get('select')?.split(',').includes('referenced_works_count') && { referenced_works_count: referenceCount }),
         primary_topic: { id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' },
         topics: [{ id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' }],
         authorships: [{ author: { id: 'https://openalex.org/A5023888391', display_name: 'Ana Pérez' }, institutions: [] }],
@@ -109,6 +110,24 @@ test('stored papers get what the feed used to add to every page, once; an unknow
   const again = await enrichPending(env, 50, NOW);
   assert.deepEqual([again.workIds, again.stop], [[], true], 'nothing is asked twice');
 });
+
+for (const count of [0, 24]) {
+  test(`nightly enrichment stores OpenAlex's reported ${count} references through a later listing`, async t => {
+    const asked = providers(t, { referenceCount: count });
+    const { env, db } = await corpus();
+    await enrichPending(env, 50, NOW);
+    const works = stored(db);
+    assert.equal(asked.filter(host => host === 'api.openalex.org').length, 1);
+    assert.equal(works[preprint.id].paper.openAlexReferenceCount, count);
+    assert.equal(Object.hasOwn(works[unknownPreprint.id].paper, 'openAlexReferenceCount'), false);
+    assert.equal(Object.hasOwn(works[book.id].paper, 'openAlexReferenceCount'), false);
+    const revised = { ...preprint, title: 'Revised sparse attention for long documents' };
+    await ingestPapers(env, [{ paper: revised, lanes: [] }], { now: NOW });
+    const relisted = stored(db)[preprint.id].paper;
+    assert.equal(relisted.title, revised.title);
+    assert.equal(relisted.openAlexReferenceCount, count);
+  });
+}
 
 // PAP-88: readers' card batches stop at 80 % of the day's OpenAlex ceiling.
 // Enrichment asks in the same shape, at night and for the runs new follows

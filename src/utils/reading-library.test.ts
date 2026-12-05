@@ -38,6 +38,13 @@ const storedCopies = (paper: Paper): Array<[string, Partial<Paper>]> => [
   ['savedPapers document', paperLegacyAdapter({ id: paper.id, ...throughFirestore(buildSavedPaperPayload(paper, '2026-10-20T12:00:00.000Z')) })],
 ];
 
+test('like and save payloads omit the reference count OpenAlex reported', () => {
+  const paper = PaperBuilder.create({ id: '2610.11111', openAlexReferenceCount: 0 });
+  const liked = serializeInteractionPaper(paper, { personalLibrary: {}, libraryPapers: {} });
+  assert.equal(Object.hasOwn(liked, 'openAlexReferenceCount'), false);
+  assert.equal(Object.hasOwn(buildSavedPaperPayload(paper), 'openAlexReferenceCount'), false);
+});
+
 // PAP-60: OpenAlex files W2120490784 under Genetics, and the feed said
 // Biology. The stored copy dropped the topic, and "Somatic cell nuclear
 // transfer" among its concept names made the reloaded copy Physics.

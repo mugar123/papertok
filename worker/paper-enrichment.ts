@@ -90,7 +90,7 @@ async function openAlexChunk(env: EnrichEnv, filter: string) {
   // works (an eprint beside the journal's article, a duplicate DOI record), and
   // a full page would leave the last papers' works, retractions included, out.
   url.searchParams.set('per_page', '100');
-  url.searchParams.set('select', OPENALEX_ENRICHMENT_SELECT);
+  url.searchParams.set('select', `${OPENALEX_ENRICHMENT_SELECT},referenced_works_count`);
   for (let attempt = 0; ; attempt += 1) {
     // A timeout or a refused connection is OpenAlex failing, like a 5xx.
     const response = await handleHarvestOpenAlex(new Request(url), env).catch((error: Error) => {

@@ -44,6 +44,22 @@ test('normalizes category and publication metadata used by ranking', () => {
   assert.equal(score.authorBoost, 50);
 });
 
+test('paper creation and merging keep the largest reference count OpenAlex reported', () => {
+  const listing = PaperBuilder.create({ id: '2610.11111' });
+  assert.equal(Object.hasOwn(listing, 'openAlexReferenceCount'), false);
+  assert.equal(Object.hasOwn(PaperBuilder.merge(listing, listing), 'openAlexReferenceCount'), false);
+  for (const count of [0, 31]) {
+    const paper = PaperBuilder.create({ ...listing, openAlexReferenceCount: count });
+    assert.equal(paper.openAlexReferenceCount, count);
+    assert.equal(PaperBuilder.merge(listing, paper).openAlexReferenceCount, count);
+    assert.equal(PaperBuilder.merge(paper, listing).openAlexReferenceCount, count);
+  }
+  const larger = { ...listing, openAlexReferenceCount: 31 };
+  const smaller = { ...listing, openAlexReferenceCount: 9 };
+  assert.equal(PaperBuilder.merge(larger, smaller).openAlexReferenceCount, 31);
+  assert.equal(PaperBuilder.merge(smaller, larger).openAlexReferenceCount, 31);
+});
+
 test('OpenAlex enrichment remains available to the recommendation engine', () => {
   const paper = PaperBuilder.create({ id: 'arxiv:1', title: 'Paper', publicationType: 'preprint' });
   const enriched = PaperBuilder.merge(paper, {
