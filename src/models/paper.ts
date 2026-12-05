@@ -216,7 +216,7 @@ export interface Paper {
   citationCount?: number;
   citationCountKnown?: boolean;
   referenceCount?: number;
-  // The count OpenAlex reported. Absent when OpenAlex was not asked or supplied no count.
+  // The largest reference count OpenAlex reported. Absent when OpenAlex was not asked or supplied no count.
   // A zero usually means OpenAlex has no reference list yet. The paper may have references.
   openAlexReferenceCount?: number;
   iciteMetrics?: PaperICiteMetrics;
