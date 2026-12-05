@@ -135,7 +135,7 @@ async function openAlexEnrichments(env: EnrichEnv, ids: string[]) {
     for (const work of await openAlexChunk(env, filter)) {
       const mapped = mapOpenAlexEnrichmentWork(work);
       if (!mapped) continue;
-      // Only this request asks for the count, so only the store holds it.
+      // Only the nightly enrichment maps the count, so only the store holds it.
       const reported = work.referenced_works_count;
       const enrichment: Partial<Paper> = typeof reported === 'number' && Number.isSafeInteger(reported) && reported >= 0
         ? { ...mapped.enrichment, openAlexReferenceCount: reported }
