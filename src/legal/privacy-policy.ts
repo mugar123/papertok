@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-12-06.18';
+export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -225,6 +225,24 @@ export const PRIVACY_POLICY_VERSION = '2026-12-06.18';
  * photo by their own action in the Mac app, nothing in the web app calls
  * these routes, and the three bullets are at the dialog's limit, so the
  * summary and this instant stay as 2026-11-26.15 left them.
+ *
+ * Version 2026-12-06.19 describes the weekly email changes released together
+ * on 2026-12-06 (#555, #577, #570): the opt-in digest reminder, which keeps
+ * only the hour of the last signed-in visit, with consent, in the account's
+ * Durable Object for 30 days; the weekly email started by a yes on the
+ * welcome screen, with the welcome wording's version kept with the
+ * subscription, the browser's 24-hour yes, the hourly request counter, and a
+ * yes given under the earlier wording kept in the account profile in
+ * Firestore (`emailDigestOptIn` on `users/{uid}`) until the email starts or
+ * the yes is settled; the name the sign-in gives, used in the greeting; the
+ * count of subscription changes, the welcome mark and the late-write KV entry
+ * that outlast an unsubscribe or a deleted account for a bounded time; and
+ * Cloudflare's 30-day storage history, which can hold a deleted subscription
+ * or reminder consent. Apart from the change count, without an address, that
+ * every account deletion now leaves for 30 to at most 60 days, each of these
+ * starts only from the reader's own yes. Pablo approved this text and asked
+ * for its release on 2026-12-06; the three bullets are at the dialog's limit,
+ * so the summary and this instant stay as 2026-11-26.15 left them.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 
