@@ -109,15 +109,19 @@ import { forgetAccountToasts } from '../components/ui/toast.ts';
 import { accountLooksOnboarded } from '../utils/account-onboarding.ts';
 import { nextAdded, nextDeselected } from '../utils/interest-memory.ts';
 import { clearGuestInterests, readGuestInterests } from '../utils/guest-interests.ts';
+import {
+  RETIRED_INTEREST_SETTING_KEYS,
+  interestPreferencesWrite,
+  onboardingProfileWrite,
+} from '../utils/profile-writes.ts';
 import { toggleFollowedAuthor } from '../utils/followed-authors.ts';
 
 const PROFILE_CACHE_TIMEOUT_MS = 800;
 const PROFILE_NETWORK_TIMEOUT_MS = 7000;
 
-// Per-area priorities, the feed mix and per-area reading levels were retired on
-// 2026-11-24 (ENG-229). Saving interests removes what an account still holds;
-// the Firestore rules keep accepting both keys for documents that have them.
-const RETIRED_INTEREST_SETTINGS = { interestMix: deleteField(), areaPreferences: deleteField() };
+const RETIRED_INTEREST_SETTINGS = Object.fromEntries(
+  RETIRED_INTEREST_SETTING_KEYS.map(key => [key, deleteField()]),
+);
 
 // The redirect sign-in this page load comes back from, if any, read once and
 // at import: its destination is back in auth-return.ts before the first
@@ -448,9 +452,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // preferences below stay unflipped.
       await confirmOnboardingWrite(
         setDoc(doc(db, 'users', userId), {
-          onboardingComplete: true,
-          ...(guestReading ? { readingPreferences: guestReading } : {}),
-          preferences,
+          ...onboardingProfileWrite(preferences, guestReading),
           ...RETIRED_INTEREST_SETTINGS,
         }, { merge: true }),
         PROFILE_NETWORK_TIMEOUT_MS,
@@ -488,9 +490,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       const deselected = nextDeselected(userPreferences ?? [], newPreferences, deselectedPreferences);
       const added = nextAdded(userPreferences ?? [], newPreferences, addedPreferences, deselectedPreferences);
       const patch = {
-        preferences: newPreferences,
-        deselectedPreferences: deselected,
-        addedPreferences: added,
+        ...interestPreferencesWrite(newPreferences, deselected, added),
         ...RETIRED_INTEREST_SETTINGS,
       };
       await setDoc(doc(db, 'users', userId), patch, { merge: true });
