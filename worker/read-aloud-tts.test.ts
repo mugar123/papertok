@@ -1375,3 +1375,23 @@ test('a stalled look for a clip\'s timings never holds the reader: the clip is s
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), OTHER_MP3);
   assert.ok(Date.now() - startedAt < 6_000, 'answered within the timings wait, not held by the stalled look');
 });
+
+test('a clip stored long ago whose timings never landed is served at once, without waiting for them', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const OTHER_MP3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00]);
+  const bucket = memoryBucket();
+  bucket.objects.set(`${key}.mp3`, OTHER_MP3);
+  bucket.metadata.set(`${key}.mp3`, { sha256: createHash('sha256').update(OTHER_MP3).digest('hex'), timings: '1' });
+  const get = bucket.get;
+  bucket.get = async (name: string) => {
+    const object = await get(name);
+    return object ? { ...object, uploaded: new Date(Date.now() - 10 * 60_000) } : null;
+  };
+  const worker = env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined });
+  const startedAt = Date.now();
+  const { response, calls } = await withProviders({ elevenlabs: () => elevenLabsAudio() }, () => signedIn(() => reportApi.fetch(paragraphRequest(), worker)));
+  assert.equal(calls.length, 0);
+  assert.equal(response.status, 200);
+  assert.ok(Date.now() - startedAt < 800, 'no wait for timings that will never come');
+  assert.equal(bucket.heads.includes(`${key}.json`), false);
+});

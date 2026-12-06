@@ -614,7 +614,11 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
         body = client;
         keepAlive(cacheAudio(key, edge, object.size));
       }
-      const timingsDue = object.customMetadata?.timings === '1';
+      // Its maker writes the timings within its own request, so a clip stored
+      // longer ago than a lease lasts will never get them: serve it at once
+      // rather than wait on every cold read for timings that failed to land.
+      const uploaded = (object as { uploaded?: Date }).uploaded?.getTime();
+      const timingsDue = object.customMetadata?.timings === '1' && (uploaded === undefined || Date.now() - uploaded < MAKING_LEASE_MS);
       return { body: fixedLength(body, object.size), size: object.size, type: 'audio/mpeg', key, ...(timingsDue ? { timingsDue } : {}) };
     }
     return null;
