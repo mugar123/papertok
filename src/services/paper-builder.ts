@@ -498,6 +498,9 @@ export class PaperBuilder {
     if (enrichmentData.referenceCount !== undefined) {
       merged.referenceCount = Math.max(merged.referenceCount || 0, enrichmentData.referenceCount);
     }
+    if (enrichmentData.openAlexReferenceCount !== undefined) {
+      merged.openAlexReferenceCount = Math.max(merged.openAlexReferenceCount ?? 0, enrichmentData.openAlexReferenceCount);
+    }
 
     // An author with an OpenAlex id opens their page in one request; without
     // one the explorer has to find them again from the name, which measured
