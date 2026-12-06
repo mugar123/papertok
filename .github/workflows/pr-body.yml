@@ -1,11 +1,19 @@
 name: PR description
 
 # The description must report documentation impact, verification and review
-# (.github/pull_request_template.md). The checker comes from the base branch,
-# not from the pull request, so a pull request cannot change the check that
-# judges it. Changed paths come from the GitHub API.
+# (.github/pull_request_template.md). The checker is checked out from the base
+# commit, not from the pull request. The description text is read from
+# the event; the changed paths come from the GitHub API.
+#
+# This runs on `pull_request`, not `pull_request_target`. GitHub now refuses
+# `pull_request_target` on public repositories unless an Actions policy
+# allows it: from 2026-12-04 every run here ended in `startup_failure` before
+# its first step, which blocked every merge on this required check. Under
+# `pull_request` the token is read-only for forks and no secret is passed.
+# The trade-off: a pull request can edit this file, so the check is a
+# reviewing aid, not a guarantee; a reviewer still reads the description.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
 permissions:
@@ -25,10 +33,11 @@ jobs:
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
-      # pull_request_target checks out the base branch, never the pull request.
+      # The base commit's checker, never the pull request's.
       - name: Checkout the base branch's checker
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: scripts
 

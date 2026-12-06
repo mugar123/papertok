@@ -37,7 +37,7 @@ const COPY = {
   title: 'My profile',
   subtitle: 'Only you can see this page.',
   orcid: 'ORCID',
-  orcidIntro: 'Connecting signs you in to ORCID to confirm your iD, and this page then lists the public works in your ORCID record.',
+  orcidIntro: 'Sign in to ORCID to confirm your iD. Your public works appear here and can help shape For you. If you get the weekly email, it includes papers that cite your work when available.',
   orcidConnected: 'Confirmed by signing in to ORCID.',
   orcidId: 'ORCID iD',
   notConnected: 'Not connected',

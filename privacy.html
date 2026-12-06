@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 26 November 2026 (revision 16).</p>
+      <p class="lp-updated">Last updated 6 December 2026 (revision 17).</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -330,8 +330,16 @@
         list; following a coauthor there adds them to your follows, as following any author
         does. My profile suggests feed interests from the topics of your loaded publications.
         You can review them in the interests editor. Only saving that selection updates your feed interests.
-        Disconnecting in <strong>My profile</strong> deletes your iD, your name
-        and those two lists from your account. PaperTok stays among the trusted
+        While ORCID is connected, PaperTok also uses your public works to order
+        <strong>For you</strong>: it keeps with your account up to 10 of them, by their
+        DOI, arXiv or OpenAlex identifier and field, to find papers close to your own
+        research, and the identifiers of up to 1,000 of your works, so that your own
+        papers are not shown to you there. Only your account can read them. Your
+        browser sends the identifiers of those 10 works with each request for For
+        you, as it does with the papers you like, and leaves out your own papers
+        itself.
+        Disconnecting in <strong>My profile</strong> deletes your iD, your name,
+        those two lists and the works kept for For you from your account. PaperTok stays among the trusted
         organizations in your ORCID account settings until you remove it there.
       </p>
 
@@ -739,7 +747,11 @@
         site's data. It also keeps a copy of the app version you were last shown the survey
         for, which your account keeps too, so the survey is shown once per version on any
         device; the copy stays in this browser also after you sign out, and is removed when
-        you clear the site's data or delete the account from Settings in this browser. While usage analytics is
+        you clear the site's data or delete the account from Settings in this browser.
+        PaperTok records whether you answered the ORCID invitation only in this browser,
+        under your account identifier, so it can skip the invitation. The record stays
+        after sign-out. Clearing the site's data or deleting the account from Settings in
+        this browser removes it. While usage analytics is
         enabled, PostHog also keeps an
         identifier and your choice in a cookie and in local storage, as described under
         Analytics. When the browser blocks the Google or GitHub sign-in window, the tab goes
