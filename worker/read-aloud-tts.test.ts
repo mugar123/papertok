@@ -1274,3 +1274,86 @@ test('a request that finds a just-stored ElevenLabs clip waits for its timings b
   }
   assert.equal(bucket.metadata.get(`${key}.mp3`)?.timings, '1');
 });
+
+test('a give-back whose claim ends before it returns the paper\'s slot keeps the slot, so another request\'s count is never refunded', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '2', ELEVENLABS_API_KEY: undefined });
+  const now = Date.now;
+  let offset = 0;
+  Date.now = () => now() + offset;
+  let second: Promise<Response> | undefined;
+  let secondCounted!: () => void;
+  const counted = new Promise<void>(resolve => { secondCounted = resolve; });
+  let firstAnswered!: () => void;
+  const answered = new Promise<void>(resolve => { firstAnswered = resolve; });
+  interceptLedger(ledger, (period, action, forward) => {
+    if (!period.startsWith('tts:paper:')) return undefined;
+    // The second request's counted mark: it has counted the paper, and has not made any of its audio yet.
+    if (action === 'reserve' && second) return forward().then(response => { secondCounted(); return response; });
+    if (action !== 'release' || second) return undefined;
+    // The first request uncounts the paper, and its ledger is slow: the claim's minute passes, and
+    // a second request takes the claim and counts the paper before the first returns its slot.
+    return forward().then(async response => {
+      offset = 61_000;
+      second = reportApi.fetch(paragraphRequest({ text: `${TEXT} Two.`, paperId: 'paper-a' }), environment);
+      await counted;
+      return response;
+    });
+  });
+  try {
+    let failing = true;
+    const { response: responses, calls } = await withProviders({
+      cartesia: async () => {
+        if (failing) {
+          failing = false;
+          return new Response('down', { status: 500 });
+        }
+        // The second request's paragraph is read once the first request has answered.
+        await answered;
+        return cartesiaAudio();
+      },
+    }, () => signedIn(async () => {
+      const first = await reportApi.fetch(paragraphRequest({ text: `${TEXT} One.`, paperId: 'paper-a' }), environment);
+      firstAnswered();
+      return [first, await second!];
+    }));
+    assert.deepEqual(responses.map(response => response.status), [502, 200]);
+    assert.equal(calls.length, 2);
+    const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+    // Refunded, the second request's count would be undone and the paper read on one slot of two given back.
+    assert.deepEqual(await usage.json(), { papersLeft: 0, dailyPapers: 2, paperOpen: true }, 'the first request kept its slot');
+    assert.equal(ledger.markers.filter(call => call.period.startsWith('tts:papers:') && call.action === 'release').length, 0, 'no slot was returned');
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('a just-stored ElevenLabs clip found at the first look, or after a request\'s own clip is beaten, waits for its timings', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const OTHER_MP3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00]);
+  for (const found of ['first look', 'beaten'] as const) {
+    const bucket = memoryBucket();
+    // Another request's clip, whose timings reach R2 well after it.
+    const storeOthers = () => {
+      bucket.objects.set(`${key}.mp3`, OTHER_MP3);
+      bucket.metadata.set(`${key}.mp3`, { sha256: createHash('sha256').update(OTHER_MP3).digest('hex'), timings: '1' });
+      setTimeout(() => { bucket.objects.set(`${key}.json`, new TextEncoder().encode(JSON.stringify(ALIGNMENT))); }, 1_500);
+    };
+    if (found === 'first look') storeOthers();
+    const worker = env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined });
+    const { response, calls } = await withProviders({
+      elevenlabs: () => {
+        // Stored between this request's look at the bucket and its own write.
+        storeOthers();
+        return elevenLabsAudio();
+      },
+    }, () => signedIn(async () => {
+      const answer = await reportApi.fetch(paragraphRequest(), worker);
+      assert.equal(bucket.objects.has(`${key}.json`), true, `${found}: answered once the timings are there`);
+      return answer;
+    }));
+    assert.equal(calls.length, found === 'first look' ? 0 : 1, found);
+    assert.equal(response.status, 200, found);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), OTHER_MP3, `${found}: the stored clip is served`);
+  }
+});

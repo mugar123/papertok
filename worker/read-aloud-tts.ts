@@ -46,6 +46,13 @@ const PAPER_POLL_MS = 250;
  */
 const PAPER_CLAIM_MS = 60_000;
 /**
+ * The least time left on a give-back's claim for it to uncount the paper or return its slot. With
+ * less, the claim may end before that step lands and another request may count the paper meanwhile,
+ * so the give-back stops and keeps the paper counted: the reader loses a paper for the day, never
+ * gains one.
+ */
+const PAPER_CLAIM_MARGIN_MS = 10_000;
+/**
  * How long a request that found a just-stored ElevenLabs clip waits for its timings, which its
  * maker writes after the clip, with retries a second apart.
  */
@@ -435,10 +442,12 @@ async function takePaper(env: WorkerEnv, uid: string, paperId: string, day: stri
   const token = crypto.randomUUID();
   // A claim whose answer is lost may still be held, so it is given back like one that was taken.
   const unclaim = () => askLedger(env, unclaimRequestQuota, { ...markers.claimed, token });
+  // `expiresAt` is the claim's own expiry in the ledger, which a holder checks before each step it takes under it.
   const claim = async () => {
-    const reading = await askLedger(env, claimRequestQuota, { ...markers.claimed, token, expiresAt: Date.now() + PAPER_CLAIM_MS });
+    const expiresAt = Date.now() + PAPER_CLAIM_MS;
+    const reading = await askLedger(env, claimRequestQuota, { ...markers.claimed, token, expiresAt });
     if (reading.code) await unclaim();
-    return reading;
+    return { ...reading, expiresAt };
   };
   const made = async () => { await reserve(markers.made); };
   const passed = { made, giveBack: async () => undefined };
@@ -503,16 +512,23 @@ async function takePaper(env: WorkerEnv, uid: string, paperId: string, day: stri
         const before = await peek(markers.made);
         if (before.code || before.remaining === 0) return;
         // Under the claim, so a request arriving meanwhile waits rather than counting the paper again.
-        if (!(await claim()).accepted) return;
+        const held = await claim();
+        if (!held.accepted) return;
+        // Each step is taken only with the claim held long enough for it to land: past its expiry,
+        // another request may count the paper, and the slot returned would be that request's.
+        const leased = () => held.expiresAt - Date.now() >= PAPER_CLAIM_MARGIN_MS;
         try {
+          if (!leased()) return;
           // Not uncounted: the paper keeps its slot. With the answer lost, the mark may be gone, so it
           // is reserved again, which a mark still there refuses.
           const uncounted = await release(markers.counted);
           if (uncounted.code) await reserve(markers.counted);
           if (!uncounted.released) return;
           const after = await peek(markers.made);
-          if (after.code || after.remaining === 0) {
-            // A request marked the paper in use before it was uncounted, and goes on to pay: counted again for it.
+          // A request marked the paper in use before it was uncounted, and goes on to pay: counted again
+          // for it. Or the claim is ending: counted again with this request's slot, which is kept. A
+          // request that counted the paper meanwhile keeps its own mark, and this reservation is refused.
+          if (after.code || after.remaining === 0 || !leased()) {
             await reserve(markers.counted);
             return;
           }
@@ -603,8 +619,14 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
     }
     return null;
   };
+  // Its maker writes an ElevenLabs clip's timings just after the clip; the viewer asks for them next,
+  // so a clip found before they are written is answered once they are, or after a few seconds.
+  const withTimings = async (found: NonNullable<Awaited<ReturnType<typeof storedAudio>>>, until = Number.POSITIVE_INFINITY) => {
+    if (found.timingsDue) await timingsStored(store, found.key!, Math.min(until, Date.now() + TIMINGS_WAIT_MS));
+    return found;
+  };
   const stored = await storedAudio();
-  if (stored) return stored;
+  if (stored) return withTimings(stored);
   if (payload?.storedOnly === true) throw new AIExplanationError('AI_AUDIO_NOT_STORED', 404);
   if (!paperId) throw new AIExplanationError('AI_INVALID_REQUEST', 400);
 
@@ -630,11 +652,7 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
     await sleep(MAKING_POLL_MS);
     // A GET of a missing object costs what a HEAD does, and a hit brings the audio with it.
     const made = await storedAudio();
-    if (made) {
-      // Its maker writes an ElevenLabs clip's timings just after the clip; the viewer asks for them next.
-      if (made.timingsDue) await timingsStored(store, made.key!, Math.min(deadline, Date.now() + TIMINGS_WAIT_MS));
-      return made;
-    }
+    if (made) return withTimings(made, deadline);
   }
   // The work may outlive its reader (`keepAlive`), so it never opens a stream: it answers with the
   // clip it paid for, or null when the clip is already stored, which is then streamed below. A clip
@@ -672,7 +690,7 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
   const made = await work;
   if (made && !made.beaten) return made;
   const served = await storedAudio();
-  if (served) return served;
+  if (served) return withTimings(served, deadline);
   if (!made) throw new AIExplanationError('AI_UNAVAILABLE', 502);
   return { body: made.body, type: made.type, key: made.key };
 }
