@@ -194,6 +194,17 @@ function getReliableEnrichmentDoi(work: OpenAlexWork, arxivId: string) {
   return work?.type !== 'preprint' || hasPublishedLocation ? doi : undefined;
 }
 
+function workInstitutions(work: OpenAlexWork) {
+  return [...new Map((Array.isArray(work.authorships) ? work.authorships : [])
+    .flatMap(authorship => authorship?.institutions || [])
+    .filter(Boolean)
+    .map(institution => [institution.id || institution.ror || institution.display_name, {
+      id: institution.id,
+      ror: institution.ror,
+      displayName: institution.display_name,
+    }])).values()];
+}
+
 export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlexId: string; arxivId: string; enrichment: OpenAlexEnrichment } | null {
   if (!work || typeof work !== 'object') return null;
   const openAlexUrl = work.id || work.ids?.openalex || '';
@@ -212,8 +223,10 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
     ? authorships.map(authorship => ({
       name: authorship?.author?.display_name || 'Unknown',
       id: authorship?.author?.id || null,
+      ...(authorship?.institutions?.[0]?.display_name && { affiliation: authorship.institutions[0].display_name }),
     }))
     : undefined;
+  const institutions = workInstitutions(work);
 
   const abstract = usableOpenAlexAbstract(work);
   return {
@@ -221,6 +234,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
     arxivId,
     enrichment: {
       ...(authors ? { authors } : {}),
+      ...(institutions.length > 0 ? { institutions } : {}),
       abstract,
       ...openAlexEvidence(work, abstract),
       concepts: semanticTopics,
@@ -261,14 +275,7 @@ export function mapOpenAlexWork(work: OpenAlexWork | null | undefined, provider 
     id: a.author?.id,
     affiliation: a.institutions?.[0]?.display_name || null
   }));
-  const institutions = [...new Map((work.authorships || [])
-    .flatMap(authorship => authorship.institutions || [])
-    .filter(Boolean)
-    .map(institution => [institution.id || institution.ror || institution.display_name, {
-      id: institution.id,
-      ror: institution.ror,
-      displayName: institution.display_name,
-    }])).values()];
+  const institutions = workInstitutions(work);
 
   const abstract = usableOpenAlexAbstract(work) || 'No abstract available.';
 
@@ -332,15 +339,12 @@ export function formatOpenAlexWorkAsPaper(work: OpenAlexWork, includeTopics = fa
   const date = work.publication_date || '';
   const published = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
 
-  const authors = work.authorships?.map(a => ({ name: a.author?.display_name || 'Unknown Author', id: a.author?.id })) || [{ name: 'Unknown Author' }];
-  const institutions = [...new Map((work.authorships || [])
-    .flatMap(authorship => authorship.institutions || [])
-    .filter(Boolean)
-    .map(institution => [institution.id || institution.ror || institution.display_name, {
-      id: institution.id,
-      ror: institution.ror,
-      displayName: institution.display_name,
-    }])).values()];
+  const authors = work.authorships?.map(a => ({
+    name: a.author?.display_name || 'Unknown Author',
+    id: a.author?.id,
+    ...(a.institutions?.[0]?.display_name && { affiliation: a.institutions[0].display_name }),
+  })) || [{ name: 'Unknown Author' }];
+  const institutions = workInstitutions(work);
   const categories = usableOpenAlexConcepts(work.concepts).map(c => c.display_name);
   const openAlexId = work.id!.split('/').pop()!;
   const abstract = usableOpenAlexAbstract(work);

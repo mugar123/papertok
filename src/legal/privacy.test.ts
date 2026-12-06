@@ -60,6 +60,7 @@ test('every section of the Spanish policy survives the translation', () => {
     'University email verification',
     'Zotero',
     'ORCID',
+    'Author photos',
     'Email updates',
     'Analytics',
     'Scientific sources and AI features',
