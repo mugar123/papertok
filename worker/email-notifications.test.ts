@@ -9000,6 +9000,34 @@ test('phase 1: the schedule index of a reader the welcome subscribed expires, is
   assert.equal(kv.expirations.get(SYNC_READER_KEY), daysAfterWindow(30));
 });
 
+test('phase 1: when removing an index left for a welcome reader who switched off fails, the window still gives that index an expiry, and the next window removes it', async (t) => {
+  t.after(stubFetch(jsonResponse(503, {})));
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  assert.equal((await optIn(phase1)).outcome, 'created');
+  await switchDigestOff(phase1);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  // An index write that landed after the switch-off, from a Worker before keys expired.
+  kv.values.set(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
+  kv.expirations.delete(SYNC_READER_KEY);
+  kv.ttls.delete(SYNC_READER_KEY);
+
+  const remove = kv.delete.bind(kv);
+  kv.delete = async (key: string) => {
+    if (key === SYNC_READER_KEY) throw new Error('KV DELETE failed: 503');
+    return remove(key);
+  };
+  const failed = await windowIn(kv, phase1, RENEWAL_WINDOW);
+  kv.delete = remove;
+  assert.equal(failed.failed, 1);
+  // Renewal runs in `finally`, after the failed cleanup.
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+
+  await windowIn(kv, phase1, RENEWAL_WINDOW);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+});
+
 test('phase 1: a cancelled record a cached read returns without an expiry is deleted, not written back', async (t) => {
   t.after(stubFetch(jsonResponse(503, {})));
   const kv = createMemoryKv();
