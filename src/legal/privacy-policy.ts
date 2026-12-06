@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-11-26.16';
+export const PRIVACY_POLICY_VERSION = '2026-12-06.17';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -205,6 +205,15 @@ export const PRIVACY_POLICY_VERSION = '2026-11-26.16';
  * servers is the key requests and MCP calls 2026-11-26.15 already describes
  * and the one-version record, so the summary and this instant stay as
  * 2026-11-26.15 left them.
+ *
+ * Version 2026-12-06.17 says how For you uses a connected ORCID's public
+ * works (#636, kept in `users/{uid}/orcid/works`: up to 10 works and up to
+ * 1,000 work identifiers, deleted on disconnect), now that the ORCID
+ * invitation (#568) and My profile say they can help shape For you; Pablo
+ * approved both on 2026-12-04. It also lists the browser-only record of
+ * whether the account answered that invitation. Neither is something the
+ * notice's three bullets announce, and they are at the dialog's limit, so
+ * the summary and this instant stay as 2026-11-26.15 left them.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 
