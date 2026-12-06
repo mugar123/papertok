@@ -1357,3 +1357,21 @@ test('a just-stored ElevenLabs clip found at the first look, or after a request\
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), OTHER_MP3, `${found}: the stored clip is served`);
   }
 });
+
+test('a stalled look for a clip\'s timings never holds the reader: the clip is served without them', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const OTHER_MP3 = new Uint8Array([0xff, 0xfb, 0x90, 0x00]);
+  const bucket = memoryBucket();
+  bucket.objects.set(`${key}.mp3`, OTHER_MP3);
+  bucket.metadata.set(`${key}.mp3`, { sha256: createHash('sha256').update(OTHER_MP3).digest('hex'), timings: '1' });
+  const head = bucket.head;
+  // R2 never answers a look for the timings.
+  bucket.head = async (name: string) => (name.endsWith('.json') ? new Promise<never>(() => {}) : head(name));
+  const worker = env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined });
+  const startedAt = Date.now();
+  const { response, calls } = await withProviders({ elevenlabs: () => elevenLabsAudio() }, () => signedIn(() => reportApi.fetch(paragraphRequest(), worker)));
+  assert.equal(calls.length, 0, 'the stored clip is used');
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), OTHER_MP3);
+  assert.ok(Date.now() - startedAt < 6_000, 'answered within the timings wait, not held by the stalled look');
+});

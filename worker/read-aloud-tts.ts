@@ -761,7 +761,16 @@ async function storeTimings(store: AudioStore, key: string, alignment: Record<st
  */
 async function timingsStored(store: AudioStore, key: string, until: number) {
   for (;;) {
-    if (await store.head(`${key}.json`).catch(() => null)) return;
+    // Each look is bounded by `until` too, so a stalled R2 head cannot hold
+    // the reader past the request's deadline: the clip is served without them.
+    const left = until - Date.now();
+    if (left <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const found = await Promise.race([
+      store.head(`${key}.json`).catch(() => null),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), left); }),
+    ]).finally(() => clearTimeout(timer));
+    if (found) return;
     if (Date.now() + MAKING_POLL_MS > until) return;
     await sleep(MAKING_POLL_MS);
   }
