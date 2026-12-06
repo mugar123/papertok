@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import reportApi from './index.ts';
 import { audioKey } from './read-aloud-tts.ts';
-import { RequestQuotaLedger, peekRequestQuota } from './request-quota-ledger.ts';
+import type { QuotaReading } from './request-quota-ledger.ts';
+import { RequestQuotaLedger, claimRequestQuota, peekRequestQuota } from './request-quota-ledger.ts';
 
 const ROUTE = 'https://papertok-report-api.example/tts/paragraph';
 const ORIGIN = 'https://papertok.app';
@@ -104,6 +105,7 @@ function memoryBucket(initial: Record<string, Uint8Array> = {}) {
       return {
         body: response.body,
         size: bytes.byteLength,
+        customMetadata: { ...metadata.get(key) },
         arrayBuffer: () => {
           assert.ok(!key.endsWith('.mp3'), 'stored MP3 must be streamed');
           return response.arrayBuffer();
@@ -769,20 +771,30 @@ test('a lease left by a request that never gave it back is taken over once it ex
 test('while a paper is being counted against a spent day, a request for another of its paragraphs is refused too', async () => {
   const ledger = recordingLedger();
   const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '1' });
-  const first = await withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)));
-  assert.equal(first.response.status, 200, 'the day\'s one paper');
-
-  // The account's count answers slowly, so the second request arrives while the first is checking it.
-  const counterOf = ledger.get;
-  ledger.get = (period: string) => {
-    const stub = counterOf(period);
-    return {
-      fetch: async (url: RequestInfo | URL, options?: RequestInit) => {
-        if (period.startsWith('tts:papers:')) await pause(100);
-        return stub.fetch(url, options);
-      },
-    };
-  };
+  // Both requests find the day's paper left. As the first counts the paper, another paper of the
+  // account takes the day's slot, and the account's count answers slowly, so the second request
+  // finds the paper's claim held and waits for the first one's answer.
+  let otherPaper = true;
+  const claims: boolean[] = [];
+  interceptLedger(ledger, (period, action, forward) => {
+    if (period.startsWith('tts:papers:') && action === 'reserve') {
+      return (async () => {
+        if (otherPaper) {
+          otherPaper = false;
+          assert.equal((await (await forward()).json<{ accepted: boolean }>()).accepted, true);
+        }
+        await pause(100);
+        return forward();
+      })();
+    }
+    if (period.startsWith('tts:paper-claim:') && action === 'claim') {
+      return forward().then(async response => {
+        claims.push((await response.clone().json<{ accepted: boolean }>()).accepted);
+        return response;
+      });
+    }
+    return undefined;
+  });
   const { response: responses, calls } = await withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => Promise.all(
     [`${TEXT} One.`, `${TEXT} Two.`].map(text => reportApi.fetch(paragraphRequest({ text, paperId: 'paper-x' }), environment)),
   )));
@@ -791,10 +803,61 @@ test('while a paper is being counted against a spent day, a request for another 
     assert.equal(response.status, 429);
     assert.equal((await response.json<{ code: string; quota: { scope: string } }>()).quota.scope, 'user');
   }
+  assert.ok(claims.includes(false), 'the second request waited for the claim');
   const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-x' }), environment));
   assert.deepEqual(await usage.json(), { papersLeft: 0, dailyPapers: 1, paperOpen: false });
 });
 
+test('two paragraphs of an account\'s last paper asked at once are both read: the second waits while the first counts the paper', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '1' });
+  // The viewer asks for paragraphs 0 and 1 together. The second arrives once the first has taken
+  // the day's last slot, while its counted mark is still on its way to the ledger.
+  let second: Promise<Response> | undefined;
+  interceptLedger(ledger, (period, action, forward) => {
+    if (!period.startsWith('tts:paper:') || action !== 'reserve' || second) return undefined;
+    second = reportApi.fetch(paragraphRequest({ text: `${TEXT} Two.`, paperId: 'paper-a' }), environment);
+    return pause(300).then(forward);
+  });
+  const { response: responses, calls } = await withProviders({ cartesia: cartesiaAudio }, () => signedIn(async () => [
+    await reportApi.fetch(paragraphRequest({ text: `${TEXT} One.`, paperId: 'paper-a' }), environment),
+    await second!,
+  ]));
+  assert.deepEqual(responses.map(response => response.status), [200, 200]);
+  assert.equal(calls.length, 2);
+  const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+  assert.deepEqual(await usage.json(), { papersLeft: 0, dailyPapers: 1, paperOpen: true }, 'one paper counted, once');
+});
+
+test('a paper being given back does not refuse another paper: a paragraph asked meanwhile waits for the slot to come back', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '1', ELEVENLABS_API_KEY: undefined });
+  let second: Promise<Response> | undefined;
+  interceptLedger(ledger, (period, action, forward) => {
+    // The first paragraph failed, and its request has uncounted its paper but not yet returned the slot.
+    if (!period.startsWith('tts:paper:') || action !== 'release' || second) return undefined;
+    return forward().then(async response => {
+      second = reportApi.fetch(paragraphRequest({ text: `${TEXT} Two.`, paperId: 'paper-a' }), environment);
+      await pause(100);
+      return response;
+    });
+  });
+  let failing = true;
+  const { response: responses, calls } = await withProviders({
+    cartesia: () => {
+      if (!failing) return cartesiaAudio();
+      failing = false;
+      return new Response('down', { status: 500 });
+    },
+  }, () => signedIn(async () => [
+    await reportApi.fetch(paragraphRequest({ text: `${TEXT} One.`, paperId: 'paper-a' }), environment),
+    await second!,
+  ]));
+  assert.deepEqual(responses.map(response => response.status), [502, 200], 'the paper came back and was read');
+  assert.equal(calls.length, 2);
+  const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+  assert.deepEqual(await usage.json(), { papersLeft: 0, dailyPapers: 1, paperOpen: true }, 'counted once, for the paragraph read');
+});
 
 test('paper marks cache misses and hits, and writing a mark supersedes a cached miss', async () => {
   const key = await audioKey('cartesia', TEXT);
@@ -931,6 +994,15 @@ function interceptLedger(
 const lostConnection = () => new TypeError('Network connection lost.');
 const throttled = () => new Error('put: Reduce your concurrent request rate for the same object. (10058)');
 const papersLeftOf = async (environment: WorkerEnv) => (await (await signedIn(() => reportApi.fetch(papersRequest({ usage: true }), environment))).json<{ papersLeft: number }>()).papersLeft;
+/** The ledger's reading of a paper's claim, for user-1 today. */
+function claimOf(ledger: ReturnType<typeof recordingLedger>, paperId = 'paper-a') {
+  return peekRequestQuota(ledger as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'], claimMarker(paperId));
+}
+function claimMarker(paperId = 'paper-a') {
+  const day = new Date().toISOString().slice(0, 10);
+  const hash = createHash('sha256').update(`${day}\nuser-1\n${paperId}`).digest('hex');
+  return { periodKey: `tts:paper-claim:${hash}`, subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1 };
+}
 
 test('a ledger call that throws while a paper is counted gives back what it took and the paper\'s claim', async () => {
   // The account's count cannot be reached at all; or the counted mark is committed and its answer lost.
@@ -967,40 +1039,91 @@ test('a ledger call that throws while a paper is counted gives back what it took
 });
 
 test('a paper is given back only once its counted mark is: a mark the ledger fails to release keeps the paper and its slot', async () => {
-  const ledger = recordingLedger();
-  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '2' });
-  interceptLedger(ledger, (period, action) => (period.startsWith('tts:paper:') && action === 'release'
-    ? Promise.resolve(new Response('', { status: 503 }))
-    : undefined));
-  const failed = await withProviders(
-    { cartesia: () => new Response('down', { status: 503 }), elevenlabs: () => new Response('down', { status: 503 }) },
-    () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)),
-  );
-  assert.equal(failed.response.status, 502);
-  const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
-  // Still counted, so its slot is not refunded: refunded, the paper would stay open for free.
-  assert.deepEqual(await usage.json(), { papersLeft: 1, dailyPapers: 2, paperOpen: true });
+  // The ledger refuses the release, or makes it and its answer is lost.
+  for (const fault of ['refused', 'lost'] as const) {
+    const ledger = recordingLedger();
+    const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '2' });
+    interceptLedger(ledger, (period, action, forward) => (period.startsWith('tts:paper:') && action === 'release'
+      ? fault === 'refused' ? Promise.resolve(new Response('', { status: 503 })) : forward().then(() => { throw lostConnection(); })
+      : undefined));
+    const failed = await withProviders(
+      { cartesia: () => new Response('down', { status: 503 }), elevenlabs: () => new Response('down', { status: 503 }) },
+      () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)),
+    );
+    assert.equal(failed.response.status, 502, fault);
+    const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+    // Still counted, so its slot is not refunded: refunded, the paper would stay open for free.
+    assert.deepEqual(await usage.json(), { papersLeft: 1, dailyPapers: 2, paperOpen: true }, fault);
+    // The give-back's claim was given back with it, not left for its minute.
+    assert.equal((await claimOf(ledger)).claimed, undefined, fault);
+  }
 });
 
 test('a paper\'s claim is held only while the paper is counted, never across a provider\'s call', async () => {
   const ledger = recordingLedger();
   const environment = env(ledger, memoryBucket());
-  const day = new Date().toISOString().slice(0, 10);
-  const hash = createHash('sha256').update(`${day}\nuser-1\npaper-a`).digest('hex');
-  const claim = () => peekRequestQuota(ledger as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'], {
-    periodKey: `tts:paper-claim:${hash}`, subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1,
-  });
-  let during: number | undefined;
+  const claimed = () => claimOf(ledger).then(reading => reading.claimed === true);
+  let during: boolean | undefined;
   const { response, calls } = await withProviders({
     cartesia: async () => {
-      during = (await claim()).remaining;
+      during = await claimed();
       return cartesiaAudio();
     },
   }, () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)));
   assert.equal(response.status, 200);
   assert.equal(calls.length, 1);
-  assert.equal(during, 1, 'the claim is free while the provider reads');
-  assert.equal((await claim()).remaining, 1);
+  assert.equal(during, false, 'the claim is free while the provider reads');
+  assert.equal(await claimed(), false);
+  assert.ok(ledger.markers.some(call => call.period.startsWith('tts:paper-claim:') && call.action === 'claim'), 'the paper was counted under its claim');
+});
+
+test('a paper\'s claim outlives an alarm an earlier claim left, so no request counts the paper while it is given back', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '1', ELEVENLABS_API_KEY: undefined });
+  const now = Date.now;
+  let offset = 0;
+  Date.now = () => now() + offset;
+  let foreign: QuotaReading | undefined;
+  let during: QuotaReading | undefined;
+  let second: Promise<Response> | undefined;
+  interceptLedger(ledger, (period, action, forward) => {
+    // The paper was counted at 0 s under a claim whose alarm is set for 60 s, and is given back at
+    // 30 s under a claim until 90 s, which leaves that alarm where it was. Its counted mark is
+    // released, and the clock passes 60 s before the paper's slot is returned.
+    if (!period.startsWith('tts:paper:') || action !== 'release' || second) return undefined;
+    return forward().then(async response => {
+      offset = 61_000;
+      foreign = await claimRequestQuota(ledger as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'], { ...claimMarker(), token: crypto.randomUUID(), expiresAt: Date.now() + 60_000 });
+      during = await claimOf(ledger);
+      second = reportApi.fetch(paragraphRequest({ text: `${TEXT} Two.`, paperId: 'paper-a' }), environment);
+      await pause(100);
+      return response;
+    });
+  });
+  try {
+    let failing = true;
+    const { response: responses, calls } = await withProviders({
+      cartesia: () => {
+        if (!failing) return cartesiaAudio();
+        failing = false;
+        offset = 30_000;
+        return new Response('down', { status: 500 });
+      },
+    }, () => signedIn(async () => [
+      await reportApi.fetch(paragraphRequest({ text: `${TEXT} One.`, paperId: 'paper-a' }), environment),
+      await second!,
+    ]));
+    assert.equal(foreign?.accepted, false, 'no other request takes the claim while it is held');
+    assert.equal(foreign?.scope, 'claim');
+    assert.equal(during?.claimed, true, 'the alarm did not end the claim');
+    assert.deepEqual(responses.map(response => response.status), [502, 200], 'the paper came back, and was counted again for the second paragraph');
+    assert.equal(calls.length, 2);
+    const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+    assert.deepEqual(await usage.json(), { papersLeft: 0, dailyPapers: 1, paperOpen: true }, 'the paper read is charged once');
+    assert.equal((await claimOf(ledger)).claimed, undefined);
+  } finally {
+    Date.now = now;
+  }
 });
 
 test('an account out of papers is refused before the paragraph lease is written', async () => {
@@ -1122,4 +1245,32 @@ test('a timings write that fails is retried', async () => {
   assert.equal(response.status, 200);
   assert.equal(writes, 2);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(bucket.objects.get(`${key}.json`))), ALIGNMENT);
+});
+
+test('a request that finds a just-stored ElevenLabs clip waits for its timings before answering', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const bucket = memoryBucket();
+  const put = bucket.put;
+  bucket.put = async (name: string, value: ArrayBuffer | string, options?: PutOptions) => {
+    // The maker's timings reach R2 well after its clip.
+    if (name === `${key}.json`) await pause(1_500);
+    return put(name, value, options);
+  };
+  const worker = env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined });
+  const { response: responses, calls } = await withProviders({ elevenlabs: later(elevenLabsAudio) }, () => signedIn(async () => {
+    const maker = reportApi.fetch(paragraphRequest(), worker);
+    await pause(10);
+    const waiter = await reportApi.fetch(paragraphRequest(), worker);
+    // Answered only once the timings it will ask for next are there.
+    assert.equal(bucket.objects.has(`${key}.json`), true);
+    const timings = await reportApi.fetch(paragraphRequest({ text: TEXT, timings: true }), worker);
+    assert.deepEqual(await timings.json(), ALIGNMENT);
+    return [await maker, waiter];
+  }));
+  assert.equal(calls.length, 1);
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), MP3);
+  }
+  assert.equal(bucket.metadata.get(`${key}.mp3`)?.timings, '1');
 });

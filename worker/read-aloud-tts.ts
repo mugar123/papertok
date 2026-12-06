@@ -2,7 +2,7 @@ import type { WorkerEnv } from './env.ts';
 import { AIExplanationError, getDailyQuotaReset, sha256, verifyFirebaseAccount } from './ai-explanation.ts';
 import { readBoundedJson } from './bounded-body.ts';
 import type { QuotaReading, QuotaRequest } from './request-quota-ledger.ts';
-import { peekRequestQuota, releaseRequestQuota, reserveRequestQuota } from './request-quota-ledger.ts';
+import { claimRequestQuota, peekRequestQuota, releaseRequestQuota, reserveRequestQuota, unclaimRequestQuota } from './request-quota-ledger.ts';
 
 export const READ_ALOUD_PATH = '/tts/paragraph';
 export const VOICE_PAPERS_PATH = '/tts/papers';
@@ -39,11 +39,17 @@ const LEASE_RELEASE_RETRY_MS = 1_000;
 /** A paper's slot for the day is being counted by another request: how often to look for its answer. */
 const PAPER_POLL_MS = 250;
 /**
- * When a paper's claim clears itself if the request holding it never gave it back. A claim is held
- * only while a request counts the paper or gives it back, a few calls to the ledger and never a
- * provider's call, and this outlasts a whole request's deadline.
+ * When a paper's claim ends if the request holding it never gave it back. A claim is held only
+ * while a request counts the paper or gives it back, a few calls to the ledger and never a
+ * provider's call, and this outlasts a whole request's deadline. The claim is a lease in the
+ * ledger with this expiry of its own: no alarm ends it sooner, and only its holder gives it back.
  */
 const PAPER_CLAIM_MS = 60_000;
+/**
+ * How long a request that found a just-stored ElevenLabs clip waits for its timings, which its
+ * maker writes after the clip, with retries a second apart.
+ */
+const TIMINGS_WAIT_MS = 3_000;
 /**
  * Writes of a paid clip or its timings, the first and its retries after an R2 error, a second apart:
  * R2 takes about one write a second to a key.
@@ -316,7 +322,11 @@ const userExhausted = () => new AIExplanationError('AI_QUOTA_EXHAUSTED', 429, 'A
  * answer) as a refusal with a code, never a throw, so every step that spends a paid allowance
  * decides for itself what to give back.
  */
-function askLedger(env: WorkerEnv, call: typeof reserveRequestQuota, request: QuotaRequest): Promise<QuotaReading> {
+function askLedger<Ask extends QuotaRequest>(
+  env: WorkerEnv,
+  call: (namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null, request: Ask) => Promise<QuotaReading>,
+  request: Ask,
+): Promise<QuotaReading> {
   return call(env.REQUEST_QUOTA_LEDGER ?? null, request)
     .catch((): QuotaReading => ({ accepted: false, code: 'QUOTA_LEDGER_UNAVAILABLE' }));
 }
@@ -335,8 +345,9 @@ function charactersToday(env: WorkerEnv, provider: Provider, uid: string, day: s
 /**
  * Ledger objects of one account, paper and day, each holding a single use: counted (the paper's
  * slot is committed; the name earlier versions used, so a paper either version counted is
- * counted for both), claimed (a request is counting it or giving it back now), and made (some of
- * its audio is made, or a request that found the paper counted is making it).
+ * counted for both), claimed (a request is counting it or giving it back now: a lease held by one
+ * request's token, not a use), and made (some of its audio is made, or a request that found the
+ * paper counted is making it).
  */
 async function paperMarkers(uid: string, paperId: string, day: string) {
   const hash = await sha256(`${day}\n${uid}\n${paperId}`);
@@ -349,20 +360,51 @@ async function paperMarkers(uid: string, paperId: string, day: string) {
  * is not counted today and no paper is left, or the first provider asked lacks the reader's
  * characters for it. It runs before the paragraph's lease is taken, so a reader past either
  * allowance never writes the lease. The reservations made later still decide.
+ *
+ * A spent day with the paper uncounted can be a moment in another request for the same paper: one
+ * that took the day's last slot and has not yet marked the paper counted, or one giving the paper
+ * back that has uncounted it and not yet returned its slot. Both act under the paper's claim, so
+ * while the claim is held this waits for the answer, and once it is free looks once more: the
+ * claim is looked at after the day and the mark, so a request that held it then has answered.
  */
-async function checkAllowance(env: WorkerEnv, account: { uid: string; unlimitedAI?: boolean }, paperId: string, length: number, day: string) {
+async function checkAllowance(env: WorkerEnv, account: { uid: string; unlimitedAI?: boolean }, paperId: string, length: number, day: string, deadline: number) {
   const provider = PROVIDERS.find(candidate => candidate.apiKey(env));
   if (!provider) throw new AIExplanationError('AI_NOT_CONFIGURED', 503);
+  const characters = askLedger(env, peekRequestQuota, charactersToday(env, provider, account.uid, day, length));
+  if (account.unlimitedAI) {
+    const reading = await characters;
+    if (reading.code) throw ledgerFailure(reading.code);
+    if (!((reading.remaining ?? 0) >= length)) throw userExhausted();
+    return;
+  }
   const markers = await paperMarkers(account.uid, paperId, day);
-  const [characters, papers, counted] = await Promise.all([
-    askLedger(env, peekRequestQuota, charactersToday(env, provider, account.uid, day, length)),
-    account.unlimitedAI ? null : askLedger(env, peekRequestQuota, papersToday(env, account.uid, day)),
-    account.unlimitedAI ? null : askLedger(env, peekRequestQuota, markers.counted),
+  const peekPaper = () => Promise.all([
+    askLedger(env, peekRequestQuota, papersToday(env, account.uid, day)),
+    askLedger(env, peekRequestQuota, markers.counted),
   ]);
-  const code = characters.code || papers?.code || counted?.code;
+  const [reading, [papers, counted]] = await Promise.all([characters, peekPaper()]);
+  const code = reading.code || papers.code || counted.code;
   if (code) throw ledgerFailure(code);
-  if (!((characters.remaining ?? 0) >= length)) throw userExhausted();
-  if (papers && counted && counted.remaining !== 0 && !((papers.remaining ?? 0) > 0)) throw userExhausted();
+  if (!((reading.remaining ?? 0) >= length)) throw userExhausted();
+  let open = counted.remaining === 0 || (papers.remaining ?? 0) > 0;
+  let lookedAgain = false;
+  while (!open) {
+    const claim = await askLedger(env, peekRequestQuota, markers.claimed);
+    if (claim.code) throw ledgerFailure(claim.code);
+    if (claim.claimed) {
+      // Not refused while the answer is still coming: the viewer asks again.
+      if (deadline - Date.now() < SYNTHESIS_TIMEOUT_MS + PAPER_POLL_MS) throw new AIExplanationError('AI_BUSY', 429);
+      await sleep(PAPER_POLL_MS);
+    } else if (lookedAgain) {
+      throw userExhausted();
+    } else {
+      lookedAgain = true;
+    }
+    const [papersNow, countedNow] = await peekPaper();
+    const failed = papersNow.code || countedNow.code;
+    if (failed) throw ledgerFailure(failed);
+    open = countedNow.remaining === 0 || (papersNow.remaining ?? 0) > 0;
+  }
 }
 
 /**
@@ -370,12 +412,14 @@ async function checkAllowance(env: WorkerEnv, account: { uid: string; unlimitedA
  * paper needs new audio; a paper already counted today passes. The paper is marked counted only
  * after its slot is taken from the account's day, under the paper's claim, which is given back as
  * soon as the paper is counted or refused: a request that finds the claim waits for that answer
- * instead of counting the paper a second time. The claim only spares such double counts. The
- * counted mark, a single use reserved only once the slot is, is what keeps a paper from being read
- * uncounted, so a claim cleared early (by the ledger's alarm) costs at most a count given back.
- * Returns how to give the paper back, which it does only while none of the paper's audio is made
- * or being made that day, so a paragraph that fails costs nothing and one made by another request
- * at the same time keeps the paper counted.
+ * instead of counting the paper a second time. The counted mark, a single use reserved only once
+ * the slot is, is what keeps a paper from being read uncounted. Giving the paper back relies on
+ * the claim too: between uncounting the paper and returning its slot, no other request may count
+ * it, or the slot returned would be the other's. So the claim is a lease of this request's own,
+ * with its own expiry: no ledger alarm ends it early, and a request whose claim has ended never
+ * gives back another's. Returns how to give the paper back, which it does only while none of the
+ * paper's audio is made or being made that day, so a paragraph that fails costs nothing and one
+ * made by another request at the same time keeps the paper counted.
  */
 async function takePaper(env: WorkerEnv, uid: string, paperId: string, day: string, deadline: number) {
   const markers = await paperMarkers(uid, paperId, day);
@@ -388,8 +432,14 @@ async function takePaper(env: WorkerEnv, uid: string, paperId: string, day: stri
     if (reading.code) throw ledgerFailure(reading.code);
     return reading.remaining === 0;
   };
-  const claim = () => reserve({ ...markers.claimed, expiresAt: Date.now() + PAPER_CLAIM_MS });
-  const unclaim = () => release(markers.claimed);
+  const token = crypto.randomUUID();
+  // A claim whose answer is lost may still be held, so it is given back like one that was taken.
+  const unclaim = () => askLedger(env, unclaimRequestQuota, { ...markers.claimed, token });
+  const claim = async () => {
+    const reading = await askLedger(env, claimRequestQuota, { ...markers.claimed, token, expiresAt: Date.now() + PAPER_CLAIM_MS });
+    if (reading.code) await unclaim();
+    return reading;
+  };
   const made = async () => { await reserve(markers.made); };
   const passed = { made, giveBack: async () => undefined };
   const wait = async () => {
@@ -454,9 +504,12 @@ async function takePaper(env: WorkerEnv, uid: string, paperId: string, day: stri
         if (before.code || before.remaining === 0) return;
         // Under the claim, so a request arriving meanwhile waits rather than counting the paper again.
         if (!(await claim()).accepted) return;
-        // Not uncounted: the paper keeps its slot, and the claim clears itself.
-        if (!(await release(markers.counted)).released) return;
         try {
+          // Not uncounted: the paper keeps its slot. With the answer lost, the mark may be gone, so it
+          // is reserved again, which a mark still there refuses.
+          const uncounted = await release(markers.counted);
+          if (uncounted.code) await reserve(markers.counted);
+          if (!uncounted.released) return;
           const after = await peek(markers.made);
           if (after.code || after.remaining === 0) {
             // A request marked the paper in use before it was uncounted, and goes on to pay: counted again for it.
@@ -528,7 +581,8 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
     if (!timings) throw new AIExplanationError('AI_TIMINGS_NOT_STORED', 404);
     return { body: await timings.arrayBuffer(), type: 'application/json' };
   }
-  const storedAudio = async (): Promise<ReadAloudResult | null> => {
+  // `timingsDue`: a clip read from R2 whose maker said timings follow it, and they may not be written yet.
+  const storedAudio = async (): Promise<(ReadAloudResult & { timingsDue?: boolean }) | null> => {
     for (const key of keys) {
       const cached = await readCache(clipCacheRequest(key));
       if (cached?.body) {
@@ -544,7 +598,8 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
         body = client;
         keepAlive(cacheAudio(key, edge, object.size));
       }
-      return { body: fixedLength(body, object.size), size: object.size, type: 'audio/mpeg', key };
+      const timingsDue = object.customMetadata?.timings === '1';
+      return { body: fixedLength(body, object.size), size: object.size, type: 'audio/mpeg', key, ...(timingsDue ? { timingsDue } : {}) };
     }
     return null;
   };
@@ -554,8 +609,8 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
   if (!paperId) throw new AIExplanationError('AI_INVALID_REQUEST', 400);
 
   const day = dayOf();
-  await checkAllowance(env, account, paperId, text.length, day);
   const deadline = Date.now() + REQUEST_DEADLINE_MS;
+  await checkAllowance(env, account, paperId, text.length, day, deadline);
   // One request at a time makes a paragraph: the one holding its lease, taken here and given
   // back when this request ends. Throttled by R2, the request waits and looks for the clip as
   // when another holds the lease.
@@ -575,7 +630,11 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
     await sleep(MAKING_POLL_MS);
     // A GET of a missing object costs what a HEAD does, and a hit brings the audio with it.
     const made = await storedAudio();
-    if (made) return made;
+    if (made) {
+      // Its maker writes an ElevenLabs clip's timings just after the clip; the viewer asks for them next.
+      if (made.timingsDue) await timingsStored(store, made.key!, Math.min(deadline, Date.now() + TIMINGS_WAIT_MS));
+      return made;
+    }
   }
   // The work may outlive its reader (`keepAlive`), so it never opens a stream: it answers with the
   // clip it paid for, or null when the clip is already stored, which is then streamed below. A clip
@@ -587,7 +646,7 @@ export async function handleReadAloud(request: Request, env: WorkerEnv, keepAliv
       const paper = account.unlimitedAI ? null : await takePaper(env, account.uid, paperId, day, deadline);
       try {
         const { audio, alignment, key } = await synthesize(env, account.uid, text, keys, deadline);
-        const stored = await storeClip(store, key, audio);
+        const stored = await storeClip(store, key, audio, Boolean(alignment));
         if (stored === 'own') {
           if (alignment) await storeTimings(store, key, alignment);
           const cache = cacheAudio(key, audio, audio.byteLength);
@@ -641,8 +700,10 @@ async function bytesHash(bytes: ArrayBuffer) {
  * its writer stores its timings. Each clip carries a SHA-256 of its bytes, so a write that is
  * refused, or that failed after R2 may have committed it, is settled by the clip stored: this
  * request's own when an earlier attempt of it committed with its answer lost, another's otherwise.
+ * A clip whose timings this request writes next says so (`timings: '1'`), so a request that finds
+ * it meanwhile waits for them.
  */
-async function storeClip(store: AudioStore, key: string, audio: ArrayBuffer): Promise<'own' | 'beaten' | null> {
+async function storeClip(store: AudioStore, key: string, audio: ArrayBuffer, timings: boolean): Promise<'own' | 'beaten' | null> {
   const digest = await bytesHash(audio);
   for (let attempt = 0; attempt < AUDIO_WRITE_ATTEMPTS; attempt++) {
     if (attempt > 0) await sleep(AUDIO_WRITE_RETRY_MS);
@@ -650,7 +711,7 @@ async function storeClip(store: AudioStore, key: string, audio: ArrayBuffer): Pr
       const written = await store.put(`${key}.mp3`, audio, {
         onlyIf: new Headers({ 'if-none-match': '*' }),
         httpMetadata: { contentType: 'audio/mpeg' },
-        customMetadata: { sha256: digest },
+        customMetadata: { sha256: digest, ...(timings ? { timings: '1' } : {}) },
       });
       if (written) return 'own';
     } catch (error) {
@@ -673,6 +734,18 @@ async function storeTimings(store: AudioStore, key: string, alignment: Record<st
     } catch (error) {
       logStorageError(error);
     }
+  }
+}
+
+/**
+ * Waits until a clip's timings are stored, or `until` passes, looking every `MAKING_POLL_MS`. Never
+ * throws: a clip whose timings never come is still served, without them.
+ */
+async function timingsStored(store: AudioStore, key: string, until: number) {
+  for (;;) {
+    if (await store.head(`${key}.json`).catch(() => null)) return;
+    if (Date.now() + MAKING_POLL_MS > until) return;
+    await sleep(MAKING_POLL_MS);
   }
 }
 
