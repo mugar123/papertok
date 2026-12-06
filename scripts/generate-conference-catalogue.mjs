@@ -14,6 +14,7 @@ const symposiumTitles = new Map([
   ['OSDI', 'Symposium on Operating Systems Design and Implementation'],
   ['CSFW', 'Computer Security Foundations Symposium'],
   ['CGO', 'Symposium on Code Generation and Optimization'],
+  ['ISMAR', 'International Symposium on Mixed and Augmented Reality'],
 ]);
 const symposiumAliases = new Map([
   ['S7407086454', ['symposium on wearable computing']],
@@ -23,6 +24,8 @@ const symposiumAliases = new Map([
 const venueAliases = new Map([
   ['VLDB', ['PVLDB']],
   ['NeurIPS', ['Advances in Neural Information Processing Systems', 'Conference on Neural Information Processing Systems']],
+  ['IJCAI', ['IJCAI-ECAI']],
+  ['SIGCSE', ['SIGCSE TS']],
 ]);
 const termSpellings = new Map([['GLOBECOM', ['Globecom']]]);
 // Bare acronyms shared by conferences in different fields. Keep the full venue spellings.
