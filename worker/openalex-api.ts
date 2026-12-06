@@ -45,8 +45,9 @@ const OPENALEX_SHARED_CACHE_SECONDS = 24 * 60 * 60;
 // for other URLs. Two hours cover a step the Workflow retries: an author
 // step's sixth attempt starts about 81 minutes after its first when each one
 // times out (`AUTHOR_STEP` in paper-harvest.ts). A run a new follow starts
-// keeps the day: the nightly run asks for the same first page of that lane
-// later the same UTC day. From 2026-11-29 to 2026-12-05, writes between 02:00
+// keeps the day: when the follow came before that night's run reaches its
+// lane, the nightly run asks for the same first page later the same UTC day.
+// From 2026-11-29 to 2026-12-05, writes between 02:00
 // and 05:00 UTC were 9.0 GB of the 9.35 GB written to this namespace, and the
 // 7,363 reads in those hours found 313 entries. Kept a day, the night's
 // writes held about 1.3 GB of the namespace's 2.5-2.8 GB; Workers Paid
