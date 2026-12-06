@@ -312,25 +312,31 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
       }
     }
     // A connected iD is removed without any quota or ledger. One commit
-    // clears it with its pending state and decisions; the account's version
-    // protects a completion committed after the read. Any other write to the
-    // account in between also changes that version, so the read and commit are
-    // tried once more.
+    // clears it with its pending state and decisions. Each write to the
+    // account or the pending state is conditional on the version read: the
+    // account's protects a completion committed after the read, and the
+    // pending state's a new Connect. Any write to either in between makes
+    // the commit fail, so both are read and the commit tried once more.
+    // Only the pending state read before the first commit is deleted, and
+    // never one written after it: that is a newer Connect, and it is kept.
+    const readLink = () => admin.getDocument<LinkDocument>(linkSegments(identity.uid), { withMeta: true });
+    const firstLink = user?.data.orcid ? await readLink() : null;
+    let pending = firstLink;
     for (let attempt = 1; user?.data.orcid; attempt++) {
-      if (!user.updateTime) throw new OrcidError('ORCID_FAILED', 502);
-      const clear = clearFieldsWrite(userDocument, ['orcid']);
+      if (!user.updateTime || (pending && !pending.updateTime)) throw new OrcidError('ORCID_FAILED', 502);
+      const writes: FirestoreWrite[] = [{ ...clearFieldsWrite(userDocument, ['orcid']), currentDocument: { updateTime: user.updateTime } }];
+      if (pending) writes.push(deleteWrite(link, { updateTime: pending.updateTime }));
+      writes.push(deleteWrite(decisions));
       try {
-        await admin.commit([
-          { ...clear, currentDocument: { updateTime: user.updateTime } },
-          deleteWrite(link),
-          deleteWrite(decisions),
-        ]);
+        await admin.commit(writes);
         break;
       } catch (error) {
         if (attempt > 1 || !(error instanceof FirestoreAdminError && error.status === 409)) throw error;
       }
       // With no iD left, another Disconnect removed it, with its documents.
-      user = await readAccount();
+      let current;
+      [user, current] = await Promise.all([readAccount(), readLink()]);
+      pending = current && firstLink && current.updateTime === firstLink.updateTime ? current : null;
     }
     return { orcid: null };
   }

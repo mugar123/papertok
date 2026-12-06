@@ -192,7 +192,8 @@ test('empty disconnects spend no writes and linked accounts can disconnect after
     assert.equal(admin.documents[`users/${ALICE}/orcid/link`], undefined);
     assert.equal(admin.documents[`users/${ALICE}/orcid/works`], undefined);
     for (let i = 0; i < 100; i++) assert.deepEqual(await disconnect(`linked-${i}`), { orcid: null });
-    assert.equal(admin.commits.flat().length, 1200 + 3 + 300);
+    // The linked accounts have no pending state, so each commit writes the account and its decisions.
+    assert.equal(admin.commits.flat().length, 1200 + 3 + 200);
     assert.ok(Object.values(admin.documents).every(document => !document.orcid));
   } finally {
     upstream.restore();
@@ -514,6 +515,40 @@ test('disconnect removes an iD completed between its pending-state and account r
     upstream.restore();
   }
   assert.deepEqual(admin.documents, { [`users/${ALICE}`]: { onboardingComplete: true } });
+});
+
+test('a connected disconnect keeps a Connect written between its reads and its commit', async () => {
+  const upstream = stubFetch(() => orcidAnswer());
+  try {
+    for (const leftover of [true, false]) {
+      const admin = connectedAlice();
+      if (!leftover) delete admin.documents[`users/${ALICE}/orcid/link`];
+      let state: string | null = null;
+      let commits = 0;
+      const racing = {
+        ...admin,
+        async commit(writes: FirestoreWrite[]) {
+          // The reader starts a new connection after Disconnect read the account and its pending state.
+          if (commits++ === 0) state = (await connect(admin)).searchParams.get('state');
+          return admin.commit(writes);
+        },
+      };
+      assert.deepEqual(await handleOrcidRequest(request('/orcid/disconnect'), ENV, ORIGIN, { admin: racing }), { orcid: null });
+      assert.deepEqual(admin.documents[`users/${ALICE}`], { onboardingComplete: true }, 'the iD is removed');
+      assert.equal(admin.documents[`users/${ALICE}/orcid/works`], undefined, 'with the decisions about its works');
+      assert.ok(admin.documents[`users/${ALICE}/orcid/link`], 'the new pending state survives');
+      if (leftover) {
+        assert.equal(commits, 2, 'the old pending state had changed, so the reads and commit run once more');
+        assert.deepEqual(admin.reads.slice(-2).sort(), [`users/${ALICE}`, `users/${ALICE}/orcid/link`]);
+      } else {
+        assert.equal(commits, 1, 'no pending state was read, so none is deleted');
+      }
+      // And the new connection can still complete.
+      assert.equal(((await complete(admin, state)) as { orcid: { id: string } }).orcid.id, IDENTIFIER);
+    }
+  } finally {
+    upstream.restore();
+  }
 });
 
 test('empty disconnect preserves decisions for a connection created after its last account read', async () => {
