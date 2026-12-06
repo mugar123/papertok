@@ -14,9 +14,11 @@ workers_dev = false
 # embedding, and then 120 seconds: from 2026-11-29 to 2026-12-05 the nightly
 # run's first invocation was stopped at 120 s on five of seven nights and
 # yielded at 109-118 s on the other two, and its second invocation used 6-45 s.
-# 300 s, Cloudflare's maximum, lets a night's run finish in one invocation, so
-# no step is cut short and retried. This script-wide ceiling also applies to
-# HTTP invocations; CPU past the plan's monthly 30 million ms is billed
+# At 300 s, Cloudflare's maximum, no invocation is expected to reach the
+# ceiling (about 165 s observed at most), so no step is cut short and retried.
+# Waits, not CPU, decide where a run moves to a new invocation. This
+# script-wide ceiling also applies to HTTP invocations, the Durable Objects and
+# the crons; CPU past the plan's monthly 30 million ms is billed
 # (worker/README.md, Paper store).
 #
 # Its subrequests accumulate the same way: fetches, D1 calls (a batch is one),

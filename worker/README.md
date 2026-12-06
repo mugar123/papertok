@@ -257,13 +257,20 @@ At 120 seconds, from 2026-11-29 to 2026-12-05, the nightly run's first
 invocation was stopped at the ceiling on five of seven nights (Cloudflare's
 `exceededResources`) and yielded at 109-118 seconds on the other two. Its
 second invocation used 6-45 seconds. A stop cuts short the step in progress,
-which the Workflow retries after waits that start at one minute and double. At 300 seconds a
-night's run fits in one invocation. If the harvest grows past that, find the
-steps that spend the CPU rather than wait for the ceiling again. This is a
-script-wide ceiling, including HTTP invocations, so a runaway request can
-consume more billable CPU before termination. Workers Paid includes 30 million
-CPU milliseconds a month, and the Worker used about 5 million in that week's
-pace (1,215 seconds a week). Provider budgets,
+which the Workflow retries after waits that start at one minute and double. At
+300 seconds no invocation is expected to reach the ceiling: the most observed
+was about 165 seconds (a first invocation's 120 plus a second's 45). Where a run
+moves to a new invocation is still decided by its waits, not its CPU (below).
+Fewer stops also mean that more of a run can share one invocation's
+subrequests, so watch `subrequests` in the first nights' analytics against the
+estimate below. If the harvest grows past the ceiling, find the steps that spend
+the CPU rather than raise it. This is a script-wide ceiling, covering HTTP
+invocations, the Durable Objects and the crons: a runaway request can consume
+more billable CPU before termination, and a CPU loop in the single-threaded
+`RequestQuotaLedger` would hold it, and every route its quotas guard, for up to
+5 minutes. Workers Paid includes 30 million CPU milliseconds a month. The Worker
+used 1,215 CPU-seconds that week, about 5.3 million milliseconds a month at that
+pace. Provider budgets,
 page allowances and retry counts remain separately bounded. Network and storage
 waits do not consume active CPU; the step's wall-clock timeout is a different
 limit. See [Cloudflare's Workflow CPU limit](https://developers.cloudflare.com/workflows/reference/limits/#increasing-workflow-cpu-limits).
