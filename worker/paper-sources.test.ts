@@ -8,7 +8,7 @@ import type { WorkerEnv } from './env.ts';
 import type { ArxivRecord } from './paper-sources.ts';
 import type { Paper } from '../src/models/paper.ts';
 import { NOTABLE_LANES_PER_NIGHT, SOURCES, SourceRefused, WORKING_PAPER_SERIES_IDS, arxivRecordPaper, backfillLane, categoryLaneJobs, followedLaneJob, harvestArxivPage, harvestLane, ingestPaperIds, notableLaneJobs, paperIdLookup, notableLanesPerNight, notableListedYear, openAlexNotableListingFilter, openAlexVenueFilterForLeaf, parseOaiPage, splitRawAuthors } from './paper-sources.ts';
-import { FEED_CANDIDATE_LIMIT, KEEP_LIKED_DAYS, NOTABLE_YEARS, daysFromNow, embedPending, evictExpired, findWorks, ingestPapers, keepLiked, parseFeedRequest, readFeedPage } from './paper-store.ts';
+import { FEED_CANDIDATE_LIMIT, KEEP_LIKED_DAYS, NOTABLE_YEARS, daysFromNow, embedPending, evictExpired, findWorks, ingestPapers, keepLiked, parseFeedRequest, readFeedPage, rewriteWorks } from './paper-store.ts';
 import { mapAdsPaper, mapBioRxivPaper } from '../src/services/domain-source-records.ts';
 import { enrichPending } from './paper-enrichment.ts';
 import { fileAreaPapers } from './leaf-filing.ts';
@@ -1061,6 +1061,26 @@ test('a journal article a venue lane lists a night after its working paper makes
   const again = JSON.parse(rows()[0].paper);
   assert.deepEqual([again.doi, again.peerReviewed, again.workingPaper], ['10.1080/07350015.2026.2743244', true, undefined]);
   assert.match(again.abstract, /^Even though a multifactor/);
+});
+
+// The count the nightly enrichment stored on the working paper's row stays
+// when the row becomes the journal's.
+test('a working-paper row that becomes its journal article keeps the reference count OpenAlex reported', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-23T03:00:00Z') });
+  const workingPaper = { ...seriesWork('W7220000104', '10.3386/w35104', 'report', NBER, null), title: gmmArticle.title, authorships: gmmArticle.authorships, publication_date: '2026-09-28' };
+  const { env } = relay(t, url => ({ results: sourcesOf(filtersOf(url)).includes(NBER.id) ? [workingPaper] : sourcesOf(filtersOf(url)).includes(JBES.id) ? [gmmArticle] : [] }));
+  const { binding, db } = testD1();
+  const store = { ...env, PAPER_STORE: binding };
+  const row = () => db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+  await harvestLane(store, categoryLaneJobs().find(job => job.source === 'openalex-series')!);
+  const before = JSON.parse(row().paper) as Paper;
+  assert.equal(before.workingPaper, true);
+  await rewriteWorks(store, [{ id: row().id, before, after: { ...before, openAlexReferenceCount: 38 } }]);
+
+  t.mock.timers.setTime(Date.parse('2026-10-24T03:00:00Z'));
+  await harvestLane(store, categoryLaneJobs().find(job => job.source === 'openalex-venues' && job.lane === 'econ.EM')!);
+  const paper = JSON.parse(row().paper) as Paper;
+  assert.deepEqual([paper.doi, paper.peerReviewed, paper.workingPaper, paper.openAlexReferenceCount], ['10.1080/07350015.2026.2743244', true, undefined, 38]);
 });
 
 // The article can name a coauthor the working paper did not; a reader who

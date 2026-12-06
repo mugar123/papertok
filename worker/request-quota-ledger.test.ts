@@ -3,7 +3,7 @@ import type { QuotaReading } from './request-quota-ledger.ts';
 import type { TestNamespace } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RequestQuotaLedger, releaseRequestQuota, reserveRequestQuota } from './request-quota-ledger.ts';
+import { RequestQuotaLedger, claimRequestQuota, releaseRequestQuota, reserveRequestQuota, unclaimRequestQuota } from './request-quota-ledger.ts';
 
 function storageHarness() {
   const values = new Map<string, unknown>();
@@ -760,4 +760,109 @@ test('the quota client sends the subjects a request is counted apart from as has
   for (const key of apartFrom.subjectKeys) assert.match(key, /^[a-f0-9]{64}$/);
   assert.notEqual(apartFrom.subjectKeys[0], apartFrom.subjectKeys[1]);
   assert.doesNotMatch(JSON.stringify(body), /harvest|caller-day/, 'no subject leaves the client unhashed');
+});
+
+function claimLedger() {
+  const harness = storageHarness();
+  const ledger = new RequestQuotaLedger({ storage: harness.storage });
+  const call = (body: Record<string, unknown>) => ledger.fetch(new Request('https://internal', {
+    method: 'POST',
+    body: JSON.stringify({ subjectKey: 'c'.repeat(64), subjectLimit: 1, globalLimit: 1, ...body }),
+  })).then(async response => ({ status: response.status, ...await response.json<QuotaReading & { code?: string }>() }));
+  return { harness, ledger, call };
+}
+
+const HOLDER = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
+
+test('a claim is held by its token alone: another is refused, cannot give it back, and takes it once it is given back or expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { call } = claimLedger();
+  assert.deepEqual(await call({ action: 'claim', token: HOLDER, expiresAt: 1_060_000 }), { status: 200, accepted: true, claimedUntil: 1_060_000 });
+  assert.deepEqual(await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 }), { status: 200, accepted: false, scope: 'claim', claimedUntil: 1_060_000 });
+  assert.deepEqual(await call({ action: 'unclaim', token: OTHER }), { status: 200, released: false });
+  const peek = await call({ action: 'peek' });
+  assert.equal(peek.claimed, true);
+  assert.equal(peek.claimedUntil, 1_060_000);
+  // Its holder renews it.
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_070_000 })).accepted, true);
+  assert.deepEqual(await call({ action: 'unclaim', token: HOLDER }), { status: 200, released: true });
+  assert.equal((await call({ action: 'peek' })).claimed, undefined);
+  assert.equal((await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 })).accepted, true);
+
+  // Expired, it is anyone's, and its former holder cannot give back the new one.
+  t.mock.timers.setTime(1_060_000);
+  assert.equal((await call({ action: 'peek' })).claimed, undefined);
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_120_000 })).accepted, true);
+  assert.deepEqual(await call({ action: 'unclaim', token: OTHER }), { status: 200, released: false });
+  assert.equal((await call({ action: 'peek' })).claimed, true);
+});
+
+test('a claim outlives an earlier, shorter alarm: the sweep keeps it until its own expiry and then clears it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { harness, ledger, call } = claimLedger();
+  // An earlier claim sets the object's alarm for 60 s, and is given back.
+  await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 });
+  await call({ action: 'unclaim', token: OTHER });
+  assert.equal(harness.alarm(), 1_060_000);
+  // A claim taken at 50 s, until 110 s, inherits that alarm.
+  t.mock.timers.setTime(1_050_000);
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_110_000 })).accepted, true);
+  assert.equal(harness.alarm(), 1_060_000);
+
+  t.mock.timers.setTime(1_060_000);
+  await ledger.alarm();
+  assert.equal((await call({ action: 'claim', token: OTHER, expiresAt: 1_120_000 })).scope, 'claim', 'still held after the alarm');
+  assert.equal(harness.alarm(), 1_110_000, 'the sweep runs again when the claim ends');
+  assert.deepEqual(await call({ action: 'unclaim', token: HOLDER }), { status: 200, released: true });
+
+  await call({ action: 'claim', token: HOLDER, expiresAt: 1_110_000 });
+  t.mock.timers.setTime(1_110_000);
+  await ledger.alarm();
+  assert.equal(harness.values.size, 0, 'an ended claim is cleared');
+});
+
+test('the sweep keeps a live claim beside the counters it clears', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { harness, ledger, call } = claimLedger();
+  await call({ action: 'reserve', subjectLimit: 5, globalLimit: 5 });
+  await call({ action: 'claim', token: HOLDER, expiresAt: 1_060_000 });
+  await ledger.alarm();
+  assert.deepEqual([...harness.values.keys()], ['claims']);
+  assert.equal((await call({ action: 'peek', subjectLimit: 5, globalLimit: 5 })).remaining, 5);
+});
+
+test('a claim needs a well-formed token and an expiry, and no other action takes a token', async () => {
+  const { harness, call } = claimLedger();
+  const expiresAt = Date.now() + 60_000;
+  for (const body of [
+    { action: 'claim', expiresAt },
+    { action: 'claim', token: 'short', expiresAt },
+    { action: 'claim', token: 7, expiresAt },
+    { action: 'claim', token: HOLDER },
+    { action: 'unclaim' },
+    { action: 'reserve', token: HOLDER },
+    { action: 'peek', token: HOLDER },
+  ]) {
+    assert.deepEqual(await call(body), { status: 400, code: 'INVALID_REQUEST' }, JSON.stringify(body));
+  }
+  assert.equal(harness.values.size, 0);
+});
+
+test('the claim client sends the token and the hashed subject', async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const namespace: TestNamespace = {
+    idFromName: (value: string): unknown => value,
+    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
+      fetch: async (_url, options) => {
+        bodies.push(JSON.parse(options!.body as string));
+        return Response.json({ accepted: true });
+      },
+    })),
+  };
+  const request = { periodKey: 'tts:paper-claim:x', subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1 };
+  await claimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER, expiresAt: 5 });
+  await unclaimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER });
+  assert.deepEqual(bodies.map(body => [body.action, body.token, body.expiresAt]), [['claim', HOLDER, 5], ['unclaim', HOLDER, undefined]]);
+  assert.match(String(bodies[0].subjectKey), /^[0-9a-f]{64}$/);
 });

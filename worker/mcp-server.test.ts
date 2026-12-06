@@ -2220,12 +2220,156 @@ test('find_similar_papers asks Semantic Scholar by DOI or arXiv id, looking an O
   });
 });
 
+test('find_similar_papers recovers a first headerless Semantic Scholar refusal inside one tool call', async () => {
+  let attempts = 0;
+  await withUpstream(url => {
+    if (!url.startsWith(S2_RECOMMENDATIONS)) throw new Error(`unexpected upstream ${url}`);
+    attempts += 1;
+    return attempts === 1 ? new Response('Too Many Requests', { status: 429 })
+      : Response.json({ recommendedPapers: [recommended(1)] });
+  }, async () => {
+    const ledger = inMemoryQuotaLedger();
+    const { answer } = await callAs(accountEnv({ REQUEST_QUOTA_LEDGER: ledger.binding }), 'alice-uid', 'find_similar_papers', { id: '2611.31535', limit: 10 });
+    assert.equal(answer.result?.isError, undefined);
+    assert.deepEqual(structured<{ papers: Array<{ title: string }> }>(answer).papers.map(paper => paper.title), ['Recommended paper 1']);
+    assert.equal(attempts, 2);
+    assert.equal(ledger.calls.filter(key => key.startsWith('provider:')).length, 2, 'every attempt reserves the existing provider allowance');
+  });
+});
+
+test('find_similar_papers preserves an explicit long provider wait without retrying', async () => {
+  let attempts = 0;
+  await withUpstream(url => {
+    if (!url.startsWith(S2_RECOMMENDATIONS)) throw new Error(`unexpected upstream ${url}`);
+    attempts += 1;
+    return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '60' } });
+  }, async () => {
+    const { answer } = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '2611.31535', limit: 10 });
+    assert.equal(answer.result?.isError, true);
+    assert.deepEqual(structured(answer), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 60 });
+    assert.equal(attempts, 1);
+  });
+});
+
+test('find_similar_papers stops after two short-wait retries and keeps the refusal visible', async () => {
+  let attempts = 0;
+  await withUpstream(url => {
+    if (!url.startsWith(S2_RECOMMENDATIONS)) throw new Error(`unexpected upstream ${url}`);
+    attempts += 1;
+    return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '1' } });
+  }, async () => {
+    const { answer } = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '2611.31535', limit: 10 });
+    assert.equal(answer.result?.isError, true);
+    assert.deepEqual(structured(answer), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 1 });
+    assert.equal(attempts, 3);
+  });
+});
+
+test('find_similar_papers aborts the active provider request when its total budget expires', async (t) => {
+  const deadlines: AbortController[] = [];
+  t.mock.method(AbortSignal, 'timeout', () => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  let attempts = 0;
+  let aborted = false;
+  await withUpstream((url, init) => {
+    if (!url.startsWith(S2_RECOMMENDATIONS)) throw new Error(`unexpected upstream ${url}`);
+    attempts += 1;
+    if (attempts === 1) return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '1' } });
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      assert.ok(signal, 'the tool budget reaches the provider request');
+      signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(signal.reason);
+      }, { once: true });
+      deadlines[0].abort(new DOMException('The request deadline expired', 'TimeoutError'));
+      if (!signal.aborted) reject(new Error('The original tool deadline did not cancel the retry'));
+    });
+  }, async () => {
+    const { answer } = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '2611.31535', limit: 10 });
+    assert.equal(answer.result?.isError, true);
+    assert.deepEqual(structured(answer), { code: 'UPSTREAM_TIMEOUT' });
+    assert.equal(attempts, 2);
+    assert.equal(aborted, true);
+  });
+});
+
+test('find_similar_papers answers its deadline while a quota reservation is pending', async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => ms === 11_000 ? deadline.signal : new AbortController().signal);
+  const ledger = inMemoryQuotaLedger().binding;
+  assert.ok(ledger);
+  const released: string[] = [];
+  let release!: () => void;
+  let reached!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const reserved = new Promise<void>(resolve => { reached = resolve; });
+  const binding = {
+    idFromName: ledger.idFromName.bind(ledger),
+    get: (id: Parameters<typeof ledger.get>[0]) => {
+      const stub = ledger.get(id);
+      return { fetch: async (...args: Parameters<typeof stub.fetch>) => {
+        const response = await stub.fetch(...args);
+        if (String(args[0]).endsWith('/release')) released.push(String(id));
+        if (String(id).startsWith('s2:') && !String(id).includes('pace') && String(args[0]).endsWith('/reserve')) {
+          reached();
+          await pending;
+        }
+        return response;
+      } };
+    },
+  } as WorkerEnv['REQUEST_QUOTA_LEDGER'];
+  await withUpstream(NO_UPSTREAM, async calls => {
+    const background: Promise<unknown>[] = [];
+    let result: RpcAnswer | undefined;
+    const request = post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'find_similar_papers', arguments: { id: '2611.31535' } } }, { headers: await bearer() });
+    const answer = reportApi.fetch(request, accountEnv({ REQUEST_QUOTA_LEDGER: binding }), { waitUntil: promise => { background.push(promise); } })
+      .then(async response => { result = await response.json<RpcAnswer>(); });
+    try {
+      await reserved;
+      deadline.abort(new DOMException('Deadline expired', 'TimeoutError'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.ok(result, 'the caller receives the timeout before the ledger finishes');
+      assert.deepEqual(structured(result), { code: 'UPSTREAM_TIMEOUT' });
+      assert.equal(background.length, 1, 'the pending reservation cleanup keeps the Worker alive after its timeout response');
+    } finally {
+      release();
+      await answer;
+      await Promise.all(background);
+    }
+    assert.deepEqual(calls, [], 'a late reservation must not send the expired request upstream');
+    assert.ok(released.some(key => key.startsWith('s2:')), 'the unused provider allowance is returned after its reservation completes');
+  });
+});
+
+test('find_similar_papers starts no retry whose wait would exhaust the remaining budget', async (t) => {
+  let now = EVEN_ARXIV_PERIOD;
+  t.mock.method(Date, 'now', () => now);
+  let attempts = 0;
+  await withUpstream(url => {
+    if (!url.startsWith(S2_RECOMMENDATIONS)) throw new Error(`unexpected upstream ${url}`);
+    attempts += 1;
+    now += 10_000;
+    return new Response('Too Many Requests', { status: 429 });
+  }, async () => {
+    const { answer } = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '2611.31535', limit: 10 });
+    assert.equal(answer.result?.isError, true);
+    assert.deepEqual(structured(answer), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 2 });
+    assert.equal(attempts, 1);
+  });
+});
+
 test("find_similar_papers reports Semantic Scholar's refusals and outages, and a paper it has not indexed", async () => {
   const outcomes: Array<[string, () => Response, Record<string, unknown>, Array<Record<string, unknown>>]> = [
-    ['rate limited', () => new Response('Too Many Requests', { status: 429 }), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 60 },
+    ['rate limited', () => new Response('Too Many Requests', { status: 429 }), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 2 },
       [{ route: '/mcp', tool: 'find_similar_papers', code: 'UPSTREAM_RATE_LIMITED', status: 429 }]],
     ['rate limited for seven seconds', () => new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '7' } }), { code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: 7 },
       [{ route: '/mcp', tool: 'find_similar_papers', code: 'UPSTREAM_RATE_LIMITED', status: 429 }]],
+    ['invalid provider credential', () => new Response('Unauthorized', { status: 401 }), { code: 'UPSTREAM_UNAVAILABLE', upstreamStatus: 401 },
+      [{ route: '/mcp', tool: 'find_similar_papers', code: 'UPSTREAM_UNAVAILABLE', status: 503 }]],
     ['down', () => new Response('down', { status: 503 }), { code: 'UPSTREAM_UNAVAILABLE', upstreamStatus: 503 },
       [{ route: '/mcp', tool: 'find_similar_papers', code: 'UPSTREAM_UNAVAILABLE', status: 503 }]],
     ['an answer without recommendations', () => Response.json({ message: 'ok' }), { code: 'UPSTREAM_UNAVAILABLE' },
@@ -2239,11 +2383,12 @@ test("find_similar_papers reports Semantic Scholar's refusals and outages, and a
       const lines = await mcpLines(() => withUpstream(url => {
         if (url.startsWith(S2_RECOMMENDATIONS)) return upstream();
         throw new Error(`unexpected upstream ${url}`);
-      }, async () => {
+      }, async calls => {
         const { response, answer } = await callAs(accountEnv(), 'alice-uid', 'find_similar_papers', { id: '10.1234/example.2026.1' });
         assert.equal(response.status, 200, why);
         assert.equal(answer.result?.isError, true, why);
         assert.deepEqual(structured(answer), expected, why);
+        assert.equal(calls.filter(url => url.startsWith(S2_RECOMMENDATIONS)).length, why === 'rate limited' ? 3 : 1, why);
       }));
       assert.deepEqual(lines, logged, why);
     }

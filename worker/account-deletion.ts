@@ -32,6 +32,7 @@ import {
   FirestoreAdminError,
 } from './firestore-admin.ts';
 import { purgeEmailSubscription } from './email-notifications.ts';
+import { revokeUploadedAuthorPortrait } from './author-portrait-upload.ts';
 
 export const ACCOUNT_DELETE_PATH = '/account/delete';
 
@@ -328,8 +329,9 @@ export async function runAccountDeletionSlice(admin: DeletionAdmin, uid: string,
   const userName = admin.name(userPath);
   const userDoc = await admin.getDocument(userPath);
   if (userDoc && userDoc.authorMetricsDeleting !== true) {
-    await commitBestEffort(admin, [mergeWrite(userName, { authorMetricsDeleting: true })]);
+    await admin.commit([mergeWrite(userName, { authorMetricsDeleting: true })]);
   }
+  await revokeUploadedAuthorPortrait(uid, env, admin);
   if (await deleteComments(admin, uid)) {
     return { complete: false, stage: 'comments' };
   }

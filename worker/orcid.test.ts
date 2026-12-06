@@ -45,11 +45,12 @@ function memoryAdmin(seed: Record<string, FirestoreData> = {}) {
     commits,
     reads,
     name: (segments: string[]) => `projects/${PROJECT_ID}/databases/(default)/documents/${segments.join('/')}`,
-    async getDocument<T>(segments: string[]) {
+    async getDocument<T, Meta extends boolean = false>(segments: string[], { withMeta }: { withMeta?: Meta } = {}) {
       const key = segments.join('/');
       reads.push(key);
-      return documents[key] ? { data: documents[key] as T, updateTime: versions[key] } : null;
+      return (documents[key] ? withMeta ? { data: documents[key], updateTime: versions[key] } : documents[key] : null) as (Meta extends true ? { data: T; updateTime?: string } : T) | null;
     },
+    async runQuery() { return []; },
     async commit(writes: FirestoreWrite[]) {
       commits.push(writes.map(write => path(write.delete ?? write.update!.name)));
       for (const write of writes) {
@@ -501,8 +502,8 @@ test('disconnect removes an iD completed between its pending-state and account r
     await orcid.asked;
     const disconnecting = {
       ...admin,
-      async getDocument<T>(segments: string[]) {
-        const document = await admin.getDocument<T>(segments);
+      async getDocument<T, Meta extends boolean = false>(segments: string[], options?: { withMeta?: Meta }) {
+        const document = await admin.getDocument<T, Meta>(segments, options);
         if (segments.at(-1) === 'link') {
           orcid.release();
           await completing;
@@ -539,7 +540,8 @@ test('a connected disconnect keeps a Connect written between its reads and its c
       assert.ok(admin.documents[`users/${ALICE}/orcid/link`], 'the new pending state survives');
       if (leftover) {
         assert.equal(commits, 2, 'the old pending state had changed, so the reads and commit run once more');
-        assert.deepEqual(admin.reads.slice(-2).sort(), [`users/${ALICE}`, `users/${ALICE}/orcid/link`]);
+        // The portrait revocation reads after the commit; the retry's reads come before it.
+        assert.deepEqual(admin.reads.filter(read => read !== `users/${ALICE}/orcid/portrait`).slice(-2).sort(), [`users/${ALICE}`, `users/${ALICE}/orcid/link`]);
       } else {
         assert.equal(commits, 1, 'no pending state was read, so none is deleted');
       }
@@ -559,8 +561,8 @@ test('empty disconnect preserves decisions for a connection created after its la
   try {
     const disconnecting = {
       ...admin,
-      async getDocument<T>(segments: string[]) {
-        const document = await admin.getDocument<T>(segments);
+      async getDocument<T, Meta extends boolean = false>(segments: string[], options?: { withMeta?: Meta }) {
+        const document = await admin.getDocument<T, Meta>(segments, options);
         // The first read finds nothing connected; the second confirms it after the cleanup snapshot.
         if (segments.length === 2 && ++accountReads === 2) {
           const state = (await connect(admin)).searchParams.get('state');

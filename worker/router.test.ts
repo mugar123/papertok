@@ -4,6 +4,7 @@ import test, { type TestContext } from 'node:test';
 import worker from './index.ts';
 import { routeForLog } from './router.ts';
 import { PAPER_STORE_PING_CRON } from './paper-store.ts';
+import { resetAccessTokenCache } from './firebase-service-account.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import type { WorkerEnv } from './env.ts';
 import type { TestGlobals, TestNamespace } from './test-types.ts';
@@ -16,14 +17,14 @@ const request = (path: string, method = 'GET', origin = ORIGIN) => new Request(`
   headers: origin ? { origin } : {},
 });
 
-for (const path of ['/missing', '/share/paper/missing', '/account/delete', '/related', '/notifications/unsubscribe']) {
+for (const path of ['/missing', '/share/paper/missing', '/account/delete', '/related', '/notifications/unsubscribe', '/author-portrait', '/author-portrait/photo']) {
   test(`OPTIONS ${path} runs before route access checks`, async () => {
     const response = await worker.fetch(request(path, 'OPTIONS'), {});
     assert.equal(response.status, 204);
     assert.equal(await response.text(), '');
     assert.equal(response.headers.get('access-control-allow-origin'), ORIGIN);
     assert.equal(response.headers.get('vary'), 'Origin');
-    assert.equal(response.headers.get('access-control-allow-methods'), 'GET, POST, PUT, OPTIONS');
+    assert.equal(response.headers.get('access-control-allow-methods'), 'GET, POST, PUT, DELETE, OPTIONS');
     assert.equal(response.headers.get('access-control-allow-headers'), 'authorization, content-type');
     assert.equal(response.headers.get('access-control-max-age'), '86400');
   });
@@ -269,6 +270,46 @@ function consoleLines(t: TestContext) {
 }
 
 const minute = { scheduledTime: Date.parse('2026-10-31T21:43:00Z'), cron: PAPER_STORE_PING_CRON };
+
+test('configured photo cleanup uses the minute cron every ten minutes and leaves the paper ping running', async t => {
+  resetAccessTokenCache();
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const key = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+  assert.ok(key instanceof ArrayBuffer);
+  const { store, PAPER_STORE } = countingPaperStore();
+  let queries = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    if (input === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test-token', expires_in: 3600 });
+    assert.ok(input.endsWith('/documents:runQuery'));
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.structuredQuery.from[0].collectionId, 'authorPortraitUploads');
+    queries++;
+    return Response.json([]);
+  });
+  const env = { PAPER_STORE, AUTHOR_PORTRAITS: {} as R2Bucket,
+    FIREBASE_PROJECT_ID: 'portrait-schedule-test', FIREBASE_SERVICE_ACCOUNT_EMAIL: 'worker@portrait-schedule-test.iam.gserviceaccount.com',
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: `-----BEGIN PRIVATE KEY-----\n${Buffer.from(key).toString('base64')}\n-----END PRIVATE KEY-----` };
+  const pending: Promise<unknown>[] = [];
+  const context = { waitUntil: (job: Promise<unknown>) => { pending.push(job); } };
+  await worker.scheduled(minute, env, context);
+  assert.equal(queries, 0);
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:50:00Z') }, env, context);
+  await Promise.all(pending);
+  assert.equal(queries, 1);
+  assert.equal(store.statements, 2);
+  assert.equal(pending.length, 1);
+});
+
+test('portrait metadata routing preserves unconfigured, validation and method responses', async () => {
+  const path = '/author-portrait?orcid=0000-0001-6128-3356';
+  const response = await worker.fetch(request(path), {});
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { portrait: null, status: 'not-configured' });
+  assert.equal((await worker.fetch(request('/author-portrait?orcid=invalid'), {})).status, 400);
+  assert.equal((await worker.fetch(request(path, 'POST'), {})).status, 405);
+  assert.equal((await worker.fetch(request(path, 'GET', 'https://other.example'), {})).status, 403);
+});
 
 test('the minute cron runs one statement on the paper store, no other job and no log line', async t => {
   const lines = consoleLines(t);
