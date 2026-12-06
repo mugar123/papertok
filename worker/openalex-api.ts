@@ -39,16 +39,19 @@ const OPENALEX_NOT_FOUND_CACHE_SECONDS = 60 * 60;
 // personal to keep apart. The store is NOTIFICATION_STORE under a prefix, as
 // `ai-rewrite.ts` does, because no namespace of its own exists yet.
 const OPENALEX_SHARED_CACHE_SECONDS = 24 * 60 * 60;
-// The harvest's own answers are kept an hour. No reader and no later run asks
-// for the same URL: a listing names the day (`windowFilter` in
-// paper-sources.ts), and enrichment and author batches ask for their own
-// fields and page sizes. A retried step asks for the same URL again within
-// minutes, and the hour still serves that retry from the store. From
-// 2026-11-29 to 2026-12-05, writes between 02:00 and 05:00 UTC were 9.0 GB of
-// the 9.35 GB written to this namespace, and the 7,363 reads in those hours
-// found 313 entries. Kept a day, the night's writes held about 1.3 GB of
-// the namespace's 2.5-2.8 GB; Workers Paid includes 1 GB.
-const OPENALEX_HARVEST_SHARED_CACHE_SECONDS = 60 * 60;
+// The nightly harvest's own answers are kept two hours. Readers ask for other
+// fields and page sizes than its listings and batches, and its daily listings
+// name the day (`windowFilter` in paper-sources.ts), so the next night asks
+// for other URLs. Two hours cover a step the Workflow retries: an author
+// step's sixth attempt starts about 81 minutes after its first when each one
+// times out (`AUTHOR_STEP` in paper-harvest.ts). A run a new follow starts
+// keeps the day: the nightly run asks for the same first page of that lane
+// later the same UTC day. From 2026-11-29 to 2026-12-05, writes between 02:00
+// and 05:00 UTC were 9.0 GB of the 9.35 GB written to this namespace, and the
+// 7,363 reads in those hours found 313 entries. Kept a day, the night's
+// writes held about 1.3 GB of the namespace's 2.5-2.8 GB; Workers Paid
+// includes 1 GB.
+const OPENALEX_NIGHTLY_SHARED_CACHE_SECONDS = 2 * 60 * 60;
 const OPENALEX_SHARED_PREFIX = 'openalex:v1:';
 // The units one caller's misses may reserve in a UTC minute: a tenth of the
 // minute's ceiling (OPENALEX_GLOBAL_MINUTE_LIMIT, 3000), so one address cannot
@@ -308,13 +311,13 @@ async function putAtEdge(cacheKey: Request, response: Response) {
   }
 }
 
-async function writeShared(env: WorkerEnv, key: string, status: number, body: string, harvest: boolean) {
+async function writeShared(env: WorkerEnv, key: string, status: number, body: string, nightly: boolean) {
   const store = openAlexStore(env);
   if (!store) return;
   try {
     await store.put(key, body, {
       expirationTtl: status === 404 ? OPENALEX_NOT_FOUND_CACHE_SECONDS
-        : harvest ? OPENALEX_HARVEST_SHARED_CACHE_SECONDS : OPENALEX_SHARED_CACHE_SECONDS,
+        : nightly ? OPENALEX_NIGHTLY_SHARED_CACHE_SECONDS : OPENALEX_SHARED_CACHE_SECONDS,
       metadata: { status },
     });
   } catch {
@@ -503,7 +506,7 @@ async function relayMiss(request: Request, target: URL, cacheKey: Request, env: 
   headers.set('cache-control', cacheControl(upstream.status));
   // The shared store first: the units are spent, and it is what saves them
   // everywhere else. The edge copy only saves this location a store read.
-  await Promise.all([writeShared(env, key, upstream.status, body, harvest !== null), observed]);
+  await Promise.all([writeShared(env, key, upstream.status, body, harvest !== null && !harvest.newFollow), observed]);
   await putAtEdge(cacheKey, new Response(body, { status: upstream.status, headers }));
   return { status: upstream.status, body, headers, source: 'upstream' };
 }
