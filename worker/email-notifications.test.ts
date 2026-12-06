@@ -7501,8 +7501,9 @@ function recordingOperations(kv: ReturnType<typeof createMemoryKv>) {
 
 // What each request of a phase 1 reader did at 73aa3ce2, before phase 1 took
 // part in the cleanup journal: an empty journal must cost nothing more. A
-// window since also reads whether the sweep that gives old unsubscribe links
-// an expiry is done (it is, here), and renews no key that has months left.
+// window since also verifies an active reader's unsubscribe link exists, reads
+// whether the sweep that gives old unsubscribe links an expiry is done (it is,
+// here), and renews no key that has months left.
 const PHASE1_OPERATIONS = {
   'a save': ['get subscription', 'object read', 'get delivery state', 'object mark open', 'put subscription', 'put link'],
   'a Settings switch-off': [
@@ -7519,7 +7520,7 @@ const PHASE1_OPERATIONS = {
     'delete link', 'delete delivery state', 'delete subscription',
   ],
   'a cron window': [
-    'get schedule cursor', 'list notification:subscription:', 'get subscription', 'object read', 'get delivery state',
+    'get schedule cursor', 'list notification:subscription:', 'get subscription', 'object read', 'get delivery state', 'get link',
     'delete schedule cursor', 'get notification:schedule:link-expiry-sweep', 'put schedule status', 'put schedule history',
   ],
 };
@@ -7838,4 +7839,788 @@ test('the link sweep gives 100 links an expiry a window, then rests a month and 
   });
   await windowIn(kv, phase1, '2026-09-10T08:20:00.000Z');
   assert.equal(kv.values.has(sweep), false);
+});
+
+async function settleTickingTimers<T>(t: TestContext, run: Promise<T>) {
+  let settled = false;
+  const tracked = run.finally(() => { settled = true; });
+  while (!settled) {
+    await new Promise(resolve => { setImmediate(resolve); });
+    t.mock.timers.tick(1000);
+  }
+  return tracked;
+}
+
+const QUIET_WINDOW = '2026-11-05T07:00:00.000Z';
+const daysAfterQuietWindow = (days: number) => Math.floor(Date.parse(QUIET_WINDOW) / 1000) + days * 24 * 60 * 60;
+
+test('phase 1 after a rollback: a moved subscriber keeps their schedule key as the index when it had no expiry', async () => {
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  const record = kv.values.get(SYNC_READER_KEY)!;
+  assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+  // Stale KV record from before the move (or a failed move index write) without an expiry.
+  kv.values.set(SYNC_READER_KEY, record);
+  for (const key of [SYNC_READER_KEY, linkKey]) {
+    kv.expirations.delete(key);
+    kv.ttls.delete(key);
+  }
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+  assert.equal(kv.values.get(linkKey), SYNC_READER.uid);
+  assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+  assert.deepEqual(keysWithAddress(kv), []);
+  assert.equal((await loadSubscriptionWithState(phase1, SYNC_READER_KEY))?.enabled, true);
+});
+
+test('phase 1 after a rollback: a moved subscriber with less than 90 days left is renewed as the index instead of starving', async () => {
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  const record = kv.values.get(SYNC_READER_KEY)!;
+  assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+  kv.values.set(SYNC_READER_KEY, record);
+  for (const key of [SYNC_READER_KEY, linkKey]) {
+    kv.expirations.set(key, daysAfterQuietWindow(30));
+    kv.ttls.delete(key);
+  }
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.notEqual(kv.expirations.get(SYNC_READER_KEY), daysAfterQuietWindow(30));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+  assert.notEqual(kv.expirations.get(linkKey), daysAfterQuietWindow(30));
+  assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+  assert.deepEqual(keysWithAddress(kv), []);
+});
+
+test('phase 1 to phase 2 overlap: moving a subscriber into the object during a phase 1 renewal keeps both keys', async () => {
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  for (const key of [SYNC_READER_KEY, linkKey]) kv.expirations.set(key, daysAfterQuietWindow(30));
+
+  const write = kv.put.bind(kv);
+  let moved = false;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === SYNC_READER_KEY && !moved) {
+      moved = true;
+      assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+    }
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  kv.put = write;
+  assert.equal(moved, true);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.values.get(linkKey), SYNC_READER.uid);
+  assert.deepEqual(keysWithAddress(kv), []);
+  assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+});
+
+for (const source of ['kv', 'object'] as const) {
+  test(`phase ${source === 'kv' ? 1 : 2}: renewal writes the unsubscribe link before the schedule key, so a failed link write leaves the schedule key due in the next window`, async () => {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    const env = source === 'kv' ? phase1 : phase2;
+    const linkKey = await subscribedReader(kv, env);
+    for (const key of [SYNC_READER_KEY, linkKey]) kv.expirations.set(key, daysAfterQuietWindow(30));
+
+    const write = kv.put.bind(kv);
+    const order: string[] = [];
+    let failLink = true;
+    kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+      if (key === SYNC_READER_KEY || key === linkKey) order.push(key);
+      if (key === linkKey && failLink) throw new Error('KV PUT failed: 503');
+      return write(key, value, options);
+    }) as typeof kv.put;
+
+    await windowIn(kv, env, QUIET_WINDOW);
+    assert.deepEqual(order, [linkKey]);
+    assert.equal(kv.expirations.get(SYNC_READER_KEY), daysAfterQuietWindow(30));
+    assert.equal(kv.expirations.get(linkKey), daysAfterQuietWindow(30));
+
+    order.length = 0;
+    failLink = false;
+    await windowIn(kv, env, '2026-11-05T07:20:00.000Z');
+    kv.put = write;
+    assert.deepEqual(order, [linkKey, SYNC_READER_KEY]);
+    assert.notEqual(kv.expirations.get(SYNC_READER_KEY), daysAfterQuietWindow(30));
+    assert.notEqual(kv.expirations.get(linkKey), daysAfterQuietWindow(30));
+    assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+    assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+  });
+
+  test(`phase ${source === 'kv' ? 1 : 2}: renewal restores a missing unsubscribe link for a live subscriber, and still deletes it if a cancellation lands in between`, async () => {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    const env = source === 'kv' ? phase1 : phase2;
+    const linkKey = await subscribedReader(kv, env);
+    const token = linkKey.replace('notification:unsubscribe:', '');
+
+    // Link expired or its earlier save write failed.
+    kv.values.delete(linkKey);
+    kv.expirations.delete(linkKey);
+    kv.ttls.delete(linkKey);
+    kv.expirations.set(SYNC_READER_KEY, daysAfterQuietWindow(30));
+
+    await windowIn(kv, env, QUIET_WINDOW);
+    assert.equal(kv.values.get(linkKey), SYNC_READER.uid);
+    assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+
+    // If a cancellation lands after the missing link is restored, the post-write check deletes both keys.
+    kv.values.delete(linkKey);
+    kv.expirations.delete(linkKey);
+    kv.expirations.set(SYNC_READER_KEY, daysAfterQuietWindow(30));
+    const write = kv.put.bind(kv);
+    let cancelled = false;
+    kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+      if (key === SYNC_READER_KEY && !cancelled) {
+        cancelled = true;
+        assert.equal((await postLink(env, token)).status, 200);
+      }
+      return write(key, value, options);
+    }) as typeof kv.put;
+
+    await windowIn(kv, env, '2026-11-05T07:20:00.000Z');
+    kv.put = write;
+    assert.equal(cancelled, true);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+    assert.equal(kv.values.has(linkKey), false);
+    assert.deepEqual(keysWithAddress(kv), []);
+  });
+}
+
+test('phase 2: renewal does not write back a legacy tokenless record returned by a cached KV read after deletion', async () => {
+  const tokenless = JSON.stringify(digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: undefined }));
+  const kv = createMemoryKv({ [SYNC_READER_KEY]: tokenless });
+  const { phase2 } = twoPhases(kv);
+  const read = kv.get.bind(kv);
+  const write = kv.put.bind(kv);
+  const remove = kv.delete.bind(kv);
+  let deleted = false;
+  let rewroteScheduleKey = false;
+  kv.delete = async (key: string) => {
+    if (key === SYNC_READER_KEY) deleted = true;
+    return remove(key);
+  };
+  // Simulate KV's 30 s edge cache returning the just-deleted record.
+  kv.get = (async (key: string, type?: string | { type?: string }) => {
+    if (key === SYNC_READER_KEY && deleted) {
+      return (typeof type === 'string' ? type : type?.type) === 'json' ? JSON.parse(tokenless) : tokenless;
+    }
+    return read(key, type as never);
+  }) as typeof kv.get;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === SYNC_READER_KEY) rewroteScheduleKey = true;
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase2, QUIET_WINDOW);
+  assert.equal(deleted, true);
+  assert.equal(rewroteScheduleKey, false);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  assert.deepEqual(keysWithAddress(kv), []);
+});
+
+test('phase 2: renewal does not write back a cancelled reader record returned by a cached KV read after deletion', async () => {
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  await subscribedReader(kv, phase1);
+  const copy = kv.values.get(SYNC_READER_KEY)!;
+  await switchDigestOff(phase2);
+  // Stale KV copy without an expiry, still listed and still cached after deleteScheduleIndex removes it.
+  kv.values.set(SYNC_READER_KEY, copy);
+  kv.expirations.delete(SYNC_READER_KEY);
+
+  const read = kv.get.bind(kv);
+  const write = kv.put.bind(kv);
+  const remove = kv.delete.bind(kv);
+  let deleted = false;
+  let rewroteScheduleKey = false;
+  kv.delete = async (key: string) => {
+    if (key === SYNC_READER_KEY) deleted = true;
+    return remove(key);
+  };
+  kv.get = (async (key: string, type?: string | { type?: string }) => {
+    if (key === SYNC_READER_KEY && deleted) {
+      return (typeof type === 'string' ? type : type?.type) === 'json' ? JSON.parse(copy) : copy;
+    }
+    return read(key, type as never);
+  }) as typeof kv.get;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === SYNC_READER_KEY) rewroteScheduleKey = true;
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase2, QUIET_WINDOW);
+  assert.equal(deleted, true);
+  assert.equal(rewroteScheduleKey, false);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  assert.deepEqual(keysWithAddress(kv), []);
+});
+
+test('phase 1: a legacy tokenless record without an expiry is deleted, never written back', async () => {
+  const tokenless = JSON.stringify(digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: undefined }));
+  const kv = createMemoryKv({ [SYNC_READER_KEY]: tokenless });
+  const { phase1 } = twoPhases(kv);
+  const write = kv.put.bind(kv);
+  let rewroteScheduleKey = false;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === SYNC_READER_KEY) rewroteScheduleKey = true;
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(rewroteScheduleKey, false);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  assert.deepEqual(keysWithAddress(kv), []);
+});
+
+for (const source of ['kv', 'object'] as const) {
+  test(`phase ${source === 'kv' ? 1 : 2}: with cleanup pending on an unexpiring personal record, renewal writes only the uid index`, async () => {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    await subscribedReader(kv, phase1);
+    const personalCopy = kv.values.get(SYNC_READER_KEY)!;
+    assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+    await assert.rejects(switchDigestOff({ ...phase2, EMAIL_SUBSCRIPTIONS: losingDeleteAnswer(phase2.EMAIL_SUBSCRIPTIONS!) }), /answer lost/);
+    assert.equal((await journalOf(kv)).length, 1);
+
+    // Put back a personal copy with no expiry; keep cleanup pending by adding a new
+    // cleanup entry while the window acknowledges the first one.
+    kv.values.set(SYNC_READER_KEY, personalCopy);
+    kv.expirations.delete(SYNC_READER_KEY);
+    const env = source === 'kv' ? phase1 : phase2;
+    const baseStores = env.EMAIL_SUBSCRIPTIONS!;
+    let injected = false;
+    const stores = {
+      idFromName: (uid: string) => baseStores.idFromName(uid),
+      get: (id: DurableObjectId) => ({
+        fetch: async (url: string, init?: RequestInit) => {
+          const payload = init?.body ? JSON.parse(String(init.body)) as { action?: string; ack?: number[] } : null;
+          if (!injected && payload?.action === 'read' && payload.ack?.length) {
+            injected = true;
+            // Resubscribe and cancel in the object before the ack lands so cleanup stays non-empty.
+            await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase2, SYNC_READER);
+            await assert.rejects(switchDigestOff({ ...phase2, EMAIL_SUBSCRIPTIONS: losingDeleteAnswer(baseStores) }), /answer lost/);
+            kv.values.set(SYNC_READER_KEY, personalCopy);
+            kv.expirations.delete(SYNC_READER_KEY);
+          }
+          return baseStores.get(id).fetch(url, init);
+        },
+      }),
+    } as NonNullable<WorkerEnv['EMAIL_SUBSCRIPTIONS']>;
+
+    await windowIn(kv, { ...env, EMAIL_SUBSCRIPTIONS: stores }, QUIET_WINDOW);
+    assert.equal(injected, true);
+    assert.equal((await journalOf(kv)).length, 1);
+    assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+    assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+    assert.deepEqual(keysWithAddress(kv), []);
+  });
+}
+
+test('the link sweep skips links renewed in the same run even when KV list still omits their expiry', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  const orphan = 'notification:unsubscribe:orphan-without-expiry';
+  kv.values.set(orphan, 'gone-reader');
+  for (const key of [SYNC_READER_KEY, linkKey]) {
+    kv.expirations.delete(key);
+    kv.ttls.delete(key);
+  }
+
+  // Simulate KV list eventual consistency: linkKey still appears without an expiry
+  // during the sweep right after renewal wrote it.
+  const list = kv.list.bind(kv);
+  kv.list = (async (options?: { prefix?: string; cursor?: string; limit?: number }) => {
+    const result = await list(options);
+    if (options?.prefix === 'notification:unsubscribe:') {
+      return {
+        ...result,
+        keys: result.keys.map(entry => (entry.name === linkKey ? { name: entry.name } : entry)),
+      };
+    }
+    return result;
+  }) as typeof kv.list;
+
+  const writes = new Map<string, number>();
+  const write = kv.put.bind(kv);
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    writes.set(key, (writes.get(key) || 0) + 1);
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(writes.get(linkKey), 1, 'sweep should not rewrite a link renewed in the same run');
+  assert.equal(writes.get(orphan), 1);
+  assert.equal(kv.ttls.get(orphan), KEY_TTL_SECONDS);
+});
+
+test('the link sweep bounds concurrency and retries a KV 429 once via kvWrite', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const links = Array.from({ length: 20 }, (_, index) => `notification:unsubscribe:batch-${String(index).padStart(2, '0')}`);
+  links.forEach(key => kv.values.set(key, 'gone-reader'));
+
+  const write = kv.put.bind(kv);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let refused = 0;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key.startsWith('notification:unsubscribe:')) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise(resolve => { setImmediate(resolve); });
+        if (key === links[3] && refused === 0) {
+          refused += 1;
+          throw new Error('KV PUT failed: 429 Too Many Requests');
+        }
+        return await write(key, value, options);
+      } finally {
+        inFlight -= 1;
+      }
+    }
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await settleTickingTimers(t, windowIn(kv, phase1, QUIET_WINDOW));
+  assert.equal(refused, 1);
+  assert.ok(maxInFlight <= 5, `expected bounded concurrency <= 5, got ${maxInFlight}`);
+  assert.equal(links.filter(key => kv.ttls.get(key) === KEY_TTL_SECONDS).length, links.length);
+  assert.equal(kv.values.get('notification:schedule:link-expiry-sweep'), `done:${Date.parse(QUIET_WINDOW)}`);
+});
+
+test('cancellations retry a KV 429 on the schedule-key delete in deleteScheduleIndex and purgeEmailSubscription', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failFirstDelete = (kv: ReturnType<typeof createMemoryKv>, targetKey: string) => {
+    const remove = kv.delete.bind(kv);
+    let refused = 0;
+    kv.delete = async (key: string) => {
+      if (key === targetKey && refused === 0) {
+        refused += 1;
+        throw new Error('KV DELETE failed: 429 Too Many Requests');
+      }
+      return remove(key);
+    };
+    return () => { kv.delete = remove; return refused; };
+  };
+
+  // 1. Phase 2 Settings switch-off -> deleteScheduleIndex (~1486)
+  {
+    const kv = createMemoryKv();
+    const { phase2 } = twoPhases(kv);
+    await subscribedReader(kv, phase2);
+    const finish = failFirstDelete(kv, SYNC_READER_KEY);
+    await settleTickingTimers(t, switchDigestOff(phase2));
+    assert.equal(finish(), 1);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  }
+
+  // 2. Phase 1 Settings switch-off of a moved reader with cleanup journal -> deleteScheduleIndex indexKept (~1475)
+  {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    await subscribedReader(kv, phase2);
+    const finish = failFirstDelete(kv, SYNC_READER_KEY);
+    await settleTickingTimers(t, switchDigestOff(phase1));
+    assert.equal(finish(), 1);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  }
+
+  // 3. Phase 2 purgeEmailSubscription without journal (~1524)
+  {
+    const kv = createMemoryKv();
+    const { phase2 } = twoPhases(kv);
+    kv.values.set(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
+    const finish = failFirstDelete(kv, SYNC_READER_KEY);
+    await settleTickingTimers(t, purgeEmailSubscription(phase2, SYNC_READER.uid));
+    assert.equal(finish(), 1);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  }
+
+  // 4. Phase 2 purgeEmailSubscription with cleanup journal (~1527)
+  {
+    const kv = createMemoryKv();
+    const { phase2 } = twoPhases(kv);
+    await subscribedReader(kv, phase2);
+    const finish = failFirstDelete(kv, SYNC_READER_KEY);
+    await settleTickingTimers(t, purgeEmailSubscription(phase2, SYNC_READER.uid));
+    assert.equal(finish(), 1);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  }
+});
+
+test('recheck F1: phase 1 does not delete a fresh re-subscription saved after renewal reads the closed object', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const oldLinkKey = await subscribedReader(kv, phase1);
+  const oldCopy = kv.values.get(SYNC_READER_KEY)!;
+  assert.equal((await postLink(phase1, oldLinkKey.replace('notification:unsubscribe:', ''))).status, 200);
+  // Legacy unexpiring cancelled copy listed in the cron window.
+  kv.values.set(SYNC_READER_KEY, oldCopy);
+  kv.expirations.delete(SYNC_READER_KEY);
+
+  const read = kv.get.bind(kv);
+  let resubscribed = false;
+  kv.get = (async (name: string, options?: unknown) => {
+    // Renewal's raw text read happens right after it reads the closed Durable Object.
+    if (name === SYNC_READER_KEY && options === undefined && !resubscribed) {
+      resubscribed = true;
+      await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
+    }
+    return read(name, options as never);
+  }) as typeof kv.get;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  kv.get = read;
+  assert.equal(resubscribed, true);
+  assert.equal(kv.values.has(SYNC_READER_KEY), true);
+  const record = JSON.parse(kv.values.get(SYNC_READER_KEY)!) as Subscription;
+  assert.equal(record.enabled, true);
+  assert.notEqual(kv.values.get(SYNC_READER_KEY), oldCopy);
+  assert.equal(kv.values.get(`notification:unsubscribe:${record.unsubscribeToken}`), SYNC_READER.uid);
+});
+
+test('recheck F2a: phase 2 migration whose link write fails does not leave a fresh index over a missing link, and the next healthy window restores both', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  // Unexpiring legacy record whose unsubscribe link is missing before phase 2 migrates it.
+  kv.expirations.delete(SYNC_READER_KEY);
+  kv.ttls.delete(SYNC_READER_KEY);
+  kv.values.delete(linkKey);
+  kv.expirations.delete(linkKey);
+  kv.ttls.delete(linkKey);
+
+  const write = kv.put.bind(kv);
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === linkKey) throw new Error('KV PUT failed: 503');
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await settleTickingTimers(t, windowIn(kv, phase2, QUIET_WINDOW));
+  kv.put = write;
+  assert.equal(kv.values.has(linkKey), false);
+
+  await windowIn(kv, phase2, '2026-11-05T07:20:00.000Z');
+  assert.equal(kv.values.get(linkKey), SYNC_READER.uid);
+  assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+});
+
+for (const source of ['kv', 'object'] as const) {
+  test(`recheck F2b: phase ${source === 'kv' ? 1 : 2} restores a missing unsubscribe link in the next window even when the schedule key is fresh`, async () => {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    const env = source === 'kv' ? phase1 : phase2;
+    const linkKey = await subscribedReader(kv, env);
+    kv.values.delete(linkKey);
+    kv.expirations.delete(linkKey);
+    kv.ttls.delete(linkKey);
+    kv.expirations.set(SYNC_READER_KEY, daysAfterQuietWindow(119));
+
+    await windowIn(kv, env, QUIET_WINDOW);
+    assert.equal(kv.values.get(linkKey), SYNC_READER.uid);
+    assert.equal(kv.ttls.get(linkKey), KEY_TTL_SECONDS);
+  });
+}
+
+test('recheck F3a: phase 2 renewal never writes a cached legacy record over a fresh index after cancellation and re-subscription', async () => {
+  const kv = createMemoryKv();
+  const { phase1, phase2 } = twoPhases(kv);
+  await subscribedReader(kv, phase1);
+  const legacyCopy = kv.values.get(SYNC_READER_KEY)!;
+  // Advance the open object version in phase 1 so `legacyCopy` has an older revision
+  // and readSubscriptionSlot leaves the object open without moving it.
+  await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 6 }), phase1, { ...SYNC_READER, email: 'newer@example.com' });
+  kv.values.set(SYNC_READER_KEY, legacyCopy);
+  kv.expirations.delete(SYNC_READER_KEY);
+
+  // Between renewal's DO read (open object) and its KV write, the reader cancels
+  // and re-subscribes in phase 2, leaving a fresh `{"uid"}` index in KV while a
+  // cached KV read still returns `legacyCopy`.
+  const read = kv.get.bind(kv);
+  let replaced = false;
+  kv.get = (async (name: string, options?: unknown) => {
+    if (name === SYNC_READER_KEY && options === undefined && !replaced) {
+      replaced = true;
+      await switchDigestOff(phase2);
+      await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase2, { ...SYNC_READER, email: 'fresh@example.com' });
+      return legacyCopy;
+    }
+    return read(name, options as never);
+  }) as typeof kv.get;
+
+  await windowIn(kv, phase2, QUIET_WINDOW);
+  kv.get = read;
+  assert.equal(replaced, true);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.deepEqual(keysWithAddress(kv), []);
+});
+
+test('recheck F3b: phase 1 renewal never writes back a cached record whose revision is behind the object', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const oldLinkKey = await subscribedReader(kv, phase1);
+  const oldCopy = kv.values.get(SYNC_READER_KEY)!;
+  assert.equal((await postLink(phase1, oldLinkKey.replace('notification:unsubscribe:', ''))).status, 200);
+  await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, { ...SYNC_READER, email: 'new@example.com' });
+  const current = kv.values.get(SYNC_READER_KEY)!;
+  kv.expirations.delete(SYNC_READER_KEY);
+
+  const read = kv.get.bind(kv);
+  kv.get = (async (name: string, options?: unknown) => (
+    name === SYNC_READER_KEY && options === undefined ? oldCopy : read(name, options as never)
+  )) as typeof kv.get;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  kv.get = read;
+  assert.equal(kv.values.get(SYNC_READER_KEY), current);
+});
+
+test('recheck F4: the link sweep advances past a permanently failing link, logs the failure count without identifiers, and gives later pages an expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warnings: unknown[][] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args); });
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const links = Array.from({ length: 102 }, (_, index) => `notification:unsubscribe:old-${String(index).padStart(3, '0')}`);
+  links.forEach(key => kv.values.set(key, `reader-${key.slice(-3)}`));
+  const stuck = links[5];
+
+  const write = kv.put.bind(kv);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key.startsWith('notification:unsubscribe:')) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise(resolve => { setImmediate(resolve); });
+        if (key === stuck) throw new Error(`KV PUT failed: 503 for ${key}`);
+        return await write(key, value, options);
+      } finally {
+        inFlight -= 1;
+      }
+    }
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await settleTickingTimers(t, windowIn(kv, phase1, QUIET_WINDOW));
+  assert.ok(maxInFlight <= 5, `expected bounded concurrency <= 5, got ${maxInFlight}`);
+  assert.equal(links.slice(0, 100).filter(key => kv.ttls.get(key) === KEY_TTL_SECONDS).length, 99);
+  assert.equal(kv.ttls.has(stuck), false);
+  const sweepKey = 'notification:schedule:link-expiry-sweep';
+  assert.ok(kv.values.get(sweepKey) && !kv.values.get(sweepKey)!.startsWith('done:'), 'cursor should advance past the failed link');
+  const failureWarning = warnings.find(args => args.includes(1) && String(args[0]).toLowerCase().includes('unsubscribe'));
+  assert.ok(failureWarning, 'expected a fixed warning with the aggregate failure count');
+  assert.equal(JSON.stringify(warnings).includes('old-005'), false);
+  assert.equal(JSON.stringify(warnings).includes('reader-005'), false);
+
+  await settleTickingTimers(t, windowIn(kv, phase1, '2026-11-05T07:20:00.000Z'));
+  kv.put = write;
+  assert.equal(kv.ttls.get(links[100]), KEY_TTL_SECONDS);
+  assert.equal(kv.ttls.get(links[101]), KEY_TTL_SECONDS);
+  assert.equal(kv.values.get(sweepKey), `done:${Date.parse('2026-11-05T07:20:00.000Z')}`);
+});
+
+test('recheck F5: the link sweep retries a KV 429 once on its cursor write and stale-cursor reset delete', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const sweepKey = 'notification:schedule:link-expiry-sweep';
+  kv.values.set('notification:unsubscribe:old-cursor-test', 'gone-reader');
+
+  const write = kv.put.bind(kv);
+  let cursorRefused = 0;
+  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key === sweepKey && cursorRefused === 0) {
+      cursorRefused += 1;
+      throw new Error('KV PUT failed: 429 Too Many Requests');
+    }
+    return write(key, value, options);
+  }) as typeof kv.put;
+
+  await settleTickingTimers(t, windowIn(kv, phase1, QUIET_WINDOW));
+  kv.put = write;
+  assert.equal(cursorRefused, 1);
+  assert.equal(kv.values.get(sweepKey), `done:${Date.parse(QUIET_WINDOW)}`);
+
+  kv.values.set(sweepKey, 'stale-cursor');
+  const list = kv.list.bind(kv);
+  kv.list = async (options?: { prefix?: string; cursor?: string }) => {
+    if (options?.cursor === 'stale-cursor') throw new Error('KV LIST failed: invalid cursor');
+    return list(options);
+  };
+  const remove = kv.delete.bind(kv);
+  let deleteRefused = 0;
+  kv.delete = async (key: string) => {
+    if (key === sweepKey && deleteRefused === 0) {
+      deleteRefused += 1;
+      throw new Error('KV DELETE failed: 429 Too Many Requests');
+    }
+    return remove(key);
+  };
+
+  await settleTickingTimers(t, windowIn(kv, phase1, '2026-11-05T07:20:00.000Z'));
+  kv.list = list;
+  kv.delete = remove;
+  assert.equal(deleteRefused, 1);
+  assert.equal(kv.values.has(sweepKey), false);
+});
+
+test('recheck port: each renewal write or delete is attempted once without a 1 s retry', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const linkKey = await subscribedReader(kv, phase1);
+  const value = kv.values.get(SYNC_READER_KEY);
+  kv.expirations.set(SYNC_READER_KEY, daysAfterQuietWindow(30));
+
+  const write = kv.put.bind(kv);
+  let putAttempts = 0;
+  kv.put = (async (key: string, next: string, options?: { expirationTtl?: number }) => {
+    if (key === SYNC_READER_KEY) {
+      putAttempts += 1;
+      throw new Error('KV PUT failed: 429 Too Many Requests');
+    }
+    return write(key, next, options);
+  }) as typeof kv.put;
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  kv.put = write;
+  assert.equal(putAttempts, 1);
+  assert.equal(kv.values.get(SYNC_READER_KEY), value);
+  assert.equal(kv.expirations.get(SYNC_READER_KEY), daysAfterQuietWindow(30));
+
+  // A refused delete on an unexpiring cancelled copy is also attempted only once.
+  const copy = kv.values.get(SYNC_READER_KEY)!;
+  assert.equal((await postLink(phase1, linkKey.replace('notification:unsubscribe:', ''))).status, 200);
+  kv.values.set(SYNC_READER_KEY, copy);
+  kv.expirations.delete(SYNC_READER_KEY);
+  const remove = kv.delete.bind(kv);
+  let deleteAttempts = 0;
+  kv.delete = async (key: string) => {
+    if (key === SYNC_READER_KEY) {
+      deleteAttempts += 1;
+      throw new Error('KV DELETE failed: 429 Too Many Requests');
+    }
+    return remove(key);
+  };
+  await windowIn(kv, phase1, '2026-11-05T07:20:00.000Z');
+  kv.delete = remove;
+  assert.equal(deleteAttempts, 1);
+});
+
+for (const source of ['kv', 'object'] as const) {
+  test(`recheck port: phase ${source === 'kv' ? 1 : 2} renewal runs in finally when journal cleanup fails and replaces an unexpiring personal copy with an expiring uid index`, async () => {
+    const kv = createMemoryKv();
+    const { phase1, phase2 } = twoPhases(kv);
+    const env = source === 'kv' ? phase1 : phase2;
+    await subscribedReader(kv, phase1);
+    const personalCopy = kv.values.get(SYNC_READER_KEY)!;
+    assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.enabled, true);
+    await assert.rejects(switchDigestOff({ ...phase2, EMAIL_SUBSCRIPTIONS: losingDeleteAnswer(phase2.EMAIL_SUBSCRIPTIONS!) }), /answer lost/);
+    kv.values.set(SYNC_READER_KEY, personalCopy);
+    kv.expirations.delete(SYNC_READER_KEY);
+
+    const summary = await windowIn(kv, { ...env, EMAIL_SUBSCRIPTIONS: refusingAcknowledgements(env.EMAIL_SUBSCRIPTIONS!) }, QUIET_WINDOW);
+    assert.equal(summary.failed, 1);
+    assert.notDeepEqual(await journalOf(kv), []);
+    assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+    assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+    assert.deepEqual(keysWithAddress(kv), []);
+  });
+}
+
+test('recheck port: fixed warnings with aggregate counts and no identifiers for disabled schedule, capped renewals, and behind records', async (t) => {
+  const warnings: unknown[][] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args); });
+
+  // 1. Disabled schedule (missing email provider while KV is configured).
+  {
+    const kv = createMemoryKv();
+    await runEmailNotificationSchedule({ ...twoPhases(kv).phase1 }, Date.parse(QUIET_WINDOW));
+    assert.ok(warnings.some(args => String(args[0]).startsWith('Email schedule disabled: subscription keys are not renewed')));
+  }
+
+  // 2. Capped renewals (62 unexpiring readers -> 2 deferred).
+  {
+    warnings.length = 0;
+    const kv = createMemoryKv();
+    const { phase1 } = twoPhases(kv);
+    const readers = Array.from({ length: 62 }, (_, index) => ({ uid: `cap-reader-${String(index).padStart(2, '0')}`, email: `cap${index}@example.com`, displayName: 'Reader' }));
+    for (const reader of readers) await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, reader);
+    readers.forEach(reader => {
+      const key = `notification:subscription:${reader.uid}`;
+      kv.expirations.delete(key);
+      kv.ttls.delete(key);
+    });
+    await windowIn(kv, phase1, QUIET_WINDOW);
+    const capWarning = warnings.find(args => String(args[0]).includes('renewal cap') && args[1] === 2);
+    assert.ok(capWarning, 'expected one aggregate warning with count 2 for capped renewals');
+    assert.equal(JSON.stringify(warnings).includes('cap-reader-'), false);
+    assert.equal(JSON.stringify(warnings).includes('@example.com'), false);
+  }
+
+  // 3. Records behind the object expiring within 30 days (2 readers -> single aggregate count 2).
+  {
+    warnings.length = 0;
+    const kv = createMemoryKv();
+    const { phase1 } = twoPhases(kv);
+    const readers = [
+      { uid: 'behind-reader-a', email: 'behinda@example.com', displayName: 'Reader A' },
+      { uid: 'behind-reader-b', email: 'behindb@example.com', displayName: 'Reader B' },
+    ];
+    for (const reader of readers) {
+      await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, reader);
+      const key = `notification:subscription:${reader.uid}`;
+      const older = kv.values.get(key)!;
+      // Reopen the object to a newer version while KV still holds the older copy, expiring in 10 days.
+      await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 6 }), phase1, reader);
+      kv.values.set(key, older);
+      kv.expirations.set(key, daysAfterQuietWindow(10));
+    }
+    await windowIn(kv, phase1, QUIET_WINDOW);
+    const behindWarnings = warnings.filter(args => String(args[0]).includes('behind its object'));
+    assert.equal(behindWarnings.length, 1);
+    assert.equal(behindWarnings[0][1], 2);
+    assert.equal(JSON.stringify(warnings).includes('behind-reader-'), false);
+    assert.equal(JSON.stringify(warnings).includes('@example.com'), false);
+  }
+});
+
+test('restoring missing links never uses up the renewals of keys that are due', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const readers = Array.from({ length: 61 }, (_, index) => ({ uid: `reader-${String(index).padStart(2, '0')}`, email: `r${index}@example.com`, displayName: 'Reader' }));
+  const due = { uid: 'reader-zz', email: 'due@example.com', displayName: 'Reader' };
+  for (const reader of [...readers, due]) await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, reader);
+  // 61 readers whose keys have months left lost their unsubscribe links; the
+  // last reader in list order has a key without an expiry, which is due.
+  const linkOf = (uid: string) => [...kv.values.entries()].find(([key, value]) => key.startsWith('notification:unsubscribe:') && value === uid)![0];
+  const links = readers.map(reader => linkOf(reader.uid));
+  for (const [index, reader] of readers.entries()) {
+    kv.expirations.set(`notification:subscription:${reader.uid}`, daysAfterQuietWindow(119));
+    kv.values.delete(links[index]);
+    kv.expirations.delete(links[index]);
+    kv.ttls.delete(links[index]);
+  }
+  const dueKey = `notification:subscription:${due.uid}`;
+  kv.expirations.delete(dueKey);
+  kv.ttls.delete(dueKey);
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(kv.ttls.get(dueKey), KEY_TTL_SECONDS, 'the due key is renewed in the same window');
+  assert.equal(links.filter(key => kv.values.has(key)).length, 60, 'links have a cap of their own');
 });
