@@ -52,7 +52,8 @@ export interface AuthContextValue {
   completeOrcidConnection: (code: string, state: string) => Promise<OrcidConnection>;
   disconnectOrcid: () => Promise<void>;
   signOut: () => Promise<void>;
-  completeOnboarding: (preferences: string[]) => Promise<void>;
+  /** `welcomeDigest` names the account whose yes to the weekly email, given on the welcome, is now to be sent to the server. */
+  completeOnboarding: (preferences: string[]) => Promise<{ welcomeDigest: { uid: string } | null }>;
   settleEmailDigestOptIn: () => Promise<void>;
   updatePreferences: (preferences: string[]) => Promise<void>;
   setUserPreferences: Dispatch<SetStateAction<string[] | null>>;
@@ -108,7 +109,8 @@ import { clearRewriteCache } from '../services/paper-rewrite-service.ts';
 import { forgetAccountToasts } from '../components/ui/toast.ts';
 import { accountLooksOnboarded } from '../utils/account-onboarding.ts';
 import { nextAdded, nextDeselected } from '../utils/interest-memory.ts';
-import { clearGuestInterests, readGuestInterests } from '../utils/guest-interests.ts';
+import { clearGuestInterests, guestDigestConsent, readGuestInterests } from '../utils/guest-interests.ts';
+import { DIGEST_CONSENT_FIRST_FOLLOW, DIGEST_CONSENT_FROM_SIGNUP } from '../utils/digest-consent.ts';
 import { toggleFollowedAuthor } from '../utils/followed-authors.ts';
 
 const PROFILE_CACHE_TIMEOUT_MS = 800;
@@ -135,10 +137,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [addedPreferences, setAddedPreferences] = useState<string[]>([]);
   const [followedAuthors, setFollowedAuthors] = useState<string[]>([]);
   const [readingPreferences, setReadingPreferences] = useState<ReadingPreferences>(DEFAULT_READING_PREFERENCES);
-  // A yes to the email digest given in the guest welcome, saved on the
-  // account at onboarding and waiting for the first follow: the digest is
-  // built from follows, so EmailNotificationsContext turns the subscription
-  // on then and settles this flag.
+  // A yes to the email digest given under the earlier welcome text ("Starts
+  // with your first follow"), saved on the account at onboarding and waiting
+  // for that follow: EmailNotificationsContext then asks the server to start
+  // the subscription and settles this flag. A yes given under the text that
+  // promises the email from sign-up never sets it (completeOnboarding).
   const [emailDigestPending, setEmailDigestPending] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [profileConfirmed, setProfileConfirmed] = useState(false);
@@ -436,8 +439,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const completeOnboarding = useCallback(async (preferences: string[]) => {
     const guestAnswer = readGuestInterests();
     const guestLevel = guestAnswer?.readingLevel;
-    // Only an explicit yes reaches the account.
-    const guestEmailDigest = guestAnswer?.emailDigest === true;
+    // Only an explicit yes, given in the last day, reaches the account.
+    const digestConsent = guestDigestConsent(guestAnswer);
     const guestReading = guestLevel
       ? normalizeReadingPreferences({ ...readingPreferences, aiExplanationLevel: guestLevel })
       : null;
@@ -462,7 +465,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // and a refusal here (rules that do not know the field yet, a stalled
       // connection) must cost the reader the opt-in, not the account. They can
       // still turn email on in Settings.
-      if (guestEmailDigest) {
+      // That write is only for a yes given under the earlier welcome text,
+      // which waits in the profile for the first follow. A yes given under the
+      // text that promises the email from sign-up is written nowhere: it is
+      // handed back to the caller, who sends it to the server once.
+      if (digestConsent === DIGEST_CONSENT_FIRST_FOLLOW) {
         void settleWithin(
           setDoc(doc(db, 'users', userId), { emailDigestOptIn: true }, { merge: true }),
           PROFILE_NETWORK_TIMEOUT_MS,
@@ -480,6 +487,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
     setUserPreferences(preferences);
     setOnboardingComplete(true);
+    return { welcomeDigest: userId && digestConsent === DIGEST_CONSENT_FROM_SIGNUP ? { uid: userId } : null };
   }, [readingPreferences, user?.uid]);
 
   const updatePreferences = useCallback(async (newPreferences: string[]) => {

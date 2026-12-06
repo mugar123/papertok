@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import {
@@ -84,12 +84,18 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
     digestTurnedOff,
     digestSubscribed,
     reactivation,
+    refreshing,
     savePreferences,
     sendTest,
+    refreshPreferences,
   } = useEmailNotifications();
   const { followedEntities } = useFollowing();
   const followsNotice = emailFollowsNotice(followedEntities, emailDigestPending, digestCovered, hasCitationSource);
-  const [draft, setDraft] = useState(preferences);
+  // Only what the reader changed. Everything else follows the saved preferences,
+  // so what the read on opening brings, or a subscription that finishes starting
+  // while this is open, shows without reopening it, and an edit is never overwritten.
+  const [edits, setEdits] = useState<Partial<typeof preferences> | null>(null);
+  const draft = useMemo(() => ({ ...preferences, ...edits }), [preferences, edits]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [testState, setTestState] = useState('idle');
   const [savingReactivation, setSavingReactivation] = useState(false);
@@ -98,20 +104,15 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
   // once the request succeeds; focus then moves to the checkbox, unless the
   // reader moved it elsewhere meanwhile.
   const reminderTrigger = useRef<HTMLElement | null>(null);
-  const preferencesRef = useRef(preferences);
   const testFeedbackTimerRef = useRef<number | null>(null);
   const isPhone = useIsPhone();
 
-  useEffect(() => {
-    preferencesRef.current = preferences;
-  }, [preferences]);
-
   // Escape, the scrim and the focus trap are the Dialog's own; what is left
-  // here is the draft, reset from the saved preferences on every opening.
+  // here is the draft, dropped on every opening so it follows the saved preferences.
   useEffect(() => {
     if (!isOpen) return undefined;
     const timeoutId = setTimeout(() => {
-      setDraft(preferencesRef.current);
+      setEdits(null);
       setFeedback(null);
       setTestState('idle');
     }, 0);
@@ -120,6 +121,25 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
       clearTimeout(testFeedbackTimerRef.current!);
     };
   }, [isOpen]);
+
+  // Another tab or device may have turned the email on or off since this tab
+  // last read it, so every opening reads it again, and the controls wait for
+  // that read (`refreshing`): a save made from an old state could undo it.
+  // It starts a tick later, after the reset above has cleared the feedback
+  // line, so a read that fails at once still leaves its message there.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let closed = false;
+    const timeoutId = setTimeout(() => {
+      refreshPreferences().catch(() => {
+        if (!closed) setFeedback({ type: 'error', text: "We couldn't check your email settings, so what you see may be out of date." });
+      });
+    }, 0);
+    return () => {
+      closed = true;
+      clearTimeout(timeoutId);
+    };
+  }, [isOpen, refreshPreferences]);
 
   // Another tab may have granted or withdrawn reminders since the provider
   // last read them, so every opening asks again.
@@ -132,6 +152,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
     setFeedback(null);
     try {
       await savePreferences(draft);
+      setEdits(null);
       setFeedback({
         type: 'success',
         text: draft.enabled
@@ -153,7 +174,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
       const remainingSendingTime = MIN_TEST_SENDING_MS - (Date.now() - startedAt);
       if (remainingSendingTime > 0) await wait(remainingSendingTime);
       const saved = result.preferences;
-      setDraft(saved);
+      setEdits(null);
       setFeedback({
         type: 'success',
         text: `Test email sent to ${saved.email}.`,
@@ -191,7 +212,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
 
   const emailService = emailServiceState(health);
   const toggleDisabled = loading || (emailService === 'down' && !draft.enabled) || (!digestCovered && !draft.enabled);
-  const optionsDisabled = !draft.enabled || loading;
+  const optionsDisabled = !draft.enabled || loading || refreshing;
   const statusUnknown = !loading && emailService === 'unknown';
   const providerDown = !loading && emailService === 'down';
   // Withdrawing never waits on the digest preferences: when their read failed,
@@ -258,8 +279,12 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
             id={enabledId}
             className="email-notification-switch"
             checked={Boolean(draft.enabled)}
-            onCheckedChange={checked => setDraft(current => ({ ...current, enabled: checked }))}
+            onCheckedChange={checked => setEdits(current => ({ ...current, enabled: checked }))}
             disabled={toggleDisabled}
+            // Read-only, not disabled, during the read on opening: the switch is
+            // where focus lands, and a disabled control would drop it.
+            readOnly={refreshing}
+            aria-busy={refreshing}
           />
         </div>
 
@@ -306,7 +331,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
             <Select
               items={MAX_PAPERS_OPTIONS}
               value={draft.maxPapers || 5}
-              onValueChange={value => setDraft(current => ({ ...current, maxPapers: Number(value) }))}
+              onValueChange={value => setEdits(current => ({ ...current, maxPapers: Number(value) }))}
               disabled={optionsDisabled}
             >
               <SelectTrigger id={countId} className="email-notification-count-trigger">
@@ -325,6 +350,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
             whole sheet; it is also where the result is announced. */}
         <div className="email-notification-feedback-slot" role="status">
           <AnimatePresence initial={false}>
+          {refreshing && !feedback && <p className="email-notification-feedback">Checking your email settings…</p>}
           {feedback && (
             <motion.p className={`email-notification-feedback is-${feedback.type}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.14 } }}>
               {feedback.type === 'success' && <Check size={15} />} {feedback.text}
@@ -344,7 +370,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
           type="button"
           className={`email-notification-test ${testState === 'sending' ? 'is-sending' : ''} ${testState === 'sent' ? 'is-sent' : ''}`}
           onClick={() => { void handleTest(); }}
-          disabled={saving || testing || savingReactivation || loading || !notificationDataReady || !digestCovered || !digestSendReady || emailService === 'down' || testState === 'sent'}
+          disabled={saving || testing || savingReactivation || loading || refreshing || !notificationDataReady || !digestCovered || !digestSendReady || emailService === 'down' || testState === 'sent'}
           aria-live="polite"
           aria-busy={testState === 'sending'}
         >
@@ -364,7 +390,7 @@ export default function EmailNotificationModal({ isOpen, onClose }: { isOpen: bo
             )}
           </AnimatePresence>
         </button>
-        <button type="button" className="email-notification-save" onClick={() => { void handleSave(); }} disabled={saving || testing || savingReactivation || loading || !notificationDataReady || (draft.enabled && (emailService === 'down' || !digestCovered || !digestSendReady))}>
+        <button type="button" className="email-notification-save" onClick={() => { void handleSave(); }} disabled={saving || testing || savingReactivation || loading || refreshing || !notificationDataReady || (draft.enabled && (emailService === 'down' || !digestCovered || !digestSendReady))}>
           {saving
             ? ('Saving...')
             : ('Save changes')}
