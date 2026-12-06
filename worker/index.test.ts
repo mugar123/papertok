@@ -1946,6 +1946,32 @@ test('an OpenAlex answer fetched in one location is served from the shared store
   assert.equal(entry.ttl, 24 * 60 * 60, 'kept for a day');
 });
 
+test("the harvest's OpenAlex answer is kept in the shared store for an hour and still serves a retried step", async () => {
+  const store = fakeOpenAlexStore();
+  const ledger = recordingLedger();
+  const env = openAlexEnv({ NOTIFICATION_STORE: store, REQUEST_QUOTA_LEDGER: ledger.binding });
+  const bodies: string[] = [];
+  const calls = await withCountedUpstream(
+    async () => new Response(JSON.stringify({ results: [{ id: 'W1' }] }), { status: 200 }),
+    async () => {
+      // The step and its retry: the edge cache is not there inside the Workflow.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await withIdentityAndCacheStore(async () => {
+          const response = await handleHarvestOpenAlex(new Request(OPENALEX_LIST_URL), env);
+          assert.equal(response.status, 200);
+          bodies.push(await response.text());
+        });
+      }
+    },
+  );
+
+  assert.equal(calls.length, 1, 'the retry reads the store, not OpenAlex');
+  assert.equal(ledger.reservations.length, 1, 'and reserves nothing for it');
+  assert.equal(bodies[1], bodies[0]);
+  const [entry] = [...store.entries.values()];
+  assert.equal(entry?.ttl, 60 * 60, 'kept for an hour, not a day');
+});
+
 for (const source of ['edge', 'shared store via a concurrent reader']) {
   test(`the harvest bypasses a rejected list from the ${source}`, async () => {
     const store = fakeOpenAlexStore();
