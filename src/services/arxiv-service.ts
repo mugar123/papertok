@@ -86,6 +86,9 @@ function parseArxivXml(xmlText: string) {
 
   entries.forEach((entry) => {
     const id = entry.querySelector('id')?.textContent || '';
+    // arXiv answers an id it cannot parse with an entry of its own, titled
+    // "Error", whose id is `…/api/errors#…` rather than an abstract page.
+    if (!/\/abs\//.test(id)) return;
     const arxivId = id.replace(/.*\/abs\//, '').replace(/v\d+$/, '').trim();
     if (!arxivId || arxivId.toLowerCase() === 'unknown') return;
 
