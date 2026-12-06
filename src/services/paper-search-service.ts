@@ -8,9 +8,10 @@ import { searchPapers as searchArxivPapers } from './arxiv-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 import { fetchWorkerSourceJson } from './worker-api-client.ts';
 import { mergeRankedPapers } from './paper-search-merge.ts';
-import { fetchOpenReviewPaper } from './paper-lookup.ts';
+import { PaperBuilder } from './paper-builder.ts';
+import { fetchOpenReviewPaper, findArxivPaper } from './paper-lookup.ts';
 import { normalizeSearchText } from '../utils/search-relevance.ts';
-import { getPaperKey, normalizeOpenReviewId } from '../utils/public-navigation.ts';
+import { getPaperKey, normalizeArxivId, normalizeOpenReviewId } from '../utils/public-navigation.ts';
 import { settleWithin } from '../utils/async-timing.ts';
 
 /**
@@ -48,6 +49,15 @@ import { settleWithin } from '../utils/async-timing.ts';
  * id and the other two are not asked, since they would match its text against
  * titles. Its failure rejects, as there is nothing else to show, and names
  * OpenReview as the provider that failed.
+ *
+ * A pasted arXiv link or id (`arxiv.org/abs/2307.09288`, `/pdf/…`, `/html/…`,
+ * `arXiv:2307.09288`, `hep-th/9901001`) is the same case for arXiv: as text,
+ * the link matched nothing, because OpenAlex and arXiv's `all:"…"` compare it
+ * with titles and abstracts. It is looked up by id through `findArxivPaper`
+ * (arXiv and OpenAlex at once, the first record either holds), and its
+ * failure names arXiv as the provider. A bare id may be text someone meant to
+ * search, so it is looked up beside the text search, and the paper it names
+ * leads the results when there is one.
  */
 export const PAPER_SEARCH_LIMIT = 10;
 export const ARXIV_SEARCH_LIMIT = 10;
@@ -59,6 +69,78 @@ const OPENREVIEW_SEARCH_LIMIT = 10;
 export const OPENREVIEW_SEARCH_TIMEOUT_MS = 5_000;
 
 const openAlexAdapter = new OpenAlexAdapter();
+
+const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|format)\/([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
+
+const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
+
+// The archives arXiv's old-style ids (to March 2007) were filed under. The
+// list is closed: arXiv answers any other `word/YYMMNNN` with an error entry.
+const OLD_ARXIV_ARCHIVES = new Set([
+  'acc-phys', 'adap-org', 'alg-geom', 'ao-sci', 'astro-ph', 'atom-ph', 'bayes-an', 'chao-dyn', 'chem-ph',
+  'cmp-lg', 'comp-gas', 'cond-mat', 'cs', 'dg-ga', 'funct-an', 'gr-qc', 'hep-ex', 'hep-lat', 'hep-ph',
+  'hep-th', 'math', 'math-ph', 'mtrl-th', 'nlin', 'nucl-ex', 'nucl-th', 'patt-sol', 'physics', 'plasm-ph',
+  'q-alg', 'q-bio', 'quant-ph', 'solv-int', 'supr-con',
+]);
+
+/**
+ * The arXiv id a search names, and whether the search said it was one (a link
+ * or an `arXiv:` prefix) rather than typed a bare id. Null when it names none.
+ *
+ * Accepted: a link on arxiv.org (abstract, PDF, HTML or format page, query
+ * and fragment dropped), an `arXiv:` id or a bare one. The id has to be one
+ * arXiv could have issued: a modern `YYMM.N…` from 0704 on, with a real month
+ * and the month's digit count (four after the dot until 1412, five from 1501),
+ * so neither `2023.12345` nor a half-typed `2307.0928` is taken for one; an
+ * old-style `archive/YYMMNNN` from 9108 to 0703, in one of arXiv's archives.
+ * Its subject class is dropped (`math.AG/0601001` is `math/0601001`): arXiv
+ * and OpenAlex know the paper only under the archive.
+ */
+export function parseArxivSearch(value: unknown) {
+  const text = String(value || '').trim();
+  const linked = text.match(ARXIV_LINK);
+  const normalized = normalizeArxivId(linked ? linked[1] : text);
+  if (!normalized) return null;
+  const modern = normalized.match(/^(\d{2})(\d{2})\.(\d+)/);
+  if (modern) {
+    const [, yy, mm, number] = modern;
+    const yymm = `${yy}${mm}`;
+    // Modern ids began in 0704 and cannot come from a later year than this one
+    // (`9912.12345` is the 1990s, which had none).
+    if (!validMonth(mm) || yymm < '0704' || yy > String(new Date().getUTCFullYear() % 100).padStart(2, '0') || /^0+$/.test(number) || (yymm >= '1501') !== (number.length === 5)) return null;
+    return { arxivId: normalized, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
+  }
+  const old = normalized.match(/^([a-z-]+)(?:\.[a-z0-9-]+)?\/((\d{2})(\d{2})(\d{3})(?:v\d+)?)$/);
+  if (!old) return null;
+  const [, archive, number, yy, mm, serial] = old;
+  const yymm = `${yy}${mm}`;
+  // Each month's numbering started at 001.
+  if (!OLD_ARXIV_ARCHIVES.has(archive) || !validMonth(mm) || serial === '000' || (yymm < '9108' && yymm > '0703')) return null;
+  return { arxivId: `${archive}/${number}`, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
+}
+
+/** An arXiv id without its version or an old-style id's subject class. */
+function canonicalArxivId(value: unknown) {
+  return normalizeArxivId(value).replace(/v\d+$/, '').replace(/^([a-z-]+)\.[a-z-]+\//, '$1/');
+}
+
+/**
+ * The error a failed arXiv lookup rejects with, named arXiv's in the outage
+ * notice (search-outage.ts), like OpenReview's for a pasted OpenReview link.
+ */
+function arxivLookupError(lookup: { status: 'rejected'; reason: unknown } | { status: 'timed_out' }) {
+  const error = lookup.status === 'rejected' && lookup.reason instanceof Error
+    ? lookup.reason
+    : Object.assign(new Error('Could not look up the arXiv paper', { cause: lookup.status === 'rejected' ? lookup.reason : undefined }), {
+      name: lookup.status === 'timed_out' ? 'TimeoutError' : 'Error',
+    });
+  return Object.assign(error, { searchSource: 'arxiv' });
+}
+
+/** The arXiv id a search names (`parseArxivSearch`), or ''. */
+export function arxivIdFromSearchText(value: unknown) {
+  return parseArxivSearch(value)?.arxivId || '';
+}
 
 /**
  * The notes of an OpenReview answer worth showing as search results.
@@ -90,6 +172,7 @@ export const DEFAULT_PAPER_SEARCH_PROVIDERS = Object.freeze({
     return openReviewSearchPapers(data?.notes || []);
   },
   findOpenReviewPaper: (id: string) => fetchOpenReviewPaper(id, { timeoutMs: OPENREVIEW_SEARCH_TIMEOUT_MS }),
+  findArxivPaper: (id: string, options?: { signal?: AbortSignal }) => findArxivPaper(id, options),
 });
 
 interface PaperSearchProviders {
@@ -98,6 +181,7 @@ interface PaperSearchProviders {
   // Optional so a caller that injects its own two sources asks nobody else.
   searchOpenReview?(query: string, limit: number): Promise<Paper[] | void>;
   findOpenReviewPaper?(id: string): Promise<Paper | null>;
+  findArxivPaper?(id: string, options?: { signal?: AbortSignal }): Promise<Paper | null>;
 }
 
 function papersFrom(value: Paper[] | { papers: Paper[] } | void) {
@@ -127,6 +211,21 @@ export async function searchPapersAcrossSources(query: unknown, {
     return paper ? [paper] : [];
   }
 
+  // A link or an `arXiv:` id says what it is: its paper is the whole answer.
+  // A bare id may have been meant as text, so it is looked up beside the text
+  // search, inside the same deadline, and its paper leads when there is one.
+  const arxivSearch = parseArxivSearch(term);
+  const findArxivPaper = providers.findArxivPaper;
+  const arxivLookup = arxivSearch && findArxivPaper
+    ? settleWithin(Promise.resolve().then(() => findArxivPaper(arxivSearch.arxivId, { signal })), arxivTimeoutMs)
+    : null;
+  if (arxivSearch?.explicit && arxivLookup) {
+    const lookup = await arxivLookup;
+    if (signal?.aborted) throw signal.reason;
+    if (lookup.status === 'fulfilled') return lookup.value ? [lookup.value] : [];
+    throw arxivLookupError(lookup);
+  }
+
   const openAlexController = new AbortController();
   const openAlexSignal = signal ? AbortSignal.any([signal, openAlexController.signal]) : openAlexController.signal;
   const comparableTitle = Boolean(normalizeSearchText(term)) && !getPaperKey(term);
@@ -147,6 +246,16 @@ export async function searchPapersAcrossSources(query: unknown, {
     ...(openReview.status === 'fulfilled' ? papersFrom(openReview.value) : []),
   ];
   const results = mergeRankedPapers(term, openAlexPapers, otherPapers, { limit, minimumTitleScore: comparableTitle ? 80 : 0 });
+  const named = arxivLookup ? await arxivLookup : null;
+  if (signal?.aborted) throw signal.reason;
+  if (named?.status === 'fulfilled' && named.value && arxivSearch) {
+    // The paper the id names, once: `deduplicate` joins a text result that
+    // shares its DOI or arXiv id into the first record, which is this one, and
+    // the canonical id catches a record still filed under its subject class.
+    const namedId = canonicalArxivId(arxivSearch.arxivId);
+    const others = results.filter(paper => canonicalArxivId(paper.arxivId) !== namedId);
+    return PaperBuilder.deduplicate([named.value, ...others]).slice(0, limit);
+  }
   if (results.length === 0) {
     if (openAlex.status === 'rejected') throw openAlex.reason;
     if (openAlex.status === 'timed_out') throw new DOMException('Paper search timed out', 'TimeoutError');
@@ -156,6 +265,8 @@ export async function searchPapersAcrossSources(query: unknown, {
         searchSource: 'arxiv',
       });
     }
+    // Nothing matched as text either, so a refused lookup is the answer.
+    if (named && named.status !== 'fulfilled') throw arxivLookupError(named);
   }
   return results;
 }
