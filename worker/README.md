@@ -250,11 +250,20 @@ Before opening a PR, run `npm run check`. It includes the secret scan, lint, kni
 
 The harvest's persisted steps are retry boundaries, not guaranteed new Worker
 invocations. CPU can accumulate across category ingestion, enrichment and
-embedding until the invocation yields. `wrangler.toml` sets a 120-second active
-CPU ceiling instead of Cloudflare's 30-second default: the measured full harvest
-needed more than 60 seconds across two exhausted invocations and its remaining
-work. This is a script-wide ceiling, including HTTP invocations, so a runaway
-request can consume more billable CPU before termination. Provider budgets,
+embedding until the invocation yields. `wrangler.toml` sets a 300-second active
+CPU ceiling, Cloudflare's maximum, instead of its 30-second default. The full
+harvest first needed more than 60 seconds across two exhausted invocations.
+At 120 seconds, from 2026-11-29 to 2026-12-05, the nightly run's first
+invocation was stopped at the ceiling on five of seven nights (Cloudflare's
+`exceededResources`) and yielded at 109-118 seconds on the other two. Its
+second invocation used 6-45 seconds. A stop cuts short the step in progress,
+which the Workflow retries after waits that start at one minute and double. At 300 seconds a
+night's run fits in one invocation. If the harvest grows past that, find the
+steps that spend the CPU rather than wait for the ceiling again. This is a
+script-wide ceiling, including HTTP invocations, so a runaway request can
+consume more billable CPU before termination. Workers Paid includes 30 million
+CPU milliseconds a month, and the Worker used about 5 million in that week's
+pace (1,215 seconds a week). Provider budgets,
 page allowances and retry counts remain separately bounded. Network and storage
 waits do not consume active CPU; the step's wall-clock timeout is a different
 limit. See [Cloudflare's Workflow CPU limit](https://developers.cloudflare.com/workflows/reference/limits/#increasing-workflow-cpu-limits).

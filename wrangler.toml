@@ -11,7 +11,13 @@ workers_dev = false
 
 # A harvest invocation can execute many persisted steps before it yields.
 # Its accumulated CPU exceeded the default 30 seconds in both ingestion and
-# embedding. This script-wide ceiling also applies to HTTP invocations.
+# embedding, and then 120 seconds: from 2026-11-29 to 2026-12-05 the nightly
+# run's first invocation was stopped at 120 s on five of seven nights and
+# yielded at 109-118 s on the other two, and its second invocation used 6-45 s.
+# 300 s, Cloudflare's maximum, lets a night's run finish in one invocation, so
+# no step is cut short and retried. This script-wide ceiling also applies to
+# HTTP invocations; CPU past the plan's monthly 30 million ms is billed
+# (worker/README.md, Paper store).
 #
 # Its subrequests accumulate the same way: fetches, D1 calls (a batch is one),
 # Workers AI calls, the quota ledger and the cache, until a wait longer than the
@@ -25,7 +31,7 @@ workers_dev = false
 # Paper store). The harvest test checks that enrichment and its embedding steps
 # with typical DOIs fit within half the configured limit of 100,000.
 [limits]
-cpu_ms = 120_000
+cpu_ms = 300_000
 subrequests = 100_000
 
 # The paper store's D1 primary runs in Western Europe (WEUR) without read
