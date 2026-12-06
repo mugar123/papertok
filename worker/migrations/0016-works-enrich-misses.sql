@@ -3,5 +3,11 @@
 -- works_enrichment that retry read past every work without a miss, nearly the
 -- whole table: about 400 thousand rows and 4.9 s of D1 a query, measured from
 -- 2026-11-29 to 2026-12-05. The query names `enrich_misses > 0` as written
--- here, which is what lets SQLite use this partial index.
-CREATE INDEX works_enrich_misses ON works (enriched_at) WHERE enrich_misses > 0;
+-- here, which is what lets SQLite use this partial index. `enrich_misses` is
+-- in the index so that a work past its last retry, which stays in it, is
+-- passed over without reading its row.
+--
+-- Building it reads every row of `works` once, about as long as one of those
+-- queries, and D1 answers nothing else meanwhile: apply it outside the 02:30
+-- UTC harvest and the readers' busiest hours (worker/README.md, migrations).
+CREATE INDEX IF NOT EXISTS works_enrich_misses ON works (enriched_at, enrich_misses) WHERE enrich_misses > 0;
