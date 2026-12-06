@@ -410,6 +410,30 @@ test('accepts further wordings of a main-track acceptance and refuses their near
   assert.deepEqual(conferenceInText('Accepted to EACL 27', 'cs.CL', 'arxiv-comment'), { id: 'S4306418011', label: 'EACL', evidence: 'arxiv-comment' });
 });
 
+test('recognises the conferences added after the 2026-12-06 audit, with category limits on colliding acronyms', () => {
+  const mark = (comment: string, category: string) => conferenceInText(comment, category, 'arxiv-comment');
+  assert.deepEqual(mark('Accepted to ACCV 2026', 'cs.CV'), { id: 'S4306417736', label: 'ACCV', year: 2026, evidence: 'arxiv-comment' });
+  assert.deepEqual(mark('Appears in the Proceedings of the 52nd International Conference on Current Trends in Theory and Practice of Computer Science (Sofsem 2027)', 'cs.DS'),
+    { id: 'ref:sofsem', label: 'SOFSEM', year: 2027, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted at the COLM 2026 Workshop on AI Interpretability', 'cs.CL'), undefined);
+
+  // AIM is an ordinary word outside robotics and control.
+  assert.equal(mark('Accepted at AIM 2026', 'cs.RO')?.label, 'AIM');
+  assert.equal(mark('Accepted at AIM 2026', 'eess.SY')?.label, 'AIM');
+  assert.equal(mark('Accepted at AIM 2026', 'cs.LG'), undefined);
+  assert.equal(mark('Presented at the 2026 IEEE/ASME International Conference on Advanced Intelligent Mechatronics (AIM 2026)', 'cs.LG')?.label, 'AIM');
+  assert.equal(mark('Accepted at CSR 2026', 'cs.CR')?.label, 'IEEE CSR');
+  assert.equal(mark('Accepted at CSR 2026', 'cs.LG'), undefined);
+  assert.equal(mark('Accepted at CSR 2026 in Russia', 'cs.CR'), undefined);
+  assert.equal(mark('Accepted at IEEE CSR 2026', 'cs.LG')?.label, 'IEEE CSR');
+  assert.equal(mark('Accepted to IEEE SEC 2026', 'cs.DC')?.label, 'ACM/IEEE SEC');
+  assert.equal(mark('Accepted at SEC 2026', 'cs.DC'), undefined);
+  assert.equal(mark('Accepted to IFAC World Congress 2026', 'eess.SY')?.label, 'IFAC World Congress');
+  assert.equal(mark('Accepted at IFAC 2026', 'eess.SY'), undefined);
+  // Its Findings track is not archival, and a bare acceptance does not name the track.
+  assert.equal(mark('Accepted by ML4H 2026', 'cs.LG'), undefined);
+});
+
 test('OpenReview requires matching main proceedings or the listed archival track', () => {
   const mark = (text: string, venueId?: string) => conferenceInText(text, 'cs.LG', 'openreview', venueId);
   for (const [text, venueId] of [
