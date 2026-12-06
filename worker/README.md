@@ -4,7 +4,7 @@ This Cloudflare Worker protects provider keys and serves scientific queries, AI,
 
 ## Source structure
 
-Wrangler loads `worker/instrumentation.ts`, which reports errors from the Worker, its three bound Durable Object classes and the harvest Workflow to PostHog. The request and schedule implementation stays in `worker/index.ts`. It delegates HTTP requests to `handleRequest(request, env)` in `router.ts`, logs one line for every 429 and 5xx answer (see [Logs](#logs)) and runs each cron of `wrangler.toml` by its expression: `*/20 7-13 * * *` runs the email schedule, `30 2 * * *` starts the paper harvest and deletes expired author save receipts (see [Author save collection](#author-save-collection)), and `* * * * *` pings the paper store (see [Paper store](#paper-store)). Any other expression runs the email schedule.
+Wrangler loads `worker/instrumentation.ts`, which reports errors from the Worker, its three bound Durable Object classes and the harvest Workflow to PostHog. The request and schedule implementation stays in `worker/index.ts`. It delegates HTTP requests to `handleRequest(request, env)` in `router.ts`, logs one line for every 429 and 5xx answer (see [Logs](#logs)) and runs each cron of `wrangler.toml` by its expression: `*/20 7-13 * * *` runs the email schedule, `30 2 * * *` starts the paper harvest and deletes expired author save receipts (see [Author save collection](#author-save-collection)), and `* * * * *` pings the paper store (see [Paper store](#paper-store)) and, every tenth minute when portrait uploads are configured, clears unfinished portrait uploads (see [Author portraits](#author-portraits)). Any other expression runs the email schedule.
 
 - `router.ts` owns dispatch order, the Origin checks for the feature and health routes (`/health` and `/notifications/unsubscribe` have none), Firebase identity for `PROTECTED_PROVIDER_PATHS`, institution access and `/ai/quota`, a GET-only check for every route after the AI POST routes, and error responses. Most feature handlers check their own methods.
 - Provider handlers refuse a disallowed Origin themselves. A request without an Origin passes, except on `/pdf`, which requires one. The `/sources/*` handlers check through `sourceRequestContext` in `provider-runtime.ts`. `/share/*` has no Origin check because it serves crawlers.
@@ -2325,3 +2325,164 @@ A commit Firestore refuses is `UPSTREAM_UNAVAILABLE`. Every id that becomes a
 document name is checked first: a `listId` or paper id that is empty, `.`,
 `..` or a name Firestore reserves (`__…__`) is refused as an argument or left
 out, not sent to Firestore.
+
+## Author portraits
+
+`GET /author-portrait?authorId=A…` or `?orcid=0000-…` returns
+`{ portrait, status, reason? }` (`worker/author-portrait.ts`). An OpenAlex
+author URL or an `https://orcid.org/` URL is normalized to its identifier, and
+an ORCID iD must have a valid check digit. When both identifiers are supplied,
+OpenAlex must give that author the same iD; a conflict is
+`400 AUTHOR_PORTRAIT_IDENTITY_MISMATCH`. Any other query parameter, a repeated
+parameter or a value that is not an identifier is `400`. An `authorId` is
+looked up through the existing `/openalex` relay, with its caches and limits.
+A request whose `Origin` is not an allowed origin is `403`, and only `GET` is
+answered.
+
+`status` is `found`, `not-found`, `not-configured` or `unavailable`. Only `found`
+carries a portrait, with `imageUrl`, `source`, `sourceUrl`, `credit`,
+`usageBasis`, `identityEvidence`, `checkedAt`, `width` and `height`, plus
+`licenseUrl` for an image found on a profile. A `not-found` or `unavailable`
+answer carries a fixed `reason`, such as `permission-unknown` or
+`avatar-unconfirmed`, and no image URL or detail of a rejected profile.
+`source` is `author`, `institutional`, `personal` or `github`. A photo the
+author uploaded (below) is looked up first, before the edge cache and whether
+or not external discovery is configured. It has `source: author`,
+`usageBasis: author-permission` and `identityEvidence: authenticated-orcid`.
+
+External discovery runs only when `AUTHOR_PORTRAIT_ORCID_MODE` is set. With no
+allowed hosts it still reads the ORCID record and a linked GitHub account, but
+fetches no profile page, so it finds nothing. `wrangler.toml` sets
+`public-noncommercial`, recorded there as chosen after Nicolas confirmed on
+2026-12-01 that PaperTok has no revenue, and four hosts: `strdb.s.isct.ac.jp`,
+`cris.maastrichtuniversity.nl`, `egonw.github.io` and
+`chem-bla-ics.linkedchemistry.info`. An allowed host still has to pass the
+identity and licence checks below.
+
+| Setting | Meaning |
+| --- | --- |
+| `AUTHOR_PORTRAIT_ORCID_MODE=public-noncommercial` | Reads `/v3.0/<iD>/person`, and the activity sections it needs, from `pub.orcid.org` without a token. Use it only while PaperTok qualifies under ORCID's public API terms. |
+| `AUTHOR_PORTRAIT_ORCID_MODE=member` | Reads the same sections from `api.orcid.org` with `AUTHOR_PORTRAIT_ORCID_TOKEN`. Without the token, external discovery is off. |
+| `AUTHOR_PORTRAIT_ORCID_TOKEN` | Secret for member mode, sent as a bearer token only to `api.orcid.org`. The sign-in client's `ORCID_CLIENT_SECRET` is not this token. |
+| `AUTHOR_PORTRAIT_ALLOWED_HOSTS` | Comma-separated exact hostnames whose profile pages and images may be fetched; the first 20 valid ones are used. A subdomain is not covered by its parent. Empty means no institutional or personal page is fetched. |
+
+[ORCID's public API terms](https://info.orcid.org/public-client-terms-of-service/)
+restrict use in revenue-generating products, and a public record grants no
+rights to the photographs it links to. Member mode needs an ORCID membership
+agreement, which nothing here obtains. These settings are separate from
+`ORCID_ENVIRONMENT` and the sign-in flow; portraits always use the production
+registry.
+
+The resolver reads the record's public `/person` section for the name and
+researcher URLs. It reads `/employments`, `/educations` or `/works` only when a
+profile needs a matching ROR affiliation or DOI. It inspects at most three
+declared profiles on allowed hosts, which can include the website of a GitHub
+account the record links to. There is no search by name and no endpoint that
+fetches a caller's URL. A profile page must contain a JSON-LD `Person` that
+names the exact iD, or that has the record's public name, links the page itself
+(or the linked GitHub profile), and shares a ROR affiliation or at least two
+DOIs with the record. The photo must be that person's `ImageObject`, with a
+caption that contains their name and says portrait, headshot, photograph or
+"photo of". The licence must be on the image itself: CC BY or CC BY-SA 2.0, 2.5,
+3.0 or 4.0, or CC0 1.0, with a credit. The answer keeps that licence and credit
+for display.
+
+GitHub's API is asked, without a token, only about the first GitHub profile
+the ORCID record links to, and only a user account counts. Its `avatar_url` counts only when an allowed
+profile page names that exact image as the author's portrait, with a licence
+as above. Identicon and default avatars are refused.
+
+Profile and image requests use HTTPS on a hostname with a dot. They refuse
+credentials, an explicit port, IPv4 and IPv6 literals, hostnames ending in a
+dot and the suffixes `localhost`, `local`, `internal`, `test`, `invalid`,
+`example`, `home` and `lan`. A redirect must stay on the same host, at most two
+per resource. ORCID and GitHub's API are fixed hosts, and a GitHub avatar must
+be on `avatars.githubusercontent.com` or `github.com`. Hostnames are not
+resolved or pinned before the request, so the host list is what keeps the
+Worker from fetching arbitrary addresses.
+
+A metadata request has 12 seconds in total. It makes at most 12 requests to
+ORCID, GitHub and profile hosts, redirects included, each with 4 seconds and
+no retry. JSON and HTML bodies are cut off at 512,000 bytes and images at
+2,000,000. An image must be PNG, JPEG or non-animated WebP, match its
+`Content-Type`, and measure 32 to 4,096 pixels a side and at most 16 million
+pixels. PNG chunk checksums are verified and trailing bytes are refused. The
+Worker reads only the container; the browser decodes the pixels.
+
+Each request that misses the edge cache and runs external discovery reserves
+in the request quota ledger: 20 per caller per UTC minute, 100 app-wide per
+minute and 1,000 app-wide per UTC day. The caller is the keyed
+`cf-connecting-ip` (an IPv6 address counts by its /64). The daily counters
+expire one minute after UTC midnight. A missing `PDF_RATE_LIMIT_SECRET` or
+ledger is `503 PROVIDER_QUOTA_NOT_CONFIGURED`; a spent allowance is
+`429 PROVIDER_RATE_LIMITED` with `Retry-After: 60`. A 429 from ORCID, GitHub
+or a profile host keeps its own `Retry-After`. When uploads are configured,
+every metadata request first reserves 60 per caller and 600 app-wide per
+minute, before any Firestore read.
+
+The edge caches a found portrait for a day, a miss for an hour and an
+`unavailable` answer for two minutes, keyed by iD, mode, host list and resolver
+version. When uploads are configured, the browser gets `Cache-Control: no-store`,
+so each request looks for an uploaded or revoked photo before using the edge
+copy. ORCID refusing the request, or a malformed `/person` answer, is an error,
+not a missing portrait.
+
+### Author-provided photos
+
+`worker/author-portrait-upload.ts` owns these routes.
+`POST /author-portrait/photo?orcid=<iD>&permission=author-permission` takes a
+PNG or JPEG body. An optional `authorId=A…` must resolve to the same iD through
+OpenAlex. The request needs an allowed `Origin`, a Firebase ID token checked
+without the identity cache, and an account whose `users/{uid}.orcid` is that
+iD on `orcid.org`. `permission=author-permission` is required and is stored
+with the claim as the author's permission to publish the photo. The image must
+be square, 64 to 512 pixels a side and at most 262,144 bytes. The Worker drops
+optional PNG chunks other than `tRNS`, `sRGB`, `gAMA`, `cHRM` and `pHYs`, and
+JPEG `APP` and comment segments (EXIF, text, colour profiles), before storing
+it. Another account cannot replace a photo it does
+not own (`409 PORTRAIT_ALREADY_CLAIMED`). `DELETE /author-portrait/photo?orcid=<iD>`
+removes the signed-in account's photo, and
+`GET /author-portrait/ownership?orcid=<iD>` answers
+`{ eligible, owned, orcid, reason? }` for the signed-in account.
+
+`GET /author-portrait/photo?orcid=<iD>&v=<version>` serves the image to anyone.
+A request with an `Origin` must use an allowed one. `v` is optional; when given
+it must be the current version. Each read checks that the claim is active and
+that its owner still holds the same ORCID connection. Image responses carry
+`Cache-Control: no-store`. Public metadata never contains the Firebase user ID
+or the storage key.
+
+Each of these requests has 15 seconds, including reading the body and R2.
+Before verifying identity or reading Firestore, each reserves a per-minute
+allowance: 60 per caller and 600 app-wide for upload and ownership requests,
+30 and 300 for removal, 120 and 1,200 for public image reads. An upload then
+reserves one of 10 per account and 1,000 app-wide per UTC day. A missing ledger
+or caller secret is `503`.
+
+Ownership is kept in `authorPortraits/{orcid}` and `users/{uid}/orcid/portrait`,
+and storage still in progress in `authorPortraitUploads/{version}`. The
+Firestore rules give clients no access to any of the three. Images are stored
+in the `AUTHOR_PORTRAITS` R2 bucket, `papertok-author-portraits`, under random
+keys; create it with `npx wrangler r2 bucket create papertok-author-portraits`
+before the first deploy that binds it. Without the bucket or the Firestore
+service account, uploads answer `503 AUTHOR_PORTRAIT_NOT_CONFIGURED` and
+metadata requests skip uploaded photos.
+
+`POST /orcid/disconnect`, a completed connection that replaces an earlier one,
+an upload for a different iD, and account deletion each revoke the account's
+photo. Revocation first marks the claim inactive, then deletes the image and
+previous image from R2, then deletes the claim and pointer. If R2 fails, the
+inactive claim and pointer remain and the next attempt finishes. Uploads and
+public reads check the connection date, so an upload begun under an older
+connection cannot publish.
+
+An upload writes its `authorPortraitUploads` record before R2 receives bytes,
+and the commit that publishes the claim deletes that record. Cleanup marks a
+record revoked before deleting its image, so an upload still in flight cannot
+publish afterwards. When the minute cron fires on a minute that is a multiple
+of ten, it takes at most 20 records past their `cleanupAfter` and moves
+each one 10 minutes later before working on it. Once its image is no longer a
+published claim's, a record loses its account ID, iD and connection date. When
+the image is not in R2 but its write may still land, the record keeps only the
+random key and is retried a day later. These records can outlive account
+deletion; they do not make an image public.

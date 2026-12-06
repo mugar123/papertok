@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 6 December 2026 (revision 17).</p>
+      <p class="lp-updated">Last updated 6 December 2026 (revision 18).</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -265,8 +265,8 @@
 
       <h2>What is public and what is not</h2>
       <p>
-        By default your activity is private. The only thing you can make public now is a
-        list, by publishing it. A published list can be reached by anyone with the link,
+        By default your activity is private. You can make a list public by publishing it,
+        and you can publish an author photo as described in Author photos. A published list can be reached by anyone with the link,
         search engines included. You can stop sharing it at any time from My lists; from
         then on it is no longer served, although a search engine may take a while to update
         its copy.
@@ -314,7 +314,9 @@
         Connecting ORCID from <strong>My profile</strong> takes you to orcid.org, where you sign
         in and allow PaperTok to read your ORCID iD. ORCID then gives PaperTok your iD and the
         name on your ORCID record, and PaperTok keeps the two with your account; only your
-        account can read them. ORCID also gives an access token, which PaperTok does not store.
+        account can read them. Publishing an author photo associates the photo with your
+        public ORCID iD, as described in Author photos. ORCID also gives an access token,
+        which PaperTok does not store.
         While you are on orcid.org, PaperTok keeps a hash of a one-time value that works for 15
         minutes; connecting, disconnecting or deleting your account deletes it.
         My profile lists the public works of your ORCID record and is shown only to you. Your
@@ -347,6 +349,44 @@
         Disconnecting in <strong>My profile</strong> deletes your iD, your name,
         those two lists and the works kept for For you from your account. PaperTok stays among the trusted
         organizations in your ORCID account settings until you remove it there.
+      </p>
+
+      <h2>Author photos</h2>
+      <p>
+        In the Mac app, author profiles and paper bylines may show a photo of the author,
+        whether or not that author uses PaperTok. To find one, PaperTok's server reads the
+        public links of the author's ORCID record, the GitHub account linked there, and
+        pages on a short list of approved institutional and personal sites. It shows a photo
+        only when the page identifies that author and publishes the photo with a credit
+        under a Creative Commons license or public-domain dedication. A matching name alone or a default avatar is not
+        enough. PaperTok keeps the photo's address, source, credit, license, size, the kind
+        of identity evidence and the date it was checked for up to a day, and the answer that
+        no photo was found for up to an hour. Those photos are loaded from the site that
+        hosts them, which receives your IP address.
+      </p>
+      <p>
+        If you connected ORCID, you can publish a photo of yourself on the
+        author profile of that iD. The photo and its credit become public: anyone who knows
+        the iD can load it, and it can appear in paper bylines. PaperTok removes the file's
+        optional metadata, such as its location and camera details, and stores the photo in
+        Cloudflare R2. It keeps your account identifier, your iD, the time you connected
+        ORCID, the permission you gave and the upload date in records that only the server
+        can read. The public photo is associated with the ORCID iD; it does not show your
+        PaperTok account identifier. Other accounts cannot replace or remove it.
+      </p>
+      <p>
+        You can replace or remove your photo. Disconnecting ORCID, connecting it again or
+        deleting your account stops PaperTok serving it and deletes it. If deleting the
+        file fails, a server record keeps its random storage key so the deletion can be
+        tried again; before a retry, that record loses your account identifier, your iD
+        and the time you connected ORCID. Copies someone already downloaded cannot be recalled. A photo found on a
+        public page, as described above, may still appear after you remove yours.
+      </p>
+      <p>
+        To limit these requests, Cloudflare counts photo lookups, uploads and removals under
+        a keyed hash of the IP address, and uploads also under a hashed account identifier,
+        10 a day at most. The daily counters are scheduled for deletion one minute after the
+        UTC day ends.
       </p>
 
       <h2>Email updates</h2>
@@ -672,13 +712,14 @@
         <li><strong>Google</strong> (Firebase Authentication, Firestore) — accounts and app data.</li>
         <li><strong>Vercel</strong> — hosting, page-view analytics, and relaying analytics requests to PostHog.</li>
         <li><strong>PostHog</strong> — product-use analytics and error reports, on servers in the European Union.</li>
-        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage and read-aloud audio.</li>
+        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage, read-aloud audio and the photos authors upload.</li>
         <li><strong>Cartesia</strong> and <strong>ElevenLabs</strong> — the paragraph text they turn into speech when you listen to a paper in the reader.</li>
         <li><strong>Resend</strong> — sending the emails.</li>
         <li><strong>Anthropic</strong> — writing the AI summaries and passage explanations, from the paper's text.</li>
         <li><strong>Anthropic, OpenAI or Google</strong> — only if you chat with your own agent in the Mac app: your messages, the paper's text, the project's name and notes and the titles of other chats, which the agent you chose sends to its provider under your own account with them.</li>
         <li><strong>Zotero</strong> — only if you connect it: the papers and highlights you send to your library.</li>
-        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly.</li>
+        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly. Separately, to find author photos, PaperTok's server asks ORCID for the public links, affiliations and works of the author's record.</li>
+        <li><strong>GitHub</strong> — the name of the GitHub account an author's ORCID record links to, which PaperTok's server asks about to find author photos.</li>
         <li><strong>arXiv, PubMed Central, Europe PMC and Wikimedia</strong> — figures, PDFs, and Wikipedia summaries and pictures that your browser loads from them directly.</li>
       </ul>
 
@@ -690,7 +731,7 @@
         papers and the lists of papers you viewed, your preferences, the record of the latest
         policy announcement you were shown, the record of the latest app version the survey
         was shown for, the record of the latest Mac app agent announcement you were shown,
-        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, and the sign-in account, along
+        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, the author photo you published, and the sign-in account, along
         with what earlier versions of PaperTok kept for you: your
         public profile, the photo you uploaded, the people you followed, your comments, the
         content reports you filed and those filed about your comments. The feed order the
