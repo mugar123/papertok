@@ -3625,7 +3625,10 @@ type RenewalHint = {
   migratedKey: boolean;
   migratedLink: boolean;
 };
-type RenewalBudget = { left: number; deferred: number; behindExpiring: number; links: Set<string> };
+// `left` is for keys that are due; `linkLeft` is for restoring a live
+// subscriber's missing link while the schedule key still has months to run, so
+// a backlog of missing links can never use up the renewals of due keys.
+type RenewalBudget = { left: number; linkLeft: number; deferred: number; behindExpiring: number; links: Set<string> };
 
 /**
  * Renews the expiry of a reader's KV keys while their subscription is active:
@@ -3674,11 +3677,12 @@ async function renewSubscriptionKeys(env: WorkerEnv, key: ListedKey, now: Date, 
   const linkMissing = !keyDue && !migratedLinkDue && !hint.migratedLink && Boolean(hint.active && hint.linkKey)
     && await store.get(hint.linkKey) !== uid;
   if (!keyDue && !migratedLinkDue && !linkMissing) return;
-  if (renewals.left <= 0) {
+  const budget = keyDue || migratedLinkDue ? 'left' : 'linkLeft';
+  if (renewals[budget] <= 0) {
     renewals.deferred += 1;
     return;
   }
-  renewals.left -= 1;
+  renewals[budget] -= 1;
   const phase1 = subscriptionInKv(env);
   const index = JSON.stringify({ uid });
   const { slot: before } = await callSubscriptionStore(env, uid, { action: 'read' });
@@ -4199,7 +4203,7 @@ export async function runEmailNotificationSchedule(env: WorkerEnv, scheduledTime
   // One per run, never module-level: the isolate outlives the run, so a shared
   // map would hand one run's answers to the next and grow without bound.
   const openAlexRequests: OpenAlexRequests = new Map();
-  const renewals: RenewalBudget = { left: SUBSCRIPTION_KEY_RENEWALS_PER_RUN, deferred: 0, behindExpiring: 0, links: new Set() };
+  const renewals: RenewalBudget = { left: SUBSCRIPTION_KEY_RENEWALS_PER_RUN, linkLeft: SUBSCRIPTION_KEY_RENEWALS_PER_RUN, deferred: 0, behindExpiring: 0, links: new Set() };
   let inventoryComplete = false;
   while (!inventoryComplete) {
     const elapsed = Date.now() - startedAt;

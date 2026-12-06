@@ -8320,3 +8320,28 @@ test('recheck port: fixed warnings with aggregate counts and no identifiers for 
     assert.equal(JSON.stringify(warnings).includes('@example.com'), false);
   }
 });
+
+test('restoring missing links never uses up the renewals of keys that are due', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  const readers = Array.from({ length: 61 }, (_, index) => ({ uid: `reader-${String(index).padStart(2, '0')}`, email: `r${index}@example.com`, displayName: 'Reader' }));
+  const due = { uid: 'reader-zz', email: 'due@example.com', displayName: 'Reader' };
+  for (const reader of [...readers, due]) await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, reader);
+  // 61 readers whose keys have months left lost their unsubscribe links; the
+  // last reader in list order has a key without an expiry, which is due.
+  const linkOf = (uid: string) => [...kv.values.entries()].find(([key, value]) => key.startsWith('notification:unsubscribe:') && value === uid)![0];
+  const links = readers.map(reader => linkOf(reader.uid));
+  for (const [index, reader] of readers.entries()) {
+    kv.expirations.set(`notification:subscription:${reader.uid}`, daysAfterQuietWindow(119));
+    kv.values.delete(links[index]);
+    kv.expirations.delete(links[index]);
+    kv.ttls.delete(links[index]);
+  }
+  const dueKey = `notification:subscription:${due.uid}`;
+  kv.expirations.delete(dueKey);
+  kv.ttls.delete(dueKey);
+
+  await windowIn(kv, phase1, QUIET_WINDOW);
+  assert.equal(kv.ttls.get(dueKey), KEY_TTL_SECONDS, 'the due key is renewed in the same window');
+  assert.equal(links.filter(key => kv.values.has(key)).length, 60, 'links have a cap of their own');
+});
