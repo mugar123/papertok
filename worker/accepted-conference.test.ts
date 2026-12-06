@@ -405,6 +405,12 @@ test('accepts further wordings of a main-track acceptance and refuses their near
     ['Accepted by ICCAD 26', 'cs.AR'],
     ['Published in Artificial Intelligence and Law', 'cs.AI'],
     ['Accepted at the 2023 International Conference on Machine Learning (ICML 2024)', 'cs.LG'],
+    ['Accepted at ICML, 2025 best paper at UAI', 'cs.LG'],
+    ['Accepted at ICML, Vienna, 2025', 'cs.LG'],
+    ['Accepted at the 2026 CCS workshop', 'cs.CR'],
+    ['Accepted with minor revisions to ICML 2025', 'cs.LG'],
+    ['Accepted (conditional) at NeurIPS 2025', 'cs.LG'],
+    ['Under peer-review at ICML 2025', 'cs.LG'],
   ]) assert.equal(conferenceInText(comment, category, 'arxiv-comment'), undefined, comment);
   // A spaced two-digit number can be an edition, so it never gives the year.
   assert.deepEqual(conferenceInText('Accepted to EACL 27', 'cs.CL', 'arxiv-comment'), { id: 'S4306418011', label: 'EACL', evidence: 'arxiv-comment' });
@@ -432,6 +438,30 @@ test('recognises the conferences added after the 2026-12-06 audit, with category
   assert.equal(mark('Accepted at IFAC 2026', 'eess.SY'), undefined);
   // Its Findings track is not archival, and a bare acceptance does not name the track.
   assert.equal(mark('Accepted by ML4H 2026', 'cs.LG'), undefined);
+
+  // Power electronics and plasma physics hold meetings with these acronyms.
+  assert.equal(mark('Accepted at IPEC 2026', 'cs.DS')?.label, 'IPEC');
+  assert.equal(mark('Accepted at IPEC 2026', 'eess.SY'), undefined);
+  assert.equal(mark('Accepted at ICPP 2026', 'cs.DC')?.label, 'ICPP');
+  assert.equal(mark('Accepted at ICPP 2026', 'physics.plasm-ph'), undefined);
+  assert.equal(mark('Accepted at SMC 2026, Sound and Music Computing', 'cs.RO'), undefined);
+  assert.equal(mark('Accepted at ICICS 2026 (Signal Processing)', 'cs.CR'), undefined);
+  assert.equal(mark('Accepted at ISAC 2026', 'eess.SP'), undefined);
+});
+
+test('a full title names its venue only when no other meeting shares it', () => {
+  const mark = (comment: string, category: string) => conferenceInText(comment, category, 'arxiv-comment');
+  assert.equal(mark('Accepted at the 64th IEEE Conference on Decision and Control', 'eess.SY')?.label, 'CDC');
+  assert.deepEqual(mark('Proceedings of the 22nd Conference on Natural Language Processing (KONVENS 2026)', 'cs.IR'),
+    { id: 'ref:konvens', label: 'KONVENS', year: 2026, evidence: 'arxiv-comment' });
+  // ICON and ICNLP are International Conferences on Natural Language Processing; KONVENS is not.
+  for (const comment of [
+    'Accepted at the International Conference on Natural Language Processing 2025',
+    'Accepted to the 2026 International Conference on Natural Language Processing',
+    'Published in the Proceedings of the International Conference on Natural Language Processing',
+  ]) assert.equal(mark(comment, 'cs.CL'), undefined, comment);
+  // A destination longer than any title is refused without comparing it with every entry.
+  assert.equal(mark(`Accepted at ${'the 1st '.repeat(248)}IEEE Conference on Decision and Control`, 'eess.SY'), undefined);
 });
 
 test('labels a Findings paper with its Findings volume whatever the order of year and Findings', () => {

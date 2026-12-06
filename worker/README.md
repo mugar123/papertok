@@ -573,7 +573,10 @@ at most four spaces, apostrophes, hyphens, closing parentheses or commas
 ("ICDM, 2026"). When the destination holds only one year, the acronym may stand
 apart from it ("the 2026 ACM CCS"). A destination with no catalogue term can
 still name a conference by its full title of three words or more, if exactly
-one entry matches; category rules do not apply to that match. If a year would
+one entry matches; category rules do not apply to that match. A destination
+that says "International" matches only an entry whose title says it too
+("International Conference on Natural Language Processing" is not KONVENS), and
+one of more than 40 words is not compared. If a year would
 fall after the next UTC calendar year, the Worker refuses the whole mark. An
 abbreviated number can name an edition.
 Regenerate the [catalogue](conference-catalogue.generated.ts) from the local

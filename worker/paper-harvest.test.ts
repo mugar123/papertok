@@ -975,12 +975,13 @@ test('the arXiv-only reload reads the UTC dates its payload names', async t => {
   const { env } = corpus();
   delete env.REQUEST_QUOTA_LEDGER;
   const asked = providers(t, () => new Response('<OAI-PMH><error code="noRecordsMatch"/></OAI-PMH>'));
-  const event = { ...dailyRun(), payload: { arxivConferenceBackfill: true, backfillFrom: '2026-09-07', backfillUntil: '2026-10-25' } };
+  // Sixty dates, the most one run reads.
+  const event = { ...dailyRun(), payload: { arxivConferenceBackfill: true, backfillFrom: '2026-09-01', backfillUntil: '2026-10-30' } };
   await runPaperHarvest(env, event, workflowStep().step);
   assert.ok(asked.length > 0);
   for (const url of asked) {
     assert.equal(url.hostname, 'oaipmh.arxiv.org');
-    assert.deepEqual([url.searchParams.get('from'), url.searchParams.get('until')], ['2026-09-07', '2026-10-25']);
+    assert.deepEqual([url.searchParams.get('from'), url.searchParams.get('until')], ['2026-09-01', '2026-10-30']);
   }
 });
 

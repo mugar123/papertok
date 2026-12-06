@@ -344,8 +344,12 @@ export function conferenceInText(text: string | null | undefined, category: stri
   let firstConference = termConference;
   if (!firstConference) {
     // Without an acronym, a full title of three words or more can name the venue.
-    const fullMatches = conferences.filter(conference =>
+    // "International Conference on X" is another meeting than a catalogued "Conference on X",
+    // and a destination longer than any title is not compared with every entry.
+    const saysInternational = /\binternational\b/i.test(destination);
+    const fullMatches = destination.split(/\s+/).length > 40 ? [] : conferences.filter(conference =>
       !(mentionsWorkshop && !conference.workshop)
+      && !(saysInternational && !/\binternational\b/i.test([conference.name, ...(conference.aliases ?? [])].join(' ')))
       && !conference.terms.some(t => t.reject_if_comment_has?.some(v => commentAndLinks.includes(v.toLowerCase())))
       && namesAcceptanceVenue(destination, conference, formats, true));
     if (fullMatches.length === 1) firstConference = fullMatches[0];
