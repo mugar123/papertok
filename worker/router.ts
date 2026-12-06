@@ -2,7 +2,7 @@ import { readBoundedBytes } from './bounded-body.ts';
 import { MAX_REQUEST_BYTES as MAX_REWRITE_REQUEST_BYTES } from './ai-rewrite.ts';
 import { INSTITUTION_VERIFICATION_PATH, handleInstitutionVerificationRequest } from './institution-verification.ts';
 import { captureWorkerException, captureWorkerTranslationFailure } from './error-tracking.ts';
-import type { UpstreamError } from './provider-runtime.ts';
+import { upstreamRetryAfter, type UpstreamError } from './provider-runtime.ts';
 import type { VerifiedIdentity } from './firebase-auth.ts';
 
 type ProviderError = UpstreamError & { resetAt?: string };
@@ -72,24 +72,6 @@ const PROTECTED_PROVIDER_PATHS = new Set([
   '/sources/physics',
   '/sources/scopus',
 ]);
-
-// What the router tells a client to wait when the upstream refused without
-// saying for how long. Semantic Scholar's 429 carries no `retry-after` (measured
-// 2026-09-03) and its window is one second: the introductory key admits one
-// request per second and refuses the rest of that second at once, so a minute
-// is fifty-nine seconds of a reader waiting for a slot that opened long ago. A
-// minute stays the answer everywhere else, where the window really is a minute.
-const UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS = Object.freeze<Record<string, string>>({
-  '/sources/s2': '2',
-  '/related': '2',
-});
-const DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = '60';
-
-function upstreamRetryAfter(pathname: string, error: ProviderError) {
-  return error?.retryAfter
-    || UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS[pathname]
-    || DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS;
-}
 
 // One mapping for every route that spends a provider. `/sources/*` had it and
 // `/related` did not, so the same Semantic Scholar 429 reached the browser from
@@ -268,7 +250,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   // GET-only provider routes whose handlers its tools call in-process.
   if (url.pathname === MCP_PATH) {
     try {
-      return await handleMcpRequest(request, env);
+      return await handleMcpRequest(request, env, context);
     } catch (error) {
       captureWorkerException(error);
       console.error('MCP request failed', error);
