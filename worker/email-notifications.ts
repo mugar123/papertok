@@ -22,6 +22,7 @@ export type DigestPaper = Partial<Omit<NonNullable<ReturnType<typeof sanitizePap
 type IdentityPaper = Pick<PaperInput, 'title' | 'authors' | 'doi' | 'id'>;
 type PreferencesInput = Partial<Record<'maxPapers' | 'enabled' | 'frequency' | 'language', unknown>>;
 type PreferencesBody = PreferencesInput & { sync?: unknown; follows?: FollowInput[]; previewItems?: PaperInput[]; interests?: unknown };
+type OptInBody = Pick<PreferencesBody, 'follows' | 'previewItems' | 'interests'> & { consent?: unknown };
 type Preferences = ReturnType<typeof sanitizePreferences>;
 interface SourceCounts { attempted: number; succeeded: number; failed: number; requestAttempts: number; retried: number }
 export interface SourceReport extends SourceCounts {
@@ -47,6 +48,12 @@ export interface Subscription extends Partial<Preferences>, DeliveryState {
   version?: number;
   /** Phase 1 KV record only: the object version the save that wrote it reopened. */
   revision?: number;
+  /**
+   * The version of the welcome's wording the reader said yes to, on a
+   * subscription `POST /notifications/opt-in` created (src/utils/digest-consent.ts).
+   * One started in Settings has none. It lasts as long as the record.
+   */
+  welcomeConsent?: string;
 }
 type EmailIdentity = { uid: string; email: string; displayName: string };
 interface ArxivEntry {
@@ -91,6 +98,7 @@ import type { OpenAireProduct } from '../src/services/open-aire-records.ts';
 import { XMLParser } from 'fast-xml-parser';
 import { CATEGORIES, getAllLeafCategories, getAreaLeaves, getCategoryLabel } from '../src/data/category-taxonomy.ts';
 import { areaKeyForPaper } from '../src/utils/area-accent.ts';
+import { DIGEST_CONSENT_FROM_SIGNUP, DIGEST_OPT_IN_CONSENTS } from '../src/utils/digest-consent.ts';
 import { DIGEST_FOLLOW_TYPES } from '../src/utils/following.ts';
 import { isValidOrcidId } from '../src/utils/orcid-id.ts';
 import { canonicalDoiOf } from '../src/utils/paper-canonical-key.ts';
@@ -132,13 +140,23 @@ const DEFAULT_DAILY_SEND_LIMIT = 100;
 // fifth of production's 100 (Pablo, 2026-10-24).
 const TEST_ACCOUNT_DAILY_LIMIT = 3;
 const TEST_GLOBAL_DAILY_LIMIT = 20;
+// The app sends a welcome yes once, with up to three retries, and an older
+// pending yes once per session, so ten an hour is far above what one account
+// needs. Each request costs an identity lookup and reads of the reader's
+// object and KV, which this bounds per account.
+const OPT_IN_ACCOUNT_HOURLY_LIMIT = 10;
+// How long the opt-in waits for its two index puts before it answers a
+// retryable failure. A put that lands later writes a value the key may already
+// hold and cannot replace anything else (see startDigestOptIn).
+const INDEX_WRITE_DEADLINE_MS = 5_000;
 // Workers KV refuses a second write to one key within a second (429).
 const KV_SAME_KEY_WRITE_INTERVAL_MS = 1000;
 // Every unsubscribe-link index expires this long after its last write. A save
-// that writes it writes it again, and the schedule renews it while the
-// subscription is active (renewSubscriptionKeys), so the link of each email
-// keeps working. One a late write left for a cancelled subscription, or for a
-// deleted account, goes on its own. The same period as the delivery state's.
+// that writes it, and every email before it goes out (checkDraft), write it
+// again, and the schedule renews it while the subscription is active
+// (renewSubscriptionKeys), so the link of each email keeps working. One a late
+// write left for a cancelled subscription, or for a deleted account, goes on
+// its own. The same period as the delivery state's.
 const LINK_INDEX_TTL_SECONDS = 120 * 24 * 60 * 60;
 // The same for the schedule's key of a reader (SUBSCRIPTION_PREFIX), which in
 // phase 1 is the record itself, address included: one a write in flight puts
@@ -1127,7 +1145,12 @@ async function readPhase1Slot(env: WorkerEnv, uid: string) {
   // `token` is the unsubscribe token that save gave the subscription, so a
   // save computed from this miss keeps the links of its earlier emails.
   const behind = !slot.subscription && slot.migratable && slot.version > 0;
-  return { slot, inKv: !slot.subscription, objectVersion: slot.version, behind, token: behind ? slot.token : undefined };
+  // A reader the welcome opt-in subscribed (`resident`) is written to their
+  // object again when they subscribe after a cancellation, never to KV. Their
+  // schedule key then only ever holds the index, so an index write of the
+  // opt-in or of a sync that lands late puts the same value and cannot replace
+  // a record.
+  return { slot, inKv: !slot.subscription && !slot.resident, objectVersion: slot.version, behind, token: behind ? slot.token : undefined };
 }
 
 /**
@@ -1563,6 +1586,259 @@ export async function purgeEmailSubscription(env: WorkerEnv, uid: string, keys =
   return { purged: true };
 }
 
+/**
+ * Account deletion, once the sign-in account is gone: the reader's object keeps
+ * its marks for 30 more days, then deletes them (forget in
+ * email-subscription-store.ts). Never before the Auth delete, which can still be
+ * refused and the account kept. It reads no KV, so a purge that KV fails does
+ * not leave the object without its end date.
+ */
+export async function endEmailSubscription(env: WorkerEnv, uid: string) {
+  if (!env.EMAIL_SUBSCRIPTIONS) return;
+  await callSubscriptionStore(env, uid, { action: 'forget' });
+}
+
+/** The follows and previews of a request body, as a subscription stores them. */
+function digestBodyItems(body: Pick<PreferencesBody, 'follows' | 'previewItems'>) {
+  return {
+    follows: Array.isArray(body.follows)
+      ? (body.follows.map(sanitizeFollow).filter(Boolean) as Follow[]).slice(0, MAX_FOLLOWS)
+      : [],
+    previewItems: Array.isArray(body.previewItems)
+      ? (body.previewItems.map(sanitizePaper).filter(Boolean) as DigestPaper[]).slice(0, MAX_PREVIEW_ITEMS)
+      : [],
+  };
+}
+
+/**
+ * The record a save or an opt-in stores, made from the reader's `current` one.
+ * `state` is the delivery state read for `current`: with one, the copies of its
+ * fields that a record from before delivery states still carries are dropped.
+ * `sameSubscription` and `heldToken` are changeSubscription's.
+ */
+function subscriptionRecord({ current, state, settings, identity, follows, previewItems, interests, sameSubscription, heldToken }: {
+  current: Subscription | null; state: DeliveryState | null; settings: Partial<Preferences>; identity: EmailIdentity;
+  follows: Follow[]; previewItems: DigestPaper[]; interests: string[]; sameSubscription?: Subscription; heldToken?: string;
+}): Subscription {
+  const now = new Date().toISOString();
+  return {
+    ...(state && current ? stripDeliveryState(current) : (current || {})),
+    ...settings,
+    uid: identity.uid,
+    email: identity.email,
+    displayName: identity.displayName,
+    follows,
+    previewItems,
+    interests,
+    // Every email of a subscription carries the same link (ENG-193).
+    unsubscribeToken: current?.unsubscribeToken || sameSubscription?.unsubscribeToken || heldToken || crypto.randomUUID().replace(/-/g, ''),
+    // An older KV copy of the same subscription keeps its delivery state,
+    // including none for a record from before delivery states had an id.
+    ...(!current ? { stateId: sameSubscription ? sameSubscription.stateId : crypto.randomUUID().replace(/-/g, '') } : {}),
+    createdAt: current?.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * What an opt-in decides from, read the way every write reads the reader.
+ * `current`: the reader's record, in KV (a phase 1 record written since
+ * the last cancellation) or in their object. `behind`: no record was read, yet
+ * the object says one may exist where this read cannot show it (waitingForKv,
+ * or a KV copy too old to move in). `objectVersion` is always the object's own
+ * version, never a KV record's `version` or `revision`. `unannounced` is the
+ * token of a subscription a welcome yes created in the object whose start no
+ * request has been answered with yet. `indexOnly`: the record is in the
+ * reader's object and their schedule key only ever holds the index (phase 2,
+ * or a reader the welcome opt-in subscribed in phase 1; see readPhase1Slot),
+ * so the opt-in may write that index. A reader phase 2 moved whom a rollback
+ * left in phase 1 is not one: phase 1 writes them to KV again after a
+ * cancellation, where an index put that landed late would replace the record,
+ * so their indexes are left to their app's sync, as before.
+ */
+async function readOptInState(env: WorkerEnv, uid: string) {
+  const phase1 = subscriptionInKv(env) ? await readPhase1Slot(env, uid) : null;
+  const slot: StoredSlot & { unmoved?: Subscription } = phase1 ? phase1.slot : await readSubscriptionSlot(env, uid);
+  const current = slot.subscription;
+  return {
+    current,
+    behind: !current && (waitingForKv(slot) || (slot.migratable && Boolean(slot.unmoved))),
+    objectVersion: phase1 ? phase1.objectVersion : slot.version,
+    indexOnly: Boolean(current) && !phase1?.inKv && (!phase1 || Boolean(slot.resident)),
+    unannounced: slot.unannounced,
+  };
+}
+
+/**
+ * `POST /notifications/opt-in`: starts the weekly email for a reader who said
+ * yes to it on the welcome screen, unless they have ever decided about it.
+ *
+ * The gate is the version of the reader's object. It is 0 only while nothing
+ * has reached that object: since phase 1 every save that subscribes, every
+ * unsubscribe (Settings, the email's link, the app's shut-off) and every
+ * account purge raises it in the object's own transaction, and the object
+ * keeps it while the account exists. So the subscription is written only at `expectedVersion: 0`,
+ * in both deploy phases: a decision recorded first makes the write fail and
+ * the answer `declined`, one that lands afterwards cancels the subscription as
+ * usual. An unsubscribe that a Worker from before phase 1 handled left no mark
+ * and does not count.
+ *
+ * `created` is answered at most once per account, and the reader's object
+ * decides it, never a KV read. The write marks the subscription as unannounced
+ * in its own transaction. The request that has written both indexes asks the
+ * object to announce it (`announce`), and the one the object says yes to
+ * answers `created`: the first attempt when all goes well, or the retry that
+ * completes a creation whose index write failed. Every other request answers
+ * `on`. An answer lost after the object announced it is not repeated.
+ *
+ * `consent` names the welcome wording the yes was given under and is kept only
+ * as the record's `welcomeConsent`. Each wording's promise is checked here too:
+ * the topics one needs a leaf interest, the first-follow one a digest follow.
+ * The record goes into the object in phase 1 as well, like a reader phase 2
+ * moved, so KV holds only its two indexes and never a copy with the address.
+ *
+ * The Worker writes the two indexes, the link first and the schedule index
+ * only once the link is there, so a put that fails never leaves a reader the
+ * schedule reaches and whose unsubscribe link does not work. Nothing waits on
+ * them but this request: the reader's object is never held while KV answers, so
+ * an unsubscribe never waits behind an index write. The indexes are not the
+ * truth, only pointers the schedule and the unsubscribe link check against the
+ * object. A put that lands late, after a failure, after this request gave up
+ * or after a later decision, writes `{"uid"}` at a key that for this reader
+ * never holds anything else (readPhase1Slot), or a link index that cancels
+ * nothing once the object holds another token. After its puts the route asks
+ * the object what it holds, and removes what it wrote for a subscription that
+ * was cancelled meanwhile.
+ *
+ * One account may send ten of these an hour, counted in the quota ledger under
+ * the hashed uid after the body is validated. No ORCID or Firestore read and
+ * no email.
+ */
+async function startDigestOptIn(request: Request, env: WorkerEnv, identity: EmailIdentity) {
+  const store = env.NOTIFICATION_STORE;
+  if (!store) throw new EmailNotificationError('EMAIL_NOT_CONFIGURED', 503);
+  const body = await readBoundedJson<OptInBody>(request);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new EmailNotificationError('EMAIL_INVALID_REQUEST', 400);
+  const consent = typeof body.consent === 'string' && DIGEST_OPT_IN_CONSENTS.includes(body.consent) ? body.consent : null;
+  if (!consent) throw new EmailNotificationError('EMAIL_INVALID_REQUEST', 400);
+  const { follows, previewItems } = digestBodyItems(body);
+  const interests = sanitizeInterests(body.interests);
+  if (consent === DIGEST_CONSENT_FROM_SIGNUP ? !interests.length : !follows.length) throw new EmailNotificationError('EMAIL_FOLLOWS_REQUIRED', 409);
+
+  const { uid, email } = identity;
+  // Reserved before the reader's object or KV is touched, and not given back:
+  // a refused or failed attempt has made its reads too.
+  const quota = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, {
+    periodKey: `email-opt-in:hour:${Math.floor(Date.now() / (60 * 60 * 1000))}`,
+    subject: uid,
+    subjectLimit: OPT_IN_ACCOUNT_HOURLY_LIMIT,
+    // The hour paces one account and counts nothing app-wide.
+    globalLimit: OPT_IN_ACCOUNT_HOURLY_LIMIT,
+    globalAmount: 0,
+  });
+  if (quota.code) throw new EmailNotificationError('EMAIL_UNAVAILABLE', 503);
+  if (!quota.accepted) throw new EmailNotificationError('EMAIL_OPT_IN_RATE_LIMIT', 429);
+
+  const key = `${SUBSCRIPTION_PREFIX}${uid}`;
+  // Writes both indexes of a subscription the object holds, then asks the
+  // object what it holds now. `created` when the object announces the start,
+  // `on` when the subscription is there and was announced before, and
+  // `changed` when it was cancelled or replaced while the indexes were
+  // written: what this request wrote for it is then removed.
+  const complete = async (subscription: Subscription, announce: boolean) => {
+    const linkKey = `${UNSUBSCRIBE_PREFIX}${subscription.unsubscribeToken}`;
+    let expired = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    // The link first, and the schedule index only once the link is there: the
+    // schedule never reaches a reader whose unsubscribe link answers 400. One
+    // deadline covers both puts, and nothing more is written once it has passed.
+    const indexed = await Promise.race([
+      (async () => {
+        await store.put(linkKey, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS });
+        if (expired) return false;
+        await store.put(key, JSON.stringify({ uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS });
+        return true;
+      })().catch(() => false),
+      new Promise<false>((resolve) => {
+        deadline = setTimeout(() => {
+          expired = true;
+          resolve(false);
+        }, INDEX_WRITE_DEADLINE_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
+    // A put that failed, or one still unanswered at the deadline. Retryable:
+    // the record is in the object, and the retry writes both indexes again.
+    if (!indexed) throw new EmailNotificationError('EMAIL_UNAVAILABLE', 503);
+    const { slot } = await callSubscriptionStore(env, uid, announce ? { action: 'announce', token: subscription.unsubscribeToken } : { action: 'read' });
+    if (slot.subscription?.unsubscribeToken === subscription.unsubscribeToken) return slot.announced ? 'created' as const : 'on' as const;
+    // Best effort, each step tried once more after a second: KV refuses a
+    // second write to one key within a second, and these keys were written
+    // just now. The answer is what the object holds either way. What is left
+    // goes by itself: the link index expires (LINK_INDEX_TTL_SECONDS), and the
+    // schedule's next window removes an index that points at no subscription.
+    // The log names no error text: a KV error can quote the key, and with it
+    // the unsubscribe token or the uid.
+    const tidy = (step: () => Promise<unknown>) => kvWrite(step).catch((error: unknown) => {
+      const reason = error as { code?: unknown; name?: unknown } | null;
+      console.warn('Could not remove an index the opt-in wrote', String(reason?.code || reason?.name || 'unknown'));
+    });
+    await tidy(() => store.delete(linkKey));
+    // The schedule key goes only when the reader has no subscription: one
+    // they made since owns it. deleteScheduleIndex leaves a record alone and
+    // puts the index back if they subscribe while it runs.
+    if (!slot.subscription) await tidy(() => deleteScheduleIndex(env, uid));
+    return 'changed' as const;
+  };
+  // The answer for a reader the opt-in may not write for; null at version 0,
+  // and `changed` when the reader's object moved on under this read.
+  const settled = async ({ current, behind, objectVersion, indexOnly, unannounced }: Awaited<ReturnType<typeof readOptInState>>) => {
+    if (current?.enabled) {
+      let outcome: 'on' | 'created' = 'on';
+      if (indexOnly && current.unsubscribeToken) {
+        // A welcome yes created this subscription and no request was answered
+        // with its start (its index write failed, or its Worker stopped): this
+        // one completes it. Otherwise an index lost since is written again,
+        // since this request may be its only retry; a read that misses a key
+        // that exists only costs a put of the same value. A KV record (phase
+        // 1) is its own schedule key, and the reader's app restores its link.
+        const starting = unannounced === current.unsubscribeToken;
+        const missing = starting || await Promise.all([store.get(key), store.get(`${UNSUBSCRIBE_PREFIX}${current.unsubscribeToken}`)])
+          .then(([index, owner]) => !index || owner !== uid);
+        if (missing) {
+          const completed = await complete(current, starting);
+          if (completed === 'changed') return 'changed' as const;
+          outcome = completed;
+        }
+      }
+      const state = await store.get<DeliveryState>(deliveryStateKey(key, current), 'json');
+      return { outcome, preferences: publicSubscription({ ...current, ...deliveryStateFromSubscription(current), ...(state || {}) }, email) };
+    }
+    if (current) return { outcome: 'declined', preferences: publicSubscription(current, email) };
+    // Answering `declined` here would show the digest as off while a record
+    // the read missed may still send: the app retries instead.
+    if (behind) throw new EmailNotificationError('EMAIL_UNAVAILABLE', 503);
+    return objectVersion === 0 ? null : { outcome: 'declined', preferences: publicSubscription(null, email) };
+  };
+
+  // A second read when something reached the reader's object under the first:
+  // its version is then above 0 for good, so that read answers and nothing is written.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const answer = await settled(await readOptInState(env, uid));
+    if (answer === 'changed') continue;
+    if (answer) return answer;
+    const record: Subscription = {
+      ...subscriptionRecord({ current: null, state: null, settings: sanitizePreferences({ enabled: true }), identity, follows, previewItems, interests }),
+      welcomeConsent: consent,
+    };
+    const written = await callSubscriptionStore(env, uid, { action: 'write', expectedVersion: 0, subscription: record, welcome: true });
+    if (!written.accepted) continue;
+    const completed = await complete(record, true);
+    if (completed !== 'changed') return { outcome: completed, preferences: publicSubscription(record, email) };
+  }
+  throw new EmailNotificationError('EMAIL_UNAVAILABLE', 503);
+}
+
 async function saveSubscription(request: Request, env: WorkerEnv, identity: EmailIdentity) {
   if (!env.NOTIFICATION_STORE) throw new EmailNotificationError('EMAIL_NOT_CONFIGURED', 503);
   const store = env.NOTIFICATION_STORE;
@@ -1583,12 +1859,7 @@ async function saveSubscription(request: Request, env: WorkerEnv, identity: Emai
     return publicSubscription(null, identity.email);
   }
 
-  const follows = Array.isArray(body.follows)
-    ? (body.follows.map(sanitizeFollow).filter(Boolean) as Follow[]).slice(0, MAX_FOLLOWS)
-    : [];
-  const previewItems = Array.isArray(body.previewItems)
-    ? (body.previewItems.map(sanitizePaper).filter(Boolean) as DigestPaper[]).slice(0, MAX_PREVIEW_ITEMS)
-    : [];
+  const { follows, previewItems } = digestBodyItems(body);
   const read: { state: DeliveryState | null; selectionChanged: boolean } = { state: null, selectionChanged: false };
   const { changed, subscription, inKv } = await changeSubscription(env, identity.uid, async (current, behind, sameSubscription, heldToken) => {
     // The read found no record over an object a save reopened (see
@@ -1638,24 +1909,7 @@ async function saveSubscription(request: Request, env: WorkerEnv, identity: Emai
     ) {
       return undefined;
     }
-    const now = new Date().toISOString();
-    return {
-      ...(read.state && current ? stripDeliveryState(current) : (current || {})),
-      ...settings,
-      uid: identity.uid,
-      email: identity.email,
-      displayName: identity.displayName,
-      follows,
-      previewItems,
-      interests,
-      // Every email of a subscription carries the same link (ENG-193).
-      unsubscribeToken: current?.unsubscribeToken || sameSubscription?.unsubscribeToken || heldToken || crypto.randomUUID().replace(/-/g, ''),
-      // An older KV copy of the same subscription keeps its delivery state,
-      // including none for a record from before delivery states had an id.
-      ...(!current ? { stateId: sameSubscription ? sameSubscription.stateId : crypto.randomUUID().replace(/-/g, '') } : {}),
-      createdAt: current?.createdAt || now,
-      updatedAt: now,
-    };
+    return subscriptionRecord({ current, state: read.state, settings, identity, follows, previewItems, interests, sameSubscription, heldToken });
   });
   if (!subscription?.enabled) return publicSubscription(subscription, identity.email);
 
@@ -1670,10 +1924,11 @@ async function saveSubscription(request: Request, env: WorkerEnv, identity: Emai
   // Otherwise a key that still holds a record, left by a move or a save whose
   // index write failed, becomes the index too, so KV keeps no copy of it.
   const [indexed, owner] = changed ? [null, null] : await Promise.all([inKv ? null : store.get<Subscription>(key, 'json'), store.get(unsubscribeKey)]);
-  await Promise.all([
-    inKv || (indexed && !indexed.unsubscribeToken) ? null : store.put(key, JSON.stringify({ uid: identity.uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS }),
-    owner === identity.uid ? null : store.put(unsubscribeKey, identity.uid, { expirationTtl: LINK_INDEX_TTL_SECONDS }),
-  ]);
+  // The link first, and the schedule index only once the link is there, so a
+  // put that fails never leaves a reader the schedule reaches and whose
+  // unsubscribe link answers 400.
+  if (owner !== identity.uid) await store.put(unsubscribeKey, identity.uid, { expirationTtl: LINK_INDEX_TTL_SECONDS });
+  if (!inKv && !(indexed && !indexed.unsubscribeToken)) await store.put(key, JSON.stringify({ uid: identity.uid }), { expirationTtl: SUBSCRIPTION_KEY_TTL_SECONDS });
   if (changed && read.selectionChanged) {
     await updateDeliveryState(env, key, subscription, () => ({ heldDigest: null }));
   }
@@ -3038,17 +3293,46 @@ function draftMatchesSubscription(draft: { provider?: string; subscriptionVersio
  * record counts only while its revision is the object's version: a KV read can
  * return the record from before the last save, and a save reopens the object,
  * raising its version, before it writes KV.
+ *
+ * Before that, the draft's unsubscribe link: its index is written again, which
+ * also renews its expiry, so an email never goes out with a link that answers
+ * 400. A save whose link write failed, while an index of the reader's
+ * schedule key outlived the cancellation before it, left exactly that.
+ * A test email follows its own save, which wrote that key a moment before, so
+ * the write is tried once more after a second (kvWrite), still before the
+ * object is read. `link-unavailable` when KV cannot write it: the send waits for
+ * a later window. An index written here for a subscription the object no
+ * longer holds is deleted again, also when it was there and a cancellation
+ * removed it meanwhile.
  */
-async function checkDraft(env: WorkerEnv, key: string, draft: Parameters<typeof draftMatchesSubscription>[0] & { orcidConnectedAt?: string }) {
+async function checkDraft(env: WorkerEnv, key: string, draft: Parameters<typeof draftMatchesSubscription>[0] & { orcidConnectedAt?: string; unsubscribeUrl?: string | null }) {
   const uid = subscriptionUid(key);
   if (draft.orcidConnectedAt
     && (await readDigestOrcid(env, uid).catch(() => null))?.connectedAt !== draft.orcidConnectedAt) return 'orcid-changed';
+  const store = env.NOTIFICATION_STORE!;
+  const token = draft.provider === 'resend' && draft.unsubscribeUrl ? new URL(draft.unsubscribeUrl).searchParams.get('token') : null;
+  const linkKey = token && `${UNSUBSCRIBE_PREFIX}${token}`;
+  let written = false;
+  if (linkKey) {
+    try {
+      written = (await store.get(linkKey)) !== uid;
+      await kvWrite(() => store.put(linkKey, uid, { expirationTtl: LINK_INDEX_TTL_SECONDS }));
+    } catch {
+      return 'link-unavailable';
+    }
+  }
   const kv = subscriptionInKv(env) ? await readKvRecord(env, uid) : null;
   const { slot } = await callSubscriptionStore(env, uid, { action: 'read' });
   const current = slot.subscription ? slot
     : kv && slot.migratable && kv.revision === slot.version ? kv : null;
   const subscription = current && withVersion(current);
-  return subscription?.enabled && draftMatchesSubscription(draft, subscription) ? 'current' : 'subscription-changed';
+  if (subscription?.enabled && draftMatchesSubscription(draft, subscription)) return 'current';
+  // The object, read after the write, names another subscription, or is closed and holds none.
+  const named = slot.subscription?.unsubscribeToken ?? slot.token;
+  const spent = named ? named !== token : !slot.migratable && !slot.subscription;
+  // Best effort: an index left here expires with the rest (LINK_INDEX_TTL_SECONDS).
+  if (linkKey && (written || spent) && subscription?.unsubscribeToken !== token && slot.token !== token) await kvWrite(() => store.delete(linkKey)).catch(() => undefined);
+  return 'subscription-changed';
 }
 
 async function resumeScheduledDelivery(subscription: Subscription, env: WorkerEnv, {
@@ -3099,6 +3383,10 @@ async function resumeScheduledDelivery(subscription: Subscription, env: WorkerEn
     // The earlier send may have reached Resend. Keep its ledger entry so an
     // ORCID change or outage cannot turn a potentially sent edition into a new send.
     if (current === 'orcid-changed') return { pending: true, cancelled: true };
+    // Nothing is sent with a link that may answer 400. The reservation stays,
+    // and a later window settles it as uncertain without sending, as for any
+    // retry that did not go out; the first attempt may have reached Resend.
+    if (current === 'link-unavailable') return { pending: true };
     if (current === 'subscription-changed') {
       await releaseEmailDelivery(env, reservationId, ledgerTime);
       return { pending: true, cancelled: true };
@@ -3161,10 +3449,16 @@ async function sendDigest(subscription: Subscription, papers: DigestPaper[], env
   // The last check, right before the send: a draft goes out only while the
   // subscription is the version it was prepared from. A new address, a follow
   // removed or an unsubscribe since then cancels it.
-  if (await checkDraft(env, key, reservedDraft) !== 'current') {
+  const verdict = await checkDraft(env, key, reservedDraft);
+  if (verdict !== 'current') {
     if (reservation.duplicate) return { pending: true };
     await releaseEmailDelivery(env, reservationId, now);
-    return { cancelled: true };
+    if (verdict !== 'link-unavailable') return { cancelled: true };
+    // Not sent with a link that may answer 400: the schedule tries again in a
+    // later window, and a test email answers a retryable failure.
+    const postponed = new EmailNotificationError('EMAIL_UNSUBSCRIBE_LINK_UNAVAILABLE', 503);
+    postponed.transient = true;
+    throw postponed;
   }
   return deliverReservedDraft(env, reservationId, reservedDraft, now);
 }
@@ -3313,6 +3607,9 @@ export async function handleEmailNotificationRequest(request: Request, env: Work
   }
   if (pathname === '/notifications/preferences' && request.method === 'PUT') {
     return { preferences: await saveSubscription(request, env, identity) };
+  }
+  if (pathname === '/notifications/opt-in' && request.method === 'POST') {
+    return startDigestOptIn(request, env, identity);
   }
   if (pathname === '/notifications/test' && request.method === 'POST') {
     return testSubscription(env, identity);
@@ -4008,6 +4305,13 @@ async function processScheduledSubscription(
     if (phase1?.slot.cleanup?.length && !record) {
       await acknowledgeCleanup(env, subscriptionUid(key.name), await deleteJournaledKeys(env, subscriptionUid(key.name), phase1.slot));
     }
+    // A reader the welcome opt-in subscribed has only an index at the schedule
+    // key, never a record (readPhase1Slot). One left for a closed, empty object,
+    // by an index write that landed after an unsubscribe or an account deletion,
+    // points at nothing, so phase 1 removes it too (deleteScheduleIndex keeps a
+    // record, and puts the index back if they subscribe meanwhile). Renewal in
+    // `finally` still runs after it, even when it fails.
+    if (phase1 && !record && phase1.slot.resident && !phase1.slot.migratable) await deleteScheduleIndex(env, subscriptionUid(key.name));
     outcome = await processLoadedSubscription(env, key, now, openAlexRequests, record);
   } finally {
     // Even when journal cleanup or the digest fails: the key's expiry does not wait on them.
@@ -4040,7 +4344,8 @@ async function processLoadedSubscription(
   const subscription = record && subscriptionWithState(record);
   // An index a save wrote just after an unsubscribe points at no subscription.
   // In phase 1 the key is the record itself, and a read that missed it may be
-  // a stale one, so only a cancellation deletes it.
+  // a stale one, so only a cancellation deletes it; the caller has removed the
+  // index of a reader the welcome opt-in subscribed, which is never a record.
   if (!subscription && !subscriptionInKv(env)) await deleteScheduleIndex(env, subscriptionUid(key.name));
   if (!subscription?.enabled || !shouldInspectPreviousDay(subscription, now)) return { skipped: true };
   const checkedAt = now.toISOString();
@@ -4392,6 +4697,7 @@ export const emailNotificationInternals = {
   fetchOpenAlexUpdates,
   fetchOpenAlexDigestPayload,
   saveSubscription,
+  startDigestOptIn,
   loadSubscriptionWithState,
   mergePapers,
   arxivCategoriesForFollow,

@@ -12,6 +12,7 @@ import { inMemorySubscriptionStores } from './test-support/email-subscriptions.t
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { readOpenAlexBudget, reserveOpenAlexBudget } from './provider-runtime.ts';
 import { encodeFields } from './firestore-admin.ts';
+import { DIGEST_CONSENT_FIRST_FOLLOW, DIGEST_CONSENT_FROM_SIGNUP } from '../src/utils/digest-consent.ts';
 import {
   emailNotificationInternals,
   checkEmailProviderHealth,
@@ -19,6 +20,7 @@ import {
   handleEmailNotificationRequest,
   handleEmailReactivationRequest,
   handleEmailUnsubscribe,
+  endEmailSubscription,
   purgeEmailSubscription,
   runEmailNotificationSchedule,
 } from './email-notifications.ts';
@@ -43,6 +45,7 @@ const {
   isSubscriptionDue,
   isSubscriptionCalendarDue,
   saveSubscription,
+  startDigestOptIn,
   loadSubscriptionWithState,
   resendSendErrorCode,
   renderScientificHtml,
@@ -7657,6 +7660,1213 @@ test('an edition from interests says so, and tags each paper with its subject', 
   }
 });
 
+// ENG-215: a yes to the weekly email on the welcome screen starts it when the
+// account is created, through POST /notifications/opt-in. The subscription is
+// written only while nothing has ever reached the reader's object (version 0),
+// in both deploy phases.
+const WELCOME_YES = { consent: DIGEST_CONSENT_FROM_SIGNUP, interests: ['cs.LG', 'stat.ML'] };
+const DEPLOY_PHASES = ['phase1', 'phase2'] as const;
+
+function optInPost(body: unknown) {
+  return new Request('https://example.com/notifications/opt-in', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+// A KV that has stopped answering one index write: the next put of the reader's
+// link index, or of their schedule key, waits until `release`, which resolves
+// once it has landed. `held` resolves once it waits. Every other put goes
+// through, those of a later Off or On included.
+type HungIndex = 'link' | 'schedule';
+const HUNG_INDEXES: HungIndex[] = ['link', 'schedule'];
+function heldIndexPut(kv: ReturnType<typeof createMemoryKv>, hung: HungIndex) {
+  const put = kv.put.bind(kv);
+  let waiting: (() => void) | undefined;
+  let open: () => void = () => {};
+  let landing: Promise<void> | undefined;
+  const held = new Promise<void>((resolve) => { waiting = resolve; });
+  const released = new Promise<void>((resolve) => { open = resolve; });
+  kv.put = async (key: string, value: string) => {
+    const kind: HungIndex | undefined = key.startsWith('notification:unsubscribe:') ? 'link' : key === SYNC_READER_KEY ? 'schedule' : undefined;
+    if (kind !== hung || !waiting) return put(key, value);
+    const announce = waiting;
+    waiting = undefined;
+    announce();
+    landing = released.then(() => put(key, value));
+    return landing;
+  };
+  return {
+    held,
+    release: async () => {
+      open();
+      await landing;
+    },
+    restore: () => { kv.put = put; },
+  };
+}
+
+// The first puts (`times`) of one of the reader's indexes fail, as when KV is
+// briefly down; `attempted` lists the keys every put was made for.
+function failingIndexPut(kv: ReturnType<typeof createMemoryKv>, failing: HungIndex, times = 1) {
+  const put = kv.put.bind(kv);
+  const attempted: string[] = [];
+  let left = times;
+  kv.put = async (key: string, value: string) => {
+    attempted.push(key);
+    if (left > 0 && (failing === 'link' ? key.startsWith('notification:unsubscribe:') : key === SYNC_READER_KEY)) {
+      left -= 1;
+      throw new Error('KV put failed');
+    }
+    await put(key, value);
+  };
+  return { attempted, restore: () => { kv.put = put; } };
+}
+
+// Each call brings an hour's allowance of its own, unless the test gives the ledger.
+const optIn = (env: WorkerEnv, body: unknown = WELCOME_YES) => startDigestOptIn(optInPost(body), { REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, ...env }, SYNC_READER);
+
+// What the reader's object holds, beyond the record.
+async function objectOf(kv: object) {
+  return await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' }) as { version: number; subscription: Subscription | null; migratable: boolean; cancelledAt?: number };
+}
+
+// The object and every KV key, to show that a request wrote nothing.
+async function everythingStored(kv: ReturnType<typeof createMemoryKv>) {
+  return { object: await objectOf(kv), kv: [...kv.values] };
+}
+
+const linkIndexes = (kv: ReturnType<typeof createMemoryKv>) => [...kv.values.keys()].filter(key => key.startsWith('notification:unsubscribe:'));
+
+for (const phase of DEPLOY_PHASES) {
+  test(`${phase}: a welcome yes creates the subscription in the reader's object, with the verified address and the chosen leaves, and a second one changes nothing`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+
+    const first = await optIn(env, { ...WELCOME_YES, interests: ['stat.ML', 'cs', 'cs.LG'], email: 'other@example.com', uid: 'other', displayName: 'Other' });
+
+    assert.deepEqual(first, {
+      outcome: 'created',
+      preferences: { enabled: true, frequency: 'weekly', maxPapers: 5, language: 'en', email: SYNC_READER.email, lastSentAt: null, lastTestAt: null },
+    });
+    const created = await objectOf(kv);
+    assert.equal(created.version, 1);
+    const { unsubscribeToken, stateId, createdAt, updatedAt, ...stored } = created.subscription!;
+    assert.deepEqual(stored, {
+      enabled: true, frequency: 'weekly', maxPapers: 5, language: 'en',
+      uid: SYNC_READER.uid, email: SYNC_READER.email, displayName: SYNC_READER.displayName,
+      follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'],
+      welcomeConsent: 'topics-from-signup-1',
+    });
+    assert.ok(unsubscribeToken && stateId && createdAt && updatedAt);
+    // KV holds the two indexes and no copy of the record.
+    assert.deepEqual([...kv.values].sort(), [
+      [SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid })],
+      [`notification:unsubscribe:${unsubscribeToken}`, SYNC_READER.uid],
+    ]);
+    assert.deepEqual(keysWithAddress(kv), []);
+    assert.equal((await loadSubscriptionWithState(env, SYNC_READER_KEY))?.enabled, true);
+
+    const second = await optIn(env);
+
+    assert.deepEqual(second, { ...first, outcome: 'on' });
+    assert.deepEqual(await objectOf(kv), created);
+    assert.equal(kv.values.size, 2);
+  });
+
+  const decisions = {
+    'a Settings save with the digest off, on a reader who never subscribed': async (env: WorkerEnv) => { await switchDigestOff(env); },
+    'a Settings subscribe and then an unsubscribe': async (env: WorkerEnv) => {
+      await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, SYNC_READER);
+      await switchDigestOff(env);
+    },
+    'the email link, after the welcome yes started it': async (env: WorkerEnv) => {
+      assert.equal((await optIn(env)).outcome, 'created');
+      await unsubscribeWithLink(env, (await loadSubscriptionWithState(env, SYNC_READER_KEY))!.unsubscribeToken);
+    },
+    'an account purge': async (env: WorkerEnv) => { await purgeEmailSubscription(env, SYNC_READER.uid); },
+    "the app's shut-off, after the welcome yes started it": async (env: WorkerEnv) => {
+      assert.equal((await optIn(env)).outcome, 'created');
+      await saveSubscription(preferencesPut({ enabled: false, maxPapers: 5, language: 'en', follows: [], previewItems: [], interests: [] }), env, SYNC_READER);
+    },
+  };
+  for (const [decision, decide] of Object.entries(decisions)) {
+    test(`${phase}: after ${decision}, a welcome yes is declined and writes nothing`, async () => {
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+      await decide(env);
+      const before = await everythingStored(kv);
+      assert.ok(before.object.version > 0);
+
+      const answer = await optIn(env);
+
+      assert.equal(answer.outcome, 'declined');
+      assert.equal(answer.preferences.enabled, false);
+      assert.deepEqual(await everythingStored(kv), before);
+      assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+    });
+  }
+
+  test(`${phase}: a Settings switch-off that lands just before the welcome yes is written wins`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const stores = interceptedStores(env.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'write', async () => { await switchDigestOff(env); });
+
+    const answer = await optIn({ ...env, EMAIL_SUBSCRIPTIONS: stores });
+
+    assert.ok(stores.intercepted);
+    assert.equal(answer.outcome, 'declined');
+    const object = await objectOf(kv);
+    assert.deepEqual([object.subscription, object.migratable], [null, false]);
+    assert.deepEqual(linkIndexes(kv), []);
+    assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+  });
+
+  test(`${phase}: a Settings subscribe that lands just before the welcome yes is written keeps its own settings, follows and link`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    let saved: Subscription | null | undefined;
+    const stores = interceptedStores(env.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'write', async () => {
+      await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+      saved = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+    });
+
+    const answer = await optIn({ ...env, EMAIL_SUBSCRIPTIONS: stores });
+
+    assert.ok(stores.intercepted);
+    assert.equal(answer.outcome, 'on');
+    assert.equal(answer.preferences.maxPapers, 10);
+    const kept = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+    assert.deepEqual(
+      [kept?.maxPapers, kept?.follows, kept?.unsubscribeToken, kept?.welcomeConsent],
+      [10, [digestFollow()], saved!.unsubscribeToken, undefined],
+    );
+    assert.deepEqual(linkIndexes(kv), [`notification:unsubscribe:${saved!.unsubscribeToken}`]);
+  });
+
+  // The Worker writes the indexes, so an Off can land while they are written or
+  // between them and the object's answer. Either way the opt-in learns it from
+  // the object and removes what it wrote.
+  for (const moment of ['while its indexes are written', 'after its indexes are written and before the object confirms them'] as const) {
+    test(`${phase}: a Settings switch-off that lands ${moment} leaves no subscription and nothing in KV`, async () => {
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+      let token = '';
+      let raced = false;
+      let stores = env.EMAIL_SUBSCRIPTIONS;
+      if (moment === 'while its indexes are written') {
+        const put = kv.put.bind(kv);
+        kv.put = async (key: string, value: string) => {
+          if (key.startsWith('notification:unsubscribe:')) token = key.slice('notification:unsubscribe:'.length);
+          if (!raced) {
+            raced = true;
+            await switchDigestOff(env);
+          }
+          await put(key, value);
+        };
+      } else {
+        stores = interceptedStores(env.EMAIL_SUBSCRIPTIONS, (payload: { action?: string; token?: string }) => {
+          if (payload.action === 'announce') token = String(payload.token);
+          return payload.action === 'announce';
+        }, async () => {
+          raced = true;
+          await switchDigestOff(env);
+        });
+      }
+
+      const answer = await optIn({ ...env, EMAIL_SUBSCRIPTIONS: stores });
+
+      assert.ok(raced && token);
+      assert.equal(answer.outcome, 'declined');
+      assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+      assert.equal((await objectOf(kv)).subscription, null);
+      assert.deepEqual([...kv.values.keys()], [], 'the opt-in left a key for a subscription that was cancelled');
+      // The link of the subscription that lasted an instant cancels nothing.
+      const before = await everythingStored(kv);
+      await postLink(env, token);
+      assert.deepEqual(await everythingStored(kv), before);
+      assert.equal((await optIn(env)).outcome, 'declined');
+    });
+  }
+
+  // Round 3 of the outside verifier (ENG-215): KV stops answering an index
+  // write of the welcome yes. Nothing of the reader's waits behind it, so an
+  // Off and a new On in Settings are handled at once, and what lands afterwards
+  // replaces nothing of the new subscription.
+  for (const hung of HUNG_INDEXES) {
+    test(`${phase}: a switch-off and a new subscribe in Settings are handled while the welcome yes's ${hung} index write hangs, and what lands later changes nothing`, async () => {
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+      const { held, release } = heldIndexPut(kv, hung);
+
+      const yes = optIn(env);
+      await held;
+      const welcomeToken = (await objectOf(kv)).subscription!.unsubscribeToken;
+      // Both answer while the index write hangs.
+      await switchDigestOff(env);
+      await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+      const saved = await everythingStored(kv);
+      await release();
+      const answer = await yes;
+
+      assert.deepEqual([answer.outcome, answer.preferences.maxPapers], ['on', 10]);
+      const kept = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+      assert.deepEqual([kept?.enabled, kept?.maxPapers, kept?.follows, kept?.welcomeConsent], [true, 10, [digestFollow()], undefined]);
+      assert.notEqual(kept!.unsubscribeToken, welcomeToken);
+      // What landed late is the index the key already held, or a link the opt-in removed again.
+      assert.deepEqual(await everythingStored(kv), saved);
+      assert.deepEqual(linkIndexes(kv), [`notification:unsubscribe:${kept!.unsubscribeToken}`]);
+      assert.equal((await optIn(env)).outcome, 'on');
+    });
+
+    // The hang itself: the put never answers while the request lives. The route
+    // gives up at its own deadline, far below any platform limit, and whatever
+    // the reader decided meanwhile stands when the put lands after all.
+    for (const later of ['a switch-off', 'a switch-off and a new subscribe'] as const) {
+      test(`${phase}: a welcome yes whose ${hung} index write never answers fails at its deadline, ${later} made meanwhile is handled at once, and the write that lands afterwards is harmless`, async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const kv = createMemoryKv();
+        const env = twoPhases(kv)[phase];
+        const { held, release } = heldIndexPut(kv, hung);
+
+        const yes = optIn(env).then(answer => answer, (error: unknown) => error);
+        await held;
+        const welcomeToken = (await objectOf(kv)).subscription!.unsubscribeToken!;
+        const welcomeLink = `notification:unsubscribe:${welcomeToken}`;
+        await switchDigestOff(env);
+        if (later !== 'a switch-off') await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+        const decided = await everythingStored(kv);
+        assert.equal(Boolean(decided.object.subscription), later !== 'a switch-off');
+
+        // Cloudflare ends a request's wait far later; ten seconds is already too long for the route.
+        t.mock.timers.tick(10_000);
+        assert.ok(refusedWith('EMAIL_UNAVAILABLE', 503)(await yes), 'the opt-in was still waiting for KV after ten seconds');
+        assert.deepEqual(await everythingStored(kv), decided);
+
+        // KV answers at last: the abandoned put lands after the reader's later decision.
+        await release();
+
+        assert.deepEqual(await objectOf(kv), decided.object);
+        const reader = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+        assert.deepEqual(
+          [reader?.enabled, reader?.maxPapers, reader?.unsubscribeToken],
+          later === 'a switch-off' ? [undefined, undefined, undefined] : [true, 10, decided.object.subscription!.unsubscribeToken],
+        );
+        // A late link is all that lands of a link that hung: the route wrote
+        // nothing after its deadline. A late schedule index holds no record.
+        assert.equal(kv.values.has(welcomeLink), hung === 'link');
+        assert.equal(
+          kv.values.get(SYNC_READER_KEY),
+          later === 'a switch-off' && hung === 'link' ? undefined : JSON.stringify({ uid: SYNC_READER.uid }),
+        );
+        // The link of the welcome yes cancels nothing, and its index goes when it is used.
+        await postLink(env, welcomeToken);
+        assert.deepEqual(await objectOf(kv), decided.object);
+        assert.equal(kv.values.has(welcomeLink), false, 'the spent link kept its index');
+        assert.equal((await optIn(env)).outcome, later === 'a switch-off' ? 'declined' : 'on');
+      });
+    }
+
+    test(`${phase}: a welcome yes whose ${hung} index write never answers is completed and announced once by its retry, and the abandoned write changes nothing when it lands`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+      const { held, release, restore } = heldIndexPut(kv, hung);
+
+      const yes = optIn(env).then(answer => answer, (error: unknown) => error);
+      await held;
+      assert.equal(await Promise.race([yes, Promise.resolve('waiting')]), 'waiting');
+      t.mock.timers.tick(10_000);
+      assert.ok(refusedWith('EMAIL_UNAVAILABLE', 503)(await yes));
+      // Never the schedule index without the link.
+      assert.deepEqual([...kv.values.keys()], hung === 'link' ? [] : linkIndexes(kv));
+      assert.equal(kv.values.has(SYNC_READER_KEY), false);
+      restore();
+
+      assert.deepEqual([(await optIn(env)).outcome, (await optIn(env)).outcome], ['created', 'on']);
+      const started = await everythingStored(kv);
+      assert.equal(kv.values.size, 2);
+      await release();
+      assert.deepEqual(await everythingStored(kv), started);
+    });
+  }
+
+  // The same through a sync of a reader the welcome yes subscribed: their record
+  // is in the object, so a sync that finds the schedule index missing writes it.
+  test(`${phase}: a switch-off and a new subscribe are handled while a sync's index write hangs, and the write that lands later changes nothing`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    assert.equal((await optIn(env)).outcome, 'created');
+    await kv.delete(SYNC_READER_KEY);
+    const { held, release } = heldIndexPut(kv, 'schedule');
+
+    const sync = saveSubscription(preferencesPut({ sync: true, enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'] }), env, SYNC_READER);
+    await held;
+    await switchDigestOff(env);
+    await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+    const saved = await everythingStored(kv);
+    await release();
+    await sync;
+
+    assert.deepEqual(await everythingStored(kv), saved);
+    const kept = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+    assert.deepEqual([kept?.enabled, kept?.maxPapers, kept?.follows], [true, 10, [digestFollow()]]);
+    assert.deepEqual(linkIndexes(kv), [`notification:unsubscribe:${kept!.unsubscribeToken}`]);
+  });
+
+  test(`${phase}: a welcome yes whose index write fails is answered as a failure, and the retry that completes it is where the email starts`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const put = kv.put.bind(kv);
+    let failed = false;
+    kv.put = async (key: string, value: string) => {
+      if (!failed && key === SYNC_READER_KEY) {
+        failed = true;
+        throw new Error('KV put failed');
+      }
+      await put(key, value);
+    };
+
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    kv.put = put;
+    assert.equal(failed, true);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false, 'the index whose put failed exists anyway');
+
+    // The first attempt was a failure to the app, so this one reports the start.
+    assert.equal((await optIn(env)).outcome, 'created');
+
+    const token = (await objectOf(kv)).subscription!.unsubscribeToken;
+    assert.deepEqual([...kv.values].sort(), [
+      [SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid })],
+      [`notification:unsubscribe:${token}`, SYNC_READER.uid],
+    ]);
+    assert.equal((await optIn(env)).outcome, 'on');
+    assert.equal((await objectOf(kv)).version, 1);
+  });
+
+  test(`${phase}: a switch-off that lands while a repeated welcome yes restores a missing index is answered as declined, and no index is left`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    assert.equal((await optIn(env)).outcome, 'created');
+    // The link index was lost, so the repeated yes writes both indexes again.
+    await kv.delete(linkIndexes(kv)[0]);
+    const put = kv.put.bind(kv);
+    let raced = false;
+    kv.put = async (key: string, value: string) => {
+      if (!raced) {
+        raced = true;
+        await switchDigestOff(env);
+      }
+      await put(key, value);
+    };
+
+    const answer = await optIn(env);
+
+    assert.ok(raced);
+    assert.deepEqual([answer.outcome, answer.preferences.enabled], ['declined', false]);
+    assert.deepEqual([...kv.values.keys()], []);
+    assert.equal((await objectOf(kv)).subscription, null);
+  });
+
+  const refusals: Array<[string, unknown, string, number]> = [
+    ['no consent', { interests: ['cs.LG'] }, 'EMAIL_INVALID_REQUEST', 400],
+    ['a consent the Worker does not know', { consent: 'topics-from-signup-2', interests: ['cs.LG'] }, 'EMAIL_INVALID_REQUEST', 400],
+    ['a body that is not an object', ['topics-from-signup-1'], 'EMAIL_INVALID_REQUEST', 400],
+    ['a topics yes with no leaf subject', { consent: DIGEST_CONSENT_FROM_SIGNUP, interests: ['cs', 'not-a-leaf'], follows: [digestFollow()] }, 'EMAIL_FOLLOWS_REQUIRED', 409],
+    ['a first-follow yes with only a journal follow', { consent: DIGEST_CONSENT_FIRST_FOLLOW, interests: ['cs.LG'], follows: [{ ...digestFollow('S1', 'A Journal'), type: 'journal' }] }, 'EMAIL_FOLLOWS_REQUIRED', 409],
+    ['a body over 96 KiB', JSON.stringify({ ...WELCOME_YES, padding: 'x'.repeat(96 * 1024) }), 'EMAIL_REQUEST_TOO_LARGE', 413],
+  ];
+  for (const [name, body, code, status] of refusals) {
+    test(`${phase}: an opt-in with ${name} is refused with ${status} ${code} and decides nothing`, async () => {
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+
+      await assert.rejects(optIn(env, body), refusedWith(code, status));
+
+      assert.equal((await objectOf(kv)).version, 0);
+      assert.equal(kv.values.size, 0);
+      // The reader's own subscribe in Settings still works afterwards.
+      assert.equal((await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, SYNC_READER)).enabled, true);
+    });
+  }
+
+  test(`${phase}: a first-follow yes with a digest follow creates the subscription with that follow, and answers on for a subscriber`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const legacyYes = { consent: DIGEST_CONSENT_FIRST_FOLLOW, follows: [digestFollow()], previewItems: [digestPaper()], interests: ['cs.LG'] };
+
+    assert.equal((await optIn(env, legacyYes)).outcome, 'created');
+
+    const record = (await objectOf(kv)).subscription!;
+    assert.deepEqual(
+      [record.follows, record.previewItems?.map(paper => paper.id), record.interests, record.welcomeConsent],
+      [[digestFollow()], ['backlog-paper'], ['cs.LG'], 'first-follow-1'],
+    );
+    assert.equal((await optIn(env, legacyYes)).outcome, 'on');
+    assert.equal((await objectOf(kv)).version, 1);
+  });
+
+  test(`${phase}: the Monday schedule sends a reader the welcome yes subscribed an edition from their subjects, and a Settings switch-off then leaves nothing`, async t => {
+    // The yes is given the Friday before the run.
+    t.mock.timers.enable({ apis: ['Date'], now: INTEREST_NOW - 3 * 24 * 60 * 60 * 1000 });
+    const kv = createMemoryKv();
+    const phaseEnv = twoPhases(kv)[phase];
+    assert.equal((await optIn(phaseEnv, { consent: DIGEST_CONSENT_FROM_SIGNUP, interests: ['cs.LG'] })).outcome, 'created');
+    const env = {
+      ...emailEnvironment(kv),
+      ...interestCorpus([{ lane: 'cs.LG', id: 'lg-cited', published: '2026-08-07T00:00:00.000Z', citationCount: 9 }]),
+      EMAIL_SUBSCRIPTIONS: phaseEnv.EMAIL_SUBSCRIPTIONS,
+      EMAIL_SUBSCRIPTION_SOURCE: phaseEnv.EMAIL_SUBSCRIPTION_SOURCE,
+    };
+    t.mock.timers.setTime(INTEREST_NOW);
+
+    await withDigestUpstream(url => { throw new Error(`Unexpected request: ${url}`); }, async upstream => {
+      const summary = await runEmailNotificationSchedule(env, INTEREST_NOW);
+
+      assert.deepEqual([summary.scanned, summary.sent, summary.failed], [1, 1, 0]);
+      const email = upstream.emailsTo[SYNC_READER.email];
+      assert.match(email.text, /FROM YOUR INTERESTS/);
+      assert.match(email.text, /Paper lg-cited/);
+    });
+    assert.ok((await loadSubscriptionWithState(env, SYNC_READER_KEY))?.lastSentAt);
+
+    await switchDigestOff(phaseEnv);
+
+    assert.equal((await objectOf(kv)).subscription, null);
+    assert.deepEqual(await journalOf(kv), []);
+    assert.deepEqual([...kv.values.keys()].filter(key => key.startsWith('notification:subscription:') || key.startsWith('notification:unsubscribe:') || key.startsWith(deliveryStatePrefix)), []);
+  });
+}
+
+test('phase 1: a welcome yes answers from a KV record saved before phase 1 and never replaces it', async () => {
+  for (const enabled of [true, false]) {
+    const legacy = digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: 'legacy-token', enabled, maxPapers: 10 });
+    const kv = createMemoryKv({ [SYNC_READER_KEY]: legacy, 'notification:unsubscribe:legacy-token': SYNC_READER.uid });
+    const before = [...kv.values];
+
+    const answer = await optIn(twoPhases(kv).phase1);
+
+    assert.deepEqual([answer.outcome, answer.preferences.enabled, answer.preferences.maxPapers], [enabled ? 'on' : 'declined', enabled, 10]);
+    assert.deepEqual([...kv.values], before);
+    const object = await objectOf(kv);
+    assert.deepEqual([object.version, object.subscription], [0, null]);
+  }
+});
+
+test('phase 1: a welcome yes that reads a cached miss of a saved record is a retryable 503 and writes nothing', async () => {
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
+  const before = await everythingStored(kv);
+  const miss = cachedMissOf(kv, SYNC_READER_KEY);
+
+  await assert.rejects(optIn(phase1), refusedWith('EMAIL_UNAVAILABLE', 503));
+  assert.deepEqual(await everythingStored(kv), before);
+
+  miss.show();
+  assert.equal((await optIn(phase1)).outcome, 'on');
+  assert.deepEqual(await everythingStored(kv), before);
+});
+
+test('the opt-in route never uses the identity cache, takes the address only from the verified account, and refuses other methods', async () => {
+  let account: Record<string, unknown> | null = { localId: 'welcome-reader', email: 'welcome@example.com', emailVerified: true, displayName: 'Welcome Reader' };
+  let lookups = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    lookups += 1;
+    return account
+      ? new Response(JSON.stringify({ users: [account] }))
+      : new Response(JSON.stringify({ error: { message: 'USER_NOT_FOUND' } }), { status: 400 });
+  };
+  const kv = createMemoryKv();
+  const env = identityEnvironment(kv);
+  const authorization = `Bearer ${fakeIdToken()}`;
+  const call = (method: string, body?: unknown) => handleEmailNotificationRequest(new Request('https://worker.example/notifications/opt-in', {
+    method,
+    headers: { authorization, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }), env, '/notifications/opt-in');
+  const readSettings = () => handleEmailNotificationRequest(new Request('https://worker.example/notifications/preferences', { headers: { authorization } }), env, '/notifications/preferences');
+
+  try {
+    await withIdentityCache(async () => {
+      await readSettings();
+      await readSettings();
+      assert.equal(lookups, 1, 'the settings read did not use the identity cache');
+
+      await assert.rejects(call('GET'), refusedWith('EMAIL_METHOD_NOT_ALLOWED', 405));
+      await assert.rejects(call('PUT', WELCOME_YES), refusedWith('EMAIL_METHOD_NOT_ALLOWED', 405));
+      assert.equal(kv.values.size, 0);
+      lookups = 0;
+
+      const answer = await call('POST', { ...WELCOME_YES, email: 'victim@example.com', uid: 'victim', displayName: 'Victim' }) as Awaited<ReturnType<typeof startDigestOptIn>>;
+      assert.equal(lookups, 1, 'the opt-in was served from the identity cache');
+      assert.deepEqual([answer.outcome, answer.preferences.email], ['created', 'welcome@example.com']);
+      const record = await storedRecordOf(kv, 'notification:subscription:welcome-reader');
+      assert.deepEqual([record?.uid, record?.email, record?.displayName], ['welcome-reader', 'welcome@example.com', 'Welcome Reader']);
+      assert.equal(await storedRecordOf(kv, 'notification:subscription:victim'), null);
+
+      // An address the account never proved.
+      account = { localId: 'unproven', email: 'victim@example.com' };
+      await assert.rejects(call('POST', WELCOME_YES), refusedWith('EMAIL_ADDRESS_NOT_VERIFIED', 403));
+      // Account deletion deleted the Auth account after its purge.
+      account = null;
+      await assert.rejects(call('POST', WELCOME_YES), refusedWith('EMAIL_AUTH_REQUIRED', 401));
+      assert.equal(await storedRecordOf(kv, 'notification:subscription:unproven'), null);
+    });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('phase 1: a welcome yes never writes over a subscriber from before phase 1 whose KV read misses while their object holds reminder consent', async () => {
+  const legacy = digestSubscription({ uid: SYNC_READER.uid, email: SYNC_READER.email, unsubscribeToken: 'legacy-token' });
+  const kv = createMemoryKv({ [SYNC_READER_KEY]: legacy, 'notification:unsubscribe:legacy-token': SYNC_READER.uid });
+  const { phase1 } = twoPhases(kv);
+  // Reminder consent is stored at object version 0, beside a KV record no phase 1 save wrote.
+  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'reactivation-on', expectedVersion: 0, expectedConsentRevision: 0, email: SYNC_READER.email, token: 'legacy-token' });
+  const before = await everythingStored(kv);
+  assert.deepEqual((before.object as { reactivation?: unknown }).reactivation, { email: SYNC_READER.email, token: 'legacy-token' });
+  const miss = cachedMissOf(kv, SYNC_READER_KEY);
+
+  await assert.rejects(optIn(phase1), refusedWith('EMAIL_UNAVAILABLE', 503));
+  assert.deepEqual(await everythingStored(kv), before);
+
+  miss.show();
+  assert.equal((await optIn(phase1)).outcome, 'on');
+  assert.deepEqual(await everythingStored(kv), before);
+});
+
+for (const phase of DEPLOY_PHASES) {
+  test(`${phase}: a switch-off and a new subscribe in Settings between the welcome yes's write and its indexes keep that subscription's record, schedule key and link`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    let saved: Subscription | null | undefined;
+    let keyAfterSave: string | undefined;
+    const put = kv.put.bind(kv);
+    let raced = false;
+    kv.put = async (key: string, value: string) => {
+      if (!raced) {
+        raced = true;
+        await switchDigestOff(env);
+        await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+        saved = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+        keyAfterSave = kv.values.get(SYNC_READER_KEY);
+      }
+      await put(key, value);
+    };
+
+    const answer = await optIn(env);
+
+    assert.ok(raced);
+    assert.deepEqual([answer.outcome, answer.preferences.maxPapers], ['on', 10]);
+    const kept = await loadSubscriptionWithState(env, SYNC_READER_KEY);
+    assert.deepEqual([kept?.unsubscribeToken, kept?.maxPapers, kept?.welcomeConsent], [saved!.unsubscribeToken, 10, undefined]);
+    assert.ok(keyAfterSave);
+    assert.equal(kv.values.get(SYNC_READER_KEY), keyAfterSave, 'the opt-in wrote over the schedule key of the reader\'s own subscription');
+    assert.deepEqual(linkIndexes(kv), [`notification:unsubscribe:${saved!.unsubscribeToken}`]);
+  });
+
+  test(`${phase}: the accepted welcome wording stays with the subscription through later saves and goes with it`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    assert.equal((await optIn(env)).outcome, 'created');
+    const { unsubscribeToken } = (await objectOf(kv)).subscription!;
+
+    await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+    await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, sync: true, follows: [digestFollow(), digestFollow('A2', 'Grace Hopper')] }), env, SYNC_READER);
+
+    const record = (await objectOf(kv)).subscription!;
+    assert.deepEqual(
+      [record.welcomeConsent, record.maxPapers, record.follows?.length, record.unsubscribeToken],
+      ['topics-from-signup-1', 10, 2, unsubscribeToken],
+    );
+
+    await switchDigestOff(env);
+    assert.equal((await objectOf(kv)).subscription, null);
+    assert.equal([...kv.values.values()].some(value => value.includes('topics-from-signup-1')), false);
+  });
+}
+
+// The verifier's burst (ENG-215): 25 authenticated requests in a row were all
+// served. One account now has ten an hour, reserved in the quota ledger.
+test('one account may send ten welcome opt-ins an hour: the next is refused with 429 and decides nothing, and the hour after it is served again', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-25T10:20:00Z') });
+  const kv = createMemoryKv();
+  const ledger = inMemoryQuotaLedger();
+  const env = { ...twoPhases(kv).phase1, REQUEST_QUOTA_LEDGER: ledger.binding };
+  const send = (body: unknown = WELCOME_YES, identity = SYNC_READER) => startDigestOptIn(optInPost(body), env, identity);
+
+  // A body the route refuses is not counted.
+  for (let index = 0; index < 12; index += 1) await assert.rejects(send({ interests: ['cs.LG'] }), refusedWith('EMAIL_INVALID_REQUEST', 400));
+  assert.deepEqual(ledger.calls, []);
+
+  const served: string[] = [];
+  for (let index = 0; index < 10; index += 1) served.push((await send()).outcome);
+  assert.deepEqual(served, ['created', ...Array.from({ length: 9 }, () => 'on')]);
+  const before = await everythingStored(kv);
+
+  for (let index = 0; index < 15; index += 1) await assert.rejects(send(), refusedWith('EMAIL_OPT_IN_RATE_LIMIT', 429));
+  assert.deepEqual(await everythingStored(kv), before);
+
+  // The limit is per account, and per hour.
+  assert.equal((await send(WELCOME_YES, { uid: 'another-reader', email: 'another@example.com', displayName: '' })).outcome, 'created');
+  t.mock.timers.setTime(Date.parse('2026-11-25T11:00:00Z'));
+  assert.equal((await send()).outcome, 'on');
+});
+
+test('without the quota ledger a welcome opt-in is a retryable 503 and writes nothing', async () => {
+  const kv = createMemoryKv();
+
+  await assert.rejects(startDigestOptIn(optInPost(WELCOME_YES), twoPhases(kv).phase2, SYNC_READER), refusedWith('EMAIL_UNAVAILABLE', 503));
+
+  assert.equal((await objectOf(kv)).version, 0);
+  assert.equal(kv.values.size, 0);
+});
+
+// The security verifier's partial failure (ENG-215): the schedule index landed
+// while the link index failed, so Monday's email went out with an unsubscribe
+// link that answered 400. The link is written first, and the schedule index
+// only once the link is there.
+for (const phase of DEPLOY_PHASES) {
+  test(`${phase}: a welcome yes whose link index write fails never writes the schedule index, so the schedule cannot reach a reader whose link does not work`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { attempted, restore } = failingIndexPut(kv, 'link');
+
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+
+    assert.equal(attempted.length, 1, 'a put was made after the link index failed');
+    assert.ok(attempted[0].startsWith('notification:unsubscribe:'));
+    assert.equal(kv.values.size, 0);
+    // The schedule lists keys under this prefix: none, so no email.
+    assert.deepEqual((await kv.list({ prefix: 'notification:subscription:' })).keys, []);
+    restore();
+
+    assert.equal((await optIn(env)).outcome, 'created');
+    const token = (await objectOf(kv)).subscription!.unsubscribeToken;
+    assert.deepEqual([...kv.values].sort(), [
+      [SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid })],
+      [`notification:unsubscribe:${token}`, SYNC_READER.uid],
+    ]);
+    await unsubscribeWithLink(env, token);
+    assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+  });
+
+  test(`${phase}: a welcome yes whose schedule index write fails leaves only the link, and the link already works`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { restore } = failingIndexPut(kv, 'schedule');
+
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    restore();
+
+    const token = (await objectOf(kv)).subscription!.unsubscribeToken;
+    assert.deepEqual([...kv.values], [[`notification:unsubscribe:${token}`, SYNC_READER.uid]]);
+    await unsubscribeWithLink(env, token);
+    assert.equal((await objectOf(kv)).subscription, null);
+    assert.equal((await optIn(env)).outcome, 'declined');
+  });
+
+  test(`${phase}: a sync whose link index write fails does not write the schedule index either, and the next sync writes both`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    assert.equal((await optIn(env)).outcome, 'created');
+    // Both indexes are gone, so the sync writes both again.
+    await Promise.all([...kv.values.keys()].map(key => kv.delete(key)));
+    const { attempted, restore } = failingIndexPut(kv, 'link');
+
+    await assert.rejects(saveSubscription(preferencesPut({ sync: true, enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'] }), env, SYNC_READER), /KV put failed/);
+
+    assert.equal(attempted.includes(SYNC_READER_KEY), false, 'the schedule index was written without its link');
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+    restore();
+
+    await saveSubscription(preferencesPut({ sync: true, enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'] }), env, SYNC_READER);
+    const token = (await objectOf(kv)).subscription!.unsubscribeToken;
+    assert.deepEqual([...kv.values.keys()].sort(), [SYNC_READER_KEY, `notification:unsubscribe:${token}`]);
+  });
+
+  test(`${phase}: a Settings save that keeps the subscription of a welcome yes not yet announced leaves its start for the retry to announce`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { restore } = failingIndexPut(kv, 'schedule');
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    restore();
+    const { unsubscribeToken } = (await objectOf(kv)).subscription!;
+
+    // The reader changes a setting before the app retries the yes.
+    await saveSubscription(preferencesPut({ enabled: true, maxPapers: 10, follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'] }), env, SYNC_READER);
+    const saved = (await objectOf(kv)) as { version: number; subscription: Subscription | null; unannounced?: string };
+    assert.deepEqual([saved.version, saved.subscription?.maxPapers, saved.unannounced], [2, 10, unsubscribeToken]);
+
+    const answers = [await optIn(env), await optIn(env)];
+    assert.deepEqual(answers.map(answer => [answer.outcome, answer.preferences.maxPapers]), [['created', 10], ['on', 10]]);
+    assert.equal(((await objectOf(kv)) as { unannounced?: string }).unannounced, undefined);
+  });
+
+  // `created` is the reader's object's to say, once, whatever KV shows.
+  for (const failing of ['notification:unsubscribe:', SYNC_READER_KEY]) {
+    test(`${phase}: a welcome yes whose ${failing === SYNC_READER_KEY ? 'schedule' : 'link'} index failed is announced once, by the retry that completes it`, async () => {
+      const kv = createMemoryKv();
+      const env = twoPhases(kv)[phase];
+      const put = kv.put.bind(kv);
+      let failed = false;
+      kv.put = async (key: string, value: string) => {
+        if (!failed && key.startsWith(failing)) {
+          failed = true;
+          throw new Error('KV put failed');
+        }
+        await put(key, value);
+      };
+
+      await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+      kv.put = put;
+
+      assert.deepEqual([(await optIn(env)).outcome, (await optIn(env)).outcome, (await optIn(env)).outcome], ['created', 'on', 'on']);
+      assert.equal(kv.values.size, 2);
+    });
+  }
+
+  test(`${phase}: a KV read that misses the schedule index of a started subscription does not announce it again`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    assert.equal((await optIn(env)).outcome, 'created');
+    const record = (await objectOf(kv)).subscription;
+    // Another location has not seen the key yet.
+    const miss = cachedMissOf(kv, SYNC_READER_KEY);
+
+    assert.deepEqual([(await optIn(env)).outcome, (await optIn(env)).outcome], ['on', 'on']);
+
+    miss.show();
+    assert.deepEqual((await objectOf(kv)).subscription, record);
+    assert.equal(kv.values.size, 2);
+  });
+
+  test(`${phase}: two retries of a welcome yes whose index failed announce it once between them`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { restore } = failingIndexPut(kv, 'schedule');
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    restore();
+
+    // Both read the creation as unannounced before either has completed it.
+    const answers = await Promise.all([optIn(env), optIn(env)]);
+
+    assert.deepEqual(answers.map(answer => answer.outcome).sort(), ['created', 'on']);
+    assert.equal((await optIn(env)).outcome, 'on');
+  });
+
+  test(`${phase}: a sync that restores the indexes of an unannounced welcome yes does not announce it, and the retry of the yes still does`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { restore } = failingIndexPut(kv, 'schedule');
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    restore();
+
+    // The reader's app opens and syncs before the yes is retried.
+    await saveSubscription(preferencesPut({ sync: true, enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG', 'stat.ML'] }), env, SYNC_READER);
+    assert.equal(kv.values.has(SYNC_READER_KEY), true, 'the sync did not restore the schedule index');
+
+    assert.deepEqual([(await optIn(env)).outcome, (await optIn(env)).outcome], ['created', 'on']);
+  });
+
+  test(`${phase}: a welcome yes cancelled before it was announced is never announced`, async () => {
+    const kv = createMemoryKv();
+    const env = twoPhases(kv)[phase];
+    const { restore } = failingIndexPut(kv, 'schedule');
+    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
+    restore();
+
+    await switchDigestOff(env);
+    assert.equal((await optIn(env)).outcome, 'declined');
+    // The reader subscribes again in Settings: that is not the welcome's start.
+    await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, SYNC_READER);
+    assert.equal((await optIn(env)).outcome, 'on');
+    assert.equal(((await objectOf(kv)) as { unannounced?: string }).unannounced, undefined);
+  });
+}
+
+test('the object announces the start of a welcome subscription once, and only while it holds that subscription', async () => {
+  const kv = createMemoryKv();
+  const stores = subscriptionsFor(kv)!;
+  const asker = (uid: string) => async (payload: unknown) => {
+    const response = await stores.get(stores.idFromName(uid)).fetch('https://papertok.internal/email-subscription', { method: 'POST', body: JSON.stringify(payload) });
+    return { status: response.status, ...(await response.json<{ unannounced?: string; announced?: boolean; resident?: boolean }>()) };
+  };
+  const ask = asker('welcome-reader');
+  const record = (unsubscribeToken: string, maxPapers = 5) => ({ uid: 'welcome-reader', unsubscribeToken, enabled: true, maxPapers });
+  assert.equal((await ask({ action: 'read' })).resident, undefined);
+  await ask({ action: 'write', expectedVersion: 0, subscription: record('tok-1'), welcome: true });
+  assert.deepEqual([(await ask({ action: 'read' })).unannounced, (await ask({ action: 'read' })).resident], ['tok-1', true]);
+
+  assert.equal((await ask({ action: 'announce' })).status, 400);
+  assert.equal((await ask({ action: 'announce', token: 'tok-other' })).announced, false);
+  // A save that keeps the subscription keeps its start unannounced.
+  await ask({ action: 'write', expectedVersion: 1, subscription: record('tok-1', 10) });
+  assert.equal((await ask({ action: 'read' })).unannounced, 'tok-1');
+
+  assert.deepEqual([(await ask({ action: 'announce', token: 'tok-1' })).announced, (await ask({ action: 'announce', token: 'tok-1' })).announced], [true, false]);
+  assert.equal((await ask({ action: 'read' })).unannounced, undefined);
+
+  // A subscription Settings started is never one to announce, and the reader stays in the object.
+  await ask({ action: 'write', expectedVersion: 2, subscription: null });
+  assert.equal((await ask({ action: 'read' })).resident, true);
+  await ask({ action: 'write', expectedVersion: 3, subscription: record('tok-2') });
+  assert.equal((await ask({ action: 'announce', token: 'tok-2' })).announced, false);
+
+  // A record another write put there (Settings in phase 2) does not make its reader a resident.
+  const moved = asker('moved-reader');
+  await moved({ action: 'write', expectedVersion: 0, subscription: { uid: 'moved-reader', unsubscribeToken: 'tok-5', enabled: true } });
+  assert.deepEqual([(await moved({ action: 'read' })).resident, (await moved({ action: 'read' })).unannounced], [undefined, undefined]);
+
+  // A start cancelled before it was announced has nothing to announce, however it was cancelled.
+  for (const [uid, cancel] of [['deleted-reader', { action: 'write', expectedVersion: 1, subscription: null }], ['closed-reader', { action: 'mark', migratable: false }]] as const) {
+    const other = asker(uid);
+    await other({ action: 'write', expectedVersion: 0, subscription: { uid, unsubscribeToken: 'tok-9', enabled: true }, welcome: true });
+    await other(cancel);
+    assert.deepEqual([(await other({ action: 'announce', token: 'tok-9' })).announced, (await other({ action: 'read' })).unannounced], [false, undefined]);
+  }
+});
+
+test('phase 1: a reader the welcome yes subscribed stays in their object when they subscribe again, so their schedule key never holds a record', async () => {
+  const kv = createMemoryKv();
+  const { phase1: env } = twoPhases(kv);
+  assert.equal((await optIn(env)).outcome, 'created');
+  await switchDigestOff(env);
+
+  await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 10 }), env, SYNC_READER);
+
+  const { subscription } = await objectOf(kv);
+  assert.deepEqual([subscription?.maxPapers, subscription?.email], [10, SYNC_READER.email]);
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.deepEqual(keysWithAddress(kv), []);
+  assert.equal((await loadSubscriptionWithState(env, SYNC_READER_KEY))?.maxPapers, 10);
+  await unsubscribeWithLink(env, subscription!.unsubscribeToken);
+  assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+
+  // A reader whose record never lived in their object is still written to KV in phase 1.
+  const other = { uid: 'kv-reader', email: 'kv-reader@example.com', displayName: '' };
+  await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, other);
+  assert.equal((await kv.get<Subscription>('notification:subscription:kv-reader', 'json'))?.email, other.email);
+});
+
+for (const phase of DEPLOY_PHASES) {
+  test(`${phase}: the schedule removes the index a late write left for a reader whose object holds no subscription`, async () => {
+    const kv = createMemoryKv();
+    const phaseEnv = twoPhases(kv)[phase];
+    assert.equal((await optIn(phaseEnv)).outcome, 'created');
+    await switchDigestOff(phaseEnv);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+    // The abandoned put of the welcome yes lands after the Off.
+    await kv.put(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
+    const env = { ...emailEnvironment(kv), EMAIL_SUBSCRIPTIONS: phaseEnv.EMAIL_SUBSCRIPTIONS, EMAIL_SUBSCRIPTION_SOURCE: phaseEnv.EMAIL_SUBSCRIPTION_SOURCE };
+
+    await withDigestUpstream((url) => { throw new Error(`Unexpected request: ${url}`); }, async () => {
+      const summary = await runEmailNotificationSchedule(env, INTEREST_NOW);
+      assert.deepEqual([summary.scanned, summary.sent, summary.failed], [1, 0, 0]);
+    });
+
+    assert.equal(kv.values.has(SYNC_READER_KEY), false, 'the index of a reader with no subscription stayed on the schedule');
+    assert.equal((await objectOf(kv)).subscription, null);
+  });
+}
+
+// The outside verifier's double fault (ENG-215, round 5): the welcome yes's
+// schedule index lands after the reader turned the email off, and their new
+// subscription in Settings fails to write its link index. The old index lets
+// the schedule find the new subscription, so the email must not go out with a
+// link that answers 400: it repairs the index first, or waits.
+const LINK_TOKEN = /notifications\/unsubscribe\?token=([A-Za-z0-9]+)/;
+for (const phase of DEPLOY_PHASES) {
+  test(`${phase}: after a late schedule index and a new subscription whose link failed to write, the schedule sends only with a working unsubscribe link`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: INTEREST_NOW - 3 * 24 * 60 * 60 * 1000 });
+    const kv = createMemoryKv();
+    const phaseEnv = twoPhases(kv)[phase];
+    const welcome = heldIndexPut(kv, 'schedule');
+    const yes = optIn(phaseEnv, { consent: DIGEST_CONSENT_FROM_SIGNUP, interests: ['cs.LG'] }).then(answer => answer, (error: unknown) => error);
+    await welcome.held;
+    t.mock.timers.tick(10_000);
+    assert.ok(refusedWith('EMAIL_UNAVAILABLE', 503)(await yes));
+    await switchDigestOff(phaseEnv);
+    // The welcome yes's schedule index lands after the Off.
+    await welcome.release();
+    welcome.restore();
+    assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+    // The reader subscribes again in Settings, and the new link index fails to write.
+    const brokenSave = failingIndexPut(kv, 'link');
+    await assert.rejects(saveSubscription(preferencesPut({ enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG'] }), phaseEnv, SYNC_READER), /KV put failed/);
+    brokenSave.restore();
+    const token = (await objectOf(kv)).subscription!.unsubscribeToken!;
+    assert.equal(kv.values.has(`notification:unsubscribe:${token}`), false);
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ['Date'], now: INTEREST_NOW });
+    const env = {
+      ...emailEnvironment(kv),
+      ...interestCorpus([{ lane: 'cs.LG', id: 'lg-cited', published: '2026-08-07T00:00:00.000Z', citationCount: 9 }]),
+      EMAIL_SUBSCRIPTIONS: phaseEnv.EMAIL_SUBSCRIPTIONS,
+      EMAIL_SUBSCRIPTION_SOURCE: phaseEnv.EMAIL_SUBSCRIPTION_SOURCE,
+    };
+
+    await withDigestUpstream(url => { throw new Error(`Unexpected request: ${url}`); }, async (upstream) => {
+      // KV cannot write the link index at the first window either: nothing is sent.
+      const brokenSend = failingIndexPut(kv, 'link', 2);
+      const postponed = await runEmailNotificationSchedule(env, INTEREST_NOW);
+      brokenSend.restore();
+      assert.deepEqual([postponed.sent, postponed.failed, postponed.failureCodes.EMAIL_UNSUBSCRIBE_LINK_UNAVAILABLE], [0, 1, 1]);
+      assert.equal(upstream.emailsTo[SYNC_READER.email], undefined);
+
+      // The window that retries a failure repairs the index and sends.
+      t.mock.timers.setTime(INTEREST_NOW + 40 * 60 * 1000);
+      const sent = await runEmailNotificationSchedule(env, INTEREST_NOW + 40 * 60 * 1000);
+      assert.deepEqual([sent.sent, sent.failed], [1, 0]);
+      const email = upstream.emailsTo[SYNC_READER.email];
+      assert.equal(email.text.match(LINK_TOKEN)?.[1], token);
+    });
+    assert.equal(kv.values.get(`notification:unsubscribe:${token}`), SYNC_READER.uid);
+    // The email's link unsubscribes the reader.
+    await unsubscribeWithLink(env, token);
+    assert.equal((await objectOf(kv)).subscription, null);
+    assert.equal(await loadSubscriptionWithState(env, SYNC_READER_KEY), null);
+  });
+}
+
+for (const change of ['a switch-off', 'a save that keeps the subscription'] as const) {
+  test(`a send cancelled by ${change} after its draft ${change === 'a switch-off' ? 'removes the link index it had to write' : 'keeps the link index the subscription still uses'}`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: INTEREST_NOW });
+    const kv = createMemoryKv();
+    const { phase2: phaseEnv } = twoPhases(kv);
+    await saveSubscription(preferencesPut({ enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG'] }), phaseEnv, SYNC_READER);
+    const { unsubscribeToken } = (await objectOf(kv)).subscription!;
+    const linkKey = `notification:unsubscribe:${unsubscribeToken}`;
+    // Lost, so the last check has to write it.
+    await kv.delete(linkKey);
+    const env = {
+      ...emailEnvironment(kv),
+      ...interestCorpus([{ lane: 'cs.LG', id: 'lg-cited', published: '2026-08-07T00:00:00.000Z', citationCount: 9 }]),
+      EMAIL_SUBSCRIPTION_SOURCE: phaseEnv.EMAIL_SUBSCRIPTION_SOURCE,
+    };
+    // The change lands between the last check's link write and its object read.
+    const stores = interceptedStores(phaseEnv.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'read' && kv.values.has(linkKey), async () => {
+      if (change === 'a switch-off') await switchDigestOff(phaseEnv);
+      else await saveSubscription(preferencesPut({ enabled: true, maxPapers: 10, follows: [], previewItems: [], interests: ['cs.LG'] }), phaseEnv, SYNC_READER);
+    });
+
+    await withDigestUpstream(url => { throw new Error(`Unexpected request: ${url}`); }, async (upstream) => {
+      await runEmailNotificationSchedule({ ...env, EMAIL_SUBSCRIPTIONS: stores }, INTEREST_NOW);
+      assert.equal(upstream.emailsTo[SYNC_READER.email], undefined);
+    });
+
+    assert.ok(stores.intercepted);
+    if (change === 'a switch-off') {
+      assert.equal(kv.values.has(linkKey), false, 'the index written for a cancelled subscription stayed');
+    } else {
+      assert.equal((await objectOf(kv)).subscription!.unsubscribeToken, unsubscribeToken);
+      assert.equal(kv.values.get(linkKey), SYNC_READER.uid, 'the index of the subscription that is still on was removed');
+    }
+  });
+}
+
+test('every unsubscribe-link index is written with an expiry: by the opt-in, by a save and before each email', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: INTEREST_NOW - 3 * 24 * 60 * 60 * 1000 });
+  const kv = createMemoryKv();
+  const expiries: unknown[] = [];
+  const put = kv.put.bind(kv);
+  kv.put = async (key: string, value: string, options?: { expirationTtl?: number }) => {
+    if (key.startsWith('notification:unsubscribe:')) expiries.push(options?.expirationTtl);
+    await put(key, value, options);
+  };
+  const { phase1: phaseEnv } = twoPhases(kv);
+  assert.equal((await optIn(phaseEnv, { consent: DIGEST_CONSENT_FROM_SIGNUP, interests: ['cs.LG'] })).outcome, 'created');
+  await switchDigestOff(phaseEnv);
+  await saveSubscription(preferencesPut({ enabled: true, maxPapers: 5, follows: [], previewItems: [], interests: ['cs.LG'] }), phaseEnv, SYNC_READER);
+  t.mock.timers.setTime(INTEREST_NOW);
+  const env = {
+    ...emailEnvironment(kv),
+    ...interestCorpus([{ lane: 'cs.LG', id: 'lg-cited', published: '2026-08-07T00:00:00.000Z', citationCount: 9 }]),
+    EMAIL_SUBSCRIPTIONS: phaseEnv.EMAIL_SUBSCRIPTIONS,
+    EMAIL_SUBSCRIPTION_SOURCE: phaseEnv.EMAIL_SUBSCRIPTION_SOURCE,
+  };
+  await withDigestUpstream(url => { throw new Error(`Unexpected request: ${url}`); }, async () => {
+    assert.equal((await runEmailNotificationSchedule(env, INTEREST_NOW)).sent, 1);
+  });
+
+  // 120 days, as privacy.html says.
+  assert.deepEqual(expiries, [120 * 24 * 60 * 60, 120 * 24 * 60 * 60, 120 * 24 * 60 * 60]);
+});
+
+test('once the sign-in account is deleted its object is set to delete everything it holds 30 days later, and neither a second call nor a purge moves that day', async (t) => {
+  const deletedAt = Date.parse('2026-11-25T10:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: deletedAt });
+  const kv = createMemoryKv();
+  const env = twoPhases(kv).phase1;
+  const stores = subscriptionsFor(kv) as ReturnType<typeof inMemorySubscriptionStores>;
+  assert.equal((await optIn(env)).outcome, 'created');
+
+  // The purge alone, as before the Auth delete, which can still be refused: the object stays.
+  await purgeEmailSubscription(env, SYNC_READER.uid);
+  assert.equal(stores.visitState(SYNC_READER.uid).alarm, null);
+  await endEmailSubscription(env, SYNC_READER.uid);
+  const ends = deletedAt + 30 * 24 * 60 * 60 * 1000;
+  assert.equal(stores.visitState(SYNC_READER.uid).alarm, ends);
+  // Again a minute later, and the purge after the Auth delete, which closes the object again.
+  t.mock.timers.setTime(deletedAt + 60_000);
+  await endEmailSubscription(env, SYNC_READER.uid);
+  await purgeEmailSubscription(env, SYNC_READER.uid);
+  assert.equal(stores.visitState(SYNC_READER.uid).alarm, ends);
+  const kept = await objectOf(kv) as { version: number; migratable: boolean; resident?: boolean };
+  assert.deepEqual([kept.migratable, kept.resident], [false, true]);
+  assert.ok(kept.version > 0);
+
+  // An alarm that fires early changes nothing and is set again.
+  t.mock.timers.setTime(ends - 60_000);
+  await stores.runAlarm(SYNC_READER.uid);
+  assert.deepEqual(await objectOf(kv), kept);
+  assert.equal(stores.visitState(SYNC_READER.uid).alarm, ends);
+
+  t.mock.timers.setTime(ends);
+  await stores.runAlarm(SYNC_READER.uid);
+  const ended = await objectOf(kv) as { version: number; subscription: unknown; migratable: boolean; cancelledAt: number; resident?: boolean };
+  assert.deepEqual([ended.version, ended.subscription, ended.migratable, ended.cancelledAt, ended.resident], [0, null, true, 0, undefined]);
+  assert.equal(stores.visitState(SYNC_READER.uid).alarm, null);
+  assert.equal(kv.values.size, 0);
+});
+
+test('a deleted account\'s object waits for its cleanup journal before it ends, a day at a time and for at most 30 more days', async (t) => {
+  const deletedAt = Date.parse('2026-11-25T10:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: deletedAt });
+  const kv = createMemoryKv();
+  const stores = subscriptionsFor(kv) as ReturnType<typeof inMemorySubscriptionStores>;
+  const ask = (payload: unknown) => callSubscriptionObject(kv, 'journal-reader', payload) as Promise<{ version: number; cleanup?: Array<{ at: number }> }>;
+  await ask({ action: 'write', expectedVersion: 0, subscription: { uid: 'journal-reader', unsubscribeToken: 'tok-1', stateId: 'state-1', enabled: true } });
+  // A cancellation whose KV deletions have not been confirmed.
+  const { cleanup } = await ask({ action: 'write', expectedVersion: 1, subscription: null });
+  assert.equal(cleanup?.length, 1);
+  await ask({ action: 'forget' });
+
+  const ends = deletedAt + 30 * 24 * 60 * 60 * 1000;
+  t.mock.timers.setTime(ends);
+  await stores.runAlarm('journal-reader');
+  assert.equal((await ask({ action: 'read' })).version, 2);
+  assert.equal(stores.visitState('journal-reader').alarm, ends + 24 * 60 * 60 * 1000);
+
+  await ask({ action: 'read', ack: cleanup.map(entry => entry.at) });
+  t.mock.timers.setTime(ends + 24 * 60 * 60 * 1000);
+  await stores.runAlarm('journal-reader');
+  assert.deepEqual(await ask({ action: 'read' }), { version: 0, subscription: null, migratable: true, cancelledAt: 0, consentRevision: 0 });
+
+  // An entry still pending 30 days after the end date does not hold the object any longer.
+  await ask({ action: 'write', expectedVersion: 0, subscription: { uid: 'journal-reader', unsubscribeToken: 'tok-2', stateId: 'state-2', enabled: true } });
+  await ask({ action: 'write', expectedVersion: 1, subscription: null });
+  await ask({ action: 'forget' });
+  const later = ends + 24 * 60 * 60 * 1000 + 30 * 24 * 60 * 60 * 1000;
+  t.mock.timers.setTime(later + 29 * 24 * 60 * 60 * 1000);
+  await stores.runAlarm('journal-reader');
+  assert.equal((await ask({ action: 'read' })).version, 2);
+  t.mock.timers.setTime(later + 30 * 24 * 60 * 60 * 1000);
+  await stores.runAlarm('journal-reader');
+  assert.equal((await ask({ action: 'read' })).version, 0);
+});
+
+// The security verifier's P3 (ENG-215, round 5): the opt-in's cleanup deletes
+// keys it wrote a moment before, and KV refuses a second write to one key
+// within a second.
+for (const failures of [1, 2] as const) {
+  test(`an opt-in cancelled before the object confirmed it answers declined when removing its link index fails ${failures === 1 ? 'once' : 'twice'}, and still removes its schedule index`, async (t) => {
+    const warnings: string[] = [];
+    t.mock.method(console, 'warn', (...parts: unknown[]) => { warnings.push(parts.map(String).join(' ')); });
+    const kv = createMemoryKv();
+    const env = twoPhases(kv).phase1;
+    let failing = 0;
+    const remove = kv.delete.bind(kv);
+    kv.delete = async (key: string) => {
+      if (failing > 0 && key.startsWith('notification:unsubscribe:')) {
+        failing -= 1;
+        throw new Error(`KV DELETE failed: 429 Too Many Requests for ${key} of ${SYNC_READER.uid}`);
+      }
+      await remove(key);
+    };
+    // The Off lands as the opt-in writes its indexes, which then land after it.
+    const put = kv.put.bind(kv);
+    let raced = false;
+    kv.put = async (key: string, value: string) => {
+      if (!raced) {
+        raced = true;
+        await switchDigestOff(env);
+        failing = failures;
+      }
+      await put(key, value);
+    };
+
+    const answer = await optIn(env);
+
+    assert.ok(raced);
+    assert.equal(answer.outcome, 'declined');
+    assert.equal(kv.values.has(SYNC_READER_KEY), false, 'the schedule index stayed');
+    // Retried once after a second; a second failure leaves the index to expire.
+    assert.equal(linkIndexes(kv).length, failures === 1 ? 0 : 1);
+    // The log says it failed and names neither the key, its token nor the account.
+    assert.deepEqual(warnings, failures === 1 ? [] : ['Could not remove an index the opt-in wrote Error']);
+  });
+}
+
+// The outside verifier's P2 (ENG-215, round 5). "Send test" saves first, which
+// writes the link index, and KV refuses another write to that key within a second.
+function refusingLinkWritesWithinASecond(kv: KVNamespace) {
+  const put = kv.put.bind(kv) as (key: string, value: string, options?: unknown) => Promise<void>;
+  const last = new Map<string, number>();
+  const refusals = { count: 0, first: () => {} };
+  kv.put = (async (key: string, value: string, options?: unknown) => {
+    if (key.startsWith('notification:unsubscribe:')) {
+      if (performance.now() - (last.get(key) ?? -Infinity) < 1_000) {
+        refusals.count += 1;
+        refusals.first();
+        throw new Error('KV PUT failed: 429 Too Many Requests');
+      }
+      last.set(key, performance.now());
+    }
+    await put(key, value, options);
+  }) as typeof kv.put;
+  return refusals;
+}
+
+for (const source of ['kv', 'object']) {
+  test(`a test email sent right after the save that wrote its link index waits out the second in which KV refuses that key (${source})`, async (t) => {
+    const h = testEmailHarness(t);
+    h.env.EMAIL_SUBSCRIPTION_SOURCE = source;
+    const refusals = refusingLinkWritesWithinASecond(h.env.NOTIFICATION_STORE!);
+    await h.subscribe();
+
+    assert.equal((await h.sendTest()).ok, true);
+
+    assert.deepEqual([refusals.count, h.calls.resend], [1, 1]);
+  });
+
+  for (const decision of ['an Off', 'an Off and a new On'] as const) {
+    test(`${decision} saved while a test email waits for its link write cancels the email, and the link index written after it does not stay (${source})`, async (t) => {
+      const h = testEmailHarness(t);
+      h.env.EMAIL_SUBSCRIPTION_SOURCE = source;
+      const kv = h.env.NOTIFICATION_STORE!;
+      const links = async () => (await kv.list({ prefix: 'notification:unsubscribe:' })).keys.map(key => key.name);
+      const refusals = refusingLinkWritesWithinASecond(kv);
+      await h.subscribe();
+      const [first] = await links();
+      const refused = new Promise<void>((resolve) => { refusals.first = resolve; });
+
+      const sending = h.sendTest().then(() => null, (error: unknown) => error);
+      await refused;
+      await h.unsubscribe();
+      if (decision !== 'an Off') await h.subscribe();
+      const decided = await links();
+      assert.equal(decided.length, decision === 'an Off' ? 0 : 1);
+
+      assert.ok(refusedWith('EMAIL_SUBSCRIPTION_REQUIRED', 409)(await sending));
+      assert.equal(h.calls.resend, 0);
+      assert.ok(first && !decided.includes(first));
+      assert.deepEqual(await links(), decided);
+    });
+  }
+}
+
 // Every KV key that holds or points at a subscription expires unless the
 // schedule renews it while the subscription is active.
 const KEY_TTL_SECONDS = 120 * 24 * 60 * 60;
@@ -7764,6 +8974,58 @@ test('phase 1: an unsubscribe that lands while the schedule renews a record has 
   assert.equal(kv.values.has(SYNC_READER_KEY), false);
   assert.equal(kv.values.has(linkKey), false);
   assert.deepEqual(keysWithAddress(kv), []);
+});
+
+test('phase 1: the schedule index of a reader the welcome subscribed expires, is renewed while they stay subscribed, and is not once a cancellation kept it for its cleanup journal', async (t) => {
+  t.after(stubFetch(jsonResponse(503, {})));
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  assert.equal((await optIn(phase1)).outcome, 'created');
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+
+  kv.expirations.set(SYNC_READER_KEY, daysAfterWindow(30));
+  await windowIn(kv, phase1, RENEWAL_WINDOW);
+  assert.notEqual(kv.expirations.get(SYNC_READER_KEY), daysAfterWindow(30));
+
+  // Every KV delete fails, so the switch-off keeps the index for its journal.
+  const remove = kv.delete.bind(kv);
+  kv.delete = async () => { throw new Error('KV DELETE failed: 503'); };
+  await switchDigestOff(phase1).catch(() => undefined);
+  assert.notDeepEqual(await journalOf(kv), []);
+  assert.equal(kv.values.has(SYNC_READER_KEY), true);
+  kv.expirations.set(SYNC_READER_KEY, daysAfterWindow(30));
+  await windowIn(kv, phase1, RENEWAL_WINDOW);
+  kv.delete = remove;
+  assert.equal(kv.expirations.get(SYNC_READER_KEY), daysAfterWindow(30));
+});
+
+test('phase 1: when removing an index left for a welcome reader who switched off fails, the window still gives that index an expiry, and the next window removes it', async (t) => {
+  t.after(stubFetch(jsonResponse(503, {})));
+  const kv = createMemoryKv();
+  const { phase1 } = twoPhases(kv);
+  assert.equal((await optIn(phase1)).outcome, 'created');
+  await switchDigestOff(phase1);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
+  // An index write that landed after the switch-off, from a Worker before keys expired.
+  kv.values.set(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
+  kv.expirations.delete(SYNC_READER_KEY);
+  kv.ttls.delete(SYNC_READER_KEY);
+
+  const remove = kv.delete.bind(kv);
+  kv.delete = async (key: string) => {
+    if (key === SYNC_READER_KEY) throw new Error('KV DELETE failed: 503');
+    return remove(key);
+  };
+  const failed = await windowIn(kv, phase1, RENEWAL_WINDOW);
+  kv.delete = remove;
+  assert.equal(failed.failed, 1);
+  // Renewal runs in `finally`, after the failed cleanup.
+  assert.equal(kv.values.get(SYNC_READER_KEY), JSON.stringify({ uid: SYNC_READER.uid }));
+  assert.equal(kv.ttls.get(SYNC_READER_KEY), KEY_TTL_SECONDS);
+
+  await windowIn(kv, phase1, RENEWAL_WINDOW);
+  assert.equal(kv.values.has(SYNC_READER_KEY), false);
 });
 
 test('phase 1: a cancelled record a cached read returns without an expiry is deleted, not written back', async (t) => {

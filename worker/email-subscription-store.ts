@@ -26,9 +26,14 @@ type SubscriptionTransaction = LedgerTransaction & Pick<DurableObjectTransaction
  * Grants and withdrawals advance `consentRevision` independently of the
  * subscription version, so they invalidate pending consent and visit writes
  * without invalidating a weekly digest draft.
+ * `resident` is true once a welcome yes has put the reader's record in the
+ * object (see `RESIDENT_KEY`). `unannounced` is the token of a subscription a welcome yes
+ * created whose start no caller has been told yet (see `UNANNOUNCED_KEY`).
+ * A `read` returns both. `announced` is true on the answer of the one
+ * `announce` that announces it.
  */
-export interface SubscriptionSlot<Record = unknown> { version: number; subscription: Record | null; migratable: boolean; cancelledAt?: number; token?: string; cleanup?: CleanupEntry[]; reactivation?: ReactivationConsent; consentRevision?: number }
-export interface SubscriptionStorePayload { action?: unknown; expectedVersion?: unknown; expectedConsentRevision?: unknown; subscription?: unknown; migratable?: unknown; token?: unknown; ack?: unknown; email?: unknown }
+export interface SubscriptionSlot<Record = unknown> { version: number; subscription: Record | null; migratable: boolean; cancelledAt?: number; token?: string; cleanup?: CleanupEntry[]; reactivation?: ReactivationConsent; consentRevision?: number; resident?: boolean; unannounced?: string; announced?: boolean }
+export interface SubscriptionStorePayload { action?: unknown; expectedVersion?: unknown; expectedConsentRevision?: unknown; subscription?: unknown; migratable?: unknown; token?: unknown; ack?: unknown; email?: unknown; welcome?: unknown }
 /**
  * One record the object deleted, by the version that step reached (`at`): its
  * delivery state id and unsubscribe token, which name the KV keys it leaves
@@ -51,15 +56,63 @@ const CANCELLED_AT_KEY = 'cancelledAt';
 const TOKEN_KEY = 'token';
 const CLEANUP_KEY = 'cleanup';
 const REACTIVATION_KEY = 'reactivation';
+/**
+ * True once a welcome yes (`write` with `welcome: true`) has put a record in
+ * this object, and removed only with everything else when a deleted account's
+ * object ends (`forget`). In phase 1 such a reader stays here: when
+ * they subscribe again after a cancellation, the record is written to the
+ * object, never to KV. Their schedule key in KV therefore only ever holds the
+ * index `{"uid"}`, so an index write that lands late, behind a later
+ * unsubscribe and re-subscribe, puts the same value again and cannot replace
+ * a record (ENG-215). The mark holds no address or preference and stays with
+ * the version, also after a cancellation or an account deletion. A reader
+ * phase 2 moved is not marked: after a rollback, phase 1 writes them to KV
+ * again when they subscribe after a cancellation, as before.
+ */
+const RESIDENT_KEY = 'resident';
+/**
+ * The unsubscribe token of a subscription that a welcome yes created
+ * (`write` with `welcome: true`) and whose start has not been announced. It is
+ * written in the same transaction as that subscription, and it goes in the
+ * transaction that announces it (`announce`) or with the subscription. So the
+ * answer `created` of `POST /notifications/opt-in` is decided here, once,
+ * whatever a KV read says: a creation whose index write failed is announced
+ * by the retry that completes it, and nothing announces it twice.
+ */
+const UNANNOUNCED_KEY = 'unannounced';
 const CONSENT_REVISION_KEY = 'consentRevision';
 const LAST_VISIT_KEY = 'lastVisitAt';
 const HOUR_MS = 60 * 60 * 1000;
 const VISIT_RETENTION_MS = 30 * 24 * HOUR_MS;
+/**
+ * When the object of a deleted account deletes what it holds (`forget`).
+ * Until then its marks keep a request that passed the identity check before
+ * the deletion from writing a subscription again, and let the schedule remove
+ * a KV index written late (`RESIDENT_KEY`). Thirty days is far beyond either.
+ */
+const FORGET_AT_KEY = 'forgetAt';
+const FORGET_AFTER_MS = 30 * 24 * HOUR_MS;
+/**
+ * A forget postponed by the cleanup journal is tried again a day later, for
+ * up to 30 more days: the schedule retries those KV deletions in every window,
+ * so one still failing then is not going to succeed, and the KV keys it lists
+ * expire on their own, except a schedule index that may then stay.
+ */
+const FORGET_RETRY_MS = 24 * HOUR_MS;
+const FORGET_WAIT_LIMIT_MS = 30 * 24 * HOUR_MS;
+/** Every key the object stores: a deleted account's object deletes them all. */
+const STORED_KEYS = [
+  VERSION_KEY, SUBSCRIPTION_KEY, CLOSED_KEY, CANCELLED_AT_KEY, TOKEN_KEY, CLEANUP_KEY, REACTIVATION_KEY,
+  RESIDENT_KEY, UNANNOUNCED_KEY, CONSENT_REVISION_KEY, LAST_VISIT_KEY, FORGET_AT_KEY,
+];
 
 async function clearReactivation(transaction: SubscriptionTransaction, nextRevision: number) {
   await transaction.delete(REACTIVATION_KEY);
   await transaction.delete(LAST_VISIT_KEY);
-  await transaction.deleteAlarm();
+  // The alarm also ends a deleted account's object, and stays set for that.
+  const forgetAt = await transaction.get<number>(FORGET_AT_KEY);
+  if (forgetAt === undefined) await transaction.deleteAlarm();
+  else await transaction.setAlarm(forgetAt);
   await transaction.put(CONSENT_REVISION_KEY, nextRevision);
 }
 
@@ -118,6 +171,12 @@ function json(payload: unknown, status = 200) {
  * object for another subscription after the link was checked is not cancelled.
  * Once a write raised the version past the reopening mark, the token that
  * counts is the one of the subscription the object holds, if any.
+ *
+ * The object makes no request of its own and never waits on one: every action
+ * is one storage transaction. A step that held other requests while it
+ * awaited KV (`blockConcurrencyWhile`) would be reset by the platform after 30
+ * seconds, taking a queued unsubscribe with it, so the Worker writes the KV
+ * indexes and the object only answers what it holds.
  */
 export class EmailSubscriptionStore {
   declare state: { storage: LedgerStorage<SubscriptionTransaction> };
@@ -126,8 +185,32 @@ export class EmailSubscriptionStore {
     this.state = state;
   }
 
+  /**
+   * Expires the last visit, or ends the object of a deleted account: from its
+   * `forgetAt` on, every key the object holds is deleted, the version with
+   * them. While the cleanup journal still lists KV keys to delete, it waits a
+   * day at a time, for up to 30 more days: the schedule keeps the reader's KV
+   * index for those entries and tries them again in each window, and needs the
+   * object to do so.
+   */
   async alarm() {
-    await this.state.storage.transaction(async transaction => { await liveVisit(transaction); });
+    await this.state.storage.transaction(async (transaction) => {
+      const forgetAt = await transaction.get<number>(FORGET_AT_KEY);
+      if (forgetAt === undefined) {
+        await liveVisit(transaction);
+        return;
+      }
+      if (Date.now() < forgetAt) {
+        await transaction.setAlarm(forgetAt);
+        return;
+      }
+      if (Date.now() < forgetAt + FORGET_WAIT_LIMIT_MS && (await transaction.get<CleanupEntry[]>(CLEANUP_KEY))?.length) {
+        await transaction.setAlarm(Date.now() + FORGET_RETRY_MS);
+        return;
+      }
+      for (const key of STORED_KEYS) await transaction.delete(key);
+      await transaction.deleteAlarm();
+    });
   }
 
   async fetch(request: Request) {
@@ -138,10 +221,13 @@ export class EmailSubscriptionStore {
     const optIn = payload?.action === 'reactivation-on';
     const optOut = payload?.action === 'reactivation-off';
     const visit = payload?.action === 'visit';
+    const announce = payload?.action === 'announce';
+    const forget = payload?.action === 'forget';
     const record = payload?.subscription;
     if (
       !payload
-      || (!write && !mark && !optIn && !optOut && !visit && payload.action !== 'read')
+      || (!write && !mark && !optIn && !optOut && !visit && !announce && !forget && payload.action !== 'read')
+      || (announce && (typeof payload.token !== 'string' || !payload.token))
       || ((optIn || visit) && (!Number.isInteger(payload.expectedVersion)
         || !Number.isInteger(payload.expectedConsentRevision)
         || typeof payload.email !== 'string' || !payload.email
@@ -169,6 +255,23 @@ export class EmailSubscriptionStore {
       const token = issued?.version === version && typeof issued.token === 'string' ? issued.token : undefined;
       const reactivation = await transaction.get<ReactivationConsent>(REACTIVATION_KEY);
       const consentRevision = (await transaction.get<number>(CONSENT_REVISION_KEY)) ?? 0;
+      const unannounced = await transaction.get<string>(UNANNOUNCED_KEY);
+      if (forget) {
+        // Account deletion, once the sign-in account is gone. A repeated call
+        // keeps the first date, and the purge that runs beside it closes the
+        // object again without moving that date (clearReactivation).
+        const forgetAt = (await transaction.get<number>(FORGET_AT_KEY)) ?? Date.now() + FORGET_AFTER_MS;
+        await transaction.put(FORGET_AT_KEY, forgetAt);
+        await transaction.setAlarm(forgetAt);
+        return { status: 200, slot: { version, subscription, migratable, cancelledAt } };
+      }
+      if (announce) {
+        // Only for the subscription the object still holds: one cancelled or
+        // replaced since has nothing to announce.
+        const announced = unannounced === payload.token && recordField(subscription, 'unsubscribeToken') === payload.token;
+        if (announced) await transaction.delete(UNANNOUNCED_KEY);
+        return { status: 200, slot: { version, subscription, migratable, cancelledAt, announced } };
+      }
       if (optIn || optOut || visit) {
         const slot = { version, subscription: null, migratable };
         if (optOut) {
@@ -219,7 +322,8 @@ export class EmailSubscriptionStore {
           if (cleanup.length) await transaction.put(CLEANUP_KEY, cleanup);
           else await transaction.delete(CLEANUP_KEY);
         }
-        return { status: 200, slot: { version, subscription, migratable, cancelledAt, token, reactivation, consentRevision, ...(cleanup.length ? { cleanup } : {}) } };
+        const resident = (await transaction.get(RESIDENT_KEY)) === true;
+        return { status: 200, slot: { version, subscription, migratable, cancelledAt, token, reactivation, consentRevision, ...(resident ? { resident } : {}), ...(unannounced ? { unannounced } : {}), ...(cleanup.length ? { cleanup } : {}) } };
       }
       if (mark) {
         // The subscription a closing mark would cancel: the one the last
@@ -244,6 +348,7 @@ export class EmailSubscriptionStore {
         if (reopenedFor) await transaction.put(TOKEN_KEY, { token: reopenedFor, version: next });
         else await transaction.delete(TOKEN_KEY);
         await transaction.delete(SUBSCRIPTION_KEY);
+        if (unannounced) await transaction.delete(UNANNOUNCED_KEY);
         // A record the object held, which a phase 1 Worker reaches after a
         // rollback, is journaled as a deleting write's is. A mark over an
         // object that holds none reads no journal and answers without it.
@@ -268,6 +373,13 @@ export class EmailSubscriptionStore {
       // The record carries its own token from here on; a reopening mark's copy
       // would only outlive an unsubscribe or an account deletion.
       await transaction.delete(TOKEN_KEY);
+      const written = recordField(record, 'unsubscribeToken');
+      if (payload.welcome === true && written) {
+        await transaction.put(UNANNOUNCED_KEY, written);
+        await transaction.put(RESIDENT_KEY, true);
+      } else if (unannounced && unannounced !== written) {
+        await transaction.delete(UNANNOUNCED_KEY);
+      }
       if (record !== null) {
         await transaction.put(SUBSCRIPTION_KEY, record);
         return { status: 200, slot: { version: next, subscription: record, migratable: false, cancelledAt, reactivation: keepsConsent ? reactivation : undefined, consentRevision: reactivation && !keepsConsent ? consentRevision + 1 : consentRevision } };
