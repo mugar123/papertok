@@ -1,3 +1,5 @@
+import { handleAuthorPortrait } from './author-portrait.ts';
+import { AUTHOR_PORTRAIT_UPLOAD_PATHS, handleAuthorPortraitUpload } from './author-portrait-upload.ts';
 import { readBoundedBytes } from './bounded-body.ts';
 import { MAX_REQUEST_BYTES as MAX_REWRITE_REQUEST_BYTES } from './ai-rewrite.ts';
 import { INSTITUTION_VERIFICATION_PATH, handleInstitutionVerificationRequest } from './institution-verification.ts';
@@ -193,12 +195,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       status: 204,
       headers: {
         ...corsHeaders(origin, env),
-        'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'authorization, content-type',
         'access-control-max-age': '86400',
       },
     });
   }
+  if (url.pathname === '/author-portrait') return handleAuthorPortrait(request, env);
+  if (AUTHOR_PORTRAIT_UPLOAD_PATHS.has(url.pathname)) return handleAuthorPortraitUpload(request, env);
   if (url.pathname === AUTHOR_METRIC_SAVE_PATH) {
     const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
     if (!allowedOrigins(env).has(origin)) return new Response(null, { status: 403, headers });
