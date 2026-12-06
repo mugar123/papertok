@@ -218,8 +218,11 @@ Every PR needs a `## Documentation` section containing one of these statements:
 - `Not needed:` followed by the reason existing documentation remains accurate.
 
 The existing `pr-body` workflow checks that this explanation exists alongside
-verification and review evidence. Its checker runs from the base branch, so a
-PR cannot change the rules used to judge its own description. The new requirement
+verification and review evidence. Its checker is checked out from the base
+commit, so a PR's edits to `scripts/check-pr-body.ts` do not judge its own
+description. It runs on `pull_request`, because GitHub refuses
+`pull_request_target` on public repositories by default, so a PR can still edit
+the workflow file itself: the check is a reviewing aid, not a guarantee. The new requirement
 takes effect after this checker reaches the base branch. A changed Markdown file
 or a passing check does not prove its claims are correct.
 
