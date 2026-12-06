@@ -42,8 +42,9 @@ function memoryAdmin<Documents extends Record<string, FirestoreData>>(seed: Docu
     commits,
     projectId: PROJECT_ID,
     name: (segments: string[]) => `projects/${PROJECT_ID}/databases/(default)/documents/${segments.join('/')}`,
-    async getDocument<T extends object = FirestoreData>(segments: string[]) {
-      return (documents[segments.join('/')] ?? null) as T | null;
+    async getDocument<T extends object = FirestoreData, Meta extends boolean = false>(segments: string[], { withMeta }: { withMeta?: Meta } = {}) {
+      const data = documents[segments.join('/')];
+      return (data ? withMeta ? { data, updateTime: 'current' } : data : null) as (Meta extends true ? { data: T; updateTime?: string } : T) | null;
     },
     async runQuery<T extends object = FirestoreData>({
       parentSegments = [],

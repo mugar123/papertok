@@ -663,6 +663,22 @@ test('the pending ORCID connection is closed to its own account', async () => {
   await assertFails(setDoc(doc(db, 'users', ALICE, 'orcid', 'link'), { stateHash: 'mine', createdAt: 2 }));
 });
 
+test('portrait ownership and pending uploads are server-only even for the author', async () => {
+  await reset();
+  const paths = [`authorPortraits/${ORCID.id}`, `users/${ALICE}/orcid/portrait`, 'authorPortraitUploads/pending-version'];
+  await testEnv.withSecurityRulesDisabled(async context => {
+    for (const path of paths) await setDoc(doc(context.firestore(), path), { uid: ALICE, orcid: ORCID.id });
+  });
+  for (const db of [asAlice(), asBob(), asGuest()]) {
+    for (const path of paths) {
+      const ref = doc(db, path);
+      await assertFails(getDoc(ref));
+      await assertFails(setDoc(ref, { uid: ALICE, orcid: ORCID.id }));
+      await assertFails(deleteDoc(ref));
+    }
+  }
+});
+
 // What the account said about the works OpenAlex attributes to its iD
 // (src/services/orcid-work-decisions-service.ts), written as the app writes it.
 test('an account with an ORCID iD keeps its own decisions about the works attributed to it', async () => {
