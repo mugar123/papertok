@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import reportApi from './index.ts';
 import { audioKey } from './read-aloud-tts.ts';
-import { RequestQuotaLedger } from './request-quota-ledger.ts';
+import { RequestQuotaLedger, peekRequestQuota } from './request-quota-ledger.ts';
 
 const ROUTE = 'https://papertok-report-api.example/tts/paragraph';
 const ORIGIN = 'https://papertok.app';
@@ -39,16 +39,19 @@ function ledgerObject() {
 
 /**
  * Accepts every reservation of characters, except those of a period named in `refused`, which are
- * refused with its scope, and records them in `calls`. The count of an account's papers and its
+ * refused with its scope, and records them in `calls`. A peek at characters, recorded in `peeks`,
+ * finds none of the reader's left where a reservation would be refused for the reader (`user`). The count of an account's papers and its
  * markers (`tts:paper…`), recorded in `markers`, and the turns earlier versions took in the ledger
  * (`tts:making:`) are answered by the ledger's own objects, one per period.
  */
 function recordingLedger({ accepted = true, scope = '', refused = {} }: { accepted?: boolean; scope?: string; refused?: Record<string, string> } = {}) {
   const calls: Array<{ period: string; action: string; amount: number; subjectLimit: number; globalLimit: number }> = [];
+  const peeks: typeof calls = [];
   const markers: Array<{ period: string; action: string }> = [];
   const objects = new Map<string, ReturnType<typeof ledgerObject>>();
   return {
     calls,
+    peeks,
     markers,
     idFromName: (period: string) => period,
     get: (period: string) => ({
@@ -59,8 +62,12 @@ function recordingLedger({ accepted = true, scope = '', refused = {} }: { accept
           if (!objects.has(period)) objects.set(period, ledgerObject());
           return objects.get(period)!.fetch(new Request(url, options));
         }
-        calls.push(call);
         const refusal = Object.entries(refused).find(([name]) => period.startsWith(name))?.[1];
+        if (call.action === 'peek') {
+          peeks.push(call);
+          return Response.json({ accepted: true, remaining: (refusal ?? (accepted ? '' : scope)) === 'user' ? 0 : 100_000 });
+        }
+        calls.push(call);
         const answer = refusal ? { accepted: false, scope: refusal } : { accepted, ...(scope ? { scope } : {}) };
         return new Response(JSON.stringify({ remaining: 100, ...answer }));
       },
@@ -223,8 +230,9 @@ test('a paragraph nobody has heard is read by Cartesia once, charged by its leng
     { cartesia: cartesiaAudio },
     () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, bucket), { waitUntil: work => { outlives.push(work); } })),
   );
-  // The making of the paragraph is handed to the runtime, so it ends even when its reader has left.
-  assert.equal(outlives.length, 2);
+  // The making of the paragraph is handed to the runtime, so it ends even when its reader has left,
+  // and so are the edge cache's copy and the lease given back.
+  assert.equal(outlives.length, 3);
   await Promise.all(outlives);
 
   assert.equal(response.status, 200);
@@ -316,11 +324,12 @@ test('a paragraph stored by either provider is served without calling one or spe
   }
 });
 
-test('a reader past their daily allowance is refused before either provider is called', async () => {
+test('a reader past their daily allowance is refused before either provider is called, and before the paragraph lease is written', async () => {
   const ledger = recordingLedger({ accepted: false, scope: 'user' });
+  const bucket = memoryBucket();
   const { response, calls } = await withProviders(
     { elevenlabs: elevenLabsAudio, cartesia: cartesiaAudio },
-    () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, memoryBucket()))),
+    () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, bucket))),
   );
 
   assert.equal(response.status, 429);
@@ -328,7 +337,10 @@ test('a reader past their daily allowance is refused before either provider is c
   assert.equal(payload.code, 'AI_QUOTA_EXHAUSTED');
   assert.equal(payload.quota.scope, 'user');
   assert.equal(calls.length, 0);
-  assert.equal(ledger.calls.length, 1);
+  // Read, not reserved: nothing is taken from the reader or the provider's day.
+  assert.deepEqual(ledger.peeks.map(call => [call.period.split(':')[1], call.amount]), [['cartesia', TEXT.length]]);
+  assert.equal(ledger.calls.length, 0);
+  assert.deepEqual(bucket.puts, []);
 });
 
 test('when both providers fail, both give the characters back and the last refusal is reported', async () => {
@@ -344,7 +356,7 @@ test('when both providers fail, both give the characters back and the last refus
     const { response, calls } = await withProviders(replies, () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, bucket), { waitUntil: work => { outlives.push(work); } })));
     // What the runtime is handed ends without an error of its own, with the turn given back.
     await assert.doesNotReject(Promise.all(outlives));
-    assert.equal(outlives.length, 1);
+    assert.equal(outlives.length, 2);
     assert.equal(response.status, status);
     assert.equal((await response.json<{ code: string }>()).code, code);
     assert.deepEqual(calls.map(call => call.provider), ['cartesia', 'elevenlabs']);
@@ -603,7 +615,8 @@ test('a clip stored while waiting for the turn is served without a provider or t
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), CARTESIA_MP3);
   assert.equal(calls.length, 0);
   assert.deepEqual(ledger.calls, []);
-  assert.deepEqual(ledger.markers, []);
+  // The paper's allowance was looked at before the turn, and nothing was reserved.
+  assert.deepEqual(ledger.markers.filter(call => call.action !== 'peek'), []);
 });
 
 test('a clip the bucket reports but cannot read is answered as unavailable, without a provider', async () => {
@@ -896,4 +909,217 @@ test('a paper is marked voiced only when every audio the viewer names is stored,
   assert.equal(invalid.status, 400);
   const unsigned = await reportApi.fetch(papersRequest({ papers: ['paper-a'] }, null), environment);
   assert.equal(unsigned.status, 401);
+});
+
+/** Lets `answer` reply for the ledger, or fail, in place of its objects; undefined passes the call through. */
+function interceptLedger(
+  ledger: ReturnType<typeof recordingLedger>,
+  answer: (period: string, action: string, forward: () => Promise<Response>) => Promise<Response> | undefined,
+) {
+  const get = ledger.get;
+  ledger.get = (period: string) => {
+    const stub = get(period);
+    return {
+      fetch: (url: RequestInfo | URL, options?: RequestInit) => {
+        const forward = () => stub.fetch(url, options);
+        return answer(period, JSON.parse(options!.body as string).action, forward) ?? forward();
+      },
+    };
+  };
+}
+
+const lostConnection = () => new TypeError('Network connection lost.');
+const throttled = () => new Error('put: Reduce your concurrent request rate for the same object. (10058)');
+const papersLeftOf = async (environment: WorkerEnv) => (await (await signedIn(() => reportApi.fetch(papersRequest({ usage: true }), environment))).json<{ papersLeft: number }>()).papersLeft;
+
+test('a ledger call that throws while a paper is counted gives back what it took and the paper\'s claim', async () => {
+  // The account's count cannot be reached at all; or the counted mark is committed and its answer lost.
+  for (const fault of ['slot', 'mark'] as const) {
+    const ledger = recordingLedger();
+    const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '2' });
+    let failing = true;
+    interceptLedger(ledger, (period, action, forward) => {
+      if (!failing || action !== 'reserve') return undefined;
+      if (fault === 'slot' && period.startsWith('tts:papers:')) {
+        failing = false;
+        return Promise.reject(lostConnection());
+      }
+      if (fault === 'mark' && period.startsWith('tts:paper:')) {
+        failing = false;
+        return forward().then(() => { throw lostConnection(); });
+      }
+      return undefined;
+    });
+    const ask = () => withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)));
+    const failed = await ask();
+    assert.equal(failed.response.status, 503, fault);
+    assert.equal((await failed.response.json<{ code: string }>()).code, 'AI_UNAVAILABLE', fault);
+    assert.equal(failed.calls.length, 0, `${fault}: no provider is paid`);
+    assert.equal(await papersLeftOf(environment), 2, `${fault}: the day's papers are whole`);
+
+    // The claim was given back, so the next listen counts the paper at once instead of waiting for the claim.
+    const started = Date.now();
+    const retried = await ask();
+    assert.equal(retried.response.status, 200, fault);
+    assert.ok(Date.now() - started < 5_000, `${fault}: the retry did not wait for a leaked claim`);
+    assert.equal(await papersLeftOf(environment), 1, fault);
+  }
+});
+
+test('a paper is given back only once its counted mark is: a mark the ledger fails to release keeps the paper and its slot', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket(), { TTS_DAILY_USER_PAPERS: '2' });
+  interceptLedger(ledger, (period, action) => (period.startsWith('tts:paper:') && action === 'release'
+    ? Promise.resolve(new Response('', { status: 503 }))
+    : undefined));
+  const failed = await withProviders(
+    { cartesia: () => new Response('down', { status: 503 }), elevenlabs: () => new Response('down', { status: 503 }) },
+    () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)),
+  );
+  assert.equal(failed.response.status, 502);
+  const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+  // Still counted, so its slot is not refunded: refunded, the paper would stay open for free.
+  assert.deepEqual(await usage.json(), { papersLeft: 1, dailyPapers: 2, paperOpen: true });
+});
+
+test('a paper\'s claim is held only while the paper is counted, never across a provider\'s call', async () => {
+  const ledger = recordingLedger();
+  const environment = env(ledger, memoryBucket());
+  const day = new Date().toISOString().slice(0, 10);
+  const hash = createHash('sha256').update(`${day}\nuser-1\npaper-a`).digest('hex');
+  const claim = () => peekRequestQuota(ledger as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'], {
+    periodKey: `tts:paper-claim:${hash}`, subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1,
+  });
+  let during: number | undefined;
+  const { response, calls } = await withProviders({
+    cartesia: async () => {
+      during = (await claim()).remaining;
+      return cartesiaAudio();
+    },
+  }, () => signedIn(() => reportApi.fetch(paragraphRequest({ text: TEXT, paperId: 'paper-a' }), environment)));
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(during, 1, 'the claim is free while the provider reads');
+  assert.equal((await claim()).remaining, 1);
+});
+
+test('an account out of papers is refused before the paragraph lease is written', async () => {
+  const bucket = memoryBucket();
+  const environment = env(recordingLedger(), bucket, { TTS_DAILY_USER_PAPERS: '1' });
+  const ask = (text: string, paperId: string) => withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest({ text, paperId }), environment)));
+  assert.equal((await ask(`${TEXT} One.`, 'paper-a')).response.status, 200);
+  bucket.puts.length = 0;
+  const refused = await ask(`${TEXT} Two.`, 'paper-b');
+  assert.equal(refused.response.status, 429);
+  assert.equal((await refused.response.json<{ quota: { scope: string } }>()).quota.scope, 'user');
+  assert.equal(refused.calls.length, 0);
+  assert.deepEqual(bucket.puts, [], 'no lease is written or given back');
+});
+
+test('a lease whose release R2 throttles is given back on a retry, after the reader has the audio', async () => {
+  const bucket = memoryBucket();
+  const lease = await leaseOf();
+  const put = bucket.put;
+  let releases = 0;
+  bucket.put = async (name: string, value: ArrayBuffer | string, options?: PutOptions) => {
+    if (name === lease && typeof value === 'string' && value.endsWith(' released') && releases++ === 0) throw throttled();
+    return put(name, value, options);
+  };
+  const background: Promise<unknown>[] = [];
+  const { response, calls } = await withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest(), env(recordingLedger(), bucket), { waitUntil: work => { background.push(work); } })));
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(releases, 1, 'the reader is answered before the retry');
+  await Promise.all(background);
+  assert.equal(releases, 2);
+  assert.match(new TextDecoder().decode(bucket.objects.get(lease)), /^[0-9a-f-]{36} released$/);
+  assert.equal(bucket.metadata.get(lease)?.expiresAt, '0');
+});
+
+test('a lease write R2 throttles makes the request wait and look for the clip, without a provider or a failure', async () => {
+  const key = await audioKey('cartesia', TEXT);
+  const bucket = memoryBucket();
+  const lease = await leaseOf();
+  const put = bucket.put;
+  let throttles = 0;
+  bucket.put = async (name: string, value: ArrayBuffer | string, options?: PutOptions) => {
+    if (name === lease && throttles++ === 0) {
+      // Another request has just taken the lease, and stores the clip while this one waits.
+      setTimeout(() => bucket.objects.set(`${key}.mp3`, CARTESIA_MP3), 100);
+      throw throttled();
+    }
+    return put(name, value, options);
+  };
+  const ledger = recordingLedger();
+  const { response, calls } = await withProviders({ cartesia: cartesiaAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, bucket))));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-tts-audio'), key);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), CARTESIA_MP3);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(ledger.calls, []);
+});
+
+test('a paper is not given back while another of its paragraphs is being made', async () => {
+  const environment = env(recordingLedger(), memoryBucket(), { TTS_DAILY_USER_PAPERS: '2', ELEVENLABS_API_KEY: undefined });
+  let secondReached!: () => void;
+  const reached = new Promise<void>(resolve => { secondReached = resolve; });
+  let second: Promise<Response> | undefined;
+  const { response: responses, calls } = await withProviders({
+    cartesia: async () => {
+      if (!second) {
+        // While the paper's first paragraph is read, the viewer asks for the next one.
+        second = reportApi.fetch(paragraphRequest({ text: `${TEXT} Two.`, paperId: 'paper-a' }), environment);
+        await reached;
+        return new Response('down', { status: 500 });
+      }
+      secondReached();
+      // The first paragraph fails, and its request would give the paper back, while this one is still read.
+      await pause(300);
+      return cartesiaAudio();
+    },
+  }, () => signedIn(async () => [await reportApi.fetch(paragraphRequest({ text: `${TEXT} One.`, paperId: 'paper-a' }), environment), await second!]));
+  assert.deepEqual(responses.map(response => response.status), [502, 200]);
+  assert.equal(calls.length, 2);
+  const usage = await signedIn(() => reportApi.fetch(papersRequest({ usage: true, paperId: 'paper-a' }), environment));
+  assert.deepEqual(await usage.json(), { papersLeft: 1, dailyPapers: 2, paperOpen: true }, 'the paper made audio, so it stays counted');
+});
+
+test('a clip whose first write committed with its answer lost is this request\'s own, and keeps its timings', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const bucket = memoryBucket();
+  const put = bucket.put;
+  let writes = 0;
+  bucket.put = async (name: string, value: ArrayBuffer | string, options?: PutOptions) => {
+    if (name === `${key}.mp3` && writes++ === 0) {
+      await put(name, value, options);
+      throw new Error('R2 internal error');
+    }
+    return put(name, value, options);
+  };
+  const worker = env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined });
+  const { calls } = await withProviders({ elevenlabs: elevenLabsAudio }, () => signedIn(async () => {
+    const response = await reportApi.fetch(paragraphRequest(), worker);
+    assert.equal(response.status, 200);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), MP3);
+    const timings = await reportApi.fetch(paragraphRequest({ text: TEXT, timings: true }), worker);
+    assert.equal(timings.status, 200);
+    assert.deepEqual(await timings.json(), ALIGNMENT);
+  }));
+  assert.equal(calls.length, 1);
+  assert.equal(writes, 1, 'settled by the stored clip, without writing again');
+});
+
+test('a timings write that fails is retried', async () => {
+  const key = await audioKey('elevenlabs', TEXT);
+  const bucket = memoryBucket();
+  const put = bucket.put;
+  let writes = 0;
+  bucket.put = async (name: string, value: ArrayBuffer | string, options?: PutOptions) => {
+    if (name === `${key}.json` && writes++ === 0) throw new Error('R2 internal error');
+    return put(name, value, options);
+  };
+  const { response } = await withProviders({ elevenlabs: elevenLabsAudio }, () => signedIn(() => reportApi.fetch(paragraphRequest(), env(recordingLedger(), bucket, { CARTESIA_API_KEY: undefined }))));
+  assert.equal(response.status, 200);
+  assert.equal(writes, 2);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(bucket.objects.get(`${key}.json`))), ALIGNMENT);
 });
