@@ -628,37 +628,37 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   const suggestedQueries: { label: string; icon: ReactElement; query: string; section: SearchScopeId }[] = [
     {
       label: 'Cosmology',
-      icon: <Lightbulb size={14} />,
+      icon: <Lightbulb size={14} aria-hidden="true" />,
       query: 'Cosmology',
       section: 'topics',
     },
     {
       label: 'MIT',
-      icon: <Buildings size={14} />,
+      icon: <Buildings size={14} aria-hidden="true" />,
       query: 'Massachusetts Institute of Technology',
       section: 'institutions',
     },
     {
       label: 'CRISPR Cas9',
-      icon: <FileText size={14} />,
+      icon: <FileText size={14} aria-hidden="true" />,
       query: 'CRISPR Cas9',
       section: 'papers',
     },
     {
       label: 'Horizon projects',
-      icon: <Briefcase size={14} />,
+      icon: <Briefcase size={14} aria-hidden="true" />,
       query: 'Horizon',
       section: 'projects',
     },
     {
       label: 'Geoffrey Hinton',
-      icon: <Users size={14} />,
+      icon: <Users size={14} aria-hidden="true" />,
       query: 'Geoffrey Hinton',
       section: 'authors',
     },
     {
       label: 'Quantum computing',
-      icon: <TrendUp size={14} />,
+      icon: <TrendUp size={14} aria-hidden="true" />,
       query: 'Quantum computing',
       section: 'topics',
     },
@@ -713,7 +713,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
       <h1 className="visually-hidden">{'Search PaperTok'}</h1>
       {searchSlot && createPortal(
         <div className={`search-input-wrapper ${searchPending ? 'is-searching' : ''}`}>
-          <MagnifyingGlass className="search-icon" size={15} />
+          <MagnifyingGlass className="search-icon" size={15} aria-hidden="true" />
           <Input
             type="search"
             className="search-input"
@@ -772,7 +772,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
               aria-label={'Retry search'}
               title={'Retry search'}
             >
-              <ArrowClockwise size={17} />
+              <ArrowClockwise size={17} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -865,7 +865,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
             {!hasVisibleResults && query && hasSearched && !searchPending
               && !outageAffectsFilter(searchIssue, activeSearchFilter) && (
               <div className="search-empty">
-                <MagnifyingGlass size={40} className="search-empty-icon" />
+                <MagnifyingGlass size={40} className="search-empty-icon" aria-hidden="true" />
                 <p>{emptyResultsMessage}</p>
                 <span>{hasResults && activeSearchFilter !== 'all'
                   ? ('Try another filter or search term')
@@ -878,7 +878,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
                 {/* Direct ORCID */}
                 {cleanOrcid && (activeSearchFilter === 'all' || activeSearchFilter === 'authors') && (
                   <div className="search-section" style={{ order: 0 }}>
-                    <h3 className="search-section-title">{'Direct ORCID search'}</h3>
+                    <h2 className="search-section-title">{'Direct ORCID search'}</h2>
                     <ListRow
                       meta={['ORCID', cleanOrcid]}
                       title={'View ORCID profile'}
@@ -892,7 +892,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
                 <OrderedSearchSections preferredSection={preferredSection}>
             {institutionResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'institutions') && (
               <div className="search-section" data-section="institutions">
-                <h3 className="search-section-title">{'Universities and institutions'}</h3>
+                <h2 className="search-section-title">{'Universities and institutions'}</h2>
                 {institutionResults.map((inst) => (
                   <ListRow
                     key={inst.id}
@@ -922,7 +922,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
             {projectResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'projects') && (
               <div className="search-section" data-section="projects">
-                <h3 className="search-section-title">{'Research projects'}</h3>
+                <h2 className="search-section-title">{'Research projects'}</h2>
                 {projectResults.map((project) => (
                   <ListRow
                     key={project.id}
@@ -949,7 +949,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
             {conceptResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'topics') && (
               <div className="search-section" data-section="topics">
-                <h3 className="search-section-title">{'Topics and areas'}</h3>
+                <h2 className="search-section-title">{'Topics and areas'}</h2>
                 {conceptResults.map((concept) => (
                   <ListRow
                     key={concept.id}
@@ -985,7 +985,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
             {authorResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'authors') && (
               <div className="search-section" data-section="authors">
-                <h3 className="search-section-title">{'Authors'}</h3>
+                <h2 className="search-section-title">{'Authors'}</h2>
                 {authorResults.map((author) => (
                   <ListRow
                     key={author.id}
@@ -1010,7 +1010,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
             {paperResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'papers') && (
               <div className="search-section" data-section="papers">
-                <h3 className="search-section-title">{'Publications'}</h3>
+                <h2 className="search-section-title">{'Publications'}</h2>
                 {paperResults.map((paper) => {
                   return (
                     <PaperListRow key={paper.id} paper={paper} onOpen={() => setSelectedPaper(paper)}>
