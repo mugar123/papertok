@@ -3177,7 +3177,7 @@ test("a run's embedding passes read on from the last one's cursor, newest first,
   // A paper above the cursor that lost its vector waits for a pass without a cursor.
   db.prepare('DELETE FROM work_vectors WHERE work_id = ?').run(order[0].id);
   db.prepare('UPDATE works SET embedding_claimed_until = NULL WHERE id = ?').run(order[0].id);
-  let after = first.after;
+  let after: typeof first.after = first.after;
   const passes: number[] = [];
   for (;;) {
     const start = texts.length;
