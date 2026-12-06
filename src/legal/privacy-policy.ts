@@ -231,12 +231,18 @@ export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
  * only the hour of the last signed-in visit, with consent, in the account's
  * Durable Object for 30 days; the weekly email started by a yes on the
  * welcome screen, with the welcome wording's version kept with the
- * subscription, the browser's 24-hour yes and the hourly request counter;
- * the name the sign-in gives, used in the greeting; and the count of
- * subscription changes, the welcome mark and the late-write KV entry that
- * outlast an unsubscribe or a deleted account for a bounded time. Each starts
- * only from the reader's own yes, and the three bullets are at the dialog's
- * limit, so the summary and this instant stay as 2026-11-26.15 left them.
+ * subscription, the browser's 24-hour yes, the hourly request counter, and a
+ * yes given under the earlier wording kept in the account profile in
+ * Firestore (`emailDigestOptIn` on `users/{uid}`) until the email starts or
+ * the yes is settled; the name the sign-in gives, used in the greeting; the
+ * count of subscription changes, the welcome mark and the late-write KV entry
+ * that outlast an unsubscribe or a deleted account for a bounded time; and
+ * Cloudflare's 30-day storage history, which can hold a deleted subscription
+ * or reminder consent. Apart from the change count, without an address, that
+ * every account deletion now leaves for 30 to at most 60 days, each of these
+ * starts only from the reader's own yes. Pablo approved this text and asked
+ * for its release on 2026-12-06; the three bullets are at the dialog's limit,
+ * so the summary and this instant stay as 2026-11-26.15 left them.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 
