@@ -968,3 +968,38 @@ test('the arXiv-only reload fills existing works by ID and leaves lane state and
   assert.deepEqual(state(), before);
   assert.deepEqual(db.prepare('SELECT * FROM lane_state').all(), []);
 });
+
+test('the arXiv-only reload reads the UTC dates its payload names', async t => {
+  // At 13:00:03 the harvest holds the arXiv seat, as at 02:30:03 in the test above.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-06T13:00:03Z') });
+  const { env } = corpus();
+  delete env.REQUEST_QUOTA_LEDGER;
+  const asked = providers(t, () => new Response('<OAI-PMH><error code="noRecordsMatch"/></OAI-PMH>'));
+  const event = { ...dailyRun(), payload: { arxivConferenceBackfill: true, backfillFrom: '2026-09-07', backfillUntil: '2026-10-25' } };
+  await runPaperHarvest(env, event, workflowStep().step);
+  assert.ok(asked.length > 0);
+  for (const url of asked) {
+    assert.equal(url.hostname, 'oaipmh.arxiv.org');
+    assert.deepEqual([url.searchParams.get('from'), url.searchParams.get('until')], ['2026-09-07', '2026-10-25']);
+  }
+});
+
+test('the arXiv-only reload refuses a malformed, reversed, future or overlong range before asking arXiv', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-06T13:00:00Z') });
+  const { env, db } = corpus();
+  delete env.REQUEST_QUOTA_LEDGER;
+  const asked = providers(t);
+  for (const payload of [
+    { arxivConferenceBackfill: true, backfillFrom: '2026-9-07', backfillUntil: '2026-10-25' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-02-30', backfillUntil: '2026-03-10' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-10-25', backfillUntil: '2026-09-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-11-20', backfillUntil: '2026-12-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-12-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-09-01', backfillUntil: '2026-10-31' },
+    { backfillFrom: '2026-09-07', backfillUntil: '2026-10-25' },
+  ]) {
+    await assert.rejects(runPaperHarvest(env, { ...dailyRun(), payload }, workflowStep().step), JSON.stringify(payload));
+  }
+  assert.deepEqual(asked, []);
+  assert.deepEqual(db.prepare('SELECT * FROM lane_state').all(), []);
+});
