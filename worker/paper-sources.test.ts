@@ -487,7 +487,7 @@ test("a topic lane's article without an abstract is filed saying it has none, an
   } };
   const store = { ...env, PAPER_STORE: binding, AI } as Parameters<typeof embedPending>[0];
   await ingestPapers(store, items);
-  assert.equal(await embedPending(store, 10), 1);
+  assert.equal((await embedPending(store, 10)).embedded, 1);
   assert.deepEqual(embedded, [splicingWork.title]);
   const filed = db.prepare("SELECT work_id FROM work_lanes WHERE lane = 'bio.mol'").all();
   assert.equal(filed.length, 1);

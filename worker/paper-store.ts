@@ -1062,33 +1062,59 @@ async function embedRows(env: StoreEnv, rows: Array<{ id: number; paper: string 
 // that failed leaves them to the next one after this.
 const EMBEDDING_CLAIM_MS = 10 * 60_000;
 
+/** The last work a pass claimed, in claim order: the next pass starts after it. */
+export interface EmbeddingCursor { published: string; id: number }
+
 /**
  * Claims the newest works `scope` names (a condition on `w`, and its
  * parameters) that have no vector and that no other pass holds, in one
  * statement: passes that overlap, such as the daily run beside a followed
- * lanes' run or a reader's lookup, get different works.
+ * lanes' run or a reader's lookup, get different works. With `after`, only
+ * works after that cursor in the same order (newest first, then by id), so
+ * a run's next pass reads on from where the last one stopped. Without it,
+ * every pass read the index from the newest work down past every work with a
+ * vector: 100-270 thousand rows and up to 6.7 s of D1 a pass, from 03:00
+ * to 05:00 UTC (2026-11-29 to 2026-12-05).
  */
-async function claimUnembedded(db: D1Database, scope: string, params: unknown[], limit: number, now = Date.now()) {
+async function claimUnembedded(db: D1Database, scope: string, params: unknown[], limit: number, after?: EmbeddingCursor, now = Date.now()) {
   const { results } = await db.prepare(`UPDATE works SET embedding_claimed_until = ? WHERE id IN (
       SELECT w.id FROM works w WHERE ${scope}
+        ${after ? 'AND w.published <= ? AND NOT (w.published = ? AND w.id <= ?)' : ''}
         AND NOT EXISTS (SELECT 1 FROM work_vectors v WHERE v.work_id = w.id)
         AND (w.embedding_claimed_until IS NULL OR w.embedding_claimed_until < ?)
-      ORDER BY w.published DESC LIMIT ?)
-    RETURNING id, paper`)
-    .bind(new Date(now + EMBEDDING_CLAIM_MS).toISOString(), ...params, new Date(now).toISOString(), limit)
-    .all<{ id: number; paper: string }>();
+      ORDER BY w.published DESC, w.id LIMIT ?)
+    RETURNING id, paper, published`)
+    .bind(
+      new Date(now + EMBEDDING_CLAIM_MS).toISOString(), ...params,
+      ...(after ? [after.published, after.published, after.id] : []),
+      new Date(now).toISOString(), limit,
+    )
+    .all<{ id: number; paper: string; published: string }>();
   return results;
 }
 
+// RETURNING gives no order, so the cursor is the claimed row that comes last.
+function lastClaimed(rows: Array<{ id: number; published: string }>): EmbeddingCursor | undefined {
+  let last: EmbeddingCursor | undefined;
+  for (const { id, published } of rows) {
+    if (!last || published < last.published || (published === last.published && id > last.id)) last = { published, id };
+  }
+  return last;
+}
+
 /**
- * The newest stored papers without a vector, embedded. 0 once none are left or
- * today's budget is spent. With `lanes`, a run for new follows: only those
- * lanes' papers, within the follow runs' share of the day.
+ * The newest stored papers without a vector, after `after` when given,
+ * embedded: how many, 0 once none are left or today's budget is spent, and
+ * the cursor for the run's next pass. With `lanes`, a run for new follows:
+ * only those lanes' papers, within the follow runs' share of the day.
  */
-export async function embedPending(env: StoreEnv, limit: number, { lanes }: { lanes?: string[] } = {}) {
-  if (!lanes) return embedRows(env, await claimUnembedded(database(env), 'true', [], limit));
-  const rows = await claimUnembedded(database(env), 'w.id IN (SELECT work_id FROM work_lanes WHERE lane IN (SELECT value FROM json_each(?)))', [JSON.stringify(lanes)], limit);
-  return embedRows(env, rows, { subject: 'embedding:follows', tokens: FOLLOW_RUNS_EMBEDDING_DAILY_TOKENS });
+export async function embedPending(env: StoreEnv, limit: number, { lanes, after }: { lanes?: string[]; after?: EmbeddingCursor } = {}) {
+  const db = database(env);
+  const rows = lanes
+    ? await claimUnembedded(db, 'w.id IN (SELECT work_id FROM work_lanes WHERE lane IN (SELECT value FROM json_each(?)))', [JSON.stringify(lanes)], limit, after)
+    : await claimUnembedded(db, 'true', [], limit, after);
+  const embedded = await embedRows(env, rows, lanes ? { subject: 'embedding:follows', tokens: FOLLOW_RUNS_EMBEDDING_DAILY_TOKENS } : undefined);
+  return { embedded, after: lastClaimed(rows) };
 }
 
 /** Embed these works within the daily budget; a reader's lookup also uses that reader's share and the readers' combined one. */

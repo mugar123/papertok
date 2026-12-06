@@ -387,8 +387,10 @@ async function pendingRows(db: D1Database, limit: number, now: number, retries: 
   const rows: PendingRow[] = fresh.map(row => ({ ...row, kind: 'new' }));
   if (rows.length >= limit) return { rows, retries, spent: 0 };
   // Each miss waits RETRY_DAYS_PER_MISS days longer than the one before.
+  // `enrich_misses > 0` is the condition of the works_enrich_misses index
+  // (migration 0016), written the same way so SQLite reads only that index.
   const { results: misses } = await db.prepare(`SELECT id, paper, enrich_misses, published, enriched_at FROM works
-    WHERE enrich_misses BETWEEN 1 AND ? AND enriched_at < ? ORDER BY enriched_at LIMIT ?`)
+    WHERE enrich_misses > 0 AND enrich_misses <= ? AND enriched_at < ? ORDER BY enriched_at LIMIT ?`)
     .bind(MAX_MISSES, new Date(now - RETRY_DAYS_PER_MISS * DAY_MS).toISOString(), limit * 4).all<Row & { enriched_at: string }>();
   rows.push(...misses
     .filter(row => Date.parse(row.enriched_at) <= now - row.enrich_misses * RETRY_DAYS_PER_MISS * DAY_MS)
