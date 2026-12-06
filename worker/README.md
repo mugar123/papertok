@@ -550,18 +550,32 @@ evidence, so a withdrawal can clear a mark. When two corpus rows fold into one,
 the Worker combines their text evidence. The mark is independent of
 `conference` and `publicationStatus`.
 
-Findings proceedings have their own catalogue entries. Every clause in an arXiv
-comment must identify the same acceptance or match a recognised neutral form.
-These include page, figure and table counts, resource links, a code and data
-availability note, an equal-contribution label, a named corresponding author
-and a camera-ready version label. Any other note leaves the paper unmarked.
-A bare poster, oral or spotlight presentation qualifies at NeurIPS, ICML and
-ICLR. CVPR, ICCV and ECCV also qualify for oral presentations.
+Findings proceedings have their own catalogue entries, and a comment that says
+"Findings" never marks the main conference. "EMNLP 2026 Findings", "EMNLP 2026
+(Findings)" and "Findings of the Association for Computational Linguistics:
+EMNLP 2026" name the EMNLP Findings entry, with its year. In arXiv comments the
+NeurIPS Datasets and Benchmarks track and its 2026 successor, the Evaluations
+and Datasets (E&D) track, count as the main meeting; "ED" alone does not.
+
+Every clause in an arXiv comment must identify the same acceptance or match a
+recognised neutral form. These include page, figure and table counts (with any
+appendix, supplementary material or checklist), resource links, a code and data
+availability note, an equal-contribution or joint-first-author label, a named
+corresponding author, the IEEE copyright notice and a camera-ready or accepted
+version label. Any other note leaves the paper unmarked. "Will be accepted"
+is not an acceptance. A bare poster, oral or spotlight presentation qualifies at
+NeurIPS, ICML and ICLR. CVPR, ICCV and ECCV also qualify for oral presentations.
 
 Strict acronyms require an eligible primary arXiv category or OpenReview lane.
 Some short spellings have narrower category rules because other meetings use
-the same initials. If a year would fall after the next UTC calendar year,
-the Worker refuses the whole mark. An abbreviated number can name an edition.
+the same initials. A strict acronym needs a year right after it, separated by
+at most four spaces, apostrophes, hyphens, closing parentheses or commas
+("ICDM, 2026"). When the destination holds only one year, the acronym may stand
+apart from it ("the 2026 ACM CCS"). A destination with no catalogue term can
+still name a conference by its full title of three words or more, if exactly
+one entry matches; category rules do not apply to that match. If a year would
+fall after the next UTC calendar year, the Worker refuses the whole mark. An
+abbreviated number can name an edition.
 Regenerate the [catalogue](conference-catalogue.generated.ts) from the local
 terms and rules with `node scripts/generate-conference-catalogue.mjs /path/to/catalogo-final.json`.
 The [recognizer](accepted-conference.ts) applies the attribution and venue rules.
@@ -587,8 +601,23 @@ The instance ID prevents duplicate runs for that version.
 npx wrangler workflows trigger papertok-paper-harvest '{"arxivConferenceBackfill":true}' --id "arxiv-conference-${WORKER_VERSION_ID:?}"
 ```
 
-The reload reads arXiv OAI updates for the 30 UTC dates ending on the run date.
-For existing works it sets, replaces or clears the arXiv-comment mark according
+By default the reload reads arXiv OAI updates for the 30 UTC dates ending on
+the run date. To read another range, add `backfillFrom` and `backfillUntil`
+(`YYYY-MM-DD`, both inclusive) and put the start date in the instance ID:
+
+```sh
+npx wrangler workflows trigger papertok-paper-harvest '{"arxivConferenceBackfill":true,"backfillFrom":"2026-09-07","backfillUntil":"2026-10-25"}' --id "arxiv-conference-${WORKER_VERSION_ID:?}-2026-09-07"
+```
+
+Either field may be omitted: the start then defaults to 29 days before the run
+date and the end to the run date. The run fails before asking arXiv if a date
+is malformed, the start follows the end, the end follows the run date, the range
+covers more than 60 dates, or a range is given without `arxivConferenceBackfill`.
+Cover a longer period with several runs, one after another, each finished
+before the next starts and none overlapping the 02:30 UTC nightly harvest. A
+run refused for its range fails again on restart; trigger a new instance.
+
+For existing works the reload sets, replaces or clears the arXiv-comment mark according
 to the current comment. OpenReview marks take precedence. A changed row also
 gets a stamp at least one millisecond above its previous value. A listing that
 updates the row between the read and write keeps its decision. Each request
@@ -597,7 +626,7 @@ writes nothing. After a failure, restart the instance.
 
 The nightly harvest skips papers first submitted more than 90 days ago. For
 those works this reload can correct a mark only if arXiv lists an update within
-its 30-day window. If two arXiv records on one page map to one work and disagree,
+the dates it reads. If two arXiv records on one page map to one work and disagree,
 the reload clears its arXiv mark. The store keeps no history of conflicts across
 separate folds, so later evidence can restore a mark.
 
