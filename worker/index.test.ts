@@ -1948,6 +1948,8 @@ test('an OpenAlex answer fetched in one location is served from the shared store
 
 for (const [run, ask, ttl] of [
   ['the nightly harvest', { part: { subject: 'openalex:harvest:follows', limit: 700 } }, 2 * 60 * 60],
+  // Enrichment asks with no ask at all.
+  ['the nightly enrichment', undefined, 2 * 60 * 60],
   ['a run a new follow started', { newFollow: true }, 24 * 60 * 60],
 ] as const) {
   test(`an OpenAlex answer ${run} fetched is kept in the shared store for ${ttl / 3600} hours and serves the step's next attempt`, async () => {
