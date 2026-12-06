@@ -434,6 +434,37 @@ test('recognises the conferences added after the 2026-12-06 audit, with category
   assert.equal(mark('Accepted by ML4H 2026', 'cs.LG'), undefined);
 });
 
+test('labels a Findings paper with its Findings volume whatever the order of year and Findings', () => {
+  const emnlpFindings = { id: 'S7407096085', label: 'EMNLP Findings', year: 2026, evidence: 'arxiv-comment' };
+  for (const comment of ['Accepted to EMNLP 2026 Findings', 'Accepted to EMNLP 2026 (Findings)', 'Accepted at EMNLP-2026 (Findings)',
+    "Accepted to EMNLP'26 Findings", 'Accepted by EMNLP2026 Findings', 'Accepted at EMNLP 2026 - Findings',
+    'Accepted to Findings of the Association for Computational Linguistics: EMNLP 2026']) {
+    assert.deepEqual(conferenceInText(comment, 'cs.CL', 'arxiv-comment'), emnlpFindings, comment);
+  }
+  const mark = (comment: string) => conferenceInText(comment, 'cs.CL', 'arxiv-comment');
+  assert.deepEqual(mark('Accepted to Findings of EACL 2027'), { id: 'S7407087051', label: 'EACL Findings', year: 2027, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted in EACL 2027, Findings')?.label, 'EACL Findings');
+  assert.equal(mark('Published in Findings of the EACL 2027')?.label, 'EACL Findings');
+  assert.deepEqual(mark('Accepted to AACL-IJCNLP 2026 Findings'),
+    { id: 'ref:aacl-ijcnlp-findings', label: 'AACL-IJCNLP Findings', year: 2026, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted to AACL 2026 (Findings)')?.label, 'AACL-IJCNLP Findings');
+  assert.equal(mark('Accepted to ACL 2026 Findings')?.label, 'ACL Findings');
+  assert.equal(mark('Accepted to EACL 2027 (Main)')?.label, 'EACL');
+  // A Findings track without a catalogued Findings volume never becomes the main conference.
+  assert.equal(conferenceInText('Accepted at WSDM 2027 findings', 'cs.IR', 'arxiv-comment'), undefined);
+  assert.equal(mark('Accepted to EMNLP 2026 main and Findings'), undefined);
+});
+
+test("admits NeurIPS's Evaluations and Datasets track as it admits Datasets and Benchmarks", () => {
+  for (const comment of ['Accepted at NeurIPS 2026 E&D Track', 'Accepted to NeurIPS 2026 (E&D)', 'Accepted to NeurIPS 2026 ED Track',
+    'Accepted to NeurIPS 2026 (Evaluations & Datasets Track)', 'Accepted at NeurIPS 2026, Track on Evaluations and Datasets',
+    'Accepted at NeurIPS 2026 Evaluation and Datasets Track', 'Accepted by NeurIPS 2026 (Track on Evaluations and Datasets, Spotlight)']) {
+    assert.deepEqual(conferenceInText(comment, 'cs.LG', 'arxiv-comment'), { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' }, comment);
+  }
+  assert.equal(conferenceInText('Accepted at NeurIPS 2026 ED', 'cs.LG', 'arxiv-comment'), undefined);
+  assert.equal(conferenceInText('Accepted to WACV 2027 (Evaluations and Datasets Track)', 'cs.CV', 'arxiv-comment'), undefined);
+});
+
 test('OpenReview requires matching main proceedings or the listed archival track', () => {
   const mark = (text: string, venueId?: string) => conferenceInText(text, 'cs.LG', 'openreview', venueId);
   for (const [text, venueId] of [

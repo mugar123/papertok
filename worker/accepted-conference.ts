@@ -167,6 +167,18 @@ function venueWords(value: string) {
 const venuePrefix = /^(?:(?:the|an?|in the proceedings of|in proceedings of|proceedings of|proc of|proc|main conference of|conference track of|main|annual|international|int|intl|computer society|ieee|acm|cvf|rsj)(?: |$))+/;
 const edition = /^(?:\d+(?:st|nd|rd|th)?|(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|thirtieth|fortieth|fiftieth)(?: |$)/;
 
+// The catalogue names a Findings volume "EMNLP Findings" or "Findings of EMNLP". Authors
+// also put the year first ("EMNLP 2026 Findings", "EMNLP 2026 (Findings)") or give the
+// series title ("Findings of the Association for Computational Linguistics: EMNLP 2026").
+function findingsVolume(destination: string) {
+  return destination
+    .replace(/^((?:the\s+)?[Ff]indings of )the Association for Computational Linguistics(?::\s*(.+)|\s*\(([^()]+)\))$/,
+      (_, start: string, titled?: string, bracketed?: string) => start + (titled ?? bracketed))
+    .replace(/^((?:the\s+)?[Ff]indings of )the (?=[A-Z]{2})/, '$1')
+    .replace(/\b([A-Z][A-Za-z]*(?:-[A-Z][A-Za-z]*)*)(?:[\s'’-]*((?:19|20)\d{2}|['’]\d{2}))?\s*(?:[-,]\s*)?(?:\(\s*[Ff]indings\s*\)|[Ff]indings)$/,
+      (_, venue: string, year?: string) => `${venue} Findings${year ? ' ' + year : ''}`);
+}
+
 function namesAcceptanceVenue(destination: string, conference: Conference, formats: readonly string[], fullNameOnly = false) {
   const title = conference.name.replace(/^proceedings - /i, '').replace(/\s*\([^()]+\)$/, '').replace(/\/proceedings\b.*/i, '');
   const aliases = conference.terms.map(term => venueWords(term.text));
@@ -209,7 +221,10 @@ function namesAcceptanceVenue(destination: string, conference: Conference, forma
   rest = rest.replace(/ (?:as an? )?(?:(?:main )?conference|long|regular|accepted) paper$/, '');
   if (!names.has(rest)) rest = rest.replace(/ conference(?: papers?| track)?$/, '');
   rest = rest.replace(/ (?:for )?publication$/, '');
-  if (conference.label === 'NeurIPS') rest = rest.replace(/ (?:track on datasets and benchmarks|datasets and benchmarks(?: track)?)$/, '');
+  // The archival track renamed in 2026 from Datasets and Benchmarks to Evaluations and Datasets (E&D).
+  if (conference.label === 'NeurIPS') {
+    rest = rest.replace(/ (?:track on (?:datasets and benchmarks|evaluations? and datasets)|(?:datasets and benchmarks|evaluations? and datasets(?: e and d| ed)?)(?: track)?|e and d(?: track)?|ed track)$/, '');
+  }
   if (conference.label.endsWith(' Findings')) rest = rest.replace(/ track$/, '');
   if (conference.workshop) rest = rest.replace(/ workshop$/, '');
   if (conference.label === 'VTC') rest = rest.replace(/\bvtc(?:19|20)\d{2} (spring|fall)$/, 'vtc $1');
@@ -288,7 +303,8 @@ export function conferenceInText(text: string | null | undefined, category: stri
   const commentAndLinks = lower + linkText.toLowerCase();
   const attribution = evidence === 'openreview' ? { venue: text, formats: [] } : arxivDestination(text);
   if (!attribution) return;
-  const { venue: destination, formats } = attribution;
+  const { formats } = attribution;
+  const destination = findingsVolume(attribution.venue);
   const years = new Set(destination.match(/\b(?:19|20)\d{2}\b/g));
   const latestYear = new Date().getUTCFullYear() + 1;
   if (years.size > 1 || [...years].some(year => Number(year) > latestYear)) return;
