@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-12-06.17';
+export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -214,6 +214,29 @@ export const PRIVACY_POLICY_VERSION = '2026-12-06.17';
  * whether the account answered that invitation. Neither is something the
  * notice's three bullets announce, and they are at the dialog's limit, so
  * the summary and this instant stay as 2026-11-26.15 left them.
+ *
+ * Version 2026-12-06.18 describes author photos, which the Worker has served
+ * since 2026-12-02 for the Mac app: the photo the server finds from an
+ * author's public ORCID links, a linked GitHub account and approved pages,
+ * loaded from its host; and the photo an account with a connected ORCID
+ * publishes, stored in R2 and public under the iD, with the ownership records
+ * only the server reads (`authorPortraits`, `users/{uid}/orcid/portrait`,
+ * `authorPortraitUploads`) and the request counters. A reader publishes a
+ * photo by their own action in the Mac app, nothing in the web app calls
+ * these routes, and the three bullets are at the dialog's limit, so the
+ * summary and this instant stay as 2026-11-26.15 left them.
+ *
+ * Version 2026-12-06.19 describes the weekly email changes released together
+ * on 2026-12-06 (#555, #577, #570): the opt-in digest reminder, which keeps
+ * only the hour of the last signed-in visit, with consent, in the account's
+ * Durable Object for 30 days; the weekly email started by a yes on the
+ * welcome screen, with the welcome wording's version kept with the
+ * subscription, the browser's 24-hour yes and the hourly request counter;
+ * the name the sign-in gives, used in the greeting; and the count of
+ * subscription changes, the welcome mark and the late-write KV entry that
+ * outlast an unsubscribe or a deleted account for a bounded time. Each starts
+ * only from the reader's own yes, and the three bullets are at the dialog's
+ * limit, so the summary and this instant stay as 2026-11-26.15 left them.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 

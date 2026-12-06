@@ -1,6 +1,7 @@
 import { givesArxivCategories } from './arxiv-records.ts';
 import { hasUsableAIAbstract } from '../utils/ai-explanation-access.ts';
 import { matchesAuthorName } from '../utils/author-name-match.ts';
+import { mergeAuthorIdentities } from '../utils/paper-author-identities.ts';
 import { isJournalArticleSource, listedDois } from '../utils/publication-status.ts';
 import { normalizeArxivId, normalizeDoi } from '../utils/public-navigation.ts';
 
@@ -498,6 +499,9 @@ export class PaperBuilder {
     if (enrichmentData.referenceCount !== undefined) {
       merged.referenceCount = Math.max(merged.referenceCount || 0, enrichmentData.referenceCount);
     }
+    if (enrichmentData.openAlexReferenceCount !== undefined) {
+      merged.openAlexReferenceCount = Math.max(merged.openAlexReferenceCount ?? 0, enrichmentData.openAlexReferenceCount);
+    }
 
     // An author with an OpenAlex id opens their page in one request; without
     // one the explorer has to find them again from the name, which measured
@@ -507,30 +511,14 @@ export class PaperBuilder {
     // The id is GRAFTED, never substituted: OpenAlex writes "Cuello, N." where
     // arXiv writes "Nicolás Cuello", and taking its list whole would rewrite
     // the names on a card seconds after it painted, in a different order. So
-    // the name a paper already has is matched against the enrichment and only
-    // the id travels. An author the enrichment does not name, or does not
-    // disambiguate, is left exactly as it was.
+    // the name a paper already has is matched against the enrichment. A work
+    // affiliation also fills a gap when an unambiguous name match and
+    // non-conflicting ids identify its author; byline position alone cannot supply it.
     if (enrichmentData.authors?.length) {
       if (!merged.authors?.length) {
         merged.authors = enrichmentData.authors;
       } else {
-        const candidates = enrichmentData.authors as Array<PaperAuthor>;
-        // Same work, same order on both sides: when the lists are the same
-        // length the POSITION is the identity, and the name only confirms it.
-        // Otherwise a name may carry an id only when exactly one candidate
-        // matches it — "J. Smith" against two Smiths keeps the slow door
-        // rather than opening the wrong one (2026-09-09 review).
-        const byPosition = candidates.length === merged.authors.length;
-        merged.authors = merged.authors.map((author, index) => {
-          if (typeof author === 'string' || author?.id) return author;
-          const positional = byPosition ? candidates[index] : null;
-          if (positional?.id && matchesAuthorName(author?.name, positional?.name)) {
-            return { ...author, id: positional.id };
-          }
-          const matches = candidates.filter(candidate => candidate?.id
-            && matchesAuthorName(author?.name, candidate?.name));
-          return matches.length === 1 ? { ...author, id: matches[0].id } : author;
-        });
+        merged.authors = mergeAuthorIdentities(merged.authors, enrichmentData.authors);
       }
     }
 

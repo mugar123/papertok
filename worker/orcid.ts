@@ -28,6 +28,7 @@
 
 import type { WorkerEnv } from './env.ts';
 import type { FirestoreWrite } from './firestore-admin.ts';
+import type { PortraitAdmin } from './author-portrait-upload.ts';
 import type { QuotaRequest } from './request-quota-ledger.ts';
 import type { OrcidHost } from '../src/utils/orcid-id.ts';
 import { sha256 } from './ai-explanation.ts';
@@ -37,6 +38,7 @@ import { FirebaseServiceAccountError, isServiceAccountConfigured } from './fireb
 import { clearFieldsWrite, createFirestoreAdmin, deleteWrite, encodeFields, FirestoreAdminError, mergeWrite } from './firestore-admin.ts';
 import { isRequestQuotaLedgerConfigured, releaseRequestQuota, reserveRequestQuota } from './request-quota-ledger.ts';
 import { isValidOrcidId } from '../src/utils/orcid-id.ts';
+import { revokeUploadedAuthorPortrait } from './author-portrait-upload.ts';
 
 export const ORCID_PATHS = new Set(['/orcid/connect', '/orcid/complete', '/orcid/disconnect']);
 
@@ -67,11 +69,7 @@ export class OrcidError extends Error {
   }
 }
 
-interface Admin {
-  name(segments: string[]): string;
-  getDocument<T extends object>(segments: string[], options: { withMeta: true }): Promise<{ data: T; updateTime?: string } | null>;
-  commit(writes: FirestoreWrite[]): Promise<unknown>;
-}
+type Admin = PortraitAdmin;
 interface OrcidOptions { admin?: Admin; now?: () => number }
 interface LinkDocument { stateHash?: string; createdAt?: number }
 interface OrcidConnection { id: string; name: string | null; host: OrcidHost; connectedAt: string }
@@ -247,7 +245,7 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
     await reserveOrcidQuota(env, identity.uid, pathname, now, {
       budget: 'attempts', globalLimit: GLOBAL_DAILY_COMPLETION_LIMIT, globalAmount: 1,
     });
-    const pending = await admin.getDocument<LinkDocument>(linkSegments(identity.uid), { withMeta: true });
+    const pending = await admin.getDocument<LinkDocument, true>(linkSegments(identity.uid), { withMeta: true });
     const age = now - Number(pending?.data.createdAt);
     if (!pending?.updateTime || !pending.data.stateHash || pending.data.stateHash !== await sha256(state)
       || !(age >= 0 && age <= PENDING_LIFETIME_MS)) {
@@ -261,6 +259,7 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
       throw error;
     });
     const orcid: OrcidConnection = { ...holder, host, connectedAt: new Date(now).toISOString() };
+    const previous = await admin.getDocument<{ orcid?: { connectedAt?: string } }>(['users', identity.uid]);
     // One commit, so the state cannot be used again once the iD is written,
     // and the iD starts with no decisions about its works. It deletes only the
     // version of the pending state read above: a Disconnect or a new Connect
@@ -279,11 +278,12 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
       }
       throw error;
     }
+    if (previous?.orcid?.connectedAt) await revokeUploadedAuthorPortrait(identity.uid, env, admin, { onlyConnectionAt: previous.orcid.connectedAt });
     return { orcid };
   }
 
   if (pathname === '/orcid/disconnect') {
-    const readAccount = () => admin.getDocument<{ orcid?: OrcidConnection }>(['users', identity.uid], { withMeta: true });
+    const readAccount = () => admin.getDocument<{ orcid?: OrcidConnection }, true>(['users', identity.uid], { withMeta: true });
     let user = await readAccount();
     if (!user?.data.orcid) {
       // Nothing connected: only leftovers to clean up, so the account's
@@ -295,11 +295,12 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
       // this cleanup cannot delete documents of a connection completed after
       // that read.
       const [pending, previousDecisions] = await Promise.all([
-        admin.getDocument<LinkDocument>(linkSegments(identity.uid), { withMeta: true }),
+        admin.getDocument<LinkDocument, true>(linkSegments(identity.uid), { withMeta: true }),
         admin.getDocument(decisionsSegments(identity.uid), { withMeta: true }),
       ]);
       user = await readAccount();
       if (!user?.data.orcid) {
+        await revokeUploadedAuthorPortrait(identity.uid, env, admin);
         const writes: FirestoreWrite[] = [];
         if (pending?.updateTime) writes.push(deleteWrite(link, { updateTime: pending.updateTime }));
         if (previousDecisions?.updateTime) writes.push(deleteWrite(decisions, { updateTime: previousDecisions.updateTime }));
@@ -319,7 +320,7 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
     // the commit fail, so both are read and the commit tried once more.
     // Only the pending state read before the first commit is deleted, and
     // never one written after it: that is a newer Connect, and it is kept.
-    const readLink = () => admin.getDocument<LinkDocument>(linkSegments(identity.uid), { withMeta: true });
+    const readLink = () => admin.getDocument<LinkDocument, true>(linkSegments(identity.uid), { withMeta: true });
     const firstLink = user?.data.orcid ? await readLink() : null;
     let pending = firstLink;
     for (let attempt = 1; user?.data.orcid; attempt++) {
@@ -338,6 +339,7 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
       [user, current] = await Promise.all([readAccount(), readLink()]);
       pending = current && firstLink && current.updateTime === firstLink.updateTime ? current : null;
     }
+    await revokeUploadedAuthorPortrait(identity.uid, env, admin);
     return { orcid: null };
   }
 

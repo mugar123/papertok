@@ -90,7 +90,7 @@ async function openAlexChunk(env: EnrichEnv, filter: string) {
   // works (an eprint beside the journal's article, a duplicate DOI record), and
   // a full page would leave the last papers' works, retractions included, out.
   url.searchParams.set('per_page', '100');
-  url.searchParams.set('select', OPENALEX_ENRICHMENT_SELECT);
+  url.searchParams.set('select', `${OPENALEX_ENRICHMENT_SELECT},referenced_works_count`);
   for (let attempt = 0; ; attempt += 1) {
     // A timeout or a refused connection is OpenAlex failing, like a 5xx.
     const response = await handleHarvestOpenAlex(new Request(url), env).catch((error: Error) => {
@@ -120,6 +120,14 @@ function openAlexRequests(ids: string[]) {
   ];
 }
 
+// One paper's works can report different reference counts: an eprint OpenAlex
+// holds apart often reports 0 while its journal article reports the list.
+// The largest count reported is kept.
+function withLargerReferenceCount<T extends Partial<Paper>>(paper: T, other: Partial<Paper> | undefined): T {
+  const count = other?.openAlexReferenceCount;
+  return count !== undefined && count > (paper.openAlexReferenceCount ?? -1) ? { ...paper, openAlexReferenceCount: count } : paper;
+}
+
 /** OpenAlex's enrichment of each paper, keyed as `getOpenAlexEnrichmentId` names it. */
 async function openAlexEnrichments(env: EnrichEnv, ids: string[]) {
   const byId: Record<string, Partial<Paper>> = {};
@@ -127,14 +135,18 @@ async function openAlexEnrichments(env: EnrichEnv, ids: string[]) {
     for (const work of await openAlexChunk(env, filter)) {
       const mapped = mapOpenAlexEnrichmentWork(work);
       if (!mapped) continue;
+      // Only the nightly enrichment maps the count, so only the store holds it.
+      const reported = work.referenced_works_count;
+      const enrichment: Partial<Paper> = typeof reported === 'number' && Number.isSafeInteger(reported) && reported >= 0
+        ? { ...mapped.enrichment, openAlexReferenceCount: reported }
+        : mapped.enrichment;
       // OpenAlex can hold an eprint as a work of its own beside the journal's,
       // and answer an arXiv id with both, the most cited first: a retracted
       // article's eprint record would otherwise hide the retraction.
       const keep = (key: string) => {
         const known = byId[key];
-        byId[key] = known?.publicationStatus === 'retracted'
-          ? withPaperEvidenceOf(known, mapped.enrichment)
-          : withPaperEvidenceOf(mapped.enrichment, known);
+        const [base, other] = known?.publicationStatus === 'retracted' ? [known, enrichment] : [enrichment, known];
+        byId[key] = withLargerReferenceCount(withPaperEvidenceOf(base, other), other);
       };
       if (mapped.arxivId) keep(mapped.arxivId);
       const doi = normalizeDoi(work.doi || work.ids?.doi);
@@ -289,7 +301,8 @@ async function semanticScholarAbstracts(env: EnrichEnv, asked: string[]): Promis
 // A paper asked by its arXiv id is also asked by its journal's DOI: OpenAlex
 // can hold the journal's article as a work of its own, without the arXiv
 // location, and only that work then says it is retracted. Only the
-// retraction is taken from it. Up to 50 such papers a call, fewer when their
+// retraction, the evidence fields and a larger reference count are taken
+// from it. Up to 50 such papers a call, fewer when their
 // DOIs are long (`openAlexFilters`), in the same budget.
 const journalDoiOf = (paper: Paper) => (getOpenAlexEnrichmentId(paper).includes(':') ? '' : normalizeEnrichmentDoi(paper.doi));
 const openAlexIdsOf = (paper: Paper) => {
@@ -448,11 +461,14 @@ export async function enrichPending(env: EnrichEnv, limit: number, now = Date.no
     openAlexAnswered = false;
   }
   let enriched = mergeOpenAlexEnrichment(papers, openAlex);
-  // The journal record adds evidence only. The arXiv lookup still determines
-  // whether OpenAlex found the eprint or the store should count a miss.
-  enriched = enriched.map((paper, index) => journalDois[index]
-    ? withPublicationEvidenceOf(paper, openAlex[`doi:${journalDois[index]}`])
-    : paper);
+  // The journal record adds evidence and a larger reference count only. The
+  // arXiv lookup still determines whether OpenAlex found the eprint or the
+  // store should count a miss.
+  enriched = enriched.map((paper, index) => {
+    if (!journalDois[index]) return paper;
+    const journal = openAlex[`doi:${journalDois[index]}`];
+    return withLargerReferenceCount(withPublicationEvidenceOf(paper, journal), journal);
+  });
   // iCite is asked by the PubMed ids the papers were stored with; Europe PMC
   // also by the ones OpenAlex has just given, so their abstracts come in this pass.
   const pmids = [...new Set(papers.map(paper => paper.pmid).filter(Boolean) as string[])];

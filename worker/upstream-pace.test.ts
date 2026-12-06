@@ -5,6 +5,7 @@ import type { QuotaReading } from './request-quota-ledger.ts';
 
 interface SeenReservations { periodKeys: string[]; calls: number; reservations?: Array<{ subjectKey: string; subjectLimit: number }> }
 import { awaitUpstreamSlot, DEFAULT_MAX_WAIT_MS, PACE_RETRY_AFTER_SECONDS, paceRetryAfterSeconds } from './upstream-pace.ts';
+import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 
 // A ledger that answers each `reserve` from a script, and remembers what it was
 // asked: the period key as-is, and the hashed subjectKey plus subjectLimit read
@@ -247,4 +248,91 @@ test('the retry-after of a beat covers the wait budget it was given', () => {
   assert.equal(paceRetryAfterSeconds(4_000), '4');
   assert.equal(paceRetryAfterSeconds(2_500), '3');
   assert.equal(paceRetryAfterSeconds(DEFAULT_MAX_WAIT_MS), PACE_RETRY_AFTER_SECONDS);
+});
+
+function delayedQuotaLedger(clock: { value: number }, roundTripMs: number) {
+  const actual = inMemoryQuotaLedger();
+  const binding = actual.binding;
+  assert.ok(binding);
+  const delayed: TestNamespace = {
+    idFromName: name => binding.idFromName(name),
+    get: name => {
+      const stub = binding.get(name as DurableObjectId);
+      return { fetch: async (...args: Parameters<typeof stub.fetch>) => {
+        clock.value += roundTripMs / 2;
+        const response = await stub.fetch(...args);
+        clock.value += roundTripMs / 2;
+        return response;
+      } };
+    },
+  };
+  return { binding: delayed as Env['REQUEST_QUOTA_LEDGER'], calls: actual.calls };
+}
+
+test('a valid send window survives a ledger round trip across the clock-second boundary', async t => {
+  const clock = { value: 10_999 };
+  t.mock.method(Date, 'now', () => clock.value);
+  const ledger = delayedQuotaLedger(clock, 200);
+  const options = { namespace: 's2', spacingMs: 1000, now: () => clock.value, sleep: async (ms: number) => { clock.value += ms; } };
+
+  const first = await awaitUpstreamSlot(ledger.binding, options);
+  assert.deepEqual(first, { accepted: true, slot: 10, waitedMs: 0 });
+  assert.equal(clock.value, 11_199, 'the first caller sends when its valid reservation arrives');
+  assert.equal(ledger.calls.length, 1, 'a crossed clock boundary does not spend another reservation');
+
+  const firstSent = clock.value;
+  clock.value += 1;
+  const second = await awaitUpstreamSlot(ledger.binding, options);
+  assert.equal(second.accepted, true);
+  assert.ok(clock.value - firstSent >= 1000, 'the next caller keeps the required separation');
+  assert.equal(ledger.calls.length, 2, 'each caller uses one reservation');
+});
+
+test('an expired send window is refused even when the ledger reply crosses a clock boundary', async t => {
+  const clock = { value: 10_999 };
+  t.mock.method(Date, 'now', () => clock.value);
+  t.mock.method(console, 'warn', () => {});
+  const ledger = delayedQuotaLedger(clock, 300);
+  const result = await awaitUpstreamSlot(ledger.binding, {
+    namespace: 's2', spacingMs: 1000, maxWaitMs: 0,
+    now: () => clock.value, sleep: async (ms: number) => { clock.value += ms; },
+  });
+  assert.deepEqual(result, { accepted: false });
+  assert.equal(clock.value, 11_299);
+  assert.equal(ledger.calls.length, 1, 'no later reservation is taken beyond the queue budget');
+});
+
+test('arXiv background callers keep their send cutoff and leave the next reader seat available', async t => {
+  const clock = { value: 11_490 };
+  t.mock.method(Date, 'now', () => clock.value);
+  const ledger = delayedQuotaLedger(clock, 200);
+  const timing = { namespace: 'arxiv', periodMs: 3000, spacingMs: 3000, now: () => clock.value, sleep: async (ms: number) => { clock.value += ms; } };
+
+  const background = await awaitUpstreamSlot(ledger.binding, {
+    ...timing, maxWaitMs: 250, givesWay: true,
+    accepts: slot => slot % 2 !== 0,
+    givesWayBy: slot => (slot + 1) * 3000 - 500,
+  });
+  assert.deepEqual(background, { accepted: false }, 'the reply cannot authorize a background send past its cutoff');
+
+  clock.value = 12_000;
+  const reader = await awaitUpstreamSlot(ledger.binding, {
+    ...timing, maxWaitMs: 4000, accepts: slot => slot % 2 === 0,
+  });
+  assert.deepEqual(reader, { accepted: true, slot: 4, waitedMs: 0 });
+  assert.equal(clock.value, 12_200, 'the background refusal does not delay the next reader');
+});
+
+
+test('a background caller still drops a send window whose original calendar slot expired', async t => {
+  const clock = { value: 8_999 };
+  t.mock.method(Date, 'now', () => clock.value);
+  const ledger = delayedQuotaLedger(clock, 200);
+  const result = await awaitUpstreamSlot(ledger.binding, {
+    namespace: 'arxiv', periodMs: 3000, spacingMs: 3000, maxWaitMs: 1000,
+    givesWay: true, acceptsAfterSpacing: slot => slot % 2 !== 0,
+    givesWayBy: slot => slot % 2 === 0 ? Infinity : (slot + 1) * 3000 - 500,
+    now: () => clock.value, sleep: async (ms: number) => { clock.value += ms; },
+  });
+  assert.deepEqual(result, { accepted: false }, 'crossing a period must not let background work retain a reader seat');
 });
