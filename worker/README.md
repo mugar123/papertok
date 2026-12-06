@@ -258,8 +258,8 @@ invocation was stopped at the ceiling on five of seven nights (Cloudflare's
 `exceededResources`) and yielded at 109-118 seconds on the other two. Its
 second invocation used 6-45 seconds. A stop cuts short the step in progress,
 which the Workflow retries after waits that start at one minute and double. At
-300 seconds no invocation is expected to reach the ceiling: the most observed
-was about 165 seconds (a first invocation's 120 plus a second's 45). Where a run
+300 seconds no invocation is expected to reach the ceiling: a night's two
+invocations together used at most about 165 seconds (the first stopped at 120). Where a run
 moves to a new invocation is still decided by its waits, not its CPU (below).
 Fewer stops also mean that more of a run can share one invocation's
 subrequests, so watch `subrequests` in the first nights' analytics against the

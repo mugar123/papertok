@@ -15,7 +15,8 @@ workers_dev = false
 # run's first invocation was stopped at 120 s on five of seven nights and
 # yielded at 109-118 s on the other two, and its second invocation used 6-45 s.
 # At 300 s, Cloudflare's maximum, no invocation is expected to reach the
-# ceiling (about 165 s observed at most), so no step is cut short and retried.
+# ceiling: a night's two invocations together used at most about 165 s (the
+# first stopped at 120), so no step is cut short and retried.
 # Waits, not CPU, decide where a run moves to a new invocation. This
 # script-wide ceiling also applies to HTTP invocations, the Durable Objects and
 # the crons; CPU past the plan's monthly 30 million ms is billed
