@@ -450,3 +450,22 @@ test('a failed uploaded-photo lookup falls through to external discovery without
     assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
   });
 });
+
+test('a failure after the uploaded photo was read does not answer with a discovered photo instead', async () => {
+  const env = await uploadsEnvironment();
+  const { state, fetcher } = uploadedClaim(upstream());
+  state.published = true;
+  await fixture(fetcher, async () => {
+    const edge = (globalThis as CacheGlobals).caches!.default;
+    const put = edge.put;
+    let failed = false;
+    edge.put = async (key, response) => {
+      if (failed) return put(key, response);
+      failed = true;
+      throw new Error('cache unavailable');
+    };
+    try { assert.equal((await handleAuthorPortrait(request(), env)).status, 502); }
+    finally { edge.put = put; }
+    assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
+  });
+});

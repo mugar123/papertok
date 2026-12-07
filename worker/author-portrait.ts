@@ -340,6 +340,7 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
       // The edge keeps the answer for a minute, so only a miss spends the read
       // allowance and reads Firestore. A refusal or a failed read is thrown,
       // and not stored.
+      let readFailed = false;
       const readUploaded = async () => {
         const now = Date.now();
         const minute = new Date(now).toISOString().slice(0, 16);
@@ -350,16 +351,17 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
           expiresAt: (Math.floor(now / 60000) + 2) * 60000,
         });
         if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
-        return { portrait: await readUploadedAuthorPortrait(orcid, env, { signal }) };
+        try { return { portrait: await readUploadedAuthorPortrait(orcid, env, { signal }) }; }
+        catch (error) { readFailed = true; throw error; }
       };
       let portrait: AuthorPortrait | null = null;
       try {
         const uploaded = await cacheResponse(request, origin, env, 60, readUploaded, { canonicalParams: { orcid, kind: 'uploaded', version: 1 } });
         ({ portrait } = await uploaded.json<{ portrait: AuthorPortrait | null }>());
       } catch (error) {
-        // External discovery can still answer when Firestore fails. A refusal,
-        // the caller leaving or the deadline ends the request.
-        if (!config || error instanceof PortraitError || signal.aborted) throw error;
+        // External discovery can still answer when the Firestore read fails. Any
+        // other failure, the caller leaving or the deadline ends the request.
+        if (!readFailed || !config || signal.aborted) throw error;
         console.warn('Uploaded author portrait lookup failed', error instanceof Error ? error.name : typeof error);
       }
       if (portrait) return json({ portrait, status: 'found' }, 200, headers);

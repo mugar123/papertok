@@ -2504,9 +2504,13 @@ The edge caches a found portrait for a day, a miss for an hour and an
 `unavailable` answer for two minutes, keyed by iD, mode, host list and resolver
 version. When uploads are configured, the edge also keeps whether the iD has an
 uploaded photo for 60 seconds, under its own key, and the browser gets
-`Cache-Control: no-store`. After an upload or a removal the metadata answer
-can therefore lag by up to a minute in each Cloudflare location. The photo
-route is not cached, so a removed image stops being served at once. A refused
+`Cache-Control: no-store`. After an upload, a replacement or a removal the
+metadata answer can therefore be up to a minute old in each Cloudflare
+location. The photo route is not cached, so a removed image stops being served
+at once, and for that minute the answer can still say `found` with an `imageUrl`
+that answers `404`: the removed photo's, or the replaced one's, since its `v` is
+no longer the current version. A client must treat a photo that fails to load
+as no photo. A refused
 allowance is not cached. When the Firestore read of that lookup fails, the
 failure is not cached either: external discovery answers if it is configured,
 and otherwise the request is `502 AUTHOR_PORTRAIT_UNAVAILABLE`. ORCID refusing the request, or a malformed `/person`
@@ -2530,8 +2534,9 @@ remove a photo while its owner still holds the ORCID connection it was
 published under (`409 PORTRAIT_ALREADY_CLAIMED`). Once the owner has lost that
 connection (the account is gone, connected another iD or connected again), the
 photo is no longer served, and an upload or removal by an account holding the
-iD first revokes it as described below; a change to that photo meanwhile makes
-the request `409 PORTRAIT_CHANGED`. `DELETE /author-portrait/photo?orcid=<iD>`
+iD first revokes it as described below. If its owner publishes it again
+meanwhile, the photo is kept: the upload answers `409 PORTRAIT_CHANGED`, and the
+removal still answers for the caller's own photo. `DELETE /author-portrait/photo?orcid=<iD>`
 removes the signed-in account's photo, and
 `GET /author-portrait/ownership?orcid=<iD>` answers
 `{ eligible, owned, orcid, reason? }` for the signed-in account, with
