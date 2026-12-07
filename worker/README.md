@@ -2523,8 +2523,9 @@ iD on `orcid.org`. `permission=author-permission` is required and is stored
 with the claim as the author's permission to publish the photo. The image must
 be square, 64 to 512 pixels a side and at most 262,144 bytes. The Worker drops
 optional PNG chunks other than `tRNS`, `sRGB`, `gAMA`, `cHRM` and `pHYs`, and
-JPEG `APP` and comment segments (EXIF, text, colour profiles), before storing
-it. Two accounts can connect the same iD. Another account cannot replace or
+JPEG comment segments and `APP` segments (EXIF, text, colour profiles) other
+than Adobe's `APP14` colour-transform marker (identifier `Adobe` and 7 bytes of
+flags, nothing longer), before storing it. Two accounts can connect the same iD. Another account cannot replace or
 remove a photo while its owner still holds the ORCID connection it was
 published under (`409 PORTRAIT_ALREADY_CLAIMED`). Once the owner has lost that
 connection (the account is gone, connected another iD or connected again), the

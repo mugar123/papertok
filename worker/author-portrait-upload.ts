@@ -134,6 +134,9 @@ function stripMetadata(bytes: Uint8Array, contentType: string) {
       if (marker === 0xd9) { parts.push(bytes.subarray(start, offset)); break; }
       const length = view.getUint16(offset);
       if ((marker === 0xc0 || marker === 0xc2) && ![1, 3].includes(bytes[offset + 7])) throw new UploadError('INVALID_PORTRAIT_IMAGE', 400);
+      // Adobe's APP14 (identifier and 7 bytes of flags) says how the colour
+      // components were transformed; without it some decoders show wrong colours.
+      const adobe = marker === 0xee && length === 14 && String.fromCharCode(...bytes.subarray(offset + 2, offset + 7)) === 'Adobe';
       offset += length;
       if (marker === 0xda) {
         while (offset < bytes.length) {
@@ -143,7 +146,7 @@ function stripMetadata(bytes: Uint8Array, contentType: string) {
           break;
         }
       }
-      if (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe) parts.push(bytes.subarray(start, offset));
+      if (adobe || (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe)) parts.push(bytes.subarray(start, offset));
     }
   }
   const result = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));

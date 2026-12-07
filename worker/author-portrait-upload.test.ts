@@ -202,6 +202,20 @@ test('JPEG uploads strip EXIF, ICC and comments while retaining compressed image
   assert.deepEqual([...storage.objects.values()][0], new Uint8Array(expected));
 });
 
+test('JPEG uploads keep the Adobe colour-transform segment and drop any other APP14', async t => {
+  const { env, admin, storage } = fixture(t);
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAME/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgQGtAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB//9k=', 'base64');
+  // Identifier, DCT version 100, two flag words and transform 1 (YCbCr).
+  const adobe = Buffer.from([0xff, 0xee, 0, 14, ...Buffer.from('Adobe'), 0, 100, 0, 0, 0, 0, 1]);
+  const personal = Buffer.from('Adobe private camera and location');
+  const other = Buffer.concat([Buffer.from([0xff, 0xee, 0, personal.length + 2]), personal]);
+  const body = Buffer.concat([jpeg.subarray(0, 2), other, adobe, jpeg.subarray(2)]);
+  const req = request('POST', { body });
+  req.headers.set('content-type', 'image/jpeg');
+  assert.equal((await handleAuthorPortraitUpload(req, env, { admin })).status, 200);
+  assert.deepEqual([...storage.objects.values()][0], new Uint8Array(Buffer.concat([jpeg.subarray(0, 2), adobe, jpeg.subarray(20)])));
+});
+
 test('an optional OpenAlex author id must resolve to the authenticated ORCID before upload', async t => {
   const { env, admin, storage } = fixture(t);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'caches');
