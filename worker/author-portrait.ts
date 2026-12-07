@@ -334,21 +334,24 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
   if (!config && !uploads) return json({ portrait: null, status: 'not-configured' }, 200, headers);
   try {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(options.timeoutMs ?? 12000)]);
-    if (uploads) {
-      const now = Date.now();
-      const minute = new Date(now).toISOString().slice(0, 16);
-      const subject = await callerSubject(request, env, `author-portrait-read:${minute}`);
-      if (!subject) throw new PortraitError('PROVIDER_QUOTA_NOT_CONFIGURED', 503);
-      const quota = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, {
-        periodKey: `author-portrait-read:${minute}`, subject, subjectLimit: 60, globalLimit: 600,
-        expiresAt: (Math.floor(now / 60000) + 2) * 60000,
-      });
-      if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
-    }
     const orcid = await resolvePortraitOrcid(request, env, input, signal);
     if (!orcid) return json({ portrait: null, status: 'not-found', reason: 'no-orcid' }, 200, headers);
     if (uploads) {
-      const portrait = await readUploadedAuthorPortrait(orcid, env, { signal });
+      // The edge keeps the answer for a minute, so only a miss spends the read
+      // allowance and reads Firestore. A refusal is thrown, and not stored.
+      const uploaded = await cacheResponse<{ portrait: AuthorPortrait | null }>(request, origin, env, 60, async () => {
+        const now = Date.now();
+        const minute = new Date(now).toISOString().slice(0, 16);
+        const subject = await callerSubject(request, env, `author-portrait-read:${minute}`);
+        if (!subject) throw new PortraitError('PROVIDER_QUOTA_NOT_CONFIGURED', 503);
+        const quota = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, {
+          periodKey: `author-portrait-read:${minute}`, subject, subjectLimit: 60, globalLimit: 600,
+          expiresAt: (Math.floor(now / 60000) + 2) * 60000,
+        });
+        if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
+        return { portrait: await readUploadedAuthorPortrait(orcid, env, { signal }) };
+      }, { canonicalParams: { orcid, kind: 'uploaded', version: 1 } });
+      const { portrait } = await uploaded.json<{ portrait: AuthorPortrait | null }>();
       if (portrait) return json({ portrait, status: 'found' }, 200, headers);
     }
     if (!config) return json({ portrait: null, status: 'not-configured' }, 200, headers);

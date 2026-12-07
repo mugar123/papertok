@@ -2425,9 +2425,10 @@ carries a portrait, with `imageUrl`, `source`, `sourceUrl`, `credit`,
 answer carries a fixed `reason`, such as `permission-unknown` or
 `avatar-unconfirmed`, and no image URL or detail of a rejected profile.
 `source` is `author`, `institutional`, `personal` or `github`. A photo the
-author uploaded (below) is looked up first, before the edge cache and whether
-or not external discovery is configured. It has `source: author`,
-`usageBasis: author-permission` and `identityEvidence: authenticated-orcid`.
+author uploaded (below) is looked up first, before the external discovery
+cache and whether or not external discovery is configured. It has
+`source: author`, `usageBasis: author-permission` and
+`identityEvidence: authenticated-orcid`.
 
 External discovery runs only when `AUTHOR_PORTRAIT_ORCID_MODE` is set. With no
 allowed hosts it still reads the ORCID record and a linked GitHub account, but
@@ -2496,15 +2497,18 @@ expire one minute after UTC midnight. A missing `PDF_RATE_LIMIT_SECRET` or
 ledger is `503 PROVIDER_QUOTA_NOT_CONFIGURED`; a spent allowance is
 `429 PROVIDER_RATE_LIMITED` with `Retry-After: 60`. A 429 from ORCID, GitHub
 or a profile host keeps its own `Retry-After`. When uploads are configured,
-every metadata request first reserves 60 per caller and 600 app-wide per
-minute, before any Firestore read.
+a request that misses the edge copy of the uploaded-photo lookup (below)
+reserves 60 per caller and 600 app-wide per minute before reading Firestore.
 
 The edge caches a found portrait for a day, a miss for an hour and an
 `unavailable` answer for two minutes, keyed by iD, mode, host list and resolver
-version. When uploads are configured, the browser gets `Cache-Control: no-store`,
-so each request looks for an uploaded or revoked photo before using the edge
-copy. ORCID refusing the request, or a malformed `/person` answer, is an error,
-not a missing portrait.
+version. When uploads are configured, the edge also keeps whether the iD has an
+uploaded photo for 60 seconds, under its own key, and the browser gets
+`Cache-Control: no-store`. After an upload or a removal the metadata answer
+can therefore lag by up to a minute in each Cloudflare location. The photo
+route is not cached, so a removed image stops being served at once. A refused
+allowance is not cached. ORCID refusing the request, or a malformed `/person`
+answer, is an error, not a missing portrait.
 
 ### Author-provided photos
 
