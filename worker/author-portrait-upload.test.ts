@@ -369,6 +369,18 @@ test('ORCID disconnect removes the published claim and thumbnail, and rejects la
   assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 403);
 });
 
+test('a disconnect with nothing connected removes a photo left from an earlier connection', async t => {
+  const { env, admin, storage } = fixture(t);
+  assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 200);
+  // The connection is gone, but its revocation never completed.
+  await admin.commit([mergeWrite(admin.name(['users', UID]), { orcid: null })]);
+  const disconnected = await handleOrcidRequest(new Request('https://api.papertok.app/orcid/disconnect', { method: 'POST', headers: request().headers }), env, 'https://papertok.app', { admin });
+  assert.deepEqual(disconnected, { orcid: null });
+  assert.equal(storage.objects.size, 0);
+  assert.equal(admin.documents.has(`authorPortraits/${ORCID}`), false);
+  assert.equal(admin.documents.has(`users/${UID}/orcid/portrait`), false);
+});
+
 test('account deletion revokes photos before continuing and retries failed storage cleanup', async t => {
   const { env, admin, storage } = fixture(t);
   assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 200);
