@@ -433,3 +433,20 @@ test('repeated lookups of one uploaded photo share the edge copy for a minute an
     assert.equal(state.claimReads, 2);
   });
 });
+
+test('a failed uploaded-photo lookup falls through to external discovery without being remembered as no photo', async () => {
+  const env = await uploadsEnvironment();
+  const external = upstream();
+  const { state, fetcher } = uploadedClaim(external);
+  state.failure = () => new Response(null, { status: 503 });
+  await fixture(fetcher, async () => {
+    const discovered = await handleAuthorPortrait(request(), env);
+    assert.equal(discovered.status, 200);
+    assert.equal((await discovered.json<Answer>()).portrait?.source, 'personal');
+    // Without discovery, the failure is still reported.
+    assert.equal((await handleAuthorPortrait(request(), { ...env, AUTHOR_PORTRAIT_ORCID_MODE: undefined })).status, 502);
+    state.failure = undefined;
+    state.published = true;
+    assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
+  });
+});

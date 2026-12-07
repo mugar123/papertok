@@ -338,8 +338,9 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
     if (!orcid) return json({ portrait: null, status: 'not-found', reason: 'no-orcid' }, 200, headers);
     if (uploads) {
       // The edge keeps the answer for a minute, so only a miss spends the read
-      // allowance and reads Firestore. A refusal is thrown, and not stored.
-      const uploaded = await cacheResponse<{ portrait: AuthorPortrait | null }>(request, origin, env, 60, async () => {
+      // allowance and reads Firestore. A refusal or a failed read is thrown,
+      // and not stored.
+      const readUploaded = async () => {
         const now = Date.now();
         const minute = new Date(now).toISOString().slice(0, 16);
         const subject = await callerSubject(request, env, `author-portrait-read:${minute}`);
@@ -350,8 +351,17 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
         });
         if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
         return { portrait: await readUploadedAuthorPortrait(orcid, env, { signal }) };
-      }, { canonicalParams: { orcid, kind: 'uploaded', version: 1 } });
-      const { portrait } = await uploaded.json<{ portrait: AuthorPortrait | null }>();
+      };
+      let portrait: AuthorPortrait | null = null;
+      try {
+        const uploaded = await cacheResponse(request, origin, env, 60, readUploaded, { canonicalParams: { orcid, kind: 'uploaded', version: 1 } });
+        ({ portrait } = await uploaded.json<{ portrait: AuthorPortrait | null }>());
+      } catch (error) {
+        // External discovery can still answer when Firestore fails. A refusal,
+        // the caller leaving or the deadline ends the request.
+        if (!config || error instanceof PortraitError || signal.aborted) throw error;
+        console.warn('Uploaded author portrait lookup failed', error instanceof Error ? error.name : typeof error);
+      }
       if (portrait) return json({ portrait, status: 'found' }, 200, headers);
     }
     if (!config) return json({ portrait: null, status: 'not-configured' }, 200, headers);

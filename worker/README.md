@@ -2507,7 +2507,9 @@ uploaded photo for 60 seconds, under its own key, and the browser gets
 `Cache-Control: no-store`. After an upload or a removal the metadata answer
 can therefore lag by up to a minute in each Cloudflare location. The photo
 route is not cached, so a removed image stops being served at once. A refused
-allowance is not cached. ORCID refusing the request, or a malformed `/person`
+allowance is not cached. When the Firestore read of that lookup fails, the
+failure is not cached either: external discovery answers if it is configured,
+and otherwise the request is `502 AUTHOR_PORTRAIT_UNAVAILABLE`. ORCID refusing the request, or a malformed `/person`
 answer, is an error, not a missing portrait.
 
 ### Author-provided photos
