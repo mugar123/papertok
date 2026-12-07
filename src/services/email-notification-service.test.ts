@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { loadEmailNotificationService } from '../../tests/dom/email-notification-service.ts';
 import {
   buildNotificationPreferencesPayload,
   hasDigestFollows,
@@ -53,7 +54,9 @@ test('a save without confirmed categories leaves the field out', () => {
   assert.equal('interests' in buildNotificationPreferencesPayload({ enabled: true }, [], [], { sync: true }), false);
 });
 
-test('the digest leaves journals out before it cuts follows and previews', () => {
+// Journal follows were retired, and the follow list drops a stored one; the
+// digest still keeps only the types a reader can follow.
+test('the digest leaves a journal out before it cuts follows, and keeps only followable matches in a preview', () => {
   const author = (index: number) => ({ type: 'author' as const, canonicalId: `A${index}`, displayName: `Author ${index}` });
   const topic = (index: number) => ({ type: 'topic' as const, canonicalId: `T${index}`, displayName: `Topic ${index}` });
   const journal = (index: number) => ({ type: 'journal' as const, canonicalId: `S${index}`, displayName: `Journal ${index}` });
@@ -66,22 +69,21 @@ test('the digest leaves journals out before it cuts follows and previews', () =>
   assert.equal(sent.filter(follow => follow.type === 'topic').length, 9);
   assert.equal(sent.some(follow => follow.type === 'journal'), false);
 
-  const journalOnly = (index: number) => ({ id: `j${index}`, title: `J${index}`, _followedEntityMatches: [journal(index)] });
   const byAuthor = { id: 'a1', title: 'A1', _followedEntityMatches: [journal(1), author(1)] };
-  const { previewItems } = buildNotificationPreferencesPayload({ enabled: true }, [], [...Array.from({ length: 20 }, (_, index) => journalOnly(index)), byAuthor] as never);
+  const { previewItems } = buildNotificationPreferencesPayload({ enabled: true }, [], [byAuthor] as never);
   assert.deepEqual(previewItems.map(item => item.id), ['a1']);
   assert.deepEqual(previewItems[0].matches.map(match => match.type), ['author']);
 
   // `_followedEntityMatches` may still hold a legacy string match: the paper
-  // stays a preview, as it did before journals.
+  // stays a preview.
   const legacy = { id: 'p3', title: 'P3', _followedEntityMatches: ['project-3'] };
   assert.deepEqual(buildNotificationPreferencesPayload({ enabled: true }, [], [legacy]).previewItems.map(item => item.id), ['p3']);
 });
 
-// ENG-123 (D6): the email settings, the guest opt-in and the background sync
-// ask whether the reader has follows before they write. Journals alone are
-// none: the save would send `follows: []` and the Worker answers 409.
-test('a reader who follows only journals has no follows for the digest', () => {
+// The email settings, the guest opt-in and the background sync ask whether
+// the reader has follows before they write. A journal is none: the save would
+// send `follows: []` and the Worker answers 409.
+test('a journal is no follow for the digest', () => {
   const journal = { type: 'journal' as const, canonicalId: 'S23254222', displayName: 'American Economic Review' };
   const author = { type: 'author' as const, canonicalId: 'A5023888391', displayName: 'Ana Pérez' };
   assert.equal(hasDigestFollows([]), false);
@@ -150,6 +152,14 @@ test('serializes a compact paper preview with follow reasons', () => {
   assert.equal(preview.matches[0].displayName, 'Physics');
 });
 
+test('a digest ignores a non-string or blank English topic label', () => {
+  for (const labelEn of [42, '   ']) {
+    const metadata: Record<string, unknown> = { labelEn };
+    const follow = { type: 'topic' as const, canonicalId: 'T123', displayName: 'Optics', metadata };
+    assert.equal(serializeFollowForNotifications(follow).displayName, 'Optics');
+  }
+});
+
 test('localizes followed topics and institutions for English digests', () => {
   assert.equal(serializeFollowForNotifications({
     type: 'topic',
@@ -182,4 +192,68 @@ test('uses the requested language for paper follow reasons', () => {
   });
 
   assert.equal(preview.matches[0].displayName, 'Quantum Physics');
+});
+
+// The request itself, through the app's own Worker client: loaded the way the
+// build loads it, with a stub session and an answered `fetch`.
+test('a yes from the welcome is posted to the opt-in route under the account that gave it, and never under another', async t => {
+  const { service, signIn, close } = await loadEmailNotificationService();
+  t.after(() => close());
+  signIn('reader');
+  const preferences = { enabled: true, frequency: 'weekly', maxPapers: 5, language: 'en', email: 'reader@example.com', lastSentAt: null, lastTestAt: null };
+  const requests: Array<{ url: string; method?: string; authorization: string | null; body: unknown }> = [];
+  let respond = () => Response.json({ outcome: 'created', preferences });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
+    requests.push({
+      url: String(input),
+      method: options?.method,
+      authorization: new Headers(options?.headers).get('authorization'),
+      body: JSON.parse(String(options?.body)),
+    });
+    return respond();
+  });
+
+  const answer = await service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['stat.ML', 'cs.LG', 'stat.ML'] }, 'reader');
+
+  assert.deepEqual(answer, { outcome: 'created', preferences });
+  assert.deepEqual(requests, [{
+    url: 'https://api.papertok.app/notifications/opt-in',
+    method: 'POST',
+    authorization: 'Bearer reader-token',
+    body: { consent: 'topics-from-signup-1', interests: ['cs.LG', 'stat.ML'] },
+  }]);
+
+  // A yes given under the earlier text sends the follows and previews exactly as a save does.
+  const author = { type: 'author' as const, canonicalId: 'A1', displayName: 'Ada Author' };
+  const follows = [author, { type: 'journal' as const, canonicalId: 'S1', displayName: 'A Journal' }];
+  const previewItems = [{ id: 'p1', title: 'A paper', authors: [{ name: 'Ada Author' }], _followedEntityMatches: [author] }];
+  // As the save's body reaches the Worker: JSON drops the fields a paper lacks.
+  const saved = JSON.parse(JSON.stringify(service.buildNotificationPreferencesPayload({ enabled: true }, follows, previewItems)));
+  respond = () => Response.json({ outcome: 'on', preferences });
+  assert.equal((await service.startEmailDigestOptIn({ consent: 'first-follow-1', follows, previewItems, interests: [] }, 'reader')).outcome, 'on');
+  assert.deepEqual(requests[1].body, { consent: 'first-follow-1', follows: saved.follows, previewItems: saved.previewItems, interests: [] });
+  assert.equal(saved.follows.length, 1, 'the journal reached the digest');
+
+  // A refusal keeps the Worker's code and status.
+  respond = () => Response.json({ code: 'EMAIL_FOLLOWS_REQUIRED' }, { status: 409 });
+  await assert.rejects(
+    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: [] }, 'reader'),
+    (error: unknown) => (error as { code?: string }).code === 'EMAIL_FOLLOWS_REQUIRED' && (error as { status?: number }).status === 409,
+  );
+
+  // Firebase already holds another account: the yes is not sent under its token.
+  signIn('someone-else');
+  await assert.rejects(
+    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['cs.LG'] }, 'reader'),
+    (error: unknown) => (error as { code?: string }).code === 'EMAIL_ACCOUNT_CHANGED',
+  );
+  assert.equal(requests.length, 3);
+
+  // The account changes while its token is fetched: the yes is not sent, and the error says so.
+  signIn('reader', () => signIn('someone-else'));
+  await assert.rejects(
+    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['cs.LG'] }, 'reader'),
+    (error: unknown) => (error as { code?: string }).code === 'EMAIL_ACCOUNT_CHANGED',
+  );
+  assert.equal(requests.length, 3);
 });

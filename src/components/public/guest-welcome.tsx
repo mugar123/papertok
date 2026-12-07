@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
 
 import { useEffect, useId, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
@@ -9,6 +10,7 @@ import {
   CaretDown,
   CaretUp,
   Heart,
+  Question,
   SignIn,
   Sparkle,
   UserPlus,
@@ -23,12 +25,12 @@ import { CollisionNote, PreparingNote, ProviderSpinner } from './provider-sign-i
 import Petri from '../onboarding/petri.tsx';
 import PetriStamp from '../onboarding/petri-stamp.tsx';
 import { normalizeGuestAreas, normalizeGuestTopics, saveGuestInterests } from '../../utils/guest-interests.ts';
-import type { InterestSettings } from '../../utils/area-preferences.ts';
 import { institutionDomainOf } from '../../utils/institution-domain.ts';
 import { DigestPreview, LibraryPreview, WelcomeReadingChoice, WelcomeInboxChoice, WelcomeProjectSupport, WelcomeUniversityChoice } from './guest-welcome-preferences.tsx';
 import { AreaPicker, SubtopicsPicker, WelcomeCopy, WelcomeShell } from './welcome-shell.tsx';
 import PrivacyPopover from './privacy-popover.tsx';
 import Stars from './stars.tsx';
+import { DIGEST_CONSENT_FROM_SIGNUP } from '../../utils/digest-consent.ts';
 import './guest-welcome.css';
 
 // The first thing a visitor sees: a page, not a sheet over a feed they have
@@ -85,7 +87,7 @@ const COPY = {
       title: 'You read science the way you scroll.',
       beats: [
         { title: 'One paper per screen', body: 'Title, authors and abstract. Swipe for the next one.' },
-        { title: 'Read it in plain words', body: 'With a free account, many can be read in plain words.' },
+        { title: 'Read its AI summary', body: 'With a free account, many have an AI summary.' },
         { title: 'Your feed learns', body: 'What you like and save decides what you see.' },
       ],
       cta: 'Choose my topics',
@@ -106,7 +108,7 @@ const COPY = {
     reading: {
       kicker: 'Your reading, your way',
       title: 'How deep do you want to go?',
-      lede: 'Choose your default for Read in plain words. Start simple, or keep the scientific depth.',
+      lede: 'Choose the level your AI summaries start at. Start simple, or keep the scientific depth.',
       cta: 'Continue',
     },
     inbox: {
@@ -171,7 +173,7 @@ function SwipeDemo({ still }: { still: boolean }) {
   );
 }
 
-function PlainWordsDemo({ still }: { still: boolean }) {
+function SummaryDemo({ still }: { still: boolean }) {
   // The dense abstract gives way to three short highlighted lines.
   return (
     <div className="gw-demo gw-demo--plain" aria-hidden="true">
@@ -269,7 +271,7 @@ function LearnDemo({ still }: { still: boolean }) {
   );
 }
 
-const BEAT_DEMOS = [SwipeDemo, PlainWordsDemo, LearnDemo];
+const BEAT_DEMOS = [SwipeDemo, SummaryDemo, LearnDemo];
 
 // One gesture in the row. It keeps its box from the first frame — the well
 // is drawn empty until its turn — so nothing shifts as the three arrive, and
@@ -324,7 +326,6 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   const waiting = readiness !== 'ready';
   const preparingId = useId();
   const [selected, setSelected] = useState(() => new Set<string>());
-  const [interestSettings, setInterestSettings] = useState<InterestSettings>({});
   const [selectedTopics, setSelectedTopics] = useState(() => new Set<string>());
   const [expandedAreas, setExpandedAreas] = useState(() => new Set<string>());
   const toggleExpanded = (key: string) => setExpandedAreas((previous) => {
@@ -380,7 +381,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   const finish = () => {
     if (selected.size === 0) return;
     const areas = normalizeGuestAreas(Array.from(selected));
-    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, institutionEmail, ...interestSettings });
+    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, ...(emailDigest ? { emailDigestConsent: DIGEST_CONSENT_FROM_SIGNUP } : {}), institutionEmail });
     onSignIn?.();
   };
 
@@ -443,6 +444,12 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
               account button, so the bar's Sign in starts on the next screen.
               On the landing it wears the theme switch's halftone beside it. */}
           <PrivacyPopover className={`gw-bar-button${onLanding ? ' btn-halftone' : ''}`} />
+          {/* Help is a public page: a visitor can read what each button does,
+              and what needs an account, before signing in. A new tab, because
+              the answers chosen so far live only in this page's state. */}
+          <Link to="/help" target="_blank" rel="noopener noreferrer" className={`gw-bar-button${onLanding ? ' btn-halftone' : ''}`} aria-label="Help (opens in a new tab)" title="Help (opens in a new tab)">
+            <Question size={17} aria-hidden="true" />
+          </Link>
           {!onLanding && (
             <button type="button" className="gw-sign-in" onClick={onSignIn}>
               <SignIn size={15} aria-hidden="true" />
@@ -487,7 +494,10 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
                     aria-describedby={waiting ? preparingId : undefined}
                   >
                     {preparing || pendingProvider === 'github' ? <ProviderSpinner /> : <GithubMark size={18} />}
-                    {copy.welcome.github}
+                    {/* The label in its own span, as in the sign-in modal: the mark
+                        before it swaps with a spinner, and React cannot insert
+                        before a text node a browser's translator has replaced. */}
+                    <span>{copy.welcome.github}</span>
                   </Button>
                   <Button
                     variant="outline"
@@ -499,7 +509,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
                     aria-describedby={waiting ? preparingId : undefined}
                   >
                     {preparing || pendingProvider === 'google' ? <ProviderSpinner /> : <GoogleMark size={18} />}
-                    {copy.welcome.google}
+                    <span>{copy.welcome.google}</span>
                   </Button>
                   <PreparingNote id={preparingId} state={readiness} onRetry={retry} keepLine={false} />
                   {/* Always mounted and displayed, even empty, so the alert is a
@@ -535,7 +545,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
       )}
       {step === 'support' && <WelcomeProjectSupport />}
 
-      {isTopics && <AreaPicker selected={selected} onToggle={toggleArea} label={copy.topics.areasLabel} settings={interestSettings} onSettingsChange={setInterestSettings} />}
+      {isTopics && <AreaPicker selected={selected} onToggle={toggleArea} label={copy.topics.areasLabel} />}
 
       {isSubtopics && (
         <SubtopicsPicker

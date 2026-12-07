@@ -10,8 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { privacyNoticeStatus } from '../utils/nudges.ts';
-import { PRIVACY_NOTICE_BASELINE_VERSION, PRIVACY_POLICY_CHANGE, PRIVACY_POLICY_CHANGE_EVIDENCE, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from './privacy-policy.ts';
+import { PRIVACY_NOTICE_SHOWN_FROM, PRIVACY_POLICY_CHANGE, PRIVACY_POLICY_CHANGE_EVIDENCE, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from './privacy-policy.ts';
 
 const ROOT = new URL('../../', import.meta.url);
 const read = (rel: string|URL) => readFileSync(fileURLToPath(new URL(rel, ROOT)), 'utf8');
@@ -61,6 +60,7 @@ test('every section of the Spanish policy survives the translation', () => {
     'University email verification',
     'Zotero',
     'ORCID',
+    'Author photos',
     'Email updates',
     'Analytics',
     'Scientific sources and AI features',
@@ -127,11 +127,11 @@ test('the page says figure lookups count against the caller address like the oth
   assert.match(html, /The arXiv, paper-figure and open-access lookup counters use the same cleanup schedule/);
 });
 
-test('the page promises the in-app announcement to signed-in accounts and says how it is remembered', () => {
+test('the page describes who sees the once-per-account announcement until 0.4', () => {
   const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
   // Guests and accounts created at or after the effective time are not told (nudges.ts privacyNoticeOwed).
-  assert.match(html, /the change will be announced in the application to signed-in accounts created before the change took effect/);
-  assert.match(html, /your account remembers that version, so the same announcement does not come back on this or another device/);
+  assert.match(html, /Until PaperTok 0\.4, you will see the current announcement in the app if you sign in to an account created before the change took effect and have no record of seeing an announcement from 7 November 2026 or later/);
+  assert.match(html, /Once your account has that record, later changes will appear here without another announcement on any device/);
   // PRIVACY_NOTICE_BASELINE_VERSION (src/legal/privacy-policy.ts) settles 2026-11-07 for every account.
   assert.match(html, /The announcement of the 7 November 2026 change is no longer shown, including to accounts that had not seen it/);
   // users/{uid}/settings/privacyNotice (src/services/privacy-notice-service.ts) is listed with the account's data.
@@ -151,28 +151,21 @@ test('the in-app notice announces the version this page is dated', () => {
   assert.equal(revision ? `${dated} (revision ${revision})` : dated, shown, 'a dated change to this page bumps PRIVACY_POLICY_VERSION and its summary in src/legal/privacy-policy.ts');
 });
 
-test('readers who saw an earlier 20 November notice are owed the cumulative update', () => {
-  assert.equal(PRIVACY_POLICY_VERSION, '2026-11-20.9');
-  for (const seen of ['2026-11-20', '2026-11-20.2', '2026-11-20.4', '2026-11-20.5', '2026-11-20.6', '2026-11-20.7', '2026-11-20.8']) {
-    assert.equal(privacyNoticeStatus({
-      user: { uid: 'reader', metadata: { creationTime: '2026-11-01T00:00:00Z' } },
-      signedIn: true,
-      version: PRIVACY_POLICY_VERSION,
-      effectiveAt: PRIVACY_POLICY_EFFECTIVE_AT,
-      baseline: PRIVACY_NOTICE_BASELINE_VERSION,
-      account: { uid: 'reader', version: seen },
-      storage: null,
-    }), 'owed', seen);
-  }
+test('the current notice announces read aloud, the connected assistant, the 23 November count and the 20 November Anthropic point', () => {
   const notice = PRIVACY_POLICY_CHANGE.join(' ');
-  assert.match(notice, /Anthropic.*rewrites\/explanations outside the EU/i);
-  assert.match(notice, /Verified-email saves count per account\/paper\/UTC week.*opt out: Settings→Privacy/i);
-  assert.match(notice, /Analytics ties survey level\/broad interests\/answers\/optional role to accounts/i);
-  assert.match(notice, /Day 7–13 return marks stay local.*PostHog visits/i);
-  assert.match(notice, /Accounts keep Essential\/Curiosity priorities, mix and area levels/i);
-  assert.match(notice, /My profile suggests interests, listing recent citations\/coauthors unsaved/i);
-  assert.match(notice, /flags sessions with likes\/saves\/reads before profile load/i);
-  assert.match(notice, /Weekly citation mail uses ORCID on OpenAlex/i);
+  assert.match(notice, /paragraph is sent to Cartesia, or to ElevenLabs/i);
+  assert.match(notice, /An AI assistant you connect to PaperTok can read your lists and custom feeds/i);
+  assert.match(notice, /with permission, create private ones/i);
+  assert.match(notice, /OpenAlex lookups now count per IP address each day, under a protected day identifier/i);
+  assert.match(notice, /Anthropic may run rewrites\/explanations outside the EU/i);
+});
+
+test('the notice start is an ISO UTC instant that is not before the effective time', () => {
+  // An unparsable start would let the notice open at once (privacyNoticeOwed compares against NaN).
+  assert.match(PRIVACY_NOTICE_SHOWN_FROM, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
+  const from = Date.parse(PRIVACY_NOTICE_SHOWN_FROM);
+  assert.ok(!Number.isNaN(from), 'it parses');
+  assert.ok(from >= Date.parse(PRIVACY_POLICY_EFFECTIVE_AT), 'the notice does not start before the text is live');
 });
 
 test('the effective time is an ISO UTC instant no later than the day of the announced version', () => {
@@ -225,6 +218,68 @@ test('the page lists the notice key among what the browser keeps and what remove
   // deleteConfirmedAccount (components/settings) removes the key in the browser the account is deleted from.
   assert.match(storage, /Clearing the site's data removes the copy, and so does deleting the account from Settings in this browser/);
   const changes = html.match(/<h2>Changes<\/h2>.*?<\/p>/)?.[0] ?? '';
-  assert.match(changes, /Once the announcement has been shown, your account remembers that version[^.]*however you closed it/);
+  assert.match(changes, /Once the announcement is shown, your account remembers that version however you close it/);
   assert.doesNotMatch(changes, /Hide for now/);
+});
+
+// worker/email-notifications.ts `startDigestOptIn` and the welcome hand-off in
+// context/email-notifications-context.tsx; `emailDigestOptIn` in context/auth-context.tsx.
+test('the page says a welcome yes starts the weekly email when the account is created, and that a yes under the earlier wording waits in the profile', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /If you say yes to the weekly email on the welcome screen, it starts as soon as you finish creating your account/);
+  assert.match(html, /Your browser sends that yes to PaperTok's server with the subjects you chose and the version of the welcome's wording you saw/);
+  assert.match(html, /If it cannot reach the server, it tries again up to three times over the next few minutes/);
+  assert.match(html, /If you said yes while the welcome said the email would start with your first follow, PaperTok keeps that yes in your account profile in <strong>Google Firestore<\/strong>\. When you first follow an author, topic, institution or project, your browser asks PaperTok's server to start the email, which it does unless you have already turned email updates on or off yourself/);
+  // legacyFlagSettles (utils/digest-opt-in.ts): any answer, or a refusal no retry changes.
+  assert.match(html, /The saved yes is deleted once the email starts, PaperTok finds it cannot start, or you save your email settings yourself/);
+  // No per-account record of the yes is kept in the browser any more.
+  assert.doesNotMatch(html, /which wording of the welcome's weekly email choice you said yes to, or that this yes no longer applies/);
+});
+
+// worker/email-subscription-store.ts: `version`, `cancelledAt` and the cleanup journal outlive the record.
+test('the page says a count of changes to the email subscription stays after unsubscribing, and for 30 days, or at most 60, after account deletion, up top too', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /Unsubscribing deletes the subscription\. So that a yes you gave earlier, or a request still on its way, can never turn the email back on, the Durable Object of your account then keeps, under your account identifier and without your address or preferences, a count of the changes made to your email subscription and the number of the change that last ended it/);
+  assert.match(html, /Until PaperTok confirms it has deleted the subscription's other email records, the object also keeps their identifiers/);
+  assert.match(html, /After you delete your account, the count stays for 30 days and is then deleted, with everything else the object holds; deleting an account that never had the email leaves one for those 30 days too/);
+  const summary = html.match(/<section class="lp-short".*?<\/section>/)?.[0] ?? '';
+  assert.match(summary, /A count of the changes made to your email subscription, without your address, stays for 30 more days, or at most 60 if deleting your other email records keeps failing, and a deleted email subscription can remain in Cloudflare's storage history for up to 30 days \(see Email updates\)/);
+  const kept = html.match(/<h2>How long it is kept<\/h2>.*?<h2>/)?.[0] ?? '';
+  assert.match(kept, /The count of the changes made to your email subscription, which holds neither your address nor your preferences, stays for 30 more days, or at most 60 if deleting your other email records keeps failing, and an email subscription or reminder consent deleted from your account's Durable Object can remain in Cloudflare's 30-day storage history/);
+});
+
+// worker/email-subscription-store.ts: `resident` outlives the record. worker/email-notifications.ts: an index
+// put can land after INDEX_WRITE_DEADLINE_MS, and after a later unsubscribe or account purge.
+// worker/account-deletion.ts does not reach RequestQuotaLedger, whose subjects expire on their own.
+test('the page says how long the mark of a welcome start and a late index write stay, what stays in a browser that never signs in, and that the request counts outlive the account', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /If the email was started from the welcome screen, the object also keeps a mark that it was\./);
+  // Nothing on the page says that these stay without a limit.
+  assert.doesNotMatch(html, /The mark stays as well|stays until that link is used|The count stays after you delete your account|also stays, and (a deleted|an) email subscription/);
+  assert.match(html, /leaves one for those 30 days too\. If deleting the subscription's other email records is still failing then, the object waits for it, for at most 30 more days\. The mark is kept and deleted with the count\./);
+  assert.match(html, /In the rare case that Cloudflare's storage answers late while the email is being started, its settings saved or an email sent, an entry with your account identifier and the unsubscribe identifier, without your address, can be written to <strong>Cloudflare Workers KV<\/strong> after you have unsubscribed or deleted your account\. It starts no email\. If the email was started from the welcome screen, the entry the schedule reads is removed at its next run\. The entry of the unsubscribe link expires 120 days after it was written\./);
+  const kept = html.match(/<h2>How long it is kept<\/h2>.*?<h2>/)?.[0] ?? '';
+  assert.match(kept, /The mark that the email was started from the welcome screen is kept and deleted with the count\. An entry that links an unsubscribe identifier to your account identifier, which a late write can leave in Cloudflare Workers KV, expires 120 days after it was written\./);
+  assert.match(html, /In a browser that never signs in, these answers stay until you clear this site's data; a yes older than 24 hours stays with them but is not used\./);
+  assert.match(kept, /The request counts Cloudflare keeps under hashed account identifiers, to limit test emails, requests to start the email and citation lookups, are not deleted with the account either: they expire on their own within three days, or at the end of their week for citation lookups \(see Email updates\)\./);
+});
+
+// wrangler.toml lists EmailSubscriptionStore under new_sqlite_classes: Cloudflare keeps 30 days of
+// point-in-time history for that storage. The record holds `displayName` (worker/email-notifications.ts).
+test('the page says a deleted subscription can stay in Cloudflare\'s storage history for 30 days, that the subscription holds the sign-in name, and that welcome requests are counted', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /Cloudflare keeps a 30-day point-in-time history of the Durable Object's storage\. A subscription deleted from it, with its address, name, subjects and follows, and reminder consent with its address, can therefore remain in that history for up to 30 more days after you unsubscribe, withdraw the consent or delete your account; PaperTok never reads or restores that history/);
+  assert.match(html, /PaperTok stores your email address, the name your sign-in gives \(the email greets you with it\), your sending preferences/);
+  // RequestQuotaLedger is a SQLite-backed Durable Object too (wrangler.toml).
+  assert.match(html, /The same history covers the request counts Cloudflare keeps in Durable Objects under hashed identifiers/);
+  // OPT_IN_ACCOUNT_HOURLY_LIMIT in worker/email-notifications.ts; the ledger keeps a subject for three days.
+  assert.match(html, /To limit test emails, and to allow at most ten requests an hour to start the email from the welcome, Cloudflare counts them under a hashed account identifier that it keeps for up to three days/);
+});
+
+// utils/guest-interests.ts: `emailDigestConsent` travels with a yes, and `WELCOME_DIGEST_YES_MAX_AGE_MS` bounds it.
+test('the page says the browser keeps the welcome answer about the weekly email with its wording version, and that a yes is used only for 24 hours', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  const storage = html.match(/<h2>Storage in your browser<\/h2>.*?<h2>/)?.[0] ?? '';
+  assert.match(storage, /This browser saves your welcome interests and your answer about the weekly email with the version of the welcome's wording you saw, until they are saved to a new account, an account with existing interests loads, or you sign out or switch accounts/);
+  assert.match(storage, /A yes to the weekly email is used only for 24 hours after you give it/);
 });

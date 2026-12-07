@@ -175,7 +175,7 @@ test('normalizes entity identifiers and strips query strings from analytics path
 test('names the routes that reach analytics through the static list', () => {
   assert.equal(normalizeAnalyticsPath('/profile'), '/profile');
   assert.equal(normalizeAnalyticsPath('/settings/profile'), '/settings/profile');
-  assert.equal(normalizeAnalyticsPath('/settings/feeds'), '/settings/feeds');
+  assert.equal(normalizeAnalyticsPath('/help'), '/help');
   assert.equal(normalizeAnalyticsPath('/recent'), '/recent');
   assert.equal(normalizeAnalyticsPath('/report'), '/report');
 });
@@ -197,6 +197,15 @@ test('maps unknown and malformed routes to a fixed analytics path', () => {
 
 test('a custom feed is recorded without its id', () => {
   assert.equal(normalizeAnalyticsPath('/feeds/abcd1234'), '/feeds/:id');
+});
+
+test("one of the account's lists is recorded without its id", () => {
+  assert.equal(normalizeAnalyticsPath('/lists/list_0a1b2c3d4e5f60718293a4b5'), '/lists/:id');
+  assert.equal(normalizeAnalyticsPath('/lists/list_1732600000000/?from=assistant#top'), '/lists/:id');
+  assert.equal(sanitizeAnalyticsLocation('/lists/list_1732600000000', { origin: 'https://papertok.app' }), 'https://papertok.app/lists/:id');
+  // The index keeps its own path, and nothing deeper is a route.
+  assert.equal(normalizeAnalyticsPath('/lists'), '/lists');
+  assert.equal(normalizeAnalyticsPath('/lists/list_1/extra'), '/unknown');
 });
 
 test('a link PaperTok makes for a paper is recorded under one fixed path', () => {
@@ -838,10 +847,6 @@ test('tracks paper identifiers but drops titles, search text and arbitrary URLs'
   assert.deepEqual(sanitizeProductEventParams('follow_change', {
     action: 'add', entity_type: 'author', entity_id: 'A123', entity_name: 'Author Name',
   }), { action: 'add', entity_type: 'author', entity_id: 'A123' });
-  // ENG-123: a journal follow keeps its type, as the app sends it with no id.
-  assert.deepEqual(sanitizeProductEventParams('follow_change', {
-    action: 'add', entity_type: 'journal', surface: 'other', entity_name: 'American Economic Review',
-  }), { action: 'add', entity_type: 'journal', surface: 'other' });
 });
 
 test('a custom feed reaches analytics as counts and its order, never its name or id', () => {

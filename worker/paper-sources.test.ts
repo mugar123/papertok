@@ -7,9 +7,9 @@ import type { TestGlobals } from './test-types.ts';
 import type { WorkerEnv } from './env.ts';
 import type { ArxivRecord } from './paper-sources.ts';
 import type { Paper } from '../src/models/paper.ts';
-import { NOTABLE_LANES_PER_NIGHT, SOURCES, SourceRefused, WORKING_PAPER_SERIES_IDS, arxivRecordPaper, backfillLane, categoryLaneJobs, followedLaneJob, harvestArxivPage, harvestLane, ingestPaperIds, notableLaneJobs, notableLanesPerNight, notableListedYear, openAlexNotableListingFilter, openAlexVenueFilterForLeaf, parseOaiPage, splitRawAuthors } from './paper-sources.ts';
-import { FEED_CANDIDATE_LIMIT, KEEP_LIKED_DAYS, NOTABLE_YEARS, daysFromNow, embedPending, evictExpired, findWorks, ingestPapers, keepLiked, parseFeedRequest, readFeedPage } from './paper-store.ts';
-import { mapBioRxivPaper } from '../src/services/domain-source-records.ts';
+import { NOTABLE_LANES_PER_NIGHT, SOURCES, SourceRefused, WORKING_PAPER_SERIES_IDS, arxivRecordPaper, backfillLane, categoryLaneJobs, followedLaneJob, harvestArxivPage, harvestLane, ingestPaperIds, notableLaneJobs, paperIdLookup, notableLanesPerNight, notableListedYear, openAlexNotableListingFilter, openAlexVenueFilterForLeaf, parseOaiPage, splitRawAuthors } from './paper-sources.ts';
+import { FEED_CANDIDATE_LIMIT, KEEP_LIKED_DAYS, NOTABLE_YEARS, daysFromNow, embedPending, evictExpired, findWorks, ingestPapers, keepLiked, parseFeedRequest, readFeedPage, rewriteWorks } from './paper-store.ts';
+import { mapAdsPaper, mapBioRxivPaper } from '../src/services/domain-source-records.ts';
 import { enrichPending } from './paper-enrichment.ts';
 import { fileAreaPapers } from './leaf-filing.ts';
 import { handleHarvestOpenAlex, handleOpenAlex } from './openalex-api.ts';
@@ -77,6 +77,90 @@ test('an OAI page is not requested while the arXiv beat cannot answer, and is wa
   const page = await harvestArxivPage(env, { set: 'cs', from: '2026-10-20' });
   assert.deepEqual(page, { stored: 0, listed: 0, resumptionToken: '', retryAfterSeconds: 6 });
   assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+const reloadDate = Date.UTC(2026, 10, 23, 0, 0, 3);
+const icmlMark = { id: 'S4306419644', label: 'ICML', year: 2025, evidence: 'arxiv-comment' as const };
+const neuripsMark = { id: 'S4363606243', label: 'NeurIPS', evidence: 'arxiv-comment' as const };
+const acceptedAtIcml = 'Accepted at ICML 2025';
+
+function conferenceReload(t: import('node:test').TestContext, works: {
+  mark?: Paper['acceptedConference']; stamp?: number; comments: (string | null)[];
+}[]) {
+  t.mock.timers.enable({ apis: ['Date'], now: reloadDate });
+  const { db, binding } = testD1();
+  const records: string[] = [];
+  for (const [index, work] of works.entries()) {
+    const id = index + 1;
+    const paper = { title: `Stored title ${id}`, citationCount: 17, acceptedConference: work.mark, corpusUpdatedAt: work.stamp };
+    db.prepare('INSERT INTO works (id, paper, published, kept_until) VALUES (?, ?, ?, ?)').run(id, JSON.stringify(paper), '2026-10-01', '2027-01-01');
+    for (const comment of work.comments) {
+      const arxivId = `2601.${String(records.length + 1).padStart(5, '0')}`;
+      db.prepare('INSERT INTO work_keys (key, work_id) VALUES (?, ?)').run('arxiv:' + arxivId, id);
+      records.push(`<record><metadata><arXivRaw><id>${arxivId}</id><title>Revised title</title>
+        <abstract>Revised text</abstract><categories>cs.LG</categories><version><date>2026-01-02</date></version>
+        ${comment === null ? '' : `<comments>${comment}</comments>`}</arXivRaw></metadata></record>`);
+    }
+  }
+  t.mock.method(globalThis, 'fetch', async () => new Response(`<OAI-PMH><ListRecords>${records.join('')}</ListRecords></OAI-PMH>`));
+  const env = { PAPER_STORE: binding } as Parameters<typeof harvestArxivPage>[0];
+  const run = () => harvestArxivPage(env, { set: 'cs', from: '2026-10-25', conferenceBackfillUntil: '2026-11-23' });
+  const rows = () => db.prepare('SELECT * FROM works ORDER BY id').all().map(row => ({
+    ...row, paper: JSON.parse(String(row.paper)) as Paper,
+  }));
+  return { db, binding, run, rows };
+}
+
+test('the reload re-derives only the mark and stamp once per stored work', async t => {
+  const openreview = { ...icmlMark, evidence: 'openreview' as const };
+  const { db, run, rows } = conferenceReload(t, [
+    { comments: [acceptedAtIcml] },
+    { mark: icmlMark, stamp: reloadDate + 10, comments: ['Accepted at NeurIPS'] },
+    { mark: icmlMark, stamp: reloadDate, comments: [null] },
+    { mark: openreview, stamp: 123, comments: ['Accepted at NeurIPS'] },
+    { mark: icmlMark, stamp: 123, comments: [acceptedAtIcml, 'Accepted at NeurIPS'] },
+    { comments: ['Accepted at NeurIPS', acceptedAtIcml] },
+    { mark: icmlMark, stamp: 123, comments: [acceptedAtIcml, null] },
+    { comments: [acceptedAtIcml, acceptedAtIcml] },
+    { mark: { evidence: 'arxiv-comment', year: 2025, label: 'ICML', id: icmlMark.id }, stamp: 123, comments: [acceptedAtIcml] },
+  ]);
+  const expected = rows();
+  for (const index of [0, 7]) Object.assign(expected[index].paper, { acceptedConference: icmlMark, corpusUpdatedAt: reloadDate });
+  Object.assign(expected[1].paper, { acceptedConference: neuripsMark, corpusUpdatedAt: reloadDate + 11 });
+  for (const index of [2, 4, 6]) {
+    delete expected[index].paper.acceptedConference;
+    expected[index].paper.corpusUpdatedAt = index === 2 ? reloadDate + 1 : reloadDate;
+  }
+  const page = { listed: 13, resumptionToken: '', retryAfterSeconds: 0 };
+  assert.deepEqual(await run(), { ...page, stored: 6, set: 2, changed: 1, cleared: 3 });
+  assert.deepEqual(rows(), expected);
+  const changes = () => db.prepare('SELECT total_changes() AS n').get()?.n;
+  const after = changes();
+  assert.deepEqual(await run(), { ...page, stored: 0, set: 0, changed: 0, cleared: 0 });
+  assert.equal(changes(), after);
+});
+
+test('a listing between the reload read and write keeps its mark and stamp', async t => {
+  const { db, binding, run, rows } = conferenceReload(t, [
+    { mark: neuripsMark, stamp: 101, comments: [acceptedAtIcml] },
+    { comments: [acceptedAtIcml] },
+  ]);
+  const openreview = { ...neuripsMark, evidence: 'openreview' as const };
+  const expected = rows();
+  expected[0].paper.corpusUpdatedAt = 102;
+  expected[1].paper.acceptedConference = openreview;
+  const prepare = binding.prepare.bind(binding);
+  t.mock.method(binding, 'prepare', (sql: string) => {
+    // SQLite reads synchronously. Queue a confirmation and a separate mark change
+    // after that read, before the reload resumes from its first await.
+    queueMicrotask(() => {
+      db.exec("UPDATE works SET paper = json_set(paper, '$.corpusUpdatedAt', 102) WHERE id = 1");
+      db.prepare("UPDATE works SET paper = json_set(paper, '$.acceptedConference', json(?)) WHERE id = 2").run(JSON.stringify(openreview));
+    });
+    return prepare(sql);
+  }, { times: 1 });
+  assert.deepEqual(await run(), { listed: 2, stored: 0, set: 0, changed: 0, cleared: 0, resumptionToken: '', retryAfterSeconds: 0 });
+  assert.deepEqual(rows(), expected);
 });
 
 test('an OAI page yields its live records with v1 as the publication date', () => {
@@ -979,6 +1063,26 @@ test('a journal article a venue lane lists a night after its working paper makes
   assert.match(again.abstract, /^Even though a multifactor/);
 });
 
+// The count the nightly enrichment stored on the working paper's row stays
+// when the row becomes the journal's.
+test('a working-paper row that becomes its journal article keeps the reference count OpenAlex reported', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-23T03:00:00Z') });
+  const workingPaper = { ...seriesWork('W7220000104', '10.3386/w35104', 'report', NBER, null), title: gmmArticle.title, authorships: gmmArticle.authorships, publication_date: '2026-09-28' };
+  const { env } = relay(t, url => ({ results: sourcesOf(filtersOf(url)).includes(NBER.id) ? [workingPaper] : sourcesOf(filtersOf(url)).includes(JBES.id) ? [gmmArticle] : [] }));
+  const { binding, db } = testD1();
+  const store = { ...env, PAPER_STORE: binding };
+  const row = () => db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+  await harvestLane(store, categoryLaneJobs().find(job => job.source === 'openalex-series')!);
+  const before = JSON.parse(row().paper) as Paper;
+  assert.equal(before.workingPaper, true);
+  await rewriteWorks(store, [{ id: row().id, before, after: { ...before, openAlexReferenceCount: 38 } }]);
+
+  t.mock.timers.setTime(Date.parse('2026-10-24T03:00:00Z'));
+  await harvestLane(store, categoryLaneJobs().find(job => job.source === 'openalex-venues' && job.lane === 'econ.EM')!);
+  const paper = JSON.parse(row().paper) as Paper;
+  assert.deepEqual([paper.doi, paper.peerReviewed, paper.workingPaper, paper.openAlexReferenceCount], ['10.1080/07350015.2026.2743244', true, undefined, 38]);
+});
+
 // The article can name a coauthor the working paper did not; a reader who
 // follows that coauthor finds the upgraded row on its first listing.
 test("a journal article that adds a followed coauthor to a stored working paper reaches that coauthor's followers on its first listing", async t => {
@@ -1547,6 +1651,226 @@ test('a journal article and its OpenAlex working paper give the same journal row
   }
 });
 
+// arXiv's categories are the paper's own classification, and `merge` takes
+// them only from an arXiv record. An eprint can join OpenAlex's working-paper
+// row before the journal article upgrades it (ENG-205).
+test("a working-paper row keeps its arXiv eprint's categories through the journal article's upgrade, in any order, in one batch or on separate nights, and listed again", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
+  const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
+  const article = mapOpenAlexWork(gmmArticle)!;
+  const names = new Map([[eprint, 'eprint'], [workingPaper, 'working paper'], [article, 'article']]);
+  const categories = (json: string) => {
+    const paper = JSON.parse(json) as Paper;
+    return [paper.primaryCategory, paper.categories, paper.allCategories];
+  };
+  const expected = ['econ.EM', ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']];
+  for (const order of [
+    [eprint, workingPaper, article], [eprint, article, workingPaper],
+    [workingPaper, eprint, article], [workingPaper, article, eprint],
+    [article, eprint, workingPaper], [article, workingPaper, eprint],
+  ]) {
+    for (const nights of [[order], order.map(paper => [paper])]) {
+      const name = `${order.map(paper => names.get(paper)).join(', ')}, ${nights.length === 1 ? 'one batch' : 'separate nights'}`;
+      const once = await journalRowAfter(t, nights);
+      assert.deepEqual(categories(once.json), expected, name);
+      // A row the working paper started is the journal's once its article is listed.
+      if (order[0] === workingPaper) assert.equal((JSON.parse(once.json) as Paper).peerReviewed, true, name);
+      const relisted = await journalRowAfter(t, [...nights, ...nights]);
+      assert.deepEqual(categories(relisted.json), expected, `${name}, listed again`);
+    }
+  }
+});
+
+// Europe PMC's enrichment adds MeSH terms to a row's categories beside arXiv's
+// codes. The upgrade keeps the codes, and keeps the primary only when it is
+// one of them: an unknown primary stays unknown, and the series lane's area
+// key `econ` is no arXiv category.
+test("a working-paper row whose categories mix arXiv's codes with other terms keeps the codes through the upgrade, and its primary only when it is one of them", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const mixed = ['econ.EM', 'q-fin.ST', 'Models, Economic'];
+  for (const [stored, shown] of [['econ.EM', 'econ.EM'], ['', ''], ['econ', '']]) {
+    const storeMixed = (night: number, db: ReturnType<typeof testD1>['db']) => {
+      if (night > 0) return;
+      const row = db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+      db.prepare('UPDATE works SET paper = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.paper) as Paper, primaryCategory: stored, categories: mixed, allCategories: mixed }), row.id);
+    };
+    const nights = [[mapOpenAlexWork(gmmWorkingPaperWork)!, gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] })], [mapOpenAlexWork(gmmArticle)!]];
+    const paper = JSON.parse((await journalRowAfter(t, nights, storeMixed)).json) as Paper;
+    assert.deepEqual(
+      [paper.peerReviewed, paper.primaryCategory, paper.categories, paper.allCategories],
+      [true, shown, ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']],
+      `stored primary ${JSON.stringify(stored)}`,
+    );
+  }
+});
+
+// A batch that lists OpenAlex's working paper before its eprint merges the
+// eprint into OpenAlex's record, and `merge` takes categories only from an
+// arXiv record: the batch must still give the stored working-paper row the
+// eprint's categories, as the reverse order does (ENG-206).
+test("a stored working-paper row takes its arXiv eprint's categories in either order, in one batch or on separate nights, and listed again", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
+  const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
+  const categories = (json: string) => {
+    const paper = JSON.parse(json) as Paper;
+    return [paper.primaryCategory, paper.categories, paper.allCategories];
+  };
+  const expected = ['econ.EM', ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']];
+  for (const [name, later] of [
+    ['working paper, then eprint, one batch', [[workingPaper, eprint]]],
+    ['eprint, then working paper, one batch', [[eprint, workingPaper]]],
+    ['working paper, then eprint, separate nights', [[workingPaper], [eprint]]],
+    ['eprint, then working paper, separate nights', [[eprint], [workingPaper]]],
+  ] as const) {
+    const nights = [[workingPaper], ...later.map(night => [...night])];
+    assert.deepEqual(categories((await journalRowAfter(t, nights)).json), expected, name);
+    assert.deepEqual(categories((await journalRowAfter(t, [...nights, ...nights.slice(1)])).json), expected, `${name}, listed again`);
+  }
+});
+
+// A stored row's list can lack the eprint's codes, as this loss left it with
+// the working paper's own list, or hold them beside MeSH terms Europe PMC's
+// enrichment added, with no primary. Listing the eprint again gives the row
+// the eprint's categories in either order; a batch without the eprint
+// changes no category, and the unknown primary stays unknown.
+test("a stored working-paper row whose categories lost or mixed its eprint's codes takes them back when the eprint is listed again", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
+  const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
+  const categories = (json: string) => {
+    const paper = JSON.parse(json) as Paper;
+    return [paper.primaryCategory, paper.categories, paper.allCategories];
+  };
+  for (const [name, stored] of [['lost', workingPaper.categories], ['mixed', ['econ.EM', 'q-fin.ST', 'Models, Economic']]] as const) {
+    const storeList = (night: number, db: ReturnType<typeof testD1>['db']) => {
+      if (night !== 1) return;
+      const row = db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+      db.prepare('UPDATE works SET paper = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.paper) as Paper, primaryCategory: '', categories: stored, allCategories: stored }), row.id);
+    };
+    for (const later of [[workingPaper, eprint], [eprint, workingPaper]]) {
+      const relisted = await journalRowAfter(t, [[workingPaper], [eprint], later], storeList);
+      assert.deepEqual(categories(relisted.json), ['econ.EM', ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']], `${name}, ${later[0] === eprint ? 'eprint' : 'working paper'} first`);
+    }
+    const withoutEprint = await journalRowAfter(t, [[workingPaper], [eprint], [workingPaper]], storeList);
+    assert.deepEqual(categories(withoutEprint.json), ['', stored, stored], `${name}, working paper alone`);
+  }
+});
+
+// ADS copies arXiv's classes into its own list, beside its keywords, and can
+// leave some out. Its record listed alone is no eprint: it changes no
+// category of a row the eprint started, nor of one ADS started.
+test("an ADS record listed alone keeps the categories of a row the eprint or ADS started", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
+  const ads = mapAdsPaper({
+    bibcode: '2026arXiv261001234E', title: [gmmArticle.title], author: ['Economist, Ana'], abstract: 'The ADS copy of the arXiv version of this paper.',
+    identifier: ['arXiv:2610.01234'], arxiv_class: ['econ.EM'], keyword: ['Econometrics'], doctype: 'eprint', pubdate: '2026-10-00', year: '2026',
+  })!;
+  const categories = (json: string) => {
+    const paper = JSON.parse(json) as Paper;
+    return [paper.primaryCategory, paper.categories, paper.allCategories];
+  };
+  for (const [first, list] of [[eprint, ['econ.EM', 'q-fin.ST']], [ads, ['econ.EM', 'Econometrics']]] as const) {
+    const name = first.sources.primary;
+    assert.deepEqual(categories((await journalRowAfter(t, [[first]])).json), ['econ.EM', list, list], `${name} alone`);
+    assert.deepEqual(categories((await journalRowAfter(t, [[first], [ads]])).json), ['econ.EM', list, list], `${name}, then ADS`);
+  }
+});
+
+// arXiv's abstract recovery names arXiv among a row's sources but brings no
+// category. The series lane files a working paper under the area key 'econ',
+// with OpenAlex's concept names as its categories.
+test("a working-paper row whose abstract arXiv recovered shows its journal article's categories once upgraded", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const concept = (id: string, name: string) => [{ id: `https://openalex.org/${id}`, display_name: name, score: 0.9 }];
+  const workingPaper = { ...mapOpenAlexWork({ ...gmmWorkingPaperWork, abstract_inverted_index: null, ids: { arxiv: 'https://arxiv.org/abs/2610.01234' }, concepts: concept('C1', 'Econometrics') })!, primaryCategory: 'econ' };
+  const article = mapOpenAlexWork({ ...gmmArticle, concepts: concept('C2', 'Estimator') })!;
+  const recoverFromArxiv = (night: number, db: ReturnType<typeof testD1>['db']) => {
+    if (night > 0) return;
+    const row = db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+    const [recovered] = mergeFeedAbstracts([JSON.parse(row.paper) as Paper], [gmmEprint({})]);
+    db.prepare('UPDATE works SET paper = ? WHERE id = ?').run(JSON.stringify(recovered), row.id);
+  };
+  const paper = JSON.parse((await journalRowAfter(t, [[workingPaper], [article]], recoverFromArxiv)).json) as Paper;
+  assert.deepEqual(
+    [paper.peerReviewed, paper.sources.enrichedBy.includes('arxiv'), paper.primaryCategory, paper.categories, paper.allCategories],
+    [true, true, '', ['Estimator'], ['Estimator']],
+  );
+});
+
+// ENG-165: the topics, primary topic and type of the row are the journal
+// article's, whichever record arrives first and however often the working
+// paper is listed again. Synthetic topics: the article's T10999 and the
+// working paper's T20001, as in the example of the ENG-133 review (PR #365).
+const econTopic = (id: string, name: string) => ({
+  id: `https://openalex.org/${id}`,
+  display_name: name,
+  subfield: { id: 'https://openalex.org/subfields/2002', display_name: 'Economics and Econometrics' },
+  field: { id: 'https://openalex.org/fields/20', display_name: 'Economics, Econometrics and Finance' },
+  domain: { id: 'https://openalex.org/domains/2', display_name: 'Social Sciences' },
+});
+const ARTICLE_TOPIC = econTopic('T10999', 'Asset pricing models');
+const WORKING_PAPER_TOPIC = econTopic('T20001', 'Financial econometrics');
+const classificationOf = (json: string) => {
+  const paper = JSON.parse(json) as Paper;
+  return [paper.primaryTopic?.id, paper.topics?.map(topic => topic.id), paper.publicationType, paper.peerReviewed, paper.doi];
+};
+
+test("a journal article's topics, primary topic and type are its row's in every order: one batch, separate nights, or the working paper listed again", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const workingPaper = mapOpenAlexWork({ ...gmmWorkingPaperWork, primary_topic: WORKING_PAPER_TOPIC, topics: [WORKING_PAPER_TOPIC] })!;
+  const article = mapOpenAlexWork({ ...gmmArticle, primary_topic: ARTICLE_TOPIC, topics: [ARTICLE_TOPIC] })!;
+  const expected = [ARTICLE_TOPIC.id, [ARTICLE_TOPIC.id], 'article', true, JBES_DOI];
+  for (const [name, nights] of [
+    ['working paper, then article, one batch', [[workingPaper, article]]],
+    ['article, then working paper, one batch', [[article, workingPaper]]],
+    ['working paper, then article, two nights', [[workingPaper], [article]]],
+    ['article, then working paper, two nights', [[article], [workingPaper]]],
+    ['working paper, article, working paper, three nights', [[workingPaper], [article], [workingPaper]]],
+    ['article and working paper in one batch, then the working paper again', [[article, workingPaper], [workingPaper]]],
+    ['working paper and article in one batch, then the working paper again', [[workingPaper, article], [workingPaper]]],
+  ] as const) {
+    const row = await journalRowAfter(t, nights.map(night => [...night]));
+    assert.deepEqual(classificationOf(row.json), expected, name);
+  }
+});
+
+// A row merged before ENG-165 can show the working paper's topics and type.
+// Nothing rewrites it: the article's next listing does, and the working paper
+// listed after that leaves the article's.
+test("a stored row that shows its working paper's topics and type takes the article's when the article is listed again, and keeps them", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const workingPaper = mapOpenAlexWork({ ...gmmWorkingPaperWork, primary_topic: WORKING_PAPER_TOPIC, topics: [WORKING_PAPER_TOPIC] })!;
+  const article = mapOpenAlexWork({ ...gmmArticle, primary_topic: ARTICLE_TOPIC, topics: [ARTICLE_TOPIC] })!;
+  // The row as an earlier Worker stored [article, working paper] in one batch.
+  const storedBefore = (night: number, db: ReturnType<typeof testD1>['db']) => {
+    if (night !== 0) return;
+    const row = JSON.parse(String((db.prepare('SELECT paper FROM works').all()[0] as { paper: string }).paper)) as Paper;
+    const sources = { ...row.sources };
+    delete sources.journalRecordDoi;
+    db.prepare('UPDATE works SET paper = ?').run(JSON.stringify({ ...row, primaryTopic: WORKING_PAPER_TOPIC, topics: [WORKING_PAPER_TOPIC], publicationType: 'report', sources }));
+  };
+  const row = await journalRowAfter(t, [[article, workingPaper], [workingPaper], [article], [workingPaper]], storedBefore);
+  assert.deepEqual(classificationOf(row.json), [ARTICLE_TOPIC.id, [ARTICLE_TOPIC.id], 'article', true, JBES_DOI]);
+});
+
+// A batch merges its records of one paper into one row first, which replaces
+// nothing in a row the article leads; OpenAlex's own record of the article in
+// the batch still does, whatever else the batch lists beside it.
+test("OpenAlex retyping the article as an editorial reaches its stored row from a batch that also lists its working paper", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
+  const workingPaper = mapOpenAlexWork({ ...gmmWorkingPaperWork, primary_topic: WORKING_PAPER_TOPIC, topics: [WORKING_PAPER_TOPIC] })!;
+  const article = mapOpenAlexWork({ ...gmmArticle, primary_topic: ARTICLE_TOPIC, topics: [ARTICLE_TOPIC] })!;
+  const editorialTopic = econTopic('T50001', 'Economic policy commentary');
+  const editorial = mapOpenAlexWork({ ...gmmArticle, type: 'editorial', primary_topic: editorialTopic, topics: [editorialTopic] })!;
+  for (const batch of [[editorial, workingPaper], [workingPaper, editorial]]) {
+    const row = await journalRowAfter(t, [[article, workingPaper], batch]);
+    assert.deepEqual(classificationOf(row.json), [editorialTopic.id, [editorialTopic.id], 'editorial', true, JBES_DOI], batch.map(paper => paper.id).join(', '));
+  }
+});
+
 test('a stored working-paper row upgraded once is not written again when the same records are listed again', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
   const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
@@ -1973,9 +2297,8 @@ test("a lane waits out one minute's ceiling, not one a page, so a ten-page lane 
   assert.deepEqual(db.prepare('SELECT source, lane FROM lane_state').all(), [], 'its progress is not recorded: the next run reads it again');
 });
 
-// Enrichment runs last in the nightly run and can always use more units. A
-// reader who follows something new after it has finished must still have the
-// follow harvested at once, not the next night.
+// Even when enrichment spends the nightly share, a reader's new follow can
+// still be harvested that day.
 test("followed searches stop at their part of the nightly run's OpenAlex share, category lanes and enrichment keep the rest of it, and new follows keep their own 300", async t => {
   const { urls, env } = relay(t, url => (url.hostname === 'api.openaire.eu' ? PROJECT_PUBLICATIONS : { results: [] }));
   // The shared ledger's own ceilings, out of the way: the harvest's share is what is under test.
@@ -2071,12 +2394,52 @@ test("a recent paper a reader liked, looked up by id, is filed under its lanes w
   assert.deepEqual(lanes.map(row => row.arrived), lanes.map(() => null));
 });
 
+// A DOI went into the relay's path as the reader sent it.
+test('a DOI a reader sends is looked up as that DOI only: no other record, no added parameters, and parentheses reach OpenAlex', async t => {
+  const { urls, env } = relay(t, () => splicingWork);
+  const store = { ...env, PAPER_STORE: testD1().binding } as WorkerEnv;
+  const lookedUp = async (id: string) => {
+    urls.length = 0;
+    await ingestPaperIds(store, [id], { keepUntil: daysFromNow(KEEP_LIKED_DAYS) });
+    return urls.map(url => `${url.pathname}${[...url.searchParams.keys()].filter(name => name !== 'mailto' && name !== 'api_key').map(name => `?${name}`).join('')}`);
+  };
+  assert.deepEqual(await lookedUp('10.1000/a/../../authors/A5023888391'), [], 'a path that leaves the work is not asked');
+  assert.deepEqual(await lookedUp('doi:10.1000/a/./b'), []);
+  assert.deepEqual(await lookedUp('10.1000/a?select=id&per-page=200'), ['/works/doi:10.1000/a%3Fselect%3Did%26per-page%3D200']);
+  assert.deepEqual(await lookedUp('10.1000/a#part'), ['/works/doi:10.1000/a%23part']);
+  assert.deepEqual(await lookedUp('10.1000/a(%23)b'), ['/works/doi:10.1000/a%28%2523%29b']);
+  assert.deepEqual(await lookedUp('doi:10.1000/a%3Fb'), ['/works/doi:10.1000/a%253Fb']);
+  assert.deepEqual(await lookedUp('doi:10.1000/a%2Fb'), ['/works/doi:10.1000/a%252Fb']);
+  assert.deepEqual(await lookedUp('doi:10.1000/a%25b'), ['/works/doi:10.1000/a%2525b']);
+  assert.deepEqual(await lookedUp('10.1002/(SICI)1097-4571(199205)43:4<284::AID-ASI3>3.0.CO;2-0'),
+    ['/works/doi:10.1002/%28SICI%291097-4571%28199205%2943:4%3C284::AID-ASI3%3E3.0.CO%3B2-0']);
+  assert.deepEqual(paperIdLookup('10.1000/a/../../authors/A5023888391'), null);
+  assert.deepEqual(paperIdLookup('doi:10.1093/genetics/iyag290'), { openAlexPath: '/openalex/works/doi:10.1093/genetics/iyag290' });
+});
+
+test('DOI lookups use the relay limit of 240 encoded identifier characters', async t => {
+  const { urls, env } = relay(t, () => splicingWork);
+  const store = { ...env, PAPER_STORE: testD1().binding } as WorkerEnv;
+  const doi239 = `10.1000/${'a'.repeat(225)}:b`;
+  const doi240 = `10.1000/${'a'.repeat(219)}:,|é`;
+  const doi241 = `${doi240}b`;
+
+  await ingestPaperIds(store, [doi239, doi240, doi241], { keepUntil: daysFromNow(KEEP_LIKED_DAYS) });
+
+  assert.deepEqual(urls.map(url => url.pathname).sort(), [
+    `/works/doi:10.1000/${'a'.repeat(219)}:,|%C3%A9`,
+    `/works/doi:${doi239}`,
+  ]);
+  assert.equal(paperIdLookup(doi241), null);
+});
+
 // PAP-88: readers' searches and profile lists stop at 60 % of the day's
 // OpenAlex ceiling, their card batches at 80 %. A followed author, search or
 // project asks OpenAlex in those same shapes, and a run started by a new follow
-// can come at any hour, so the harvest spends its own share up to 95 % and
-// leaves the rest to papers being opened.
-test("readers' closed tiers do not stop the harvest's OpenAlex lanes, and the harvest leaves the last share to an opened paper", async t => {
+// can come at any hour, so the harvest spends its own share up to 95 %. The
+// last 5 % is nobody's since ENG-225: an opened paper stops with everything
+// else that is not the harvest, at their own part of the day.
+test("readers' closed tiers do not stop the harvest's OpenAlex lanes, and the harvest stops at its 95 % of the day", async t => {
   const { urls, env } = relay(t, url => (url.hostname === 'api.openaire.eu' ? PROJECT_PUBLICATIONS : { results: [] }));
   const ceiling = 1_000;
   const share = (tier: keyof typeof OPENALEX_TIER_PERCENT) => Math.floor(ceiling * OPENALEX_TIER_PERCENT[tier] / 100);
@@ -2105,7 +2468,8 @@ test("readers' closed tiers do not stop the harvest's OpenAlex lanes, and the ha
   const opened = await handleOpenAlex(new Request('https://papertok.internal/openalex/works?filter=doi:10.1093/genetics/iyag290&per-page=1', {
     headers: { 'cf-connecting-ip': '192.0.2.1' },
   }), env);
-  assert.equal(opened.status, 200, 'a paper being opened still has the rest of the ceiling');
+  assert.equal(opened.status, 429, 'a paper being opened has no part of the day left either');
+  assert.equal(opened.headers.get('x-papertok-budget-tier'), 'essential');
 });
 
 // The harvest's share is counted in the day's OpenAlex ledger, on a miss only:
@@ -2129,13 +2493,13 @@ test("the harvest reserves its share with the day's OpenAlex ledger, and a store
   assert.deepEqual(ledger.calls.map(key => key.split(':').slice(0, 2).join(':')), ['openalex:day']);
 });
 
-// ENG-123 (D4, Pablo 2026-10-25): a followed journal's lane lists its newest
+// ENG-123 (D4, Pablo 2026-10-25): a journal's lane lists its newest
 // articles, with or without an abstract, 100 a page: one list call, as a page
 // of 50 is. In the 90 days to 2026-10-25 PLOS ONE published 39 articles a day,
 // Nature 12, the American Economic Review 0.3. Errata and paratext stay out;
 // reviews, which OpenAlex types `review` (every paper of the Annual Review of
 // Economics), are listed.
-test("a followed journal's lane asks OpenAlex for the journal's articles and reviews, 100 a page, none dated after today", async t => {
+test("a journal's lane asks OpenAlex for the journal's articles and reviews, 100 a page, none dated after today", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-25T02:40:00Z') });
   const review = {
     id: 'https://openalex.org/W7000000002', type: 'review', title: 'Macroeconomic models of inequality: a review', publication_date: '2026-10-20',
@@ -2566,6 +2930,48 @@ test("a notable lane's listing does not renew a paper without an abstract, so th
     'openalex:W2107743791': new Date(next).toISOString(),
     'openalex:W1000000004': enriched,
   });
+});
+
+// ENG-165: a notable lane can list a journal article and its working paper
+// together every week, and each listing renews the row's enrichment date, so
+// the refresh never asks OpenAlex for the article. The listing's own record of
+// the article must bring OpenAlex's new topic to the row the week it changes.
+// Synthetic records under q-fin.GN's topic ids
+// (open-alex-leaf-topics.generated.ts); OpenAlex types the FEDS series, a
+// listed working-paper series, as a `journal`.
+test("a notable lane that lists an article and its working paper every week gives their row the article's new topic the first week it changes", async t => {
+  const DAY = 86_400_000;
+  const first = Date.parse('2026-10-21T03:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: first });
+  const qfinTopic = (id: string) => ({ id: `https://openalex.org/${id}`, display_name: `Topic ${id}` });
+  const article = { ...gmmArticle, publication_date: '2025-10-14', publication_year: 2025, primary_topic: qfinTopic('T10047'), topics: [qfinTopic('T10047')] };
+  const fedsLocation = { is_published: true, landing_page_url: 'https://doi.org/10.17016/feds.2025.165', source: { id: 'https://openalex.org/S4210212089', display_name: 'Finance and Economics Discussion Series', type: 'journal', is_core: true } };
+  const workingPaper = { ...article, id: 'https://openalex.org/W7220000165', doi: 'https://doi.org/10.17016/feds.2025.165', primary_location: fedsLocation, locations: [fedsLocation] };
+  let listedArticle = article;
+  const { env } = relay(t, url => (url.searchParams.get('sort') === 'cited_by_count:desc' && listedYear(url) === 2025
+    ? { results: [workingPaper, listedArticle] }
+    : { results: [] }));
+  const { binding, db } = testD1();
+  const store = { ...env, PAPER_STORE: binding } as never;
+  const lane = { source: 'openalex-notable', lane: 'notable:q-fin.GN' } as const;
+  const shown = () => {
+    const rows = db.prepare('SELECT paper FROM works').all() as Array<{ paper: string }>;
+    return rows.map(row => JSON.parse(row.paper) as Paper).map(paper => [paper.primaryTopic?.id, paper.publicationType, paper.peerReviewed]);
+  };
+  await harvestLane(store, lane, first);
+  await enrichPending(store, 50, first);
+  assert.deepEqual(shown(), [['https://openalex.org/T10047', 'article', true]]);
+
+  listedArticle = { ...article, primary_topic: qfinTopic('T10127'), topics: [qfinTopic('T10127')] };
+  const weeks = [];
+  for (let week = 1; week <= 6; week++) {
+    const now = first + week * 7 * DAY;
+    t.mock.timers.setTime(now);
+    await harvestLane(store, lane, now);
+    await enrichPending(store, 50, now);
+    weeks.push(shown());
+  }
+  assert.deepEqual(weeks, Array.from({ length: 6 }, () => [['https://openalex.org/T10127', 'article', true]]));
 });
 
 test("a notable lane's listing does not renew a paper with a PubMed id, so the refresh reads PubMed's retraction from Europe PMC", async t => {
@@ -2999,4 +3405,57 @@ test("a night lists every never-harvested notable job, then each source's share 
     'each source\'s share of its own jobs due again, the oldest harvest first',
   );
   assert.deepEqual(await nightWith(jobs.map(job => [job, '2026-10-27T03:00:00.000Z'])), [], 'none harvested in the last six days');
+});
+
+test('OpenReview harvest marks accepted venues and preserves the original submission text', async t => {
+  const main = 'ICLR.cc/2026/Conference';
+  const venues = [
+    ['ICLR 2026 Poster', main], ['Submitted to ICLR 2026', main], ['Withdrawn from ICLR 2026', main],
+    ['Rejected at ICLR 2026', main], ['ICLR 2026 Workshop', main], ['ICLR 2026', `${main}/Submission`],
+    ['ICLR 2026 Poster'], ['AAAI 2026 Oral', 'AAAI.cc/2026/Conference'], ['AAAI 2026', 'AAAI.cc/2026/Conference'],
+  ];
+  const { env } = relay(t, () => ({ notes: venues.map(([venue, venueId], i) => ({
+    id: `note-${i}`, domain: main, cdate: Date.UTC(2026, 1, 12),
+    content: { title: { value: `Manuscript ${i}` }, venue: { value: venue }, ...(venueId && { venueid: { value: venueId } }) },
+  })) }));
+  const { items } = await SOURCES.openreview.fetchPage(env, { lane: 'cs.LG', page: 1, since: '', waits: { seconds: 0 } });
+  assert.deepEqual(items.map(({ paper }) => paper.conference), venues.map(([venue]) => venue));
+  assert.deepEqual(items.map(({ paper }) => paper.acceptedConference), [
+    { id: 'S4306419637', label: 'ICLR', year: 2026, evidence: 'openreview' },
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { id: 'S4210191458', label: 'AAAI', year: 2026, evidence: 'openreview' },
+  ]);
+});
+
+test('relisting a withdrawn OpenReview submission removes its previous venue evidence from the corpus', async t => {
+  let venue = 'ICLR 2026 Oral';
+  const { env } = relay(t, () => ({ notes: [{ id: 'revised-note', cdate: Date.UTC(2026, 2, 1),
+    content: { title: 'A synthetic venue correction', venue, venueid: 'ICLR.cc/2026/Conference' } }] }));
+  const { binding, db } = testD1();
+  const store = { ...env, PAPER_STORE: binding };
+  const fileNotes = async (now: number) => {
+    const { items } = await SOURCES.openreview.fetchPage(env, { lane: 'cs.LG', page: 1, since: '', waits: { seconds: 0 } });
+    await ingestPapers(store, items, { now });
+    return db.prepare("SELECT paper ->> '$.acceptedConference.label' AS venue, paper ->> '$.corpusUpdatedAt' AS revision FROM works").get();
+  };
+  const first = Date.UTC(2026, 2, 15);
+  const startedEarlier = first - 1000;
+  assert.deepEqual({ ...await fileNotes(first) }, { venue: 'ICLR', revision: first });
+  venue = 'Withdrawn from ICLR 2026';
+  assert.deepEqual({ ...await fileNotes(startedEarlier) }, { venue: null, revision: first + 1 });
+});
+
+test('repeated arXiv listings cannot give a different edition to an OpenReview venue', async () => {
+  const { db, binding } = testD1();
+  const record = parseOaiPage(OAI_PAGE).papers[0];
+  const paper = arxivRecordPaper({ ...record, comments: 'Accepted at ICLR 2026' });
+  const venue = { id: 'S4306419637', label: 'ICLR', evidence: 'openreview' as const };
+  const file = async (record: Paper) => {
+    await ingestPapers({ PAPER_STORE: binding }, [{ paper: record, lanes: [] }], { keepUntil: '2026-12-01' });
+    return (JSON.parse(String(db.prepare('SELECT paper FROM works').get()?.paper)) as Paper).acceptedConference;
+  };
+  await file({ ...paper, sources: { primary: 'openreview', enrichedBy: [] }, openReviewVenueId: 'ICLR.cc/2025/Conference',
+    acceptedConference: { ...venue, year: 2025 } });
+  assert.deepEqual(await file(paper), venue);
+  assert.deepEqual(await file(paper), venue);
 });

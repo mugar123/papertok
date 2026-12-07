@@ -212,6 +212,47 @@
   color: var(--text-secondary);
 }
 
+/* Three lines of the article's introduction; the source link leads to the rest. */
+.ehc-about {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 62ch;
+  margin-top: var(--space-2);
+}
+
+.ehc-about-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  margin: 0;
+  font: 400 0.9375rem/1.55 var(--font-serif);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.ehc-about-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  font: 500 0.6875rem/1.3 var(--font-mono);
+  color: var(--text-tertiary);
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .ehc-about-source:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
+    text-decoration-thickness: from-font;
+    text-underline-offset: 2px;
+  }
+}
+
 .ehc-topic-source {
   font: 500 0.6875rem/1.3 var(--font-mono);
   color: var(--text-tertiary);
@@ -293,6 +334,11 @@
   width: 100%;
   max-width: none;
   border: 0;
+}
+
+/* The cells' bottom border and the next section's top border are one line, not two. */
+.ehc-project-sheet .ehc-stats-grid:not(:last-child) {
+  margin-bottom: -1px;
 }
 
 .ehc-project-sheet .ehc-stat-box {
@@ -521,6 +567,89 @@
 @media (max-width: 860px) {
   .ehc-layout--sheet {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* An institution's sheet is two boxes, its figures and its links. */
+.explorer-container--institution .ehc-project-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.explorer-container--institution .ehc-project-sheet > * {
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.explorer-container--institution .ehc-project-sheet > .ehc-stats-grid,
+.explorer-container--institution .ehc-project-sheet > .ehc-stats-grid:has(.ehc-stat-box--impact) {
+  grid-auto-rows: 1fr;
+  margin-bottom: 0;
+  border: 1px solid var(--border-default);
+}
+
+/* The last row's bottom border falls under the box's own. */
+.explorer-container--institution .ehc-project-sheet .ehc-stat-box {
+  margin-bottom: -1px;
+}
+
+/* An institution's related institutions start level with the top of its links box: the two
+   columns share three rows (the name, the section's title, the cards) and the figures span the
+   first two, so the cards' top border meets the box's whichever side is taller. */
+@media (min-width: 861px) {
+  .ehc-layout--sheet:has(> .ehc-layout-main > .project-participants) {
+    grid-template-rows: auto auto 1fr;
+    row-gap: 0;
+  }
+
+  .ehc-layout--sheet:has(> .ehc-layout-main > .project-participants) > :is(.ehc-layout-main, .ehc-project-aside),
+  .ehc-layout--sheet:has(> .ehc-layout-main > .project-participants) .ehc-project-sheet {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-template-rows: subgrid;
+    row-gap: 0;
+  }
+
+  /* Stretched over both rows, its cells share whatever height the name side adds. */
+  .ehc-layout--sheet:has(> .ehc-layout-main > .project-participants) .ehc-project-sheet > .ehc-stats-grid {
+    grid-row: 1 / 3;
+    align-self: stretch;
+    margin-bottom: var(--space-3);
+  }
+
+  .ehc-layout--sheet:has(> .ehc-layout-main > .project-participants) .ehc-project-sheet > .project-links-menu {
+    grid-row: 3;
+    align-self: start;
+  }
+
+  .ehc-layout--sheet .ehc-layout-main > .project-participants {
+    display: contents;
+  }
+
+  .ehc-layout--sheet .ehc-layout-main > .ehc-header {
+    grid-row: 1;
+    align-self: start;
+  }
+
+  .ehc-layout--sheet .ehc-layout-main > .project-participants > .project-section-title {
+    grid-row: 2;
+    align-self: end;
+    margin-top: var(--space-4);
+  }
+
+  .ehc-layout--sheet .ehc-layout-main > .project-participants > .project-participants-grid {
+    grid-row: 3;
+    align-self: start;
+  }
+
+  .ehc-layout--sheet .ehc-layout-main > .project-participants > * {
+    animation: rise var(--motion-base) var(--ease-out) 0.18s backwards;
   }
 }
 
@@ -795,10 +924,31 @@
   object-fit: cover;
 }
 
-.ehc-wiki-image img[data-logo] {
+/* An institution's image is nearly always its logo or seal, often a PNG: cropped to the circle it lost its edges. */
+.ehc-wiki-image img[data-logo],
+.explorer-container--institution .ehc-wiki-image img {
   object-fit: contain;
   padding: 12%;
   background: var(--bg-sunken);
+}
+
+/* A logo is usually drawn on white (a JPG has no transparency): the circle is white too, so no box shows inside it. */
+.explorer-container--institution .ehc-wiki-image:not(:has(img[data-icon])) {
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.explorer-container--institution .ehc-wiki-image img:not([data-icon]) {
+  background: var(--bg-figure-plate);
+}
+
+/* A site icon is already a tile of its own: it fills the slot as a rounded square, not a circle. */
+.ehc-wiki-image:has(img[data-icon]) {
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.ehc-wiki-image img[data-icon] {
+  padding: 0;
+  object-fit: contain;
+  background: var(--bg-figure-plate);
 }
 
 .ehc-info {
@@ -1064,23 +1214,12 @@
   animation: settle var(--motion-base) var(--ease-out) both;
 }
 
-/* Two lines from the first frame. "Calculating…" is one line; the settled
-   detail ("Very high · 2023–2026") wraps to two in a 131px cell, and a cell
-   that grows by a line moves everything under the header (see
-   .ehc-stats-grid). 0.625rem × 1.3 × 2.
-
-   Kept at every viewport, phones included, where the aside spans the row (the
-   768px block below) and the English detail may well fit on one line. The
-   trade is not symmetric: the Spanish detail is the longer of the two and
-   wraps where the English one might not, so a bilingual interface that
-   reserved by the narrower language would jump in the other. Over-reserving
-   costs one line of one cell; under-reserving costs back the jump this whole
-   reservation exists to remove. */
+/* Why a score is missing, as a chip beside its dash. The level and period stay in the cell's
+   title and accessible name. */
 .ehc-stat-detail {
   color: var(--text-secondary);
   font: 500 0.625rem/1.3 var(--font-mono);
   margin-top: 2px;
-  min-height: 1.625rem;
 }
 
 .ehc-stat-top {
@@ -1486,6 +1625,13 @@
   padding: var(--space-5);
 }
 
+/* On a wide screen the page keeps to the bar's width, with the same inset. */
+.explorer-hero,
+.explorer-toolbar,
+.explorer-content {
+  padding-inline: max(var(--space-5), (100% - var(--page-width)) / 2 + var(--space-5));
+}
+
 .explorer-list {
   flex: 1;
   overflow-y: auto;
@@ -1604,7 +1750,6 @@
    `.ehc-stat-detail` span, not `.ehc-stat-box`. The sibling bars get their
    width and height for free by being blockified as flex children of the box;
    this one would stay inline and ignore both. */
-.ex-skel-stat-detail { display: block; width: 96px; height: 8px; margin-top: 2px; }
 
 /* The follow button. Every entity the Explorer serves can be followed, so this
    is spine, not variant — and leaving it out was taking 32px out of the hero on
@@ -1752,36 +1897,39 @@
   animation-delay: calc(min(var(--i, 0), 4) * 40ms);
 }
 
-/* ─── Filter drawer ───
-   A ui Sheet (Base UI Dialog pinned to the right edge). The primitive brings
-   the slide and the fade, the stacking order and the focus trap; these rules
-   only keep the drawer's own measure and chrome. Both are portaled under
-   <body>, which is why nothing here is rooted in `.entity-explorer`. */
-.ee-filter-backdrop {
-  position: fixed;
-  inset: 0;
-  /* No `backdrop-filter`: the veil's opacity is what fades in and out, and a
-     blur under an animated opacity is re-resolved every frame — the worst
-     case for a mobile GPU. The rgba veil alone reads as the backdrop; its
-     3px blur was invisible under it. */
-  background: rgba(17, 19, 24, 0.4);
+/* ─── Filters ───
+   A phone opens them in a sheet (ui Drawer); a desktop has them as a row of
+   lists under the search, applied as they are chosen. */
+.ee-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }
 
-.ee-filter-drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  /* A flat 320px left only a 40px strip of backdrop to dismiss it on a
-     360px phone; the drawer now yields to the viewport instead. */
-  width: min(320px, 85vw);
-  background: var(--bg-card);
-  border-left: 1px solid var(--border-default);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-shadow: var(--shadow-xl);
+/* The search, then the filters (beside it once they fit next to a search kept
+   to a measure, its chips on a phone), then the list's tabs as the heading of
+   the list they count: close to it, further from the search. */
+.explorer-toolbar--list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3) var(--space-8);
 }
+.explorer-toolbar--list .ee-seg { grid-column: 1 / -1; justify-self: start; margin-top: var(--space-5); }
+.explorer-toolbar--list .ee-chips { padding: 0; }
+.explorer-toolbar.explorer-toolbar--list { padding-bottom: var(--space-2); }
+.explorer-toolbar-wrapper:has(.explorer-toolbar--list) + .explorer-content { padding-top: 0; }
+@media (min-width: 1100px) {
+  .explorer-toolbar--list:has(.ee-filter-bar) { grid-template-columns: minmax(0, 24rem) auto; justify-content: space-between; }
+  .explorer-toolbar--list .ee-filter-bar { justify-content: flex-end; }
+}
+
+.ee-filter-select { min-width: 8rem; }
+.ee-area-list { min-width: 16rem; }
+/* In the list the count follows its area's name; the trailing column is the check's. */
+.ee-area-list .ee-facet-count { margin-left: 0; padding-inline-start: 0; }
+.ee-filter-bar .ee-toggle-label { margin-left: var(--space-2); }
 
 .ee-filter-header {
   padding: var(--space-3) var(--space-3) 0 var(--space-5);
@@ -1937,6 +2085,7 @@
 
 .ee-facet-count {
   margin-left: auto;
+  padding-inline-start: var(--space-3);
   font: 500 0.75rem/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
@@ -2153,11 +2302,9 @@
 
 .project-links-option small {
   margin-top: 2px;
-  overflow: hidden;
   color: var(--text-tertiary);
-  font: 400 0.625rem/1.3 var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font: 400 0.625rem/1.4 var(--font-mono);
+  text-wrap: pretty;
 }
 
 .project-links-option > svg {

@@ -1,4 +1,4 @@
-import type { PaperFollowMatch } from '../src/models/paper.ts';
+import type { Paper, PaperFollowMatch } from '../src/models/paper.ts';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -9,17 +9,19 @@ import type { WorkerEnv } from './env.ts';
 import type { FollowEntity } from '../src/utils/following.ts';
 import type { FeedPlan } from '../src/context/feed-corpus-requests.ts';
 import type { PaperStoreError } from './paper-store.ts';
-import { handleCorpusFeed } from './paper-feed.ts';
-import { CORPUS_DAYS, database, evictExpired, ingestPapers, quantize } from './paper-store.ts';
+import { handleCorpusFeed, lookupOrder } from './paper-feed.ts';
+import { CORPUS_DAYS, database, evictExpired, ingestPapers, parseFeedRequest, quantize, rewriteWorks } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { fetchFollowedEntityCandidates } from '../src/context/feed-follows.ts';
 import { followedCorpusRequest } from '../src/context/feed-corpus-requests.ts';
+import { getAreaLeaves } from '../src/data/category-taxonomy.ts';
 import { ARXIV_PACE_MAX_WAIT_MS, ARXIV_PACE_PERIOD_MS, ARXIV_UPSTREAM_TIMEOUT_MS, handleHarvestArxiv } from './arxiv-api.ts';
 import { handleRequest } from './router.ts';
 import { feedSeenFilter, feedSeenIds } from '../src/utils/seen-paper-filter.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
+import { reserveRequestQuota } from './request-quota-ledger.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
 
 // Synthetic, in the shape the arXiv harvest stores.
@@ -703,14 +705,21 @@ const physicsArticle = mapOpenAlexWork({
   },
 })!;
 
-test("the app's follows' page for follows with no lane of their own reads no area lane, and answers no papers where nothing is followed by lane or category", async t => {
+test("the app's follows page serves each area's search lane and papers from its requested leaves", async t => {
   rankingCaches(t);
   const { env, ask } = store();
   const quantum = arxivRecordPaper({
     arxivId: '2610.00021', title: 'A quantum error-correcting code', abstract: 'A code.', authors: ['Ana Pérez'], categories: ['quant-ph'],
     doi: null, journalRef: null, comments: null, published: new Date(Date.now() - 2 * DAY_MS).toISOString(), updated: '',
   });
-  await ingestPapers(env, [{ paper: quantum, lanes: [] }, { paper: physicsArticle, lanes: ['area:physics'] }]);
+  await ingestPapers(env, [
+    { paper: quantum, lanes: [] },
+    { paper: physicsArticle, lanes: ['area:physics'] },
+    { paper: stored, lanes: ['query:física'] },
+    { paper: paper('2610.00022', 'Physics of language models', 1), lanes: ['query:physics'] },
+    { paper: paper('2610.00023', 'Mathematics of sparse attention', 3), lanes: ['query:mathematics'] },
+    { paper: paper('2610.00024', 'Mining the chemistry literature', 4), lanes: ['query:chemistry'] },
+  ]);
   // The app's request, answered by this route as the router answers it.
   const fetchWorker = async (_url: string, init: RequestInit) => {
     try {
@@ -720,18 +729,27 @@ test("the app's follows' page for follows with no lane of their own reads no are
     }
   };
   const plan: FeedPlan = { groups: [], unassignedPositiveIds: [], positiveIds: [], dormantCategories: [], interestProgress: {}, coldAdded: [] };
-  const followsPage = (follows: FollowEntity[]) => fetchFollowedEntityCandidates(followedCorpusRequest(
+  const followsPage = (...follows: FollowEntity[]) => fetchFollowedEntityCandidates(followedCorpusRequest(
     plan,
     follows,
-    follow => (follow.canonicalId === 'quant-ph' ? ['quant-ph'] : []),
+    follow => (getAreaLeaves(follow.canonicalId) ?? [follow.canonicalId]).slice(0, 12),
     { page: 0, order: 'recent', negativeIds: [], excludedIds: [], seen: new Set() },
   ), { fetchWorker, apiBase: 'https://worker.example' });
-  // A reader whose only follow is one of the app's categories: the page is
-  // that category's papers, not the area's journal articles, which match no follow.
-  const categoryOnly = await followsPage([{ type: 'topic', canonicalId: 'quant-ph', displayName: 'Quantum Physics' }]);
+  // The Physics journal article has no matching leaf or search lane.
+  const categoryOnly = await followsPage({ type: 'topic', canonicalId: 'quant-ph', displayName: 'Quantum Physics' });
   assert.deepEqual(categoryOnly.map(item => item.id), ['2610.00021']);
+  const physics = { type: 'topic', canonicalId: 'physics', displayName: 'Física' } satisfies FollowEntity;
+  const areaOnly = await followsPage(physics);
+  assert.deepEqual(ids(areaOnly), ['2610.00022', '2610.00021']);
+  assert.deepEqual(areaOnly.map(item => item._followedEntityMatches), [[physics], [physics]]);
+
+  // Mathematics fills the request's 12 category slots before any Physics leaf.
+  const math = { type: 'topic', canonicalId: 'math', displayName: 'Mathematics' } satisfies FollowEntity;
+  assert.deepEqual(ids(await followsPage(math, physics)), ['2610.00022', '2610.00023']);
+  // The corpus has no papers under a Chemistry leaf.
+  assert.deepEqual(ids(await followsPage({ type: 'topic', canonicalId: 'chem', displayName: 'Chemistry' })), ['2610.00024']);
   // A reader who follows only an institution known by its ROR id, which no lane serves.
-  assert.deepEqual(await followsPage([{ type: 'institution', canonicalId: '00f54p054', displayName: 'Stanford University' }]), []);
+  assert.deepEqual(await followsPage({ type: 'institution', canonicalId: '00f54p054', displayName: 'Stanford University' }), []);
 });
 
 test("a reader's next pages from the kept order read each stored id once, however far they scroll", async t => {
@@ -2125,7 +2143,7 @@ test('a page is served when the quota ledger throws, and the line it logs names 
   assert.doesNotMatch(warned.mock.calls.flatMap(call => call.arguments).join(' '), /reader-1/);
 });
 
-test('a successful feed response exposes the version of the Worker that served it', async t => {
+test('ranked pages and ID lookups expose the Worker version and omit the reference count the stored row keeps', async t => {
   const previousFetch = globalThis.fetch;
   const previousCaches = (globalThis as TestGlobals).caches;
   globalThis.fetch = async input => {
@@ -2139,18 +2157,167 @@ test('a successful feed response exposes the version of the Worker that served i
     if (previousCaches === undefined) delete (globalThis as TestGlobals).caches;
     else (globalThis as TestGlobals).caches = previousCaches;
   });
-  const { env, db } = store();
+  const { env, db, ask } = store();
   t.after(() => db.close());
   env.FIREBASE_WEB_API_KEY = 'test';
   env.CF_VERSION_METADATA = { id: 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57', tag: '', timestamp: '2026-10-31T14:31:34Z' };
   await ingestPapers(env, [{ paper: stored, lanes: [] }]);
-  const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
-    method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ ids: ['2610.11111'] }),
-  }), env);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
-  assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
-  const body = await response.json<{ papers: Array<{ id: string }> }>();
-  assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+  // The count reaches the row as the nightly enrichment writes it.
+  const row = () => db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+  const before = JSON.parse(row().paper) as Paper;
+  await rewriteWorks(env, [{ id: row().id, before, after: { ...before, openAlexReferenceCount: 12 } }]);
+  for (const query of [{ ids: [stored.id] }, { categories: ['cs.CL'] }]) {
+    const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
+      method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
+      body: JSON.stringify(query),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
+    assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
+    const body = await response.json<{ papers: Array<{ id: string }> }>();
+    assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+    assert.equal(Object.hasOwn(body.papers[0], 'openAlexReferenceCount'), false);
+    const { papers } = await ask(query, 'feed-version-test');
+    assert.deepEqual(papers.map(paper => [paper.id, Object.hasOwn(paper, 'openAlexReferenceCount')]), [['2610.11111', false]]);
+  }
+  assert.equal((JSON.parse(row().paper) as Paper).openAlexReferenceCount, 12);
+});
+
+// --- ENG-224: what one account may add to the store in a day -----------------
+
+// OpenAlex's record of one work by id (synthetic), and how often it was asked.
+function openAlexLookups(t: TestContext) {
+  const asked: string[] = [];
+  const realFetch = globalThis.fetch;
+  const realCaches = (globalThis as TestGlobals).caches;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    const id = url.pathname.split('/').pop()!;
+    asked.push(id);
+    return Response.json({
+      id: `https://openalex.org/${id}`,
+      doi: `https://doi.org/10.5555/${id.toLowerCase()}`,
+      title: `A paper only this reader asked for (${id})`,
+      type: 'article',
+      publication_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
+      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Pérez' } }],
+    });
+  });
+  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
+    else (globalThis as TestGlobals).caches = realCaches;
+  });
+  return asked;
+}
+
+const storedWorks = (db: ReturnType<typeof store>['db']) => Number(db.prepare('SELECT COUNT(*) AS n FROM works').get()?.n);
+
+// One account could send ten unknown ids with each of its 60 requests a
+// minute, and every one was looked up and kept for 30 days: 864,000 papers a
+// day, against a 10 GB database, in the lanes that rank other readers' feeds.
+test('an account adds at most 300 papers the store lacked in a day by id; past them its ids are served from the store only, and another account still adds its own', async t => {
+  const asked = openAlexLookups(t);
+  const { ask, db } = store();
+  let next = 0;
+  const unknown = (count: number) => Array.from({ length: count }, () => `W${9_000_000 + (next += 1)}`);
+
+  // Thirty requests of ten unknown papers: the account's day.
+  let last: string[] = [];
+  for (let request = 0; request < 30; request += 1) {
+    last = unknown(10);
+    assert.equal((await ask({ ids: last })).papers.length, 10, `request ${request + 1}`);
+  }
+  assert.equal(asked.length, 300);
+  assert.equal(storedWorks(db), 300);
+
+  // Past it, nothing new is looked up or stored for that account.
+  assert.deepEqual((await ask({ ids: unknown(10) })).papers, []);
+  assert.equal(asked.length, 300, 'no lookup past the allowance');
+  assert.equal(storedWorks(db), 300);
+  // A paper the store already holds is still served.
+  assert.deepEqual((await ask({ ids: [last[0], ...unknown(2)] })).papers.map(paper => paper.id), [`openalex:${last[0]}`]);
+
+  assert.equal((await ask({ ids: unknown(3) }, 'reader-2')).papers.length, 3, 'another account has its own allowance');
+  assert.equal(storedWorks(db), 303);
+});
+
+test("an account's liked papers the store lacks count against the same 300 a day, and the page is served either way", async t => {
+  const asked = openAlexLookups(t);
+  const { ask, db, env } = store();
+  await ingestPapers(env, [{ paper: stored, lanes: ['cs.CL'] }]);
+  let next = 0;
+  const liked = (count: number) => Array.from({ length: count }, () => `W${8_000_000 + (next += 1)}`);
+  const page = async (positiveIds: string[]) => {
+    const afterAnswer: Array<Promise<unknown>> = [];
+    const answer = await ask({ categories: ['cs.CL'], positiveIds }, 'reader-1', work => { afterAnswer.push(work); });
+    await Promise.all(afterAnswer);
+    return answer.papers.map(paper => paper.id);
+  };
+
+  // All but five of the day through `ids`, then a first page with ten likes.
+  for (let request = 0; request < 29; request += 1) await ask({ ids: liked(10) });
+  await ask({ ids: liked(5) });
+  assert.equal(asked.length, 295);
+  assert.deepEqual(await page(liked(10)), ['2610.11111']);
+  assert.equal(asked.length, 300, 'the five that fit were looked up');
+  assert.deepEqual(await page(liked(10)), ['2610.11111']);
+  assert.equal(asked.length, 300);
+  assert.equal(storedWorks(db), 301);
+});
+
+test('an id no lookup serves spends none of the day when first pages bring it, and a missing ledger looks nothing up', async t => {
+  const asked = openAlexLookups(t);
+  const { ask, db, env } = store();
+  await ingestPapers(env, [{ paper: stored, lanes: ['cs.CL'] }]);
+  const page = async (positiveIds: string[]) => {
+    const afterAnswer: Array<Promise<unknown>> = [];
+    await ask({ categories: ['cs.CL'], positiveIds }, 'reader-1', work => { afterAnswer.push(work); });
+    await Promise.all(afterAnswer);
+  };
+  const unserved = Array.from({ length: 10 }, (_, index) => `biorxiv:10.1101/2026.10.0${index}`);
+  for (let load = 0; load < 5; load += 1) await page(unserved);
+  assert.deepEqual(asked, []);
+  // The whole day is still there for papers a lookup serves.
+  for (let request = 0; request < 30; request += 1) {
+    await ask({ ids: Array.from({ length: 10 }, (_, index) => `W${6_000_000 + request * 10 + index}`) });
+  }
+  assert.equal(asked.length, 300);
+  assert.equal(storedWorks(db), 301);
+
+  const without = store();
+  Object.assign(without.env, { REQUEST_QUOTA_LEDGER: undefined });
+  assert.deepEqual((await without.ask({ ids: ['W6999999'] })).papers, []);
+  assert.equal(asked.length, 300);
+});
+
+test('all accounts together add at most 6,000 papers the store lacked in a day by id', async t => {
+  const asked = openAlexLookups(t);
+  const { env, ask } = store();
+  // The day's allowance for every account, all but two papers of it, as other accounts spent it.
+  await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, {
+    periodKey: `store-new-papers:day:${new Date().toISOString().slice(0, 10)}`,
+    subject: 'uid:others', subjectLimit: 6_000, globalLimit: 6_000, amount: 5_998,
+  });
+  assert.equal((await ask({ ids: ['W7000001', 'W7000002', 'W7000003'] })).papers.length, 2);
+  assert.deepEqual(asked, ['W7000001', 'W7000002']);
+  assert.deepEqual((await ask({ ids: ['W7000004'] }, 'reader-2')).papers, []);
+  assert.equal(asked.length, 2);
+});
+
+test('the lookup of missing examples reads the reader’s own before their publications, and a request without them keeps its order (ENG-251)', () => {
+  const publications = Array.from({ length: 10 }, (_, index) => `openalex:W${index + 1}`);
+  // As the request lists them: the computer science group's publications, then the mathematics group's like.
+  const query = parseFeedRequest({
+    groups: [
+      { categories: ['cs.LG'], exampleCategories: ['cs.LG'], positiveIds: publications, weight: 1 },
+      { categories: ['math.OC'], exampleCategories: ['math.OC'], positiveIds: ['2610.00001'], weight: 1 },
+    ],
+    seedIds: publications,
+  });
+  assert.equal(query.positiveIds.indexOf('2610.00001'), 10, 'the request lists the like eleventh');
+  assert.deepEqual(lookupOrder(query).slice(0, 10), ['2610.00001', ...publications.slice(0, 9)]);
+  const plain = parseFeedRequest({ positiveIds: ['b', 'a'] });
+  assert.equal(lookupOrder(plain), plain.positiveIds);
 });

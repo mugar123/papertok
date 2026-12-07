@@ -1,11 +1,12 @@
 import type { BloomFilter } from 'bloomfilter';
+import { mergeConferenceMarks } from '../src/models/paper-evidence.ts';
 import type { Paper, PaperFollowMatch } from '../src/models/paper.ts';
 import type { OpenAlexWork } from '../src/services/adapters/open-alex-types.ts';
 import type { WorkerEnv } from './env.ts';
 import type { QuotaPart } from './request-quota-ledger.ts';
 import type { FeedTimings } from './feed-timings.ts';
 
-import { PaperBuilder, isPublisherDoi } from '../src/services/paper-builder.ts';
+import { PaperBuilder, isJournalRecord } from '../src/services/paper-builder.ts';
 import { isFeedPublication, isFeedPublicationType } from '../src/services/feed-publication-rules.ts';
 import { hasUsableAIAbstract } from '../src/utils/ai-explanation-access.ts';
 import { opensAsFrontMatter } from '../src/utils/open-alex-abstract.ts';
@@ -16,7 +17,7 @@ import { getAllLeafCategories, getArxivArchiveArea } from '../src/data/category-
 import { hasSeenPaper, readFeedSeenFilter } from '../src/utils/seen-paper-filter.ts';
 import { entityLane, servedFollows } from '../src/utils/follow-lanes.ts';
 import { FOLLOWED_JOURNAL_WORK_TYPES } from '../src/utils/following.ts';
-import { ARXIV_FEED_AREAS } from '../src/services/arxiv-records.ts';
+import { ARXIV_FEED_AREAS, givesArxivCategories, isArxivCategory } from '../src/services/arxiv-records.ts';
 import { MAX_LIMIT as LEDGER_MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
 import { isKeywordLane } from './keyword-lanes.ts';
 
@@ -110,6 +111,14 @@ const FOLLOW_RUNS_EMBEDDING_DAILY_TOKENS = 1_500_000;
 // Daily order goes day by day by arrival (`rankCandidates`), and within a day
 // by similarity alone, then by publication date.
 const RECENCY_WEIGHT = { recent: 0.15, relevance: 0, daily: 0 } as const;
+// How much of a paper's stored quality score (`work_quality.score`, at most
+// 0.05) its rank score takes: at most 0.02, against the 0.15 a paper published
+// now takes for recency. At the whole score the newest papers, whose authors
+// OpenAlex has seldom indexed yet (23% of those under two days old had a score
+// on 2026-11-24, 84% of those four to seven days old), left the first pages of
+// a reader without likes: 218 of the 360 first-45 places of eight lanes changed
+// paper, against 46 at this weight (ENG-239).
+const QUALITY_WEIGHT = 0.4;
 const RECENCY_HALF_LIFE_DAYS = 7;
 const DAY_MS = 86_400_000;
 
@@ -283,7 +292,7 @@ const AREA_LANES = new Set(AREA_LANE_AREAS.map(areaLane));
 // The entities whose lanes hold papers only while a reader follows them: a
 // paper names many, readers follow few, and no page reads the rest. Their
 // unfollowed lanes held about 3.4M of the corpus's 4.2M lane rows (2026-10-24).
-// A paper names one journal (`source:S…`, ENG-123), and readers follow few of them.
+// A paper names one journal (`source:S…`, ENG-123), and few feeds hold one.
 const PRUNED_ENTITY_LANE_KINDS = ['author', 'concept', 'institution', 'source'] as const;
 // A journal's lane holds only the types its own listing asks for: an editorial
 // or letter that an author's lane brings stays out of it, and a row the lane
@@ -371,6 +380,18 @@ function storedPaper(paper: Paper): Paper {
   return stored;
 }
 
+// The arXiv codes among a paper's categories, as its categories, or nothing
+// when it has none. MeSH terms Europe PMC added beside them stay in
+// `biomedicalTerms`. The primary stays only when it is one of the codes: the
+// series lane's area key `econ` passes `isArxivCategory` but is no arXiv
+// category.
+function arxivCategoriesOf(paper: Paper): Pick<Paper, 'primaryCategory' | 'categories' | 'allCategories'> {
+  const codes = (paper.categories ?? []).filter(isArxivCategory);
+  return codes.length > 0
+    ? { primaryCategory: codes.find(code => code === paper.primaryCategory) ?? '', categories: codes, allCategories: codes }
+    : {};
+}
+
 // Without an abstract, the title alone: the mappers' "No abstract available."
 // would make every such paper alike.
 const embeddingText = (paper: Partial<Paper>) => (hasUsableAIAbstract(paper.abstract)
@@ -378,7 +399,12 @@ const embeddingText = (paper: Partial<Paper>) => (hasUsableAIAbstract(paper.abst
   : text(paper.title)).slice(0, EMBED_TEXT_CHARS);
 
 interface WorkRow { id: number; paper: string; kept_until: string }
-interface Group { paper: Paper; lanes: Set<string>; keys: Set<string> }
+// `arxivCategories`: the paper's categories are those of an arXiv record of
+// the batch. ADS and INSPIRE put arXiv codes in their own lists, so codes
+// alone do not say an eprint brought them.
+interface Group { paper: Paper; lanes: Set<string>; keys: Set<string>; arxivCategories: boolean }
+
+// The records `merge` takes categories from.
 
 // A new row's number comes from its paper id, so two writers filing the same
 // paper at once (a like looked up by two requests, a followed lane's run beside
@@ -431,12 +457,12 @@ const isWorkingPaperRow = (paper: Partial<Paper>) => paper.sources?.primary === 
 
 // The evidence is one listed record, never a merged row: OpenAlex's own record
 // typed `article` in a `journal` that `openAlexPeerReviewed` calls reviewed,
-// with a publisher's DOI. Without one, the reviewed row would keep the working
+// with a publisher's DOI (`isJournalRecord`, whose topics and type `merge`
+// gives the row). Without one, the reviewed row would keep the working
 // paper's DOI and link to the unreviewed version.
 function isJournalArticleRecord(paper: Paper, raw: unknown) {
   return paper.sources?.primary === 'openalex' && /^openalex:W\d+$/i.test(paper.id)
-    && paper.peerReviewed === true && paper.workingPaper !== true && isPublisherDoi(normalizeDoi(paper.doi))
-    && openAlexIsJournalArticle(raw as OpenAlexWork | undefined);
+    && isJournalRecord(paper) && openAlexIsJournalArticle(raw as OpenAlexWork | undefined);
 }
 
 // The row as the article's record would make it with the row merged in: the
@@ -451,8 +477,24 @@ function asJournalRow(row: Paper, article: Paper): Paper | undefined {
   // The article is the merge base, so the row's own enrichments (an abstract
   // from Semantic Scholar) keep their credit only through this list.
   const enrichedBy = [...new Set([...(row.sources?.enrichedBy ?? []), ...merged.sources.enrichedBy])];
-  return storedPaper({ ...merged, id: row.id, openAlexId: article.id.slice('openalex:'.length), sources: { ...merged.sources, enrichedBy } });
+  // `merge` takes categories only from an arXiv record, so arXiv codes on this
+  // OpenAlex row came from an eprint merged into it, and the article's concept
+  // names (kept in `concepts`) must not replace them (ENG-205).
+  return storedPaper({ ...merged, ...arxivCategoriesOf(row), id: row.id, openAlexId: article.id.slice('openalex:'.length), sources: { ...merged.sources, enrichedBy } });
 }
+
+// Resolve the mark against the row at write time. An unrelated, late enrichment
+// must not restore a withdrawn mark. Conflicting concurrent corrections leave it unknown.
+const incomingPaper = "j.value ->> 'paper'";
+const incomingMark = `(${incomingPaper}) -> 'acceptedConference'`;
+const liveMark = "works.paper -> 'acceptedConference'";
+const beforeMark = "j.value -> 'beforeMark'";
+const revisedPaper = `json_set(CASE
+  WHEN ${liveMark} IS ${beforeMark} OR ${liveMark} IS ${incomingMark} THEN ${incomingPaper}
+  ELSE json_patch(json_remove(${incomingPaper}, '$.acceptedConference'),
+    json_object('acceptedConference', CASE WHEN ${incomingMark} IS ${beforeMark} THEN ${liveMark} END))
+  END, '$.corpusUpdatedAt', max(CAST(? AS INTEGER), coalesce(works.paper ->> 'corpusUpdatedAt', 0) + 1,
+    coalesce((${incomingPaper}) ->> 'corpusUpdatedAt', 0) + 1))`;
 
 /**
  * Makes each stored OpenAlex working-paper row that an OpenAlex journal-article
@@ -472,7 +514,7 @@ async function upgradeWorkingPapers(db: D1Database, articles: Paper[], now: numb
   const keysOf = (article: Paper) => [`id:${article.id.toLowerCase()}`, normalizeDoi(article.doi).toLowerCase()];
   const found = await lookUpKeys(db, [...new Set(articles.flatMap(keysOf))]);
   const works = await readWorks(db, [...new Set(found.values())]);
-  const upgrades: Array<{ id: number; paper: string; published: string; keptUntil: string; textChanged: boolean; lanes: Array<{ lane: string; arrived: string | null }> }> = [];
+  const upgrades: Array<{ id: number; beforeMark?: Paper['acceptedConference']; paper: string; published: string; keptUntil: string; textChanged: boolean; lanes: Array<{ lane: string; arrived: string | null }> }> = [];
   const since = daysFromNow(-CORPUS_DAYS, now);
   // In id order, so the same records upgrade a row the same way in any order.
   for (const [id, work] of [...works].sort(([a], [b]) => a - b)) {
@@ -487,6 +529,7 @@ async function upgradeWorkingPapers(db: D1Database, articles: Paper[], now: numb
     const published = publishedOf(upgraded, now) || publishedOf(row, now);
     upgrades.push({
       id,
+      beforeMark: row.acceptedConference,
       paper: JSON.stringify(upgraded),
       published,
       keptUntil: [daysFromNow(CORPUS_DAYS, Date.parse(published)), work.kept_until].sort().at(-1)!,
@@ -507,8 +550,8 @@ async function upgradeWorkingPapers(db: D1Database, articles: Paper[], now: numb
     const slice = upgrades.slice(start, start + WRITE_CHUNK);
     const chunk = JSON.stringify(slice);
     await db.batch([
-      db.prepare(`UPDATE works SET paper = j.value ->> 'paper', published = j.value ->> 'published',
-        kept_until = max(works.kept_until, j.value ->> 'keptUntil') FROM json_each(?) j WHERE works.id = j.value ->> 'id'`).bind(chunk),
+      db.prepare(`UPDATE works SET paper = ${revisedPaper}, published = j.value ->> 'published',
+        kept_until = max(works.kept_until, j.value ->> 'keptUntil') FROM json_each(?) j WHERE works.id = j.value ->> 'id'`).bind(now, chunk),
       db.prepare(`UPDATE work_lanes SET published = j.value ->> 'published' FROM json_each(?) j
         WHERE work_lanes.work_id = j.value ->> 'id' AND work_lanes.published != j.value ->> 'published'`).bind(chunk),
       db.prepare(`INSERT OR IGNORE INTO work_lanes (lane, work_id, published, arrived)
@@ -603,16 +646,18 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
     const joined = [...new Set(keys.map(key => groupOfKey.get(key)).filter(Boolean) as Group[])];
     let group = joined[0];
     if (!group) {
-      group = { paper, lanes: new Set(), keys: new Set() };
+      group = { paper, lanes: new Set(), keys: new Set(), arxivCategories: givesArxivCategories(paper) };
       groups.push(group);
     } else {
       for (const other of joined.slice(1)) {
         group.paper = PaperBuilder.merge(group.paper, other.paper, other.paper.provider || other.paper.sources?.primary);
+        group.arxivCategories ||= givesArxivCategories(other.paper);
         other.lanes.forEach(lane => group.lanes.add(lane));
         other.keys.forEach(key => group.keys.add(key));
         groups.splice(groups.indexOf(other), 1);
       }
       group.paper = PaperBuilder.merge(group.paper, paper, paper.provider || paper.sources?.primary);
+      group.arxivCategories ||= givesArxivCategories(paper);
     }
     if (isJournalArticleRecord(paper, item.paper.raw)) articles.push(paper);
     item.lanes.forEach(lane => group.lanes.add(lane));
@@ -623,7 +668,7 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
 
   const existingByKey = await lookUpKeys(db, [...new Set(groups.flatMap(group => [...group.keys]))]);
   const works = await readWorks(db, [...new Set(existingByKey.values())]);
-  const rows: Array<{ id: number; paper: string; published: string; keptUntil: string }> = [];
+  const rows: Array<{ id: number; beforeMark?: Paper['acceptedConference']; paper: string; published: string; keptUntil: string }> = [];
   const keyRows: Array<{ key: string; id: number }> = [];
   const filings: Array<{ id: number; paper: Paper; published: string; lanes: Set<string>; stored: boolean }> = [];
   const laneRows: Array<{ lane: string; id: number; published: string; listedUntil: string | null; arrived: string | null }> = [];
@@ -647,9 +692,26 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
       id = await workIdFor(paper);
     } else {
       // The stored row is the base: its id is the one readers already hold.
-      const base = withOwnText(stored[0].paper, ownListing(stored[0].paper, listed));
-      paper = stored.slice(1).reduce((merged, other) => PaperBuilder.merge(merged, other.paper, other.paper.provider || other.paper.sources?.primary), base);
+      paper = withOwnText(stored[0].paper, ownListing(stored[0].paper, listed));
+      let previous = paper.acceptedConference;
+      for (const other of stored.slice(1)) {
+        paper = PaperBuilder.merge(paper, other.paper, other.paper.provider || other.paper.sources?.primary);
+        // Revision stamps order copies of one row. Each folded row supplies independent text evidence.
+        previous = mergeConferenceMarks(previous, other.paper.acceptedConference, paper.openReviewVenueId);
+      }
+      // A fresh listing replaces its own text, including a withdrawn acceptance.
+      const provider = previous?.evidence === 'openreview' ? 'openreview' : 'arxiv';
+      const relisted = previous && [...group.keys].some(key => key.startsWith('id:') && listed.has(sourceRecordKey(provider, key.slice(3))));
       paper = PaperBuilder.merge(paper, group.paper, group.paper.provider || group.paper.sources?.primary);
+      paper.acceptedConference = mergeConferenceMarks(relisted ? undefined : previous, group.paper.acceptedConference, group.paper.openReviewVenueId ?? paper.openReviewVenueId);
+      // A batch that lists another source's record of the paper before its
+      // eprint brings the eprint's categories inside that record, which
+      // `merge` takes none from (ENG-206).
+      if (group.arxivCategories && group.paper.sources?.primary !== 'arxiv') paper = { ...paper, ...arxivCategoriesOf(group.paper) };
+      // The batch's row replaces no classification of a row a journal record
+      // leads, so OpenAlex's own listing in the batch of that record's version
+      // gives the row its topics and type (ENG-165).
+      paper = PaperBuilder.relistJournalVersion(paper, listed.values());
       if (embeddingText(paper) !== embeddingText(stored[0].paper)) staleVectors.push(id);
       for (const other of ids.slice(1)) folded.push({ from: other, into: id });
     }
@@ -660,7 +722,9 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
     const json = JSON.stringify(paper);
     // D1 bills rows written: a paper a source lists again unchanged is not rewritten.
     const before = ids.length === 1 ? works.get(id)! : null;
-    if (!before || before.paper !== json || before.kept_until < keptUntil) rows.push({ id, paper: json, published, keptUntil });
+    if (!before || before.paper !== json || before.kept_until < keptUntil) {
+      rows.push({ id, beforeMark: stored[0]?.paper.acceptedConference, paper: json, published, keptUntil });
+    }
     for (const key of new Set([...group.keys, ...workKeys(paper)])) keyRows.push({ key, id });
     // The merged row can be one the feed does not show: a retracted paper,
     // whether this record or the stored row says so. It is filed under no
@@ -716,9 +780,10 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
   }
   for (let start = 0; start < rows.length; start += WRITE_CHUNK) {
     statements.push(db.prepare(`INSERT INTO works (id, paper, published, kept_until)
-      SELECT value ->> 'id', value ->> 'paper', value ->> 'published', value ->> 'keptUntil' FROM json_each(?) WHERE true
+      SELECT j.value ->> 'id', ${revisedPaper}, j.value ->> 'published', j.value ->> 'keptUntil'
+      FROM json_each(?) j LEFT JOIN works ON works.id = j.value ->> 'id' WHERE true
       ON CONFLICT (id) DO UPDATE SET paper = excluded.paper, published = excluded.published,
-        kept_until = max(works.kept_until, excluded.kept_until)`).bind(JSON.stringify(rows.slice(start, start + WRITE_CHUNK))));
+        kept_until = max(works.kept_until, excluded.kept_until)`).bind(now, JSON.stringify(rows.slice(start, start + WRITE_CHUNK))));
   }
   for (let start = 0; start < keyRows.length; start += WRITE_CHUNK * 4) {
     statements.push(db.prepare(`INSERT OR IGNORE INTO work_keys (key, work_id)
@@ -750,7 +815,7 @@ export async function rewriteWorks(env: StoreEnv, updates: Array<{ id: number; b
     .map(update => ({ ...update, published: publishedOf(update.paper, now) || publishedOf(update.before, now) }));
   const followed = await followedLanesAmong(db, updated.flatMap(({ paper, published }) => (published >= since ? followOnlyLanes(paper) : [])));
   const changed = updated.map(({ id, before, paper, published }) => ({
-    text: { id, paper: JSON.stringify(paper) },
+    text: { id, beforeMark: before.acceptedConference, paper: JSON.stringify(paper) },
     filing: {
       id,
       published,
@@ -770,8 +835,8 @@ export async function rewriteWorks(env: StoreEnv, updates: Array<{ id: number; b
     const slice = changed.slice(start, start + WRITE_CHUNK);
     const chunk = JSON.stringify(slice.map(change => change.filing));
     await db.batch([
-      db.prepare(`UPDATE works SET paper = j.value ->> 'paper' FROM json_each(?) j WHERE works.id = j.value ->> 'id'`)
-        .bind(JSON.stringify(slice.map(change => change.text))),
+      db.prepare(`UPDATE works SET paper = ${revisedPaper} FROM json_each(?) j WHERE works.id = j.value ->> 'id'`)
+        .bind(now, JSON.stringify(slice.map(change => change.text))),
       db.prepare(`DELETE FROM work_vectors WHERE work_id IN (SELECT value ->> 'id' FROM json_each(?) WHERE value ->> 'textChanged')`).bind(chunk),
       db.prepare(`INSERT OR IGNORE INTO work_keys (key, work_id)
         SELECT k.value, j.value ->> 'id' FROM json_each(?) j, json_each(j.value -> 'keys') k`).bind(chunk),
@@ -1055,7 +1120,7 @@ function rejection(embedding: Float64Array | null, rejectedVectors: Float64Array
 
 /**
  * Semantic relevance with near-copy rejection and a bounded diversity pass.
- * Missing vectors retain recency so the feed remains usable during embedding.
+ * Papers awaiting an embedding keep their recency and any eligible quality score.
  * Rows it cannot tell apart keep their order (`readCandidates`).
  * A request ranks through `rankByUnitVectors`; this entry, which normalizes
  * every vector it is given, is the one the ranking tests call.
@@ -1069,13 +1134,13 @@ export function rankBySimilarity<T extends { embedding: Int8Array | null; publis
  * request normalizes each candidate and like once, however many interest
  * groups rank it.
  */
-function rankByUnitVectors<T extends { published: string }>(rows: T[], unitOf: (row: T) => Float64Array | null, likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order }: { now: number; order: keyof typeof RECENCY_WEIGHT }) {
-  const scoreOf = scorer(likedVectors, rejectedVectors, { now, order });
+function rankByUnitVectors<T extends Pick<Candidate, 'published' | 'quality'>>(rows: T[], unitOf: (row: T) => Float64Array | null, likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order, seedVectors }: { now: number; order: keyof typeof RECENCY_WEIGHT; seedVectors?: ReadonlySet<Float64Array> }) {
+  const scoreOf = scorer(likedVectors, rejectedVectors, { now, order, seedVectors });
   const ranked = rows
     .map(row => {
       const embedding = unitOf(row);
-      const { score, semanticScore } = scoreOf(embedding, row.published);
-      return { row, embedding, score, semanticScore };
+      const { score, semanticScore, fromSeed } = scoreOf(embedding, row);
+      return { row, embedding, score, semanticScore, fromSeed };
     })
     .sort((a, b) => scoreOrder(a.score, a.row.published, b.score, b.row.published));
   if (!likedVectors.length && !rejectedVectors.length) return ranked;
@@ -1089,21 +1154,34 @@ function rankByUnitVectors<T extends { published: string }>(rows: T[], unitOf: (
 
 /**
  * A candidate's score by these likes and rejections, from its unit vector
- * (null when it has none) and its date. Without a vector, or near no
- * rejection, a candidate without likes scores its recency alone, the most it
- * can score (`readDecidingVectors`).
+ * and its base score. Without likes, recency plus eligible quality is an
+ * upper bound because a rejection can only lower the score. `fromSeed` says
+ * the closest example is one of the reader's publications (`seedVectors`,
+ * ENG-251), not a paper they liked, saved or read; a like wins a tie.
  */
-function scorer(likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order }: { now: number; order: keyof typeof RECENCY_WEIGHT }) {
+function scorer(likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order, seedVectors }: { now: number; order: keyof typeof RECENCY_WEIGHT; seedVectors?: ReadonlySet<Float64Array> }) {
   const weight = RECENCY_WEIGHT[order] ?? RECENCY_WEIGHT.recent;
-  const recency = (published: string) => 0.5 ** (Math.max(0, now - Date.parse(published)) / DAY_MS / RECENCY_HALF_LIFE_DAYS);
-  return (embedding: Float64Array | null, published: string) => {
-    const similarity = likedVectors.length && embedding
-      ? likedVectors.reduce((best, positive) => Math.max(best, cosine(embedding, positive)), -1) : 0;
+  return (embedding: Float64Array | null, { published, quality }: Pick<Candidate, 'published' | 'quality'>) => {
+    const age = Math.max(0, now - Date.parse(published)) / DAY_MS;
+    const recency = weight * 0.5 ** (age / RECENCY_HALF_LIFE_DAYS);
+    const bonus = QUALITY_WEIGHT * (quality ?? 0);
+    // The closest like and the closest publication apart, each cosine computed once.
+    let closestLike = -Infinity;
+    let closestSeed = -Infinity;
+    if (likedVectors.length && embedding) {
+      for (const positive of likedVectors) {
+        const value = cosine(embedding, positive);
+        if (seedVectors?.has(positive)) closestSeed = Math.max(closestSeed, value);
+        else closestLike = Math.max(closestLike, value);
+      }
+    }
+    const similarity = likedVectors.length && embedding ? Math.max(-1, closestLike, closestSeed) : 0;
+    const fromSeed = closestSeed > closestLike;
     const negative = rejection(embedding, rejectedVectors);
     // A fixed scale keeps an uninformative page from stretching its best
     // match to 100%. The client's contribution is bounded independently.
     const semanticScore = Math.max(0, Math.min(1, (similarity - 0.4) / 0.4)) - negative;
-    return { score: similarity - NEGATIVE_WEIGHT * negative + weight * recency(published), semanticScore };
+    return { score: similarity - NEGATIVE_WEIGHT * negative + recency + bonus, semanticScore, fromSeed };
   };
 }
 
@@ -1310,7 +1388,8 @@ export async function writeLaneRanks(env: StoreEnv, lane: string, paperIds: stri
 
 // `arrival`, read only for a daily page: the earliest of the candidate's
 // arrivals in the asked lanes (`readCandidates`).
-interface Candidate { workId: number; published: string; lanes: string[]; arrival?: string }
+interface Candidate { workId: number; published: string; lanes: string[]; arrival?: string; quality?: number }
+interface LaneRow { work_id: number; published: string; arrival?: string; quality?: number | null }
 
 // One statement per lane, in one batch: D1 refuses a compound SELECT of more
 // than a few terms ("too many terms in compound SELECT"), and a reader asks
@@ -1319,22 +1398,29 @@ interface Candidate { workId: number; published: string; lanes: string[]; arriva
 // order among papers it cannot tell apart: one night's articles of two areas
 // share their date, and take turns between the areas instead of following the
 // order the lanes were asked in.
-// `byArrival`, each lane's newest arrivals instead, through `work_lanes_arrival`:
+// Daily order reads each lane's newest arrivals instead, through `work_lanes_arrival`:
 // the candidate's `arrival` is when it entered the lane, or its publication
 // date when it came with the lane's first load, and `published` stays its
 // publication date.
-// `keywordSince`: of a keyword lane, only the papers published since then. The
+// Outside an exact request, only recent keyword papers are eligible. The
 // lane also keeps its keyword's best matches of any year, which are a custom
 // feed's to read and not Following's.
-async function readCandidates(db: D1Database, lanes: string[], byArrival: boolean, keywordSince?: string): Promise<Candidate[]> {
+async function readCandidates(db: D1Database, lanes: string[], query: FeedQuery, now: number): Promise<Candidate[]> {
+  const keywordSince = query.exact ? undefined : daysFromNow(-CORPUS_DAYS, now);
   const areaLanes = lanes.filter(lane => AREA_LANES.has(lane)).length;
   const share = (lane: string) => (AREA_LANES.has(lane)
     ? Math.floor(AREA_CANDIDATE_LIMIT / areaLanes)
     : Math.ceil(FEED_CANDIDATE_LIMIT / (lanes.length - areaLanes)));
-  const read = (columns: string, order: string) => db.batch<{ work_id: number; published: string; arrival?: string }>(lanes.map(lane => (keywordSince && isKeywordLane(lane)
-    ? db.prepare(`SELECT ${columns} FROM work_lanes WHERE lane = ? AND published >= ? ORDER BY ${order} LIMIT ?`).bind(lane, keywordSince, share(lane))
-    : db.prepare(`SELECT ${columns} FROM work_lanes WHERE lane = ? ORDER BY ${order} LIMIT ?`).bind(lane, share(lane)))));
-  if (!byArrival) return mergeLaneRows(lanes, await read('work_id, published', 'published DESC'));
+  const read = (columns: string, order: string, ...columnParams: string[]) => db.batch<LaneRow>(lanes.map(lane => (keywordSince && isKeywordLane(lane)
+    ? db.prepare(`SELECT ${columns} FROM work_lanes WHERE lane = ? AND published >= ? ORDER BY ${order} LIMIT ?`).bind(...columnParams, lane, keywordSince, share(lane))
+    : db.prepare(`SELECT ${columns} FROM work_lanes WHERE lane = ? ORDER BY ${order} LIMIT ?`).bind(...columnParams, lane, share(lane)))));
+  if (ranksWithQuality(query)) {
+    // A journal lane can keep a later publication date than the work.
+    const columns = `work_id, published, (SELECT q.score FROM work_quality q
+      WHERE q.work_id = work_lanes.work_id AND q.published > ?) AS quality`;
+    return mergeLaneRows(lanes, await read(columns, 'published DESC', daysFromNow(-CORPUS_DAYS, now)));
+  }
+  if (query.order !== 'daily') return mergeLaneRows(lanes, await read('work_id, published', 'published DESC'));
   // In the order of `work_lanes_arrival`, which reads only the share. One
   // ingest files its papers at one instant (a page of arXiv's harvest, or
   // every page of another source's harvest of a lane), and the share keeps
@@ -1433,16 +1519,22 @@ function daySlice<T extends { published: string }>(rows: T[], offset: number) {
 // several lanes comes once, at its first turn, with every lane, its newest
 // date and, read by arrival, its earliest arrival: the first day any of the
 // lanes held it.
-function mergeLaneRows(lanes: string[], perLane: Array<{ results: Array<{ work_id: number; published: string; arrival?: string }> }>): Candidate[] {
-  const byWork = new Map<number, { published: string; lanes: string[]; arrival?: string }>();
+function mergeLaneRows(lanes: string[], perLane: Array<{ results: LaneRow[] }>): Candidate[] {
+  const byWork = new Map<number, Omit<Candidate, 'workId'>>();
   const longest = Math.max(...perLane.map(({ results }) => results.length));
   for (let position = 0; position < longest; position += 1) {
     perLane.forEach(({ results }, index) => {
       const row = results[position];
       if (!row) return;
       const candidate = byWork.get(row.work_id);
-      if (!candidate) byWork.set(row.work_id, { published: row.published, lanes: [lanes[index]], ...(row.arrival === undefined ? {} : { arrival: row.arrival }) });
-      else {
+      if (!candidate) {
+        byWork.set(row.work_id, {
+          published: row.published,
+          lanes: [lanes[index]],
+          ...(row.arrival === undefined ? {} : { arrival: row.arrival }),
+          ...(row.quality == null ? {} : { quality: row.quality }),
+        });
+      } else {
         candidate.lanes.push(lanes[index]);
         if (row.published > candidate.published) candidate.published = row.published;
         if (row.arrival !== undefined && row.arrival < candidate.arrival!) candidate.arrival = row.arrival;
@@ -1526,12 +1618,16 @@ export interface FeedQuery {
   // runs of one reader, such as two tabs, keep two walks. '' on any other
   // request, and when the request names no id of the expected form.
   walk: string;
+  // The reader's publications among `positiveIds` (ENG-251): they rank as
+  // likes do, and a paper one of them scores best says so (`_semanticFromSeed`),
+  // so the app names no like as the reason for it.
+  seedIds: string[];
 }
 
 /**
  * A page of corpus papers in the asked categories and followed entities,
- * ordered by the closest of the reader's liked or saved papers, or newest
- * first without any. Each paper says which asked categories it was found in
+ * ranked by the reader's examples, recency and any eligible quality score.
+ * Each paper says which asked categories it was found in
  * (`_fetchedFor`) and which follows (`_followedEntityMatches`).
  */
 /**
@@ -1540,7 +1636,14 @@ export interface FeedQuery {
  * row to check it against the filter, '' when the corpus no longer holds the
  * work: the next pages check it against theirs without reading it again.
  */
-export interface RankedCandidate { workId: number; lanes: string[]; semanticScore?: number; paperId?: string }
+export interface RankedCandidate {
+  workId: number; lanes: string[]; semanticScore?: number; paperId?: string;
+  // Its `semanticScore` came from one of the reader's publications (`seedIds`,
+  // ENG-251). A kept rank keeps its score and this mark together, as the
+  // ranking that scored it left them; a rank of a ranking without
+  // publications, before them included, was scored by examples alone.
+  fromSeed?: boolean;
+}
 /**
  * The order a reader's pages were served from, in an entry of the reader's
  * alone, kept from the last page that changed it for WALK_KEPT_MS when its
@@ -1570,9 +1673,9 @@ export interface RankedCandidate { workId: number; lanes: string[]; semanticScor
  * (`paperId`), the entry tells which ranks at the top of the reader's
  * ranking their filter held.
  *
- * An order ranked without likes from the vectors that decide its first ranks
- * alone (`readDecidingVectors`) is not final, and says how many ranks it
- * decided (`decided`): within 15 minutes, by the same inputs, it serves the
+ * Without likes, recency plus each candidate's eligible quality bounds its
+ * rank score. An order that read only the deciding vectors records how many
+ * ranks are exact (`decided`). Within 15 minutes, by the same inputs, it serves the
  * pages that end within those ranks as they are. Worker versions before
  * `decided` see an order that is not final, and rank again.
  */
@@ -1609,6 +1712,12 @@ const RANKING_KEPT_MS = 15 * 60_000;
 // minutes (ENG-103); privacy.html states this lifetime.
 const WALK_KEPT_MS = 2 * 60 * 60_000;
 
+// The main For You request sends groups and no follows. A followed topic can
+// have no lane of its own, but its request still turns off areaLanes.
+function ranksWithQuality(query: FeedQuery) {
+  return query.sendsGroups && query.areaLanes && !query.exact && RECENCY_WEIGHT[query.order] > 0;
+}
+
 // How a page that sends interest groups is ranked from the same inputs: since
 // 2026-11-13 its notable papers go by group, and unless it is daily a group
 // without likes takes its categories in turns. A daily page that asks for no
@@ -1619,7 +1728,11 @@ const WALK_KEPT_MS = 2 * 60 * 60_000;
 // the notable papers a request names, and the one group a notable paper
 // belongs to (PR #520's reviews), keep the version: no deployed Worker had
 // named it before them.
-const GROUPS_RANKING = '2026-11-13';
+// Since 2026-11-24 the pages that add the quality score (`ranksWithQuality`)
+// name a version of their own, and it changes with `QUALITY_WEIGHT`; the other
+// pages that send groups rank as before and keep theirs.
+const GROUPS_RANKING = '2026-11-24';
+const GROUPS_RANKING_WITHOUT_QUALITY = '2026-11-13';
 
 /**
  * The lanes in their order, `order`, the likes, the rejections and the
@@ -1640,8 +1753,12 @@ async function rankingInputs(lanes: string[], query: FeedQuery) {
   // the groups' ranking.
   const inputs = JSON.stringify({
     lanes, order: query.order, positives: [...query.positiveIds].sort(), negatives: [...query.negativeIds].sort(), groups,
+    // Which examples are publications decides which ranks carry `fromSeed`; a request without any keeps its digest.
+    ...(query.seedIds.length ? { seeds: [...query.seedIds].sort() } : {}),
     ...(query.exact ? { exact: true, areas: [...query.areas].sort() } : {}),
-    ...(query.sendsGroups && (query.order !== 'daily' || query.notable > 0) ? { groupsRanking: GROUPS_RANKING } : {}),
+    ...(query.sendsGroups && (query.order !== 'daily' || query.notable > 0) ? {
+      groupsRanking: ranksWithQuality(query) ? GROUPS_RANKING : GROUPS_RANKING_WITHOUT_QUALITY,
+    } : {}),
   });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inputs));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -1649,8 +1766,8 @@ async function rankingInputs(lanes: string[], query: FeedQuery) {
 
 /**
  * A page of corpus papers in the asked categories and followed entities,
- * ordered by the closest of the reader's liked or saved papers, or newest
- * first without any. Each paper says which asked categories it was found in
+ * ranked by the reader's examples, recency and any eligible quality score.
+ * Each paper says which asked categories it was found in
  * (`_fetchedFor`) and which follows (`_followedEntityMatches`).
  *
  * The first page ranks every candidate and leaves the order in `cache`; a
@@ -1847,6 +1964,7 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
     return [{
       ...paper,
       _semanticScore: candidate.semanticScore,
+      ...(candidate.fromSeed ? { _semanticFromSeed: true } : {}),
       ...(fetchedFor.length ? { _fetchedFor: fetchedFor } : {}),
       ...(follows.length ? { _followedEntityMatches: follows.map(({ type, canonicalId, displayName }) => ({ type, canonicalId, displayName: displayName || canonicalId })) } : {}),
       ...(notableIds.has(candidate.workId) ? { _notable: true } : {}),
@@ -2081,7 +2199,7 @@ async function readAreaLanes(db: D1Database, workIds: number[]) {
 }
 
 // Two D1 round trips, one after the other. The first reads the works the
-// request's ids name with the likes' and rejections' vectors, the candidates,
+// request's ids name with the likes' and rejections' vectors, the candidates and their eligible quality scores,
 // the notable lanes' window and the keyword lanes' ranks; the second, the
 // candidates' vectors beside the notable check and the rows of the likes no
 // group names. Of the pages that read vectors, those with a like with a
@@ -2107,7 +2225,7 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
     // crowded out by a busy one; the area lanes share AREA_CANDIDATE_LIMIT.
     // The window is the corpus's own: what is past it has been evicted.
     // Only an exact request, a custom feed's, reads a keyword lane's older papers.
-    readCandidates(db, lanes, query.order === 'daily', query.exact ? undefined : daysFromNow(-CORPUS_DAYS, now)),
+    readCandidates(db, lanes, query, now),
     notableLanes.length ? readNotableCandidates(db, notableLanes, now) : { inLanes: new Set<number>(), slice: [], offered: async () => [] },
     readKeywordRanks(db, keywordLanes),
   ]);
@@ -2131,6 +2249,11 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   });
   const likes = vectorsOf(positiveIds);
   const negatives = vectorsOf(negativeIds);
+  // The reader's publications (ENG-251) that are not also one of their own
+  // examples under another id. `signalUnit` gives one vector object per work,
+  // so the groups' likes hold these same objects.
+  const ownExampleWorks = new Set(workIdsOf(query.positiveIds.filter(id => !query.seedIds.includes(id))));
+  const seedVectors = new Set(vectorsOf(workIdsOf(query.seedIds).filter(id => !ownExampleWorks.has(id))));
   // A liked paper is not offered again, and keeps its vector in the corpus. A
   // liked, rejected or excluded paper comes neither as a rank nor as a notable card.
   const excludedIds = query.excludedIds.flatMap(id => works.has(id) ? [works.get(id)!] : []);
@@ -2164,7 +2287,7 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   const checked = notableRead.offered(timings);
   const [notableCandidates, everyRank, ungroupedWorks, ungroupedAreaLanes] = await Promise.all([
     checked,
-    // Without a positive or negative vector, recency needs no candidate vectors.
+    // Recency and quality are known before reading any candidate vectors.
     // With rejections alone, a page asked by number needs only the vectors
     // that decide its ranks, when it offers no notable paper; a walk past seen
     // papers can reach any rank, and so can a daily page, whose days reorder
@@ -2211,9 +2334,9 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   step = Date.now();
   // Each group ranked by its own likes, then the page shared by weight.
   const scored = interleaveByWeight(members.map((rows, index) => {
-    const ranked = rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: query.order });
+    const ranked = rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: query.order, seedVectors });
     return (turnsWithoutLikes && !groupLikes[index].length ? categoriesInTurns(ranked, query.groups[index].categories) : ranked)
-      .map(({ row, semanticScore }) => ({ workId: row.workId, lanes: row.lanes, semanticScore }));
+      .map(({ row, semanticScore, fromSeed }) => ({ workId: row.workId, lanes: row.lanes, semanticScore, ...(fromSeed ? { fromSeed } : {}) }));
   }), query.groups.map(group => group.weight));
   const ranks = placed.size ? inKeywordTurns(scored, placed, keywordLanes, lanes.some(lane => !isKeywordLane(lane))) : scored;
   // A daily page goes day by day, the newest arrival's day first (UTC, by the
@@ -2233,8 +2356,8 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   const yearsInTurns = (rows: Candidate[], rowLanes: string[]) => notableYearsInTurns(rows, rowLanes)
     .map(row => ({ row, semanticScore: -rejection(unitOf(row), negatives) }))
     .sort((a, b) => b.semanticScore - a.semanticScore);
-  const notableRank = ({ row, semanticScore }: { row: Candidate; semanticScore: number }): RankedCandidate =>
-    ({ workId: row.workId, lanes: row.lanes.map(lane => lane.slice(NOTABLE_LANE_PREFIX.length)), semanticScore });
+  const notableRank = ({ row, semanticScore, fromSeed }: { row: Candidate; semanticScore: number; fromSeed?: boolean }): RankedCandidate =>
+    ({ workId: row.workId, lanes: row.lanes.map(lane => lane.slice(NOTABLE_LANE_PREFIX.length)), semanticScore, ...(fromSeed ? { fromSeed } : {}) });
   // With a like, as the page: each group ranks the notable papers of its
   // categories by its own likes, the closest first and without recency, since
   // they are years old by design, or with the years in turns when it has none
@@ -2280,8 +2403,8 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   const notableInGroupTurns = () => {
     const groupLanes = query.groups.map(group => group.categories.map(category => `${NOTABLE_LANE_PREFIX}${category}`));
     const ofLanes = groupLanes.map(lanes => notableCandidates.filter(candidate => candidate.lanes.some(lane => lanes.includes(lane))));
-    const rank = (index: number, rows: Candidate[]): Array<{ row: Candidate; semanticScore: number }> => (groupLikes[index].length
-      ? rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: 'relevance' })
+    const rank = (index: number, rows: Candidate[]): Array<{ row: Candidate; semanticScore: number; fromSeed?: boolean }> => (groupLikes[index].length
+      ? rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: 'relevance', seedVectors })
       : yearsInTurns(rows, groupLanes[index]));
     // The groups whose categories list each paper.
     const holders = new Map<number, number[]>();
@@ -2334,10 +2457,10 @@ const DECIDING_MARGIN = 100;
 
 /**
  * Reads, a round trip each `readRound`, the vectors of a ranking without likes,
- * `offered` newest first, until the first `ranks` of each of `members` are
+ * highest possible score first, until the first `ranks` of each of `members` are
  * decided (each group's candidates and, when a group takes its categories in
  * turns, each of its categories'), and returns whether it read every
- * candidate's. Without likes a candidate scores at most its recency, what it
+ * candidate's. Without likes its upper bound is recency plus eligible quality, what it
  * scores without a vector (`scorer`): once `ranks` candidates read come before
  * the first unread one of their list even at that one's most, no unread
  * candidate can reach those ranks, which hold the diversity pool. The ranks
@@ -2352,7 +2475,7 @@ async function readDecidingVectors(
   ranks: number,
 ) {
   const position = new Map(offered.map((candidate, index) => [candidate.workId, index]));
-  const most = new Map(offered.map(candidate => [candidate.workId, scoreOf(null, candidate.published).score]));
+  const most = new Map(offered.map(candidate => [candidate.workId, scoreOf(null, candidate).score]));
   // A date that does not parse has no score to order by.
   if (![...most.values()].every(Number.isFinite)) {
     await readRound(offered.map(candidate => candidate.workId));
@@ -2361,12 +2484,12 @@ async function readDecidingVectors(
   // The ranking's order, and where it ties the candidates' own (a stable sort).
   const compare = (score: number, candidate: Candidate, otherScore: number, other: Candidate) => scoreOrder(score, candidate.published, otherScore, other.published)
     || position.get(candidate.workId)! - position.get(other.workId)!;
-  const newest = [...offered].sort((a, b) => compare(most.get(a.workId)!, a, most.get(b.workId)!, b));
-  const readAt = new Map(newest.map((candidate, index) => [candidate.workId, index]));
+  const byUpperBound = [...offered].sort((a, b) => compare(most.get(a.workId)!, a, most.get(b.workId)!, b));
+  const readAt = new Map(byUpperBound.map((candidate, index) => [candidate.workId, index]));
   const scores = new Map<number, number>();
   const scoreRead = (candidate: Candidate) => {
     let score = scores.get(candidate.workId);
-    if (score === undefined) scores.set(candidate.workId, (score = scoreOf(unitOf(candidate), candidate.published).score));
+    if (score === undefined) scores.set(candidate.workId, (score = scoreOf(unitOf(candidate), candidate).score));
     return score;
   };
   const decided = (group: Candidate[], read: number) => {
@@ -2384,12 +2507,12 @@ async function readDecidingVectors(
     return before >= ranks;
   };
   // Each round reads on to twice as far as the last, so a page deep in the
-  // order, or a group few of the newest candidates are in, costs a few round
+  // order, or a group with few high-scoring candidates, costs a few round
   // trips, not one per candidate it needs.
   for (let read = 0, upTo = ranks + DECIDING_MARGIN; ; upTo *= 2) {
-    await readRound(newest.slice(read, upTo).map(candidate => candidate.workId));
-    read = Math.min(upTo, newest.length);
-    if (read === newest.length) return true;
+    await readRound(byUpperBound.slice(read, upTo).map(candidate => candidate.workId));
+    read = Math.min(upTo, byUpperBound.length);
+    if (read === byUpperBound.length) return true;
     if (members.every(group => decided(group, read))) return false;
   }
 }
@@ -2463,8 +2586,7 @@ function byCategory<T>(rows: T[], categories: string[], lanesOf: (row: T) => str
 /**
  * A group's ranking without likes with its categories in turns (2026-11-13):
  * the places its papers found under its categories hold go to them in turns,
- * each category's in the ranking's order (newest first, near copies of a
- * rejected paper lower), the first category of the group first; a paper
+ * each category's in score order, the first category of the group first; a paper
  * several of them list counts for the first. So a thin category beside busy
  * ones comes early instead of after their newer papers. A paper found only in
  * an area's journal lane, the working-paper series or a follow keeps its place.
@@ -2492,7 +2614,7 @@ const CATEGORY_ID = /^[\w.-]{1,32}$/;
 export interface FeedRequestBody {
   categories?: unknown; follows?: unknown; positiveIds?: unknown; negativeIds?: unknown; excludedIds?: unknown; page?: unknown; pageSize?: unknown; order?: unknown;
   seen?: unknown; skipsSeen?: unknown; continues?: unknown; notable?: unknown; waitForLikes?: unknown; groups?: unknown;
-  exact?: unknown; areas?: unknown; walk?: unknown;
+  exact?: unknown; areas?: unknown; walk?: unknown; seedIds?: unknown;
 }
 
 // A run's id as the app draws it (crypto.randomUUID()), or another short opaque token.
@@ -2578,6 +2700,7 @@ export function parseFeedRequest(body: FeedRequestBody | null): FeedQuery {
     // Only a daily walk without `exact` (Most recent's) names its run. Any
     // other request, and any other value, names none and keeps its key.
     walk: skipsSeen && !exact && body?.order === 'daily' && typeof body.walk === 'string' && WALK_ID.test(body.walk) ? body.walk : '',
+    seedIds: paperIds(body?.seedIds).filter(id => positiveIds.includes(id)),
   };
 }
 

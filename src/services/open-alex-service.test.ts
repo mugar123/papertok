@@ -25,6 +25,7 @@ import {
   enrichAuthorInstitutionLocalization,
   enrichPapersBatch,
   fetchRecentImpactWorks,
+  fetchPaperByArxivIdViaOpenAlex,
   fetchPaperByWorkId,
   fetchPapersByDois,
   fetchPapersByOpenAlexIds,
@@ -1027,7 +1028,7 @@ test('the mapped authorships are capped, in authorship order', () => {
   assert.ok(JSON.stringify(mapped!.enrichment).length < 20_000, 'and the entry stays far under the persistent cap');
 });
 
-test('the enrichment request asks OpenAlex for the authorships', async () => {
+test('the enrichment request asks OpenAlex for the authorships and not the reference count', async () => {
   // Without this field the ids never reach the browser at all, and the card
   // has to send the reader through the name door. OpenAlex refuses subfield
   // selection (`authorships.author.id` answers 400), so it is all or nothing.
@@ -1040,9 +1041,46 @@ test('the enrichment request asks OpenAlex for the authorships', async () => {
   try {
     await enrichPapersBatch(['W7000000003']);
     assert.equal(urls.length, 1);
-    assert.ok(new URL(urls[0]).searchParams.get('select')!.split(',').includes('authorships'), urls[0]);
+    const fields = new URL(urls[0]).searchParams.get('select')!.split(',');
+    assert.ok(fields.includes('authorships'), urls[0]);
+    assert.equal(fields.includes('referenced_works_count'), false, urls[0]);
   } finally {
     openAlexClient.fetchImpl = realFetch;
+  }
+});
+
+// The reader's lookup asks for the whole work, which carries OpenAlex's
+// reference count. Only the store keeps it; the browser's paper and cache do not.
+test('a work fetched by arXiv id gives a paper and a cached enrichment without the reference count OpenAlex reported', async () => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  const realFetch = openAlexClient.fetchImpl;
+  const memory = new Map<string, string>();
+  openAlexClient.storage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v) };
+  openAlexClient.persistentStore = null;
+  openAlexClient.fetchImpl = async () => Response.json({ results: [{
+    id: 'https://openalex.org/W7000000031',
+    ids: { openalex: 'https://openalex.org/W7000000031', arxiv: 'https://arxiv.org/abs/2610.70031' },
+    title: 'A paper with a reference list',
+    type: 'preprint',
+    cited_by_count: 4,
+    referenced_works_count: 31,
+    locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.70031' }],
+  }] });
+  try {
+    const answer = await fetchPaperByArxivIdViaOpenAlex('2610.70031');
+    assert.equal(answer?.paper.title, 'A paper with a reference list');
+    assert.equal(answer?.enrichment?.citationCount, 4);
+    assert.equal(Object.hasOwn(answer.paper, 'openAlexReferenceCount'), false);
+    assert.equal(Object.hasOwn(answer.enrichment, 'openAlexReferenceCount'), false);
+    await Promise.resolve();
+    const cached = (JSON.parse(memory.get('papertok_openalex_cache_v1')!) as Record<string, { data: Record<string, unknown> }>)['enrichment:2610.70031'];
+    assert.equal(cached.data.citationCount, 4);
+    assert.equal(Object.hasOwn(cached.data, 'openAlexReferenceCount'), false);
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
   }
 });
 
@@ -1648,7 +1686,7 @@ test('opening a paper by DOI asks for the work by DOI, which is free, and a 404 
   const path = new URL(requested[0]).pathname;
   assert.ok(path.startsWith('/works/doi:'), path);
   const id = path.slice('/works/doi:'.length);
-  assert.match(id, /^[A-Za-z0-9._%/-]+$/);
+  assert.match(id, /^[A-Za-z0-9._:%|,/-]+$/);
   assert.equal(decodeURIComponent(id), sici);
 
   const notFound = Object.assign(new Error('OpenAlex API error: 404'), { status: 404 });

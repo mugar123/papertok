@@ -40,6 +40,20 @@ export interface PaperSources {
   // it merged after the mark was written still reads complete; after a
   // Worker rollback to such code, worker/README.md clears the mark.
   peerReviewedByDoiComplete?: true;
+  // Written and read only by `PaperBuilder` (`merge`, read by
+  // `relistJournalVersion` too): the normalized DOI of the
+  // journal record (`isJournalRecord`) that leads the row. The row's topics,
+  // primary topic and type are that record's, and a record of another
+  // version fills only a topic or primary topic it left empty.
+  journalRecordDoi?: string;
+  // Written and read only by `PaperBuilder` (`merge` and
+  // `relistJournalVersion`), and present only where the
+  // row shows a type its records would not give it (a journal record's, or a
+  // working paper's that keeps its `false`): the type they give it, the last
+  // a published record named. `merge` reads it, not the type shown, as review
+  // evidence (a `preprint` reopens the row's answer), so the answer follows
+  // the records while the type shown follows the record that leads.
+  recordsType?: string;
 }
 
 export interface PaperSubjectReference {
@@ -83,7 +97,9 @@ export interface PaperResearchResource {
 }
 
 export interface PaperFollowMatch {
-  // A journal is an OpenAlex source, followed by its `S…` id (ENG-123).
+  // A journal is an OpenAlex source, by its `S…` id (ENG-123): a custom feed's
+  // ingredient, which reaches the Worker's lanes as a follow. A reader no
+  // longer follows one.
   type: 'author' | 'topic' | 'institution' | 'project' | 'journal';
   canonicalId: string;
   displayName: string;
@@ -109,11 +125,19 @@ export interface PaperRecommendationScore {
   missingAbstract: number;
   diversityBoost: number;
   authorBoost: number;
-  // The follows the client's ranking boosts. A followed journal's papers come
+  // The follows the client's ranking boosts. A feed's journal's papers come
   // from its lane in the corpus (`_followedEntityMatches`) and get no boost.
   followedEntityMatches: Record<Exclude<PaperFollowMatch['type'], 'journal'>, boolean>;
   isExploration: boolean;
+  preferenceMatch?: { categoryId: string; primary: boolean };
   explanation: string;
+}
+
+export interface ConferenceMark {
+  id: string;
+  label: string;
+  year?: number;
+  evidence: 'arxiv-comment' | 'openreview';
 }
 
 /**
@@ -161,9 +185,12 @@ export interface Paper {
   journal?: string;
   // The OpenAlex source id (`S…`) of the journal that published the work, read
   // from OpenAlex's primary location when that source is a journal; absent
-  // otherwise. The lane of a followed journal is filed by it (ENG-123).
+  // otherwise. A journal's lane is filed by it (ENG-123).
   venueId?: string;
   conference?: string;
+  // Last update time of the corpus row, including updates to fields other than the conference mark.
+  corpusUpdatedAt?: number;
+  acceptedConference?: ConferenceMark;
   publisher?: string;
   // Providers retain their vocabulary (article, report, thesis, letter, etc.).
   publicationType?: string;
@@ -189,6 +216,9 @@ export interface Paper {
   citationCount?: number;
   citationCountKnown?: boolean;
   referenceCount?: number;
+  // The largest reference count OpenAlex reported. Absent when OpenAlex was not asked or supplied no count.
+  // A zero usually means OpenAlex has no reference list yet. The paper may have references.
+  openAlexReferenceCount?: number;
   iciteMetrics?: PaperICiteMetrics;
   researchResources?: PaperResearchResource[];
   concepts?: PaperSubject[];
@@ -219,6 +249,11 @@ export interface Paper {
   _fetchedFor?: string[];
   // Request-scoped semantic relevance in [-1, 1], including explicit rejections.
   _semanticScore?: number;
+  // Captured with the response so a re-rank can still explain this score.
+  _semanticExampleKinds?: ReadonlyArray<'liked' | 'saved' | 'read'>;
+  // The Worker scored the paper closest to one of the reader's publications
+  // (ENG-251), not to an example of theirs: no reason names one.
+  _semanticFromSeed?: boolean;
   // Set by the corpus on a notable paper it adds to a page, which the feed
   // places (placeNotableCards): one of the most-cited papers of the reader's
   // categories.

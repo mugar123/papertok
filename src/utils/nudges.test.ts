@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import {
   NUDGE_DISMISSED_KEY,
   NUDGE_DWELL_MS,
+  ORCID_NUDGE_ID,
   PMF_SURVEY_ID,
   PRIVACY_NOTICE_ID,
   VISIT_START,
   accountAnswerPending,
-  adoptAccountNotice,
   answerPrivacyNotice,
   chooseVisitNotice,
   emailNudgeProblem,
@@ -17,6 +17,10 @@ import {
   heldAccountNotice,
   loadAccountNotice,
   noticeOnScreen,
+  orcidNudgeAnswered,
+  orcidNudgeOffered,
+  pastFirstSession,
+  policyVersionCovers,
   pickNudge,
   pickVisitNotice,
   privacyCardsCover,
@@ -28,13 +32,16 @@ import {
   readingMinutePassed,
   recordPrivacyNoticeShown,
   rememberNudgeDismissal,
+  rememberOrcidNudgeAnswer,
   rememberPrivacyNotice,
   visitChoiceDue,
   visitChoiceGates,
+  visitNudgeCandidates,
   visitReaderReady,
   type AccountNoticeRecord,
 } from './nudges.ts';
 import { setCardsCovered, trackVisibleTime } from './visible-time.ts';
+import { profileReadOutcome, profileServerConfirmed } from '../context/profile-load.ts';
 import { FEED_DISPLAY_STATES, FEED_EMPTY, getFeedDisplayState } from './feed-loading-state.ts';
 import { PRIVACY_NOTICE_BASELINE_VERSION, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from '../legal/privacy-policy.ts';
 
@@ -147,29 +154,46 @@ test('los tiempos son los acordados', () => {
   assert.equal(NUDGE_DWELL_MS, 60_000, 'un minuto leyendo antes de pedir nada');
 });
 
-test('a reader who has not been shown this policy version is owed the notice', () => {
-  const version = '2026-10-22';
-  const effectiveAt = '2026-10-22T05:00:00Z';
+test('an older account without a qualifying record is owed the notice', () => {
+  const version = '2026-11-20.9';
+  const effectiveAt = '2026-11-20T05:00:00Z';
   assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: null, signedIn: true }), true, 'an account with no creation date');
   assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: null, signedIn: false }), false, 'a guest cannot be told apart from a first-time visitor');
-  assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: '2026-10-20', signedIn: true }), true, 'shown an earlier version');
-  assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: '2026-10-22', signedIn: true }), false, 'shown this one');
-  assert.equal(
-    privacyNoticeOwed({ version: '2026-10-22.2', effectiveAt, acknowledged: '2026-10-22', signedIn: true }),
-    true,
-    'a second change on the same day is news to whoever was shown the first',
-  );
+  assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: '2026-11-06', signedIn: true }), true, 'a record before the baseline');
+  assert.equal(privacyNoticeOwed({ version, effectiveAt, acknowledged: 'garbage', signedIn: true }), true, 'an invalid record');
 });
 
-test('being shown a later version settles an earlier one, and a suffix sorts as a number', () => {
-  const owed = (version: string, acknowledged: string | null) => privacyNoticeOwed({ version, effectiveAt: '2026-10-25T05:00:00Z', acknowledged, signedIn: true });
-  assert.equal(owed('2026-10-25', '2026-11-05'), false, 'a tab on an older bundle');
-  assert.equal(owed('2026-10-25.2', '2026-10-26'), false, 'a later day covers an earlier day with a suffix');
-  assert.equal(owed('2026-10-25.2', '2026-10-25.10'), false, '.10 is after .2');
-  assert.equal(owed('2026-10-25.10', '2026-10-25.2'), true, '.2 is before .10');
-  assert.equal(owed('2026-10-25.2', '2026-10-25'), true, 'no suffix is before .2');
-  assert.equal(owed('2026-10-25', '2026-10-25.2'), false, '.2 covers the day itself');
-  assert.equal(owed('2026-10-25', 'garbage'), true, 'a stored value that is no version covers nothing');
+test('the notice waits for its start instant, and a wrong device clock moves it either way', () => {
+  const version = '2026-11-23.10';
+  const effectiveAt = '2026-11-23T23:59:59Z';
+  const shownFrom = '2026-11-30T00:00:00Z';
+  const start = Date.parse(shownFrom);
+  const HOUR = 3_600_000;
+  const account = { uid: 'reader-a', metadata: { creationTime: new Date(Date.parse(effectiveAt) - 30 * 24 * HOUR).toUTCString() } };
+  const owedAt = (now: number) => privacyNoticeOwed({ version, effectiveAt, shownFrom, now, acknowledged: null, accountCreated: account.metadata.creationTime, signedIn: true });
+  const statusAt = (now: number) => privacyNoticeStatus({ user: account, signedIn: true, version, effectiveAt, shownFrom, now, account: null });
+  assert.equal(owedAt(start - 1), false, 'a millisecond before the start');
+  assert.equal(statusAt(start - 1), 'settled', 'no account is asked before the start');
+  assert.equal(owedAt(start), true, 'at the start');
+  assert.equal(statusAt(start), 'ask-account', 'from the start the account is asked');
+  // The reader's clock decides: a clock set back by a week hides it, one set a week ahead shows it early.
+  assert.equal(owedAt(start - 7 * 24 * HOUR), false, 'a clock a week behind, when the true time is the start');
+  assert.equal(owedAt(Date.parse('2026-11-24T10:00:00Z') + 7 * 24 * HOUR), true, 'a clock a week ahead, on 24 November');
+  assert.equal(owedAt(Date.parse('2026-11-24T10:00:00Z')), false, 'the true time on 24 November');
+  assert.equal(privacyNoticeOwed({ version, effectiveAt, now: start - 1, acknowledged: null, accountCreated: account.metadata.creationTime, signedIn: true }), true, 'with no start instant given it is owed');
+  assert.equal(owedAt(start + 1000), owedAt(start + 40 * 24 * HOUR), 'once started it stays owed');
+  // Production passes no `now`: the reader's own clock decides.
+  const byClock = (shownFrom: string) => privacyNoticeOwed({ version, effectiveAt, shownFrom, acknowledged: null, accountCreated: account.metadata.creationTime, signedIn: true });
+  assert.equal(byClock('2999-01-01T00:00:00Z'), false, 'a start far ahead of the clock');
+  assert.equal(byClock('2000-01-01T00:00:00Z'), true, 'a start far behind the clock');
+});
+
+test('policy versions sort by day and then by numeric revision', () => {
+  assert.equal(policyVersionCovers('2026-10-26', '2026-10-25.10'), true);
+  assert.equal(policyVersionCovers('2026-10-25.10', '2026-10-25.2'), true);
+  assert.equal(policyVersionCovers('2026-10-25.2', '2026-10-25.10'), false);
+  assert.equal(policyVersionCovers('2026-10-25', '2026-10-25.2'), false);
+  assert.equal(policyVersionCovers('garbage', '2026-10-25'), false);
 });
 
 test('a tab on an older bundle does not overwrite a newer version already shown', () => {
@@ -189,24 +213,19 @@ test('a tab on an older bundle does not overwrite a newer version already shown'
 });
 
 test('an account opened at or after the moment of the change is not told about it', () => {
-  const version = '2026-10-22';
-  const effectiveAt = '2026-10-22T05:00:00Z';
+  const version = '2026-11-20';
+  const effectiveAt = '2026-11-20T05:00:00Z';
   const owed = (accountCreated: string | null) => privacyNoticeOwed({ version, effectiveAt, acknowledged: null, accountCreated, signedIn: true });
-  assert.equal(owed('Tue, 20 Oct 2026 09:00:00 GMT'), true);
-  assert.equal(owed('Wed, 21 Oct 2026 23:59:00 GMT'), true, 'the day before is an account that read the old policy');
-  assert.equal(owed('Thu, 22 Oct 2026 04:59:59 GMT'), true, 'the same day but before the change went live read the old policy');
-  assert.equal(owed('2026-10-22T04:59:59.999Z'), true, 'a millisecond before');
-  assert.equal(owed('Thu, 22 Oct 2026 05:00:00 GMT'), false, 'the instant it took effect started under it');
-  assert.equal(owed('Thu, 22 Oct 2026 08:00:00 GMT'), false, 'later that day started under it');
-  assert.equal(owed('Thu, 22 Oct 2026 06:30:00 +0200'), true, 'an offset is read as the instant it names: 04:30Z');
-  assert.equal(owed('Thu, 22 Oct 2026 07:00:00 +0200'), false, 'an offset is read as the instant it names: 05:00Z');
+  assert.equal(owed('Wed, 18 Nov 2026 09:00:00 GMT'), true);
+  assert.equal(owed('Thu, 19 Nov 2026 23:59:00 GMT'), true, 'the day before is an account that read the old policy');
+  assert.equal(owed('Fri, 20 Nov 2026 04:59:59 GMT'), true, 'the same day but before the change went live read the old policy');
+  assert.equal(owed('2026-11-20T04:59:59.999Z'), true, 'a millisecond before');
+  assert.equal(owed('Fri, 20 Nov 2026 05:00:00 GMT'), false, 'the instant it took effect started under it');
+  assert.equal(owed('Fri, 20 Nov 2026 08:00:00 GMT'), false, 'later that day started under it');
+  assert.equal(owed('Fri, 20 Nov 2026 06:30:00 +0200'), true, 'an offset is read as the instant it names: 04:30Z');
+  assert.equal(owed('Fri, 20 Nov 2026 07:00:00 +0200'), false, 'an offset is read as the instant it names: 05:00Z');
   assert.equal(owed('not a date'), true, 'an unknown start is told');
   assert.equal(owed(null), true, 'a missing start is told');
-  assert.equal(
-    privacyNoticeOwed({ version: '2026-11-05', effectiveAt: '2026-11-05T05:00:00Z', acknowledged: '2026-10-22', accountCreated: 'Fri, 23 Oct 2026 08:00:00 GMT', signedIn: true }),
-    true,
-    'and is told about the next change',
-  );
 });
 
 test('an account created after an earlier change on the same UTC day is still told of a later one', () => {
@@ -509,7 +528,7 @@ const createdBefore = (uid: string, offsetMs = -24 * HOUR, effectiveAt = NEXT_EF
 interface NoticeFacts { user: NoticeUser; storage?: NoticeStorage; account?: AccountNoticeRecord | null; signedIn?: boolean; version?: string; effectiveAt?: string }
 
 const statusOf = ({ user, storage = fakeStorage(), account = null, signedIn = true, version = NEXT_VERSION, effectiveAt = NEXT_EFFECTIVE_AT }: NoticeFacts) =>
-  privacyNoticeStatus({ user, signedIn, version, effectiveAt, baseline: PRIVACY_NOTICE_BASELINE_VERSION, account, storage });
+  privacyNoticeStatus({ user, signedIn, version, effectiveAt, account, storage });
 
 // A visit's arrival on /feed with no other dialog open, from the parts NudgeHost calls in this order. The
 // reader then closes the dialog (Got it, the X, Escape, a press outside, Back or closing the tab), which
@@ -556,7 +575,19 @@ test('the 2026-11-07 notice is shown to no account any more, on any browser, wit
   assert.equal(statusOf({ user: reader, version: `${version}.2`, effectiveAt }), 'ask-account', 'a second change that day is not covered');
 });
 
-test('a later version waits for the account record, opens once, and the record keeps it shut on every other browser', () => {
+test('an earlier notice record settles later revisions in this browser or on the account', () => {
+  const user = createdBefore('reader-a');
+  for (const version of ['2026-11-20.9', '2026-11-20.10']) {
+    for (const seen of ['2026-11-20', '2026-11-20.5']) {
+      const storage = fakeStorage();
+      rememberPrivacyNotice(user.uid, seen, storage);
+      assert.equal(statusOf({ user, version, storage }), 'settled', `local record ${seen} covers ${version}`);
+      assert.equal(statusOf({ user, version, storage: brokenStorage(), account: { uid: user.uid, version: seen } }), 'settled', `account record ${seen} covers ${version}`);
+    }
+  }
+});
+
+test('a first notice waits for the account record and opens once across sign-ins and devices', async () => {
   const reader = createdBefore('reader-a');
   const phone = fakeStorage();
   const pending = arrive({ user: reader, storage: phone });
@@ -564,27 +595,35 @@ test('a later version waits for the account record, opens once, and the record k
   assert.equal(pending.dialogOpen, false, 'and nothing opens before it answers, so nothing has to be taken back');
   assert.equal(phone.map.size, 0, 'nothing is recorded before it opens');
 
-  const account = { uid: reader.uid, version: PRIVACY_NOTICE_BASELINE_VERSION };
+  const account = await loadAccountNotice({ uid: reader.uid, read: () => Promise.resolve(null), signal: new AbortController().signal, storage: phone });
+  assert.deepStrictEqual(account, { uid: reader.uid, version: null });
   assert.equal(arrive({ user: reader, storage: phone, account, cardsShown: false }).dialogOpen, false, 'a feed without cards yet');
   assert.equal(arrive({ user: reader, storage: phone, account, tabVisible: false }).dialogOpen, false, 'a tab in the background');
   assert.equal(phone.map.size, 0, 'neither records anything');
 
   const first = arrive({ user: reader, storage: phone, account });
-  assert.equal(first.status, 'owed', 'the account was shown only the baseline');
+  assert.equal(first.status, 'owed', 'the account has no record');
   assert.equal(first.dialogOpen, true);
   assert.deepEqual(first.saved, [[reader.uid, NEXT_VERSION]], 'recorded in the account as it opens');
   assert.equal(readPrivacyNoticeAck(reader.uid, phone), NEXT_VERSION, 'and in this browser');
-  assert.equal(arrive({ user: reader, storage: phone }).status, 'settled', 'a reload is settled by this browser, without asking the account');
+  assert.equal(arrive({ user: null, signedIn: false, storage: phone }).dialogOpen, false, 'signed out');
+  const signedBackIn = arrive({ user: reader, storage: phone });
+  assert.equal(signedBackIn.status, 'settled', 'signing back in uses the browser copy without asking the account');
+  assert.equal(signedBackIn.dialogOpen, false);
 
   const laptop = fakeStorage();
-  const elsewhere = arrive({ user: reader, storage: laptop, account: adoptAccountNotice(reader.uid, NEXT_VERSION, laptop) });
+  const laptopRead = await loadAccountNotice({
+    uid: reader.uid,
+    read: uid => Promise.resolve(first.saved.find(([savedUid]) => savedUid === uid)?.[1] ?? null),
+    signal: new AbortController().signal,
+    storage: laptop,
+  });
+  assert.deepStrictEqual(laptopRead, { uid: reader.uid, version: NEXT_VERSION });
+  const elsewhere = arrive({ user: reader, storage: laptop, account: laptopRead });
+  assert.equal(elsewhere.status, 'settled');
   assert.equal(elsewhere.dialogOpen, false, 'another browser or device reads the account and stays shut');
   assert.deepEqual(elsewhere.saved, [], 'and writes nothing to it');
   assert.equal(arrive({ user: reader, storage: laptop }).status, 'settled', 'it keeps the answer, so its next visit does not ask again');
-  const empty = fakeStorage();
-  assert.equal(statusOf({ user: reader, storage: empty, account: adoptAccountNotice(reader.uid, null, empty) }), 'owed', 'an account with no record');
-  assert.equal(empty.map.size, 0, 'leaves nothing in this browser until the dialog opens');
-  assert.equal(arrive({ user: reader, storage: fakeStorage(), version: `${NEXT_VERSION}.2`, account: { uid: reader.uid, version: NEXT_VERSION } }).status, 'owed', 'the version after it is still told');
   assert.equal(arrive({ user: createdBefore('reader-b'), storage: phone, account: { uid: 'reader-b', version: null } }).dialogOpen, true, 'another account on the same browser is told too');
 });
 
@@ -686,7 +725,9 @@ test('the account is asked once: a failed read is reported and gives nothing to 
   const failed = await loadAccountNotice({ uid: 'reader-c', read: () => Promise.reject(new Error('unavailable')), signal: live(), storage });
   assert.equal(failed, 'failed', 'a failed read is no record at all, not an empty one');
   assert.equal(warn.mock.callCount(), 1, 'and it is reported');
-  assert.equal(arrive({ user: createdBefore('reader-c'), storage }).dialogOpen, false, 'so the dialog stays shut until the next visit asks again');
+  const deferred = arrive({ user: createdBefore('reader-c'), storage });
+  assert.equal(deferred.status, 'ask-account');
+  assert.equal(deferred.dialogOpen, false, 'the dialog stays shut until the next visit asks again');
 
   // The reader signs out or switches account while the read is out: NudgeHost aborts it.
   const controller = new AbortController();
@@ -714,7 +755,7 @@ test('with storage blocked the account record decides, and a failed save is repo
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(warn.mock.callCount(), 1, 'reported, not thrown');
   assert.equal(statusOf({ user: reader, storage }), 'settled', "this browser's copy still settles it here");
-  assert.equal(statusOf({ user: reader, account: { uid: reader.uid, version: PRIVACY_NOTICE_BASELINE_VERSION } }), 'owed', 'another browser, whose account record lacks it, tells it once more');
+  assert.equal(statusOf({ user: reader, account: { uid: reader.uid, version: null } }), 'owed', 'another browser, whose account record lacks it, tells it once more');
   assert.doesNotThrow(() => recordPrivacyNoticeShown({ uid: reader.uid, dialogOpen: true, version: NEXT_VERSION, storage: brokenStorage(), saveToAccount: () => Promise.resolve() }));
 });
 
@@ -801,10 +842,142 @@ test("who is told is decided from the account, its creation time, this browser's
   assert.equal(status(createdAt(-HOUR), { signedIn: false }), 'settled', 'not signed in');
   assert.equal(status(createdAt(-HOUR), { recorded: NEXT_VERSION }), 'settled', 'the account was shown it');
   assert.equal(status(createdAt(-HOUR), { recorded: '2027-01-05' }), 'settled', 'the account was shown a later version on a newer bundle');
-  assert.equal(status(createdAt(-HOUR), { recorded: PRIVACY_NOTICE_BASELINE_VERSION }), 'owed', 'shown only an earlier one');
+  assert.equal(status(createdAt(-HOUR), { recorded: PRIVACY_NOTICE_BASELINE_VERSION }), 'settled', 'a record at the baseline counts');
+  assert.equal(status(createdAt(-HOUR), { recorded: '2026-11-06' }), 'owed', 'a record before the baseline does not count');
   assert.equal(status(createdAt(-HOUR), { recorded: 'garbage' }), 'owed', 'a record that is no version covers nothing');
   const storage = fakeStorage();
   rememberPrivacyNotice('a', NEXT_VERSION, storage);
   assert.equal(status({ uid: 'a' }, { storage }), 'settled', 'shown to this account in this browser');
   assert.equal(status({ uid: 'b' }, { storage }), 'owed', 'another account on the same browser');
+});
+
+// Local times, so the days hold in any time zone the tests run in.
+const CREATED = new Date(2026, 10, 20, 23, 50).toISOString();
+const NEXT_DAY = new Date(2026, 10, 21, 0, 10);
+const orcidFacts = (overrides: Partial<Parameters<typeof orcidNudgeOffered>[0]> = {}) => ({ orcid: null, readerReady: true, profileConfirmed: true, accountCreated: CREATED, now: NEXT_DAY, ...overrides });
+const CONNECTED = { id: '0000-0002-1825-0097', host: 'orcid.org', name: null, connectedAt: '2026-11-21T08:00:00.000Z' };
+
+test('the ORCID notice is shown once to an unconnected account after its first session', () => {
+  const visit = readingMinutePassed(VISIT_START);
+  const pick = (dismissed: string[], offered = orcidNudgeOffered(orcidFacts())) => chooseVisitNotice(visit, {
+    gates: ON_FEED,
+    privacyOwed: false,
+    eligible: visitNudgeCandidates({ emailProblem: false, surveyDue: false, orcidOffered: offered }),
+    dismissed,
+  }).picked;
+
+  assert.equal(pastFirstSession(CREATED, new Date(2026, 10, 20, 23, 59)), false, 'the day the account was created is its first session');
+  assert.equal(pastFirstSession(CREATED, NEXT_DAY), true, 'the next calendar day is not');
+  assert.equal(chooseVisitNotice(VISIT_START, { gates: ON_FEED, privacyOwed: false, eligible: [ORCID_NUDGE_ID], dismissed: [] }).picked, null, 'not before the minute of reading');
+  assert.equal(pick([]), ORCID_NUDGE_ID);
+  assert.equal(pick([ORCID_NUDGE_ID]), null, 'once answered it does not come back');
+  assert.equal(orcidNudgeOffered(orcidFacts({ now: new Date(2026, 10, 20, 23, 59) })), false, 'not in the first session');
+  assert.equal(orcidNudgeOffered(orcidFacts({ accountCreated: null })), false, 'an unknown creation time is not past it');
+  assert.equal(orcidNudgeOffered(orcidFacts({ accountCreated: 'not a date' })), false);
+  assert.equal(orcidNudgeOffered(orcidFacts({ readerReady: false })), false, 'not while the profile is unread or failed to load');
+  assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: false })), false, 'not on a profile only the device cache vouches for');
+});
+
+test('the ORCID notice is never offered to an account with a connected iD', () => {
+  assert.equal(orcidNudgeOffered(orcidFacts({ orcid: CONNECTED })), false);
+  assert.deepEqual(visitNudgeCandidates({ emailProblem: false, surveyDue: false, orcidOffered: orcidNudgeOffered(orcidFacts({ orcid: CONNECTED })) }), []);
+});
+
+test('the ORCID notice waits for the privacy notice, the survey and an email problem', () => {
+  const visit = readingMinutePassed(VISIT_START);
+  const choose = (facts: { privacyOwed?: boolean; emailProblem?: boolean; surveyDue?: boolean }) => chooseVisitNotice(visit, {
+    gates: ON_FEED,
+    privacyOwed: facts.privacyOwed ?? false,
+    eligible: visitNudgeCandidates({ emailProblem: facts.emailProblem ?? false, surveyDue: facts.surveyDue ?? false, orcidOffered: true }),
+    dismissed: [],
+  }).picked;
+
+  assert.equal(choose({ privacyOwed: true }), PRIVACY_NOTICE_ID);
+  assert.equal(choose({ surveyDue: true }), PMF_SURVEY_ID);
+  assert.equal(choose({ emailProblem: true }), 'email-down');
+  assert.deepEqual(visitNudgeCandidates({ emailProblem: true, surveyDue: true, orcidOffered: true }), ['email-down', PMF_SURVEY_ID]);
+  assert.equal(choose({}), ORCID_NUDGE_ID, 'with none of them pending it is the one chosen');
+  const afterEmailDismissed = chooseVisitNotice(visit, {
+    gates: ON_FEED,
+    privacyOwed: false,
+    eligible: visitNudgeCandidates({ emailProblem: true, surveyDue: false, orcidOffered: true, dismissed: ['email-down'] }),
+    dismissed: ['email-down'],
+  });
+  assert.equal(afterEmailDismissed.picked, ORCID_NUDGE_ID, 'an email problem the reader dismissed does not keep it waiting');
+});
+
+test('the ORCID notice stays on every route but My profile, and goes away once an iD is connected', () => {
+  const on = (pathname: string, orcidConnected = false) => noticeOnScreen({ picked: ORCID_NUDGE_ID, signedIn: true, pathname, privacyOwed: false, orcidConnected });
+  assert.equal(on('/feed'), ORCID_NUDGE_ID);
+  assert.equal(on('/lists'), ORCID_NUDGE_ID);
+  assert.equal(on('/profile'), null, 'its button leads there');
+  assert.equal(on('/Profile/'), null);
+  assert.equal(on('/feed', true), null, 'a connection made while it was up puts it away');
+});
+
+test('the ORCID notice is not on screen while the reader is not signed in and ready', () => {
+  // A failed profile load clears readerReady while the pick stays.
+  assert.equal(noticeOnScreen({ picked: ORCID_NUDGE_ID, signedIn: false, pathname: '/feed', privacyOwed: false }), null);
+});
+
+test('an ORCID answer in another tab hides an invitation already picked in this tab', () => {
+  const storage = fakeStorage();
+  const on = () => noticeOnScreen({
+    picked: ORCID_NUDGE_ID,
+    signedIn: true,
+    pathname: '/feed',
+    privacyOwed: false,
+    orcidAnswered: orcidNudgeAnswered('uid-a', storage),
+  });
+  assert.equal(on(), ORCID_NUDGE_ID);
+  rememberOrcidNudgeAnswer('uid-a', storage);
+  assert.equal(on(), null);
+});
+
+test('the ORCID notice answer belongs to the account: one answering leaves the other asked, and it outlives a sign-out', () => {
+  const storage = fakeStorage();
+  assert.equal(orcidNudgeAnswered('uid-a', storage), false);
+  rememberOrcidNudgeAnswer('uid-a', storage);
+  assert.equal(orcidNudgeAnswered('uid-a', storage), true);
+  assert.equal(orcidNudgeAnswered('uid-b', storage), false);
+  assert.equal(orcidNudgeAnswered(null, storage), false, 'a guest has none');
+  const offeredTo = (uid: string) => orcidNudgeOffered(orcidFacts({ answered: orcidNudgeAnswered(uid, storage) }));
+  assert.equal(offeredTo('uid-a'), false);
+  assert.equal(offeredTo('uid-b'), true, 'account B on the same browser is still asked');
+  assert.equal(readDismissedNudges(storage).includes(ORCID_NUDGE_ID), false, 'the device-wide list is not where it is kept');
+  assert.equal(orcidNudgeAnswered('uid-a', brokenStorage()), false, 'unreadable storage asks again rather than failing');
+  assert.doesNotThrow(() => rememberOrcidNudgeAnswer('uid-a', brokenStorage()));
+});
+
+test('a profile painted from the cache without an iD, whose server read failed, is offered no ORCID notice', () => {
+  const failedRemote = profileReadOutcome({ status: 'rejected', reason: new Error('unavailable') }, true);
+  assert.equal(failedRemote.kind, 'keep-cached');
+  assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: profileServerConfirmed(failedRemote) })), false);
+  const fromCache = profileReadOutcome({ status: 'fulfilled', value: { metadata: { fromCache: true } } }, true);
+  assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: profileServerConfirmed(fromCache) })), false, 'a read the cache answered is not the word of the server either');
+  const answered = profileReadOutcome({ status: 'fulfilled', value: { metadata: { fromCache: false } } }, true);
+  assert.equal(orcidNudgeOffered(orcidFacts({ profileConfirmed: profileServerConfirmed(answered) })), true, 'the server answer settles it');
+});
+
+test('ENG-249: a nudge choice waits for the account answer on the fit survey, and an owed privacy notice does not', () => {
+  const after = readingMinutePassed(VISIT_START);
+  const waiting = chooseVisitNotice(after, { gates: ON_FEED, privacyOwed: false, surveyPending: true, eligible: ['email-down'] });
+  assert.equal(waiting, after, 'nothing is chosen while the account is being asked');
+  const answered = chooseVisitNotice(waiting, { gates: ON_FEED, privacyOwed: false, eligible: [PMF_SURVEY_ID], random: () => 0 });
+  assert.equal(answered.picked, PMF_SURVEY_ID, 'the survey is chosen once the account says it was not asked');
+  const owed = chooseVisitNotice(VISIT_START, { gates: ON_FEED, privacyOwed: true, surveyPending: true });
+  assert.equal(owed.picked, PRIVACY_NOTICE_ID, 'an owed privacy notice is chosen at once');
+});
+
+test('the ORCID notice waits for the account survey read before taking the visit slot', () => {
+  const after = readingMinutePassed(VISIT_START);
+  const choose = (surveyPending: boolean, surveyDue: boolean) => chooseVisitNotice(after, {
+    gates: ON_FEED,
+    privacyOwed: false,
+    surveyPending,
+    eligible: visitNudgeCandidates({ emailProblem: false, surveyDue, orcidOffered: true }),
+  });
+  assert.equal(choose(true, false), after);
+  assert.equal(choose(false, true).picked, PMF_SURVEY_ID);
+  assert.equal(choose(false, false).picked, ORCID_NUDGE_ID);
 });

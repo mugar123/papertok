@@ -1,5 +1,5 @@
 import type { Paper } from '../src/models/paper.ts';
-import { trialRegistrationFromAbstract, withPaperEvidenceOf } from '../src/models/paper-evidence.ts';
+import { mergeConferenceMarks, trialRegistrationFromAbstract, withPaperEvidenceOf } from '../src/models/paper-evidence.ts';
 import { withPublicationEvidenceOf } from '../src/models/paper.ts';
 import type { OpenAlexWork } from '../src/services/adapters/open-alex-types.ts';
 import type { EuropePmcRecord } from '../src/utils/europe-pmc-record.ts';
@@ -15,8 +15,9 @@ import { OPENALEX_ENRICHMENT_SELECT, mapOpenAlexEnrichmentWork } from '../src/ut
 import { mapICitePublication, mergeICiteEnrichment } from '../src/services/i-cite-records.ts';
 import { mapEuropePmcResult, mergeEuropePmcEnrichment } from '../src/services/europe-pmc-records.ts';
 import { withCrossrefType } from '../src/services/feed-publication-rules.ts';
+import { canonicalArxivIdOf } from '../src/utils/paper-canonical-key.ts';
 import { normalizeDoi } from '../src/utils/public-navigation.ts';
-import { OPENALEX_PARAM_MAX_LENGTH, handleHarvestOpenAlex } from './openalex-api.ts';
+import { OpenAlexUnavailable, handleHarvestOpenAlex, openAlexFilterBatches, shortOpenAlexWait } from './openalex-api.ts';
 import { handleICite } from './source-api.ts';
 import { fetchWithDeadline, reserveInternalCall } from './provider-runtime.ts';
 import { database, rewriteWorks } from './paper-store.ts';
@@ -78,31 +79,9 @@ interface Row { id: number; paper: string; enrich_misses: number; published: str
 
 const chunks = <T>(values: T[], size: number) => Array.from({ length: Math.ceil(values.length / size) }, (_, index) => values.slice(index * size, (index + 1) * size));
 
-// Filters on `key`, each with at most `perFilter` of the values and no longer
-// than the relay forwards: it drops a longer filter, and the request would go
-// out unfiltered and find none of the papers. 50 DOIs of 50 characters are
-// already too long for one. A value too long for a filter of its own is not asked.
 function openAlexFilters(key: string, values: string[], perFilter: number) {
-  const filters: string[] = [];
-  let count = 0;
-  for (const value of values) {
-    const alone = `${key}:${value}`;
-    if (alone.length > OPENALEX_PARAM_MAX_LENGTH) continue;
-    const joined = `${filters.at(-1)}|${value}`;
-    if (count > 0 && count < perFilter && joined.length <= OPENALEX_PARAM_MAX_LENGTH) {
-      filters[filters.length - 1] = joined;
-      count += 1;
-    } else {
-      filters.push(alone);
-      count = 1;
-    }
-  }
-  return filters;
+  return openAlexFilterBatches(key, values, perFilter).map(batch => `${key}:${batch.join('|')}`);
 }
-
-// OpenAlex will not answer this run: its day (or the harvest's share of it) is
-// spent, or it is failing. The papers still waiting for it wait for the next run.
-class OpenAlexUnavailable extends Error {}
 
 async function openAlexChunk(env: EnrichEnv, filter: string) {
   const url = new URL('https://papertok.internal/openalex/works');
@@ -111,7 +90,7 @@ async function openAlexChunk(env: EnrichEnv, filter: string) {
   // works (an eprint beside the journal's article, a duplicate DOI record), and
   // a full page would leave the last papers' works, retractions included, out.
   url.searchParams.set('per_page', '100');
-  url.searchParams.set('select', OPENALEX_ENRICHMENT_SELECT);
+  url.searchParams.set('select', `${OPENALEX_ENRICHMENT_SELECT},referenced_works_count`);
   for (let attempt = 0; ; attempt += 1) {
     // A timeout or a refused connection is OpenAlex failing, like a 5xx.
     const response = await handleHarvestOpenAlex(new Request(url), env).catch((error: Error) => {
@@ -120,8 +99,8 @@ async function openAlexChunk(env: EnrichEnv, filter: string) {
     if (response.ok) return (await response.json<{ results?: OpenAlexWork[] }>()).results || [];
     // A short wait (OpenAlex's own rate limit) is waited out once; a spent day
     // or harvest share, which the relay refuses with five minutes, is not.
-    const wait = Number(response.headers.get('retry-after')) || 0;
-    if (response.status === 429 && attempt === 0 && wait > 0 && wait <= 60) {
+    const wait = shortOpenAlexWait(response);
+    if (attempt === 0 && wait) {
       await new Promise(resolve => setTimeout(resolve, wait * 1000));
       continue;
     }
@@ -141,6 +120,14 @@ function openAlexRequests(ids: string[]) {
   ];
 }
 
+// One paper's works can report different reference counts: an eprint OpenAlex
+// holds apart often reports 0 while its journal article reports the list.
+// The largest count reported is kept.
+function withLargerReferenceCount<T extends Partial<Paper>>(paper: T, other: Partial<Paper> | undefined): T {
+  const count = other?.openAlexReferenceCount;
+  return count !== undefined && count > (paper.openAlexReferenceCount ?? -1) ? { ...paper, openAlexReferenceCount: count } : paper;
+}
+
 /** OpenAlex's enrichment of each paper, keyed as `getOpenAlexEnrichmentId` names it. */
 async function openAlexEnrichments(env: EnrichEnv, ids: string[]) {
   const byId: Record<string, Partial<Paper>> = {};
@@ -148,14 +135,18 @@ async function openAlexEnrichments(env: EnrichEnv, ids: string[]) {
     for (const work of await openAlexChunk(env, filter)) {
       const mapped = mapOpenAlexEnrichmentWork(work);
       if (!mapped) continue;
+      // Only the nightly enrichment maps the count, so only the store holds it.
+      const reported = work.referenced_works_count;
+      const enrichment: Partial<Paper> = typeof reported === 'number' && Number.isSafeInteger(reported) && reported >= 0
+        ? { ...mapped.enrichment, openAlexReferenceCount: reported }
+        : mapped.enrichment;
       // OpenAlex can hold an eprint as a work of its own beside the journal's,
       // and answer an arXiv id with both, the most cited first: a retracted
       // article's eprint record would otherwise hide the retraction.
       const keep = (key: string) => {
         const known = byId[key];
-        byId[key] = known?.publicationStatus === 'retracted'
-          ? withPaperEvidenceOf(known, mapped.enrichment)
-          : withPaperEvidenceOf(mapped.enrichment, known);
+        const [base, other] = known?.publicationStatus === 'retracted' ? [known, enrichment] : [enrichment, known];
+        byId[key] = withLargerReferenceCount(withPaperEvidenceOf(base, other), other);
       };
       if (mapped.arxivId) keep(mapped.arxivId);
       const doi = normalizeDoi(work.doi || work.ids?.doi);
@@ -310,7 +301,8 @@ async function semanticScholarAbstracts(env: EnrichEnv, asked: string[]): Promis
 // A paper asked by its arXiv id is also asked by its journal's DOI: OpenAlex
 // can hold the journal's article as a work of its own, without the arXiv
 // location, and only that work then says it is retracted. Only the
-// retraction is taken from it. Up to 50 such papers a call, fewer when their
+// retraction, the evidence fields and a larger reference count are taken
+// from it. Up to 50 such papers a call, fewer when their
 // DOIs are long (`openAlexFilters`), in the same budget.
 const journalDoiOf = (paper: Paper) => (getOpenAlexEnrichmentId(paper).includes(':') ? '' : normalizeEnrichmentDoi(paper.doi));
 const openAlexIdsOf = (paper: Paper) => {
@@ -469,11 +461,14 @@ export async function enrichPending(env: EnrichEnv, limit: number, now = Date.no
     openAlexAnswered = false;
   }
   let enriched = mergeOpenAlexEnrichment(papers, openAlex);
-  // The journal record adds evidence only. The arXiv lookup still determines
-  // whether OpenAlex found the eprint or the store should count a miss.
-  enriched = enriched.map((paper, index) => journalDois[index]
-    ? withPublicationEvidenceOf(paper, openAlex[`doi:${journalDois[index]}`])
-    : paper);
+  // The journal record adds evidence and a larger reference count only. The
+  // arXiv lookup still determines whether OpenAlex found the eprint or the
+  // store should count a miss.
+  enriched = enriched.map((paper, index) => {
+    if (!journalDois[index]) return paper;
+    const journal = openAlex[`doi:${journalDois[index]}`];
+    return withLargerReferenceCount(withPublicationEvidenceOf(paper, journal), journal);
+  });
   // iCite is asked by the PubMed ids the papers were stored with; Europe PMC
   // also by the ones OpenAlex has just given, so their abstracts come in this pass.
   const pmids = [...new Set(papers.map(paper => paper.pmid).filter(Boolean) as string[])];
@@ -493,8 +488,19 @@ export async function enrichPending(env: EnrichEnv, limit: number, now = Date.no
   // no abstract (`interrupted` below).
   const missingArxiv = getMissingArxivAbstractIds(enriched);
   const missingDois = getMissingAbstractDois(enriched);
+  const arxivRecords = missingArxiv.length ? await fetchArxivPapers(env, missingArxiv).catch(() => []) : [];
+  if (arxivRecords.length) {
+    const byId = new Map(arxivRecords.map(record => [canonicalArxivIdOf(record), record]));
+    enriched = enriched.map(paper => {
+      const id = canonicalArxivIdOf(paper);
+      const fresh = id && byId.get(id);
+      if (!fresh) return paper;
+      const previous = paper.acceptedConference;
+      return { ...paper, acceptedConference: mergeConferenceMarks(previous?.evidence === 'openreview' ? previous : undefined, fresh.acceptedConference, paper.openReviewVenueId) };
+    });
+  }
   const recovered = [
-    ...(missingArxiv.length ? await fetchArxivPapers(env, missingArxiv).catch(() => []) : []),
+    ...arxivRecords,
     ...(missingDois.length ? await fetchInspireAbstracts(missingDois).catch(() => []) : []),
   ];
   if (recovered.length) enriched = mergeFeedAbstracts(enriched, recovered);

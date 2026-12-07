@@ -36,7 +36,7 @@ const unknownPreprint = { ...preprint, id: '2610.22222', arxivId: '2610.22222', 
 // An OpenAlex record whose DOI Crossref types as a book.
 const book = { ...mapOpenAlexWork({ id: 'https://openalex.org/W568341909', doi: 'https://doi.org/10.1007/978-3-540-76956-9', title: 'Mathematical Theory of Feynman Path Integrals', type: 'article', publication_date: '2026-10-01' })!, abstract: 'A book.' };
 
-function providers(t: import('node:test').TestContext, { openAlexStatus = 200 } = {}) {
+function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false, referenceCount = 0 }: { openAlexStatus?: number; shortWait?: boolean; referenceCount?: unknown } = {}) {
   const asked: string[] = [];
   const realFetch = globalThis.fetch;
   const realCaches = (globalThis as TestGlobals).caches;
@@ -44,14 +44,19 @@ function providers(t: import('node:test').TestContext, { openAlexStatus = 200 } 
     const url = new URL(String(input instanceof Request ? input.url : input));
     asked.push(url.hostname);
     if (url.hostname === 'api.openalex.org') {
+      if (shortWait) {
+        shortWait = false;
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }
       if (openAlexStatus !== 200) return new Response('{}', { status: openAlexStatus });
       return Response.json({ results: [{
         id: 'https://openalex.org/W4400000001',
         ids: { arxiv: 'https://arxiv.org/abs/2610.11111' },
         cited_by_count: 7,
+        ...(url.searchParams.get('select')?.split(',').includes('referenced_works_count') && { referenced_works_count: referenceCount }),
         primary_topic: { id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' },
         topics: [{ id: 'https://openalex.org/T10181', display_name: 'Natural Language Processing Techniques' }],
-        authorships: [{ author: { id: 'https://openalex.org/A5023888391', display_name: 'Ana Pérez' }, institutions: [] }],
+        authorships: [{ author: { id: 'https://openalex.org/A5023888391', display_name: 'Ana Pérez' }, institutions: [{ id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', display_name: 'University of Technology Sydney' }] }],
         type: 'preprint',
         locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }],
       }] });
@@ -93,6 +98,8 @@ test('stored papers get what the feed used to add to every page, once; an unknow
   assert.equal(works['2610.11111'].paper.citationCountKnown, true);
   assert.equal(works['2610.11111'].paper.primaryTopic?.id, 'https://openalex.org/T10181');
   assert.ok(works['2610.11111'].paper.sources.enrichedBy.includes('openalex'));
+  assert.deepEqual(works['2610.11111'].paper.institutions, [{ id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', displayName: 'University of Technology Sydney' }]);
+  assert.deepEqual(works['2610.11111'].paper.authors, [{ name: 'Ana Pérez', id: 'https://openalex.org/A5023888391', affiliation: 'University of Technology Sydney' }]);
   assert.equal(works['2610.11111'].misses, 0);
   // OpenAlex did not know this one yet: unknown stays unknown, and it is asked again later.
   assert.equal(works['2610.22222'].paper.citationCountKnown, false);
@@ -105,6 +112,35 @@ test('stored papers get what the feed used to add to every page, once; an unknow
   const again = await enrichPending(env, 50, NOW);
   assert.deepEqual([again.workIds, again.stop], [[], true], 'nothing is asked twice');
 });
+
+for (const count of [0, 24, Number.MAX_SAFE_INTEGER]) {
+  test(`nightly enrichment stores OpenAlex's reported ${count} references through a later listing`, async t => {
+    const asked = providers(t, { referenceCount: count });
+    const { env, db } = await corpus();
+    await enrichPending(env, 50, NOW);
+    const works = stored(db);
+    assert.equal(asked.filter(host => host === 'api.openalex.org').length, 1);
+    assert.equal(works[preprint.id].paper.openAlexReferenceCount, count);
+    assert.equal(Object.hasOwn(works[unknownPreprint.id].paper, 'openAlexReferenceCount'), false);
+    assert.equal(Object.hasOwn(works[book.id].paper, 'openAlexReferenceCount'), false);
+    const revised = { ...preprint, title: 'Revised sparse attention for long documents' };
+    await ingestPapers(env, [{ paper: revised, lanes: [] }], { now: NOW });
+    const relisted = stored(db)[preprint.id].paper;
+    assert.equal(relisted.title, revised.title);
+    assert.equal(relisted.openAlexReferenceCount, count);
+  });
+}
+
+for (const value of [null, -1, 1.5, '7', Number.MAX_SAFE_INTEGER + 1]) {
+  test(`nightly enrichment stores no reference count when OpenAlex reports ${JSON.stringify(value)}`, async t => {
+    providers(t, { referenceCount: value });
+    const { env, db } = await corpus();
+    await enrichPending(env, 50, NOW);
+    const { paper } = stored(db)[preprint.id];
+    assert.equal(paper.citationCount, 7, 'the rest of the enrichment is stored');
+    assert.equal(Object.hasOwn(paper, 'openAlexReferenceCount'), false);
+  });
+}
 
 // PAP-88: readers' card batches stop at 80 % of the day's OpenAlex ceiling.
 // Enrichment asks in the same shape, at night and for the runs new follows
@@ -119,6 +155,16 @@ test("readers' closed card-batch tier does not stop the harvest's enrichment", a
     amount: Math.floor(ceiling * OPENALEX_TIER_PERCENT.enrichment / 100) + 100,
   });
   assert.equal((await enrichPending(env, 50, NOW)).workIds.length, 3);
+  assert.equal(stored(db)['2610.11111'].paper.citationCount, 7);
+});
+
+test('enrichment retries a short OpenAlex rate limit and stores the recovered citation count', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const asked = providers(t, { shortWait: true });
+  const { env, db } = await corpus();
+  await enrichPending(env, 50, NOW);
+  assert.equal(asked.filter(host => host === 'api.openalex.org').length, 2);
+  assert.equal(timer.mock.calls.filter(call => call.arguments[1] === 1000).length, 1);
   assert.equal(stored(db)['2610.11111'].paper.citationCount, 7);
 });
 
@@ -982,6 +1028,79 @@ for (const [found, arxivAnswer, enrichedByOpenAlex] of [['an unretracted eprint'
   });
 }
 
+// The preprint's journal article and the eprint OpenAlex holds apart, each
+// with the reference count OpenAlex reports for it (none for `undefined`).
+// Synthetic. The eprint often reports 0 while the article reports the list.
+const articleOfPreprint = (referenced: number | null | undefined, { retracted = false, onArxiv = true } = {}) => ({
+  id: 'https://openalex.org/W4400000011',
+  doi: 'https://doi.org/10.5555/sparse-attention',
+  type: 'article',
+  is_retracted: retracted,
+  cited_by_count: 9,
+  ...(referenced !== undefined && { referenced_works_count: referenced }),
+  locations: [{ landing_page_url: 'https://doi.org/10.5555/sparse-attention' }, ...(onArxiv ? [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }] : [])],
+});
+const eprintOfPreprint = (referenced: number | null | undefined) => ({
+  id: 'https://openalex.org/W4400000012',
+  doi: 'https://doi.org/10.48550/arxiv.2610.11111',
+  type: 'preprint',
+  is_retracted: false,
+  cited_by_count: 2,
+  ...(referenced !== undefined && { referenced_works_count: referenced }),
+  locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.11111' }],
+});
+
+const TWO_WORKS_OF_ONE_ARXIV_ID = [
+  { works: 'the article, then the eprint', answer: [articleOfPreprint(45), eprintOfPreprint(0)], count: 45, retracted: false },
+  { works: 'the eprint, then the article', answer: [eprintOfPreprint(0), articleOfPreprint(45)], count: 45, retracted: false },
+  { works: 'the retracted article, then the eprint', answer: [articleOfPreprint(0, { retracted: true }), eprintOfPreprint(45)], count: 45, retracted: true },
+  { works: 'the eprint, then the retracted article', answer: [eprintOfPreprint(45), articleOfPreprint(0, { retracted: true })], count: 45, retracted: true },
+  { works: 'a work reporting 0, then one reporting none', answer: [articleOfPreprint(0), eprintOfPreprint(null)], count: 0, retracted: false },
+];
+for (const { works, answer, count, retracted } of TWO_WORKS_OF_ONE_ARXIV_ID) {
+  test(`an arXiv id OpenAlex answers with ${works} stores the largest reference count reported`, async t => {
+    openAlexAnswers(t, answer);
+    const { binding, db } = testD1();
+    const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
+    await ingestPapers(env, [{ paper: preprint, lanes: [] }], { now: NOW });
+    await enrichPending(env, 50, NOW);
+    const { paper } = stored(db)[preprint.id];
+    assert.equal(paper.openAlexReferenceCount, count);
+    assert.equal(paper.publicationStatus === 'retracted', retracted);
+  });
+}
+
+// A paper asked by its arXiv id and by its journal's DOI, where OpenAlex holds
+// the article apart, without the arXiv location.
+for (const [arxivCount, doiCount] of [[0, 45], [45, 0]]) {
+  test(`a paper whose eprint reports ${arxivCount} references and whose journal DOI's work reports ${doiCount} stores 45`, async t => {
+    const filters: string[] = [];
+    const realFetch = globalThis.fetch;
+    const realCaches = (globalThis as TestGlobals).caches;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.hostname !== 'api.openalex.org') return Response.json({});
+      const filter = url.searchParams.get('filter') ?? '';
+      filters.push(filter.slice(0, filter.indexOf(':')));
+      const selected = url.searchParams.get('select')?.split(',') ?? [];
+      const works = filter.startsWith('doi:') ? [articleOfPreprint(doiCount, { onArxiv: false })] : [eprintOfPreprint(arxivCount)];
+      return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
+    });
+    (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
+    t.after(() => {
+      globalThis.fetch = realFetch;
+      if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
+      else (globalThis as TestGlobals).caches = realCaches;
+    });
+    const { binding, db } = testD1();
+    const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
+    await ingestPapers(env, [{ paper: { ...preprint, doi: '10.5555/sparse-attention' }, lanes: [] }], { now: NOW });
+    await enrichPending(env, 50, NOW);
+    assert.deepEqual(filters, ['locations.landing_page_url', 'doi']);
+    assert.equal(stored(db)[preprint.id].paper.openAlexReferenceCount, 45);
+  });
+}
+
 // An author can put two DOIs in the one field arXiv, NASA ADS and the other
 // sources keep. OpenAlex reads a comma in a filter as the start of the next
 // filter and refuses the request (synthetic 400, which the relay passes on),
@@ -1289,4 +1408,26 @@ test('a retraction PubMed records after the paper was stored reaches it from Eur
   wakefieldTypes = [...wakefieldTypes, 'Retracted Publication'];
   await enrichPending(env, 50, LISTED + 15 * DAY_MS);
   assert.deepEqual(statusAndLanes(db), { 'pmid:9500320': ['retracted', []], 'pmid:42934083': ['published', ['med.peds']] });
+});
+
+test('an arXiv abstract lookup can confirm the conference of the matching stored work', async t => {
+  const { env, db } = await corpus();
+  const paper = { ...preprint, id: 'openalex:W4400000002', arxivId: '2610.98765', sources: { primary: 'openalex', enrichedBy: [] },
+    title: 'A separate paper awaiting an arXiv abstract', abstract: '' };
+  await ingestPapers(env, [{ paper, lanes: [] }], { now: NOW });
+  providers(t);
+  const upstream = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== 'export.arxiv.org') return upstream(input, init);
+    assert.equal(url.searchParams.get('id_list'), '2610.98765');
+    return new Response(`<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom"><entry>
+      <id>http://arxiv.org/abs/2610.98765v1</id><published>2026-10-10</published><title>A separate paper</title>
+      <summary>We recover the abstract from the matching arXiv record.</summary><category term="cs.LG"/>
+      <arxiv:comment>Accepted at NeurIPS 2026</arxiv:comment></entry></feed>`);
+  });
+  await enrichPending(env, 50, NOW);
+  const works = stored(db);
+  assert.deepEqual(works[paper.id].paper.acceptedConference, { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' });
+  assert.equal(works[preprint.id].paper.acceptedConference, undefined);
 });

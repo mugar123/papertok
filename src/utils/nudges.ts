@@ -1,4 +1,5 @@
-import { emailServiceState } from './email-health.ts';
+import { EMAIL_NOT_CONFIGURED_CODE, emailServiceState } from './email-health.ts';
+import { PRIVACY_NOTICE_BASELINE_VERSION } from '../legal/privacy-policy.ts';
 
 type NudgeStorage = Pick<Storage, 'getItem' | 'setItem'>;
 /**
@@ -103,7 +104,7 @@ function policyVersionRank(version: string | null) {
   return match ? { day: match[1], suffix: Number(match[2] ?? 0) } : null;
 }
 
-function policyVersionCovers(acknowledged: string | null, version: string) {
+export function policyVersionCovers(acknowledged: string | null, version: string) {
   const had = policyVersionRank(acknowledged);
   const owed = policyVersionRank(version);
   if (!had || !owed) return acknowledged === version;
@@ -141,17 +142,30 @@ export function recordPrivacyNoticeShown({ uid, dialogOpen, version, storage, sa
   });
 }
 
+/** Copies the version actually seen to the account, including the browser-only baseline. */
+export function syncLocalPrivacyNotice({ uid, storage, saveToAccount }: { uid: string; storage?: NudgeStorage | null; saveToAccount: (uid: string, version: string) => Promise<void> }) {
+  const shown = readPrivacyNoticeAck(uid, storage);
+  if (shown && policyVersionCovers(shown, PRIVACY_NOTICE_BASELINE_VERSION)) return saveToAccount(uid, shown);
+  return undefined;
+}
+
 /**
- * Whether a reader still has to hear about policy `version`; having been shown
- * it or a later version settles that. Only signed-in
+ * Whether a reader still has to hear about policy `version`. Versions through
+ * the baseline are retired for everyone. Until 0.4, a recorded version at or
+ * after the baseline settles later changes too. Only signed-in
  * accounts are told: a guest has no creation date, so a first-time visitor
  * could not be told apart from someone who read the old policy. An account
  * created at or after `effectiveAt` (an ISO instant: when the change went
  * live) started under the policy as it is and has nothing to be told; one whose
- * creation time is unknown is told.
+ * creation time is unknown is told. Nobody is told before `shownFrom` (an ISO
+ * instant, read against `now`, the reader's clock in milliseconds): the notice
+ * waits for it, whatever the effective instant says.
  */
-export function privacyNoticeOwed({ version, effectiveAt, acknowledged, accountCreated, signedIn }: { version: string; effectiveAt: string; acknowledged: string | null; accountCreated?: string | null; signedIn: boolean }) {
-  if (!signedIn || policyVersionCovers(acknowledged, version)) return false;
+export function privacyNoticeOwed({ version, effectiveAt, shownFrom, now = Date.now(), acknowledged, accountCreated, signedIn }: { version: string; effectiveAt: string; shownFrom?: string; now?: number; acknowledged: string | null; accountCreated?: string | null; signedIn: boolean }) {
+  if (!signedIn || policyVersionCovers(PRIVACY_NOTICE_BASELINE_VERSION, version)) return false;
+  if (shownFrom && now < new Date(shownFrom).getTime()) return false;
+  // Release 0.4 replaces this rule with material-change notices, capped at one per account per day.
+  if (policyVersionCovers(acknowledged, PRIVACY_NOTICE_BASELINE_VERSION)) return false;
   const created = accountCreated ? new Date(accountCreated) : null;
   if (!created || Number.isNaN(created.getTime())) return true;
   return created.getTime() < new Date(effectiveAt).getTime();
@@ -238,16 +252,18 @@ export function accountAnswerPending({ status, uid, failedFor }: { status: 'sett
  * failed or when it belongs to the previous account, nothing is owed, so the
  * dialog never opens on a guess and then has to be taken back.
  */
-export function privacyNoticeStatus({ user, signedIn, version, effectiveAt, baseline, account, storage }: { user: { uid: string; metadata?: { creationTime?: string | null } } | null | undefined; signedIn: boolean; version: string; effectiveAt: string; baseline: string; account: AccountNoticeRecord | null; storage?: NudgeStorage | null }): 'settled' | 'ask-account' | 'owed' {
+export function privacyNoticeStatus({ user, signedIn, version, effectiveAt, shownFrom, now, account, storage }: { user: { uid: string; metadata?: { creationTime?: string | null } } | null | undefined; signedIn: boolean; version: string; effectiveAt: string; shownFrom?: string; now?: number; account: AccountNoticeRecord | null; storage?: NudgeStorage | null }): 'settled' | 'ask-account' | 'owed' {
   if (!user) return 'settled';
   const told = (acknowledged: string | null) => !privacyNoticeOwed({
     version,
     effectiveAt,
+    shownFrom,
+    now,
     acknowledged,
     accountCreated: user.metadata?.creationTime,
     signedIn,
   });
-  if (told(baseline) || told(readPrivacyNoticeAck(user.uid, storage))) return 'settled';
+  if (told(readPrivacyNoticeAck(user.uid, storage))) return 'settled';
   if (account?.uid !== user.uid) return 'ask-account';
   return told(account.version) ? 'settled' : 'owed';
 }
@@ -329,6 +345,92 @@ export const PRIVACY_NOTICE_ID = 'privacy-change';
 /** The product-market fit survey (utils/pmf-survey.ts), picked like a nudge and shown like the privacy dialog. */
 export const PMF_SURVEY_ID = 'pmf-survey';
 
+/** The notice that tells a reader without a connected ORCID iD what connecting gives them. */
+export const ORCID_NUDGE_ID = 'orcid-connect';
+
+const ORCID_NUDGE_KEY_PREFIX = 'papertok_orcidNudgeDismissed:';
+
+// Unlike the device-wide list above, this answer belongs to the account: it is
+// about that account's own profile, so another account signing in on this
+// browser is asked on its own. Like the privacy notice and the survey version,
+// it is kept across sign-outs, so signing in again does not ask again, and an
+// account deletion removes it (forgetOrcidNudge).
+function orcidNudgeKey(uid: string) {
+  return `${ORCID_NUDGE_KEY_PREFIX}${encodeURIComponent(uid)}`;
+}
+
+/** Whether this account has answered the ORCID notice on this browser. Unreadable storage reads as not answered. */
+export function orcidNudgeAnswered(uid: string | null | undefined, storage?: NudgeStorage | null) {
+  if (!uid) return false;
+  try {
+    return resolveStorage(storage)?.getItem(orcidNudgeKey(uid)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Remembers that this account answered the ORCID notice. A failed write leaves the visit's own state as the fallback. */
+export function rememberOrcidNudgeAnswer(uid: string, storage?: NudgeStorage | null) {
+  try {
+    resolveStorage(storage)?.setItem(orcidNudgeKey(uid), '1');
+  } catch {
+    // The visit's choice is spent; the next visit asks again.
+  }
+}
+
+/** For a deleted account: its uid has no business staying in this browser. */
+export function forgetOrcidNudge(uid: string, storage?: (NudgeStorage & Pick<Storage, 'removeItem'>) | null) {
+  try {
+    (storage === undefined ? browserStorage() : storage)?.removeItem(orcidNudgeKey(uid));
+  } catch {
+    // Clearing site data removes it too.
+  }
+}
+
+function calendarDay(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/**
+ * Whether `now` falls on a later calendar day (on this device) than the one
+ * the account was created, so the account's first session is behind it. An
+ * unknown or unreadable creation time is not past it: nothing is offered on a
+ * guess.
+ */
+export function pastFirstSession(accountCreated: string | null | undefined, now: Date) {
+  const created = accountCreated ? new Date(accountCreated) : null;
+  if (!created || Number.isNaN(created.getTime())) return false;
+  return calendarDay(created) < calendarDay(now);
+}
+
+/**
+ * Whether the ORCID notice may be chosen for this visit: the profile loaded
+ * (`readerReady`) and the server confirmed it (`profileConfirmed`, which a
+ * profile painted from this device's cache is not: an iD connected elsewhere
+ * would read as none while the server read is slow or has failed), no iD is
+ * connected, the account has not answered the notice and is past its first
+ * session.
+ */
+export function orcidNudgeOffered({ orcid, readerReady, profileConfirmed, answered = false, accountCreated, now }: { orcid: object | null; readerReady: boolean; profileConfirmed: boolean; answered?: boolean; accountCreated: string | null | undefined; now: Date }) {
+  return readerReady && profileConfirmed && !answered && !orcid && pastFirstSession(accountCreated, now);
+}
+
+/**
+ * The nudges this visit may pick from. The ORCID notice comes last: it is
+ * offered only when neither a problem with email nor the survey is pending, so
+ * those keep the visit's turn and it waits for a later one. An email problem
+ * the reader already dismissed is not pending, or it would use up the visit's
+ * choice on nothing for as long as the outage lasts.
+ */
+export function visitNudgeCandidates({ emailProblem, surveyDue, orcidOffered, dismissed = [] }: { emailProblem: boolean; surveyDue: boolean; orcidOffered: boolean; dismissed?: string[] }) {
+  const emailPending = emailProblem && !dismissed.includes('email-down');
+  return [
+    ...(emailPending ? ['email-down'] : []),
+    ...(surveyDue ? [PMF_SURVEY_ID] : []),
+    ...(orcidOffered && !emailPending && !surveyDue ? [ORCID_NUDGE_ID] : []),
+  ];
+}
+
 /**
  * The picked notice, while it may be on screen. A nudge, once picked on the
  * feed, stays on every route until it is dismissed, as it did before the
@@ -340,9 +442,12 @@ export const PMF_SURVEY_ID = 'pmf-survey';
  * here (`dialogOpen`, from the previous render) stays until the reader closes
  * it or leaves the feed, although opening it recorded it as told. The survey
  * dialog follows the same rules, with `surveyDue` (pmfSurveyDue) in place of
- * `privacyOwed`.
+ * `privacyOwed`. The ORCID notice stays on every route but My profile until
+ * the reader connects or answers it, including an answer in another tab, and
+ * only while the reader is signed in and ready (a profile retry hides it).
  */
-export function noticeOnScreen({ picked, signedIn, pathname, privacyOwed, surveyDue = false, dialogOpen = false }: { picked: string | null; signedIn: boolean; pathname: string; privacyOwed: boolean; surveyDue?: boolean; dialogOpen?: boolean }) {
+export function noticeOnScreen({ picked, signedIn, pathname, privacyOwed, surveyDue = false, dialogOpen = false, orcidConnected = false, orcidAnswered = false }: { picked: string | null; signedIn: boolean; pathname: string; privacyOwed: boolean; surveyDue?: boolean; dialogOpen?: boolean; orcidConnected?: boolean; orcidAnswered?: boolean }) {
+  if (picked === ORCID_NUDGE_ID) return !signedIn || orcidConnected || orcidAnswered || pathname.replace(/\/+$/, '').toLowerCase() === '/profile' ? null : picked;
   if (picked !== PRIVACY_NOTICE_ID && picked !== PMF_SURVEY_ID) return picked;
   const owed = picked === PRIVACY_NOTICE_ID ? privacyOwed : surveyDue;
   return signedIn && isFeedPath(pathname) && (owed || dialogOpen) ? picked : null;
@@ -399,11 +504,16 @@ export function readingMinutePassed(visit: VisitNotices): VisitNotices {
  * `ask-account`), it may yet be, so the choice waits for the answer instead of
  * going to a nudge or to nothing, as when the minute of reading passes in a tab
  * that was suspended during the read. Once a read fails it stops waiting
- * (accountAnswerPending).
+ * (accountAnswerPending). In the same way, while the account is being asked
+ * whether the fit survey was already asked on another device (`surveyPending`),
+ * a nudge choice waits for the answer, so the survey is neither dropped from
+ * the visit nor chosen on an answer read too early. An owed privacy notice
+ * does not wait for it.
  */
-export function chooseVisitNotice(visit: VisitNotices, { gates, privacyOwed, privacyPending = false, eligible, dismissed, random }: { gates: { nudge: boolean; privacy: boolean }; privacyOwed: boolean; privacyPending?: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }): VisitNotices {
+export function chooseVisitNotice(visit: VisitNotices, { gates, privacyOwed, privacyPending = false, surveyPending = false, eligible, dismissed, random }: { gates: { nudge: boolean; privacy: boolean }; privacyOwed: boolean; privacyPending?: boolean; surveyPending?: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }): VisitNotices {
   const owed = gates.privacy && privacyOwed;
   if (visit.choiceMade || (gates.privacy && privacyPending)) return visit;
+  if (!owed && gates.nudge && surveyPending) return visit;
   if (!visitChoiceDue({ privacyOwed: owed, dwellDone: gates.nudge && visit.dwellDone })) return visit;
   return { ...visit, choiceMade: true, picked: pickVisitNotice({ privacyOwed: owed, eligible, dismissed, random }) };
 }
@@ -430,5 +540,5 @@ export function answerPrivacyNotice(visit: VisitNotices): VisitNotices {
  */
 export function emailNudgeProblem({ loading = false, health = {} }: { loading?: boolean; health?: { code?: string | null; available?: boolean; configured?: boolean } | null } = {}): 'not-configured' | 'unavailable' | null {
   if (loading || !health?.code || emailServiceState(health) !== 'down') return null;
-  return health.code === 'EMAIL_NOT_CONFIGURED' ? 'not-configured' : 'unavailable';
+  return health.code === EMAIL_NOT_CONFIGURED_CODE ? 'not-configured' : 'unavailable';
 }

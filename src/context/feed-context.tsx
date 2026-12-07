@@ -6,7 +6,7 @@ import type { ProfileLoadResult } from '../utils/interaction-profile-loader.ts';
 import type { RecentProperties, RecommendationContext } from '../utils/recommendation-engine.ts';
 import type { FeedSnapshot } from './feed-snapshot.ts';
 import type { LastVisitStatus } from '../utils/feed-loading-state.ts';
-import type { LibraryEntry } from './library-entry.ts';
+import type { LibraryEntry, LibraryState } from './library-entry.ts';
 import type { MarkWriteOptions } from './write-mark.ts';
 import type { InterestRunSignals } from '../utils/recent-feed-pages.ts';
 interface PendingReRank { sourcePaperId: string | null; handle: number | null; isTimeout: boolean; requestedAt: number }
@@ -41,7 +41,7 @@ export interface FeedContextValue {
    */
   loadPapers: (reset?: boolean, mode?: string | null, pageOverride?: number, options?: { loadType?: FeedLoadType; attempt?: FeedLoadAttempt; keepThroughVisible?: boolean; seenFallback?: { page: number; papers: Paper[] }; relaxExclusions?: boolean; retriesTimeout?: boolean; listShown?: boolean }) => Promise<void>;
   /** Whether a next-page load started, or waits for the commit of the load that just ended. */
-  loadMore: (attempt?: FeedLoadAttempt) => boolean; refreshFeed: () => Promise<void>;
+  loadMore: (attempt?: FeedLoadAttempt) => boolean; refreshFeed: (attempt?: FeedLoadAttempt) => Promise<void>;
   getRecommendationProfileSnapshot: () => RecommendationProfileSnapshot;
   /** The paper ids of the examples For You plans its ranking from (likes, saves, long reads), newest first. */
   getPositiveExampleIds: () => string[];
@@ -120,13 +120,13 @@ import { fetchFollowedEntityCandidates, mergeFollowEntityMatches } from './feed-
 import { lastVisitAfterLoad, lastVisitOnFailedReset, showsLastVisit, type LastVisit } from '../utils/feed-loading-state.ts';
 import { lastVisitCards, loadOverList, readFeedSnapshot, restoredReaderCardId, writeFeedSnapshot } from './feed-snapshot.ts';
 import { corpusOrder, forYouCardNotable, profileEvent, sampleNotableEvery } from './feed-temporal-lean.ts';
-import { libraryAfterRead, libraryCopyOf, libraryAfterInteraction, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
+import { createLibraryUpdater, libraryAfterRead, libraryCopyOf, readInteractionPaper, serializeInteractionPaper, libraryAfterInteraction, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
 import { unmarkRead } from './unmark-read.ts';
 import { markChanges, markKey, markStartsOn, writeMark } from './write-mark.ts';
 import { saveRollbacks, takeBacksOnProfile } from './save-rollback.ts';
-import { readStoredClassification, storedClassification } from '../models/paper.ts';
+import { storedClassification } from '../models/paper.ts';
 import { mergeFeedEvidence, withPaperEvidenceOf } from '../models/paper-evidence.ts';
-import { abstractExcerpt, copyOfRecordWithoutCopy, serializeLibraryPaper } from '../utils/reading-library.ts';
+import { abstractExcerpt } from '../utils/reading-library.ts';
 import { copyForMergeWrite } from '../utils/stored-copy-write.ts';
 import { savedPaperDocRef } from '../services/saved-paper-store.ts';
 import { buildInteractionAliasIndex, resolveInteractionId } from '../utils/interaction-aliases.ts';
@@ -175,6 +175,9 @@ import { mergeICiteEnrichment } from '../services/i-cite-records.ts';
 import { enrichPubmedIds } from '../services/europe-pmc-service.ts';
 import { recoverFeedAbstracts } from '../services/feed-abstract-service.ts';
 import { abstractWaitIds, openAbstractWait, type AbstractWaits } from '../utils/feed-abstract-wait.ts';
+import { feedSeedsStale, isOwnWork } from '../utils/publication-seeds.ts';
+import { refreshFeedSeeds } from '../services/orcid-feed-seeds-service.ts';
+import { readFeedSeeds, type FeedSeeds } from '../services/orcid-feed-seeds-store.ts';
 // topicRetrievalService carries a ~32 KB gzip topic table and only matters
 // once a feed load actually ranks followed topics, so it loads on first use
 // instead of riding in the boot graph of every route.
@@ -187,6 +190,9 @@ const FEED_SOURCE_RENDER_BUDGET_MS = 4000;
 const OPTIONAL_SOURCE_RENDER_BUDGET_MS = 3500;
 const OPENALEX_FEED_REQUEST_TIMEOUT_MS = 6500;
 const INTERACTIONS_NETWORK_TIMEOUT_MS = 5000;
+// When a reader's kept publications are read again from ORCID (ENG-251): after the first screens.
+const PUBLICATION_SEEDS_REFRESH_DELAY_MS = 20_000;
+const isForYouMode = (mode: string | null) => mode === 'top' || mode === null;
 // Upper bound on the reading-library records fetched on demand by the library
 // screens. How many queries that costs depends on the `in` operator's cap,
 // which is stated once in `utils/firestore-limits.ts` and nowhere else — this
@@ -228,7 +234,7 @@ const NO_INTEREST_MEMORY: ScoringMemory = Object.freeze({ interestProgress: {}, 
 // measured in production, a signed-in visit to a public page fired the full
 // source cascade for a feed nobody was looking at.
 export function FeedProvider({ children, feedRouteActive = true }: PropsWithChildren<{ feedRouteActive?: boolean }>) {
-  const { user, userPreferences, deselectedPreferences, addedPreferences, followedAuthors, interestSettings } = useAuth();
+  const { user, userPreferences, deselectedPreferences, addedPreferences, followedAuthors, orcid } = useAuth();
   const { followedEntities, loading: followingLoading } = useFollowing();
   const [papers, setPapers] = useState<Paper[]>([]);
   const [abstractWaits, setAbstractWaits] = useState<AbstractWaits>([]);
@@ -269,14 +275,9 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
   const [notInterestedIds, setNotInterestedIds] = useState(new Set<string>());
   const [savedPaperIds, setSavedPaperIds] = useState(new Set<string>());
   const [readPaperIds, setReadPaperIds] = useState(new Set<string>());
-  const [libraryState, setLibraryState] = useState<{
-    personalLibrary: Record<string, LibraryEntry>;
-    libraryPapers: Record<string, Partial<Paper>>;
-  }>({ personalLibrary: {}, libraryPapers: {} });
+  const [libraryState, setRenderedLibraryState] = useState<LibraryState>({ personalLibrary: {}, libraryPapers: {} });
+  const [{ getLibraryState, setLibraryState, setPersonalLibrary }] = useState(() => createLibraryUpdater(setRenderedLibraryState));
   const { personalLibrary, libraryPapers } = libraryState;
-  const setPersonalLibrary = useCallback((update: (entries: Record<string, LibraryEntry>) => Record<string, LibraryEntry>) => {
-    setLibraryState(current => ({ ...current, personalLibrary: update(current.personalLibrary) }));
-  }, []);
   const [recommendationProfileUserId, setRecommendationProfileUserId] = useState<string | null>(null);
   const recommendationProfileReady = Boolean(user?.uid && recommendationProfileUserId === user.uid);
 
@@ -380,6 +381,81 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     (paperId: string) => isPaperKnown(interactionProfile.current, paperId),
     [],
   );
+
+  // The reader's publications For you ranks by, and the names of their works
+  // it leaves out (ENG-251, src/utils/publication-seeds.ts), as the account
+  // keeps them for its ORCID connection. Read once per account and
+  // connection; when they are missing or stale they are read again from ORCID
+  // after the feed has settled, at most once a session, and a failure keeps
+  // what was there.
+  const publicationSeeds = useRef<FeedSeeds['seeds']>([]);
+  const ownWorkKeys = useRef<ReadonlySet<string>>(new Set());
+  const seedsRefreshTried = useRef(new Set<string>());
+  // For you only (ENG-251): the reader's works stay in Most recent.
+  const feedModeRef = useRef(feedMode);
+  useEffect(() => { feedModeRef.current = feedMode; }, [feedMode]);
+  const isOwnPaper = useCallback((paper: Pick<Paper, 'id' | 'doi' | 'arxivId'>, mode: string | null) => (
+    isForYouMode(mode) && isOwnWork(paper, ownWorkKeys.current)
+  ), []);
+  const orcidId = orcid?.id ?? null;
+  const orcidHost = orcid?.host ?? null;
+  const orcidConnectedAt = orcid?.connectedAt ?? null;
+  // The connection whose kept publications are missing or stale, once read.
+  const [seedsStaleFor, setSeedsStaleFor] = useState<string | null>(null);
+  const keepFeedSeedsRef = useRef<(kept: FeedSeeds | null, connection: string) => void>(() => {});
+  useEffect(() => {
+    // A plan made with the previous connection's publications must not ask for later pages.
+    if (publicationSeeds.current.length > 0) feedPlan.current = null;
+    publicationSeeds.current = [];
+    ownWorkKeys.current = new Set();
+    const uid = user?.uid;
+    if (!uid || !orcidId || !orcidHost || !orcidConnectedAt) return;
+    let live = true;
+    const connection = `${uid}:${orcidId}:${orcidConnectedAt}`;
+    const keep = (kept: FeedSeeds | null, from: string) => {
+      if (!live || !kept || from !== connection) return;
+      publicationSeeds.current = kept.seeds;
+      const keys = new Set(kept.keys);
+      ownWorkKeys.current = keys;
+      if (keys.size === 0) return;
+      // Keys that arrive after cards are on screen, or after a restored list,
+      // still take the reader's works out of it. The plan the list was asked
+      // with stands; its next refresh plans with the publications.
+      const own = (paper: Paper) => isOwnWork(paper, keys);
+      if (isForYouMode(feedModeRef.current)) setPapers(current => (current.some(own) ? current.filter(paper => !own(paper)) : current));
+      const cached = feedCache.current.top;
+      if (cached?.papers?.some(own)) feedCache.current.top = { ...cached, papers: cached.papers.filter(paper => !own(paper)) };
+    };
+    keepFeedSeedsRef.current = keep;
+    readFeedSeeds(uid, orcidConnectedAt).then((kept) => {
+      keep(kept, connection);
+      if (live && feedSeedsStale(kept.keptAt)) setSeedsStaleFor(connection);
+    }, (error) => {
+      console.warn('The publications the feed ranks by could not be read', error);
+    });
+    return () => {
+      live = false;
+    };
+  }, [user?.uid, orcidId, orcidHost, orcidConnectedAt]);
+
+  // Kept publications that are missing or stale are read again from ORCID
+  // and OpenAlex, as My profile reads them: only while the feed is on screen,
+  // well after its first screen, at most once a session per connection, and
+  // not when another tab or My profile kept fresh ones meanwhile
+  // (refreshFeedSeeds reads them first).
+  useEffect(() => {
+    const uid = user?.uid;
+    const connection = uid && orcidId && orcidHost && orcidConnectedAt ? `${uid}:${orcidId}:${orcidConnectedAt}` : null;
+    if (!feedRouteActive || !connection || seedsStaleFor !== connection || seedsRefreshTried.current.has(connection)) return;
+    const timer = setTimeout(() => {
+      seedsRefreshTried.current.add(connection);
+      refreshFeedSeeds(uid!, { id: orcidId!, host: orcidHost!, connectedAt: orcidConnectedAt }).then(
+        kept => keepFeedSeedsRef.current(kept, connection),
+        (error) => { console.warn('The publications the feed ranks by could not be read again', error); },
+      );
+    }, PUBLICATION_SEEDS_REFRESH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [feedRouteActive, seedsStaleFor, user?.uid, orcidId, orcidHost, orcidConnectedAt]);
 
   // A card counts as seen once it was on screen: the dwell and the skip the
   // card reports call this. So does a load for a notable paper it passes over
@@ -558,7 +634,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         ...curatedIds(profile, 'liked'),
       ])].slice(0, PERSONAL_LIBRARY_MAX_RECORDS);
 
-      const beforeRead = libraryStateRef.current;
+      const beforeRead = getLibraryState();
       const { records, fromCache } = await fetchLibraryRecords(userId, paperIds);
       if (activeUserId.current !== userId) {
         // Abandoned, not finished. Leaving the status on 'loading' would make
@@ -588,9 +664,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         // because every screen below reads these copies as they are. A record
         // without a copy kept only the category its card showed, which was
         // often the one the feed asked for, so it has no field (PAP-60).
-        const paper = data.paper
-          ? { ...data.paper, ...readStoredClassification({ ...data.paper, id }) }
-          : copyOfRecordWithoutCopy(id, data);
+        const paper = readInteractionPaper(id, data);
         // Only a real title: standing the id in for one used to paint
         // `openalex:W…` on Liked. An empty title stays empty so a later
         // fetch can fill it.
@@ -626,7 +700,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       console.error('Error loading reading library:', error);
       personalLibraryStatus.current = { userId, generation: -1, state: 'idle' };
     }
-  }, [interactionProfileGeneration, user?.uid]);
+  }, [getLibraryState, interactionProfileGeneration, setLibraryState, user?.uid]);
 
   // --- TIKTOK-STYLE SCORING & RE-RANKING ---
   const calculateAndAttachScore = useCallback((paper: Paper, recentPropsCount: Partial<RecentProperties> = {}) => {
@@ -745,7 +819,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         if (savedPaper.exists() && !savedPaper.data().primaryTopic) await updateDoc(savedPaper.ref, { primaryTopic });
       })().catch(error => console.error('Error storing a late OpenAlex topic:', error));
     });
-  }, [setPersonalLibrary, withInteractionId, personalLibrary, user?.uid]);
+  }, [setLibraryState, setPersonalLibrary, withInteractionId, personalLibrary, user?.uid]);
   // followShownPapers keeps one identity across renders; it reaches the
   // current marks through this.
   const keepLateTopicsRef = useRef(keepLateTopics);
@@ -935,7 +1009,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
           !readPaperIdsRef.current.has(candidate.id) &&
           !notInterestedIdsRef.current.has(candidate.id) &&
           !sessionSeenPapers.current.has(candidate.id) &&
-          !isKnownPaper(candidate.id)
+          !isKnownPaper(candidate.id) &&
+          !isOwnPaper(candidate, feedModeRef.current)
       ).slice(0, 5);
 
         if (newGraphPapers.length > 0) {
@@ -976,7 +1051,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     } finally {
       if (sessionId === feedSessionId.current) isTraversingNetwork.current = false;
     }
-  }, [calculateAndAttachScore, isKnownPaper, userPreferences]);
+  }, [calculateAndAttachScore, isKnownPaper, isOwnPaper, userPreferences]);
 
   // Load user interactions
   useEffect(() => {
@@ -1201,7 +1276,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       feedRequestId.current += 1;
       activeUserId.current = null;
     };
-  }, [carryViewedPapers, isKnownPaper, user?.uid, markChangeLog, saveRollback]);
+  }, [carryViewedPapers, isKnownPaper, user?.uid, markChangeLog, saveRollback, setLibraryState]);
 
   // The account and interests whose snapshot is on screen. Both effects below
   // restore on a cold mount; the second must not read the snapshot again once
@@ -1225,7 +1300,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     // late book and a re-rank keep each card on its side of the reader.
     visiblePaperIdRef.current ??= restoredReaderCardId(activeUserId.current, snapshot.papers);
     notableAfterRef.current = snapshot.notableAfter ?? null;
-    setPapers(snapshot.papers);
+    setPapers(snapshot.papers.filter(paper => !isOwnPaper(paper, mode)));
     setPage(snapshot.page || 0);
     setHasMore(snapshot.hasMore !== false);
 
@@ -1251,7 +1326,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       recovery: pending.length > 0 ? recoverFeedAbstracts(pending) : null,
       publications: classifyFeedPublications(snapshot.papers),
     });
-  }, [followShownPapers]);
+  }, [followShownPapers, isOwnPaper]);
 
   // --- BOREDOM DETECTION ---
   // Tracks consecutive fast skips in the current session to detect user disengagement.
@@ -1320,6 +1395,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       && !savedPaperIdsRef.current.has(paper.id)
       && !sessionSeenPapers.current.has(paper.id)
       && !isKnownPaper(paper.id)
+      && !isOwnPaper(paper, activeMode)
     );
 
     // Whether this load's store requests wait the first screen's deadline.
@@ -1338,7 +1414,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         examples: profileSignals.current.positiveExamples,
         exposure: profileSignals.current.categoryExposure,
         affinities: profileSignals.current.categoryAffinities,
-      }, interestSettings);
+        publications: publicationSeeds.current,
+      }, interactionProfile.current);
       let newPapers: Paper[] = [];
       let rankingSeen = false;
       if (activeMode === 'top' || activeMode === null) {
@@ -1483,7 +1560,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       }
       if (requestId !== feedRequestId.current) return;
 
-      if ((!reset || keepThroughVisible) && newPapers.some(paper => paper.studyType || paper.trialRegistration)) {
+      if ((!reset || keepThroughVisible) && newPapers.some(paper => paper.corpusUpdatedAt !== undefined || paper.acceptedConference || paper.studyType || paper.trialRegistration)) {
         const userId = activeUserId.current;
         const signature = feedPreferenceSignature(userPreferences);
         setPapers(current => {
@@ -1522,7 +1599,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
           !readPaperIdsRef.current.has(p.id) &&
           !likedPaperIdsRef.current.has(p.id) &&
           !savedPaperIdsRef.current.has(p.id) &&
-          !isKnownPaper(p.id)
+          !isKnownPaper(p.id) &&
+          !isOwnPaper(p, activeMode)
         );
         // `filtered` holds only this page's unseen notable cards now.
         const plan = planUnshowablePage({
@@ -1706,8 +1784,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       }
     }
   }, [
-    userPreferences, deselectedPreferences, addedPreferences, interestSettings, page, papers, loading, feedMode,
-    profileSignals, isKnownPaper, markPaperViewed, readerLean,
+    userPreferences, deselectedPreferences, addedPreferences, page, papers, loading, feedMode,
+    profileSignals, isKnownPaper, isOwnPaper, markPaperViewed, readerLean,
     calculateAndAttachScore, followedEntities, recommendationProfileReady, trackEvent, user?.uid,
     lastVisit, restoreFeedSnapshot, scheduleFeedSnapshotWrite,
   ]);
@@ -1843,7 +1921,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         !readPaperIdsRef.current.has(p.id) &&
         !likedPaperIdsRef.current.has(p.id) &&
         !savedPaperIdsRef.current.has(p.id) &&
-        !isKnownPaper(p.id)
+        !isKnownPaper(p.id) &&
+        !isOwnPaper(p, newMode)
       );
       
       setPapers(refiltered);
@@ -1858,7 +1937,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       setFeedMode(newMode);
       setTimeout(() => loadPapers(true, newMode, undefined, { listShown: false }), 0);
     }
-  }, [feedMode, hasMore, isKnownPaper, loadPapers, page, papers]);
+  }, [feedMode, hasMore, isKnownPaper, isOwnPaper, loadPapers, page, papers]);
 
   // A due automatic retry is the next load. The scroll sentinel stays mounted
   // under the first wait's veil, and must not start pages in front of it.
@@ -1888,7 +1967,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     }, 0);
   }, [loadPapers]);
 
-  const refreshFeed = useCallback(async () => {
+  const refreshFeed = useCallback(async (attempt?: FeedLoadAttempt) => {
     setIsRefreshing(true);
     clearCache();
     feedCache.current = {};
@@ -1901,7 +1980,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         // reset=true, mode=null. FeedContainer jumps to the top for a
         // refresh, and its scroll event can arrive before the new cards and
         // name an old one: the reader is on the first card.
-        loadPapersRef.current?.(true, null)?.then(() => { visiblePaperIdRef.current = null; }),
+        loadPapersRef.current?.(true, null, undefined, { attempt })?.then(() => { visiblePaperIdRef.current = null; }),
         new Promise((resolve) => setTimeout(resolve, 800))
       ]);
     } finally {
@@ -1943,8 +2022,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       });
     };
 
-    const storedPaper = isCurrentlyLiked ? undefined : serializeLibraryPaper(paper);
-    const entryBeforeWrite = libraryStateRef.current.personalLibrary[paper.id];
+    const storedPaper = isCurrentlyLiked ? undefined : serializeInteractionPaper(paper, getLibraryState());
+    const entryBeforeWrite = getLibraryState().personalLibrary[paper.id];
     await writeMark({
       show: (takesBack) => {
         showLiked(!isCurrentlyLiked, takesBack);
@@ -1987,7 +2066,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         });
       },
     });
-  }, [withInteractionId, recordProfileEvent, countEngagement, feedCardNotable, user?.uid, likedPaperIds, reRankFeed, traverseAndExpandNetwork, trackEvent, markChangeLog]);
+  }, [withInteractionId, recordProfileEvent, countEngagement, feedCardNotable, user?.uid, likedPaperIds, reRankFeed, traverseAndExpandNetwork, trackEvent, markChangeLog, getLibraryState, setLibraryState]);
 
   const markNotInterested = useCallback(async (paperInput: Paper) => {
     const paper = withInteractionId(paperInput);
@@ -2080,7 +2159,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     // removal may have queued its move before React drew it.
     setReadPaperIds((ids) => new Set(ids).add(paper.id));
     const readAt = new Date().toISOString();
-    const storedPaper = serializeLibraryPaper(paper);
+    const storedPaper = serializeInteractionPaper(paper, getLibraryState());
     setPersonalLibrary(current => withLibraryCopy(current, paper.id, storedPaper, { readAt }, libraryPapers[paper.id]));
 
     // The card stays where it is: the reader marked it read, they did not ask
@@ -2110,7 +2189,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     } catch (err) {
       console.error('Error saving read status:', err);
     }
-  }, [setPersonalLibrary, withInteractionId, libraryPapers, recordProfileEvent, user?.uid, markChangeLog]);
+  }, [getLibraryState, setPersonalLibrary, withInteractionId, libraryPapers, recordProfileEvent, user?.uid, markChangeLog]);
 
   const trackViewTime = useCallback(async (paper: Paper, timeInSeconds: number, surface?: string) => {
     const userId = user?.uid;
@@ -2300,8 +2379,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     reRankFeed(paperId);
 
     if (userId) {
-      const storedPaper = paper && serializeLibraryPaper(paper);
-      const entryBeforeWrite = libraryStateRef.current.personalLibrary[paperId];
+      const storedPaper = paper && serializeInteractionPaper(paper, getLibraryState());
+      const entryBeforeWrite = getLibraryState().personalLibrary[paperId];
       try {
         const ref = interactionDocRef(userId, paperId);
         const interactionData: InteractionDocumentData & { deviceType: string } = {
@@ -2338,7 +2417,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       const shown = written && papersRef.current.find(card => card.id === written.id);
       if (written && shown) keepLateTopicsRef.current(cardsGivenTopic([written], [shown]));
     }
-  }, [withInteractionId, papers, reRankFeed, recordProfileEvent, countEngagement, feedCardNotable, traverseAndExpandNetwork, user?.uid, saveRollback]);
+  }, [withInteractionId, papers, reRankFeed, recordProfileEvent, countEngagement, feedCardNotable, traverseAndExpandNetwork, user?.uid, saveRollback, getLibraryState, setLibraryState]);
 
   /**
    * The way back from markSaved: the paper has left every list and Read later,
@@ -2414,7 +2493,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     const previous = personalLibrary[paper.id];
     const nextValue = value ?? !previous?.readLater;
     const updatedAt = new Date().toISOString();
-    const storedPaper = serializeLibraryPaper(paper);
+    const storedPaper = serializeInteractionPaper(paper, getLibraryState());
     const change = readLaterChange(paper.id, previous, {
       copy: storedPaper, readLater: nextValue, updatedAt, late: Boolean(options?.afterWrite), loaded: libraryPapers[paper.id],
     });
@@ -2431,7 +2510,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         });
       },
       undo: options?.throwOnError ? () => {
-        setPersonalLibrary(change.undo);
+        if (!setPersonalLibrary(change.undo)) return false;
         recordProfileEvent({ paperId: paper.id, kind: 'readLater', value: Boolean(previous?.readLater) });
       } : undefined,
       write: () => setDoc(interactionDocRef(userId, paper.id), definedFields({
@@ -2455,7 +2534,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       isOn: () => Boolean(libraryStateRef.current.personalLibrary[paper.id]?.readLater),
     });
     return nextValue;
-  }, [setPersonalLibrary, withInteractionId, personalLibrary, libraryPapers, recordProfileEvent, user?.uid, markChangeLog]);
+  }, [getLibraryState, setPersonalLibrary, withInteractionId, personalLibrary, libraryPapers, recordProfileEvent, user?.uid, markChangeLog]);
 
   const saveReadingMetadata = useCallback(async (paperInput: Paper, { note = '', tags = [] }: { note?: string; tags?: string[] }) => {
     const paper = withInteractionId(paperInput);
@@ -2463,7 +2542,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     if (!userId || !paper?.id) return;
     const normalizedTags = [...new Set(tags.map(tag => tag.trim()).filter(Boolean))].slice(0, 12);
     const updatedAt = new Date().toISOString();
-    const storedPaper = serializeLibraryPaper(paper);
+    const storedPaper = serializeInteractionPaper(paper, getLibraryState());
 
     setPersonalLibrary(current => withLibraryCopy(current, paper.id, storedPaper, { note: note.trim(), tags: normalizedTags, updatedAt }, libraryPapers[paper.id]));
 
@@ -2486,7 +2565,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     } catch (err) {
       console.error('Error saving reading metadata:', err);
     }
-  }, [setPersonalLibrary, withInteractionId, libraryPapers, recordProfileEvent, user?.uid]);
+  }, [getLibraryState, setPersonalLibrary, withInteractionId, libraryPapers, recordProfileEvent, user?.uid]);
 
   const getRecommendationProfileSnapshot = useCallback(() => ({
     userId: user?.uid || null,
@@ -2510,7 +2589,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
 
   // Read-only: loadPapers' plan inputs, rejections and exclusions, with what
   // the reader viewed on a card in place of the session's seen set, which
-  // also holds what For you only loaded.
+  // also holds what For you only loaded. A new identity only when the
+  // reader's topics change, the one input this context does not keep in a ref.
   const getInterestRunSignals = useCallback((): InterestRunSignals => {
     const profile = interactionProfile.current;
     const viewed = viewedPaperIds(activeUserId.current, profile);
@@ -2523,7 +2603,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         examples: profileSignals.current.positiveExamples,
         exposure: profileSignals.current.categoryExposure,
         affinities: profileSignals.current.categoryAffinities,
-      }, interestSettings),
+      }),
       negativeIds: curatedIds(profile, 'notInterested').slice(0, 24),
       excludedIds: [...new Set([
         ...[...viewed].reverse(),
@@ -2533,7 +2613,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       ])].slice(0, 200),
       viewedIds: viewed,
     };
-  }, [userPreferences, deselectedPreferences, addedPreferences, interestSettings]);
+  }, [userPreferences, deselectedPreferences, addedPreferences]);
 
   // Every function key below is already `useCallback`-wrapped (or, for
   // `setFeedMode`/`loadPapers`, deliberately re-created when the state its own

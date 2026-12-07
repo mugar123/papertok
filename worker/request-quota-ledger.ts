@@ -24,9 +24,21 @@ export interface QuotaRequest {
   // subject with its own limit, checked and counted in the same transaction
   // as the subject and the day, and given back with them.
   part?: QuotaPart;
+  // A second part, checked, counted and given back like `part`: a reader's
+  // OpenAlex miss names its address's minute as one and its day as the other.
+  secondPart?: QuotaPart;
+  // The subjects this request is counted apart from (`reserve`), or whose
+  // rest of the day is reported (`peek`). A release or a reading that names
+  // the same request ignores it.
+  apartFrom?: QuotaRest;
   // `reserve` only: this reservation is a slot of an upstream beat
   // (`upstream-pace.ts`), and is accepted only with a send time.
   pace?: QuotaPace;
+  // `claim` and `unclaim` only: the holder's own random token. A claim is a
+  // lease on the subject, held by one token until it is given back or its own
+  // `expiresAt` passes; only its holder can give it back, and the retention
+  // sweep keeps it until then.
+  token?: string;
 }
 
 // The send time is the earliest moment from `from` and the ledger's clock on
@@ -45,6 +57,17 @@ export interface QuotaPace {
 export interface QuotaPart {
   subject: string;
   limit: number;
+}
+
+// The rest of the day: everything the named subjects did not spend. A
+// reservation counted apart from them is refused when that rest, with its own
+// amount, would pass `percent` of the ceiling, whatever the subjects have
+// spent or not yet. Every spender of the OpenAlex day but the paper harvest
+// is counted this way, apart from the harvest's subjects, so together they
+// cannot take the part of the day the harvest runs on (provider-runtime.ts).
+export interface QuotaRest {
+  percent: number;
+  subjects: string[];
 }
 
 export interface QuotaTally {
@@ -67,6 +90,8 @@ export interface QuotaReading {
   remaining?: number;
   observed?: QuotaObservation;
   tally?: QuotaTally;
+  // `peek` with `apartFrom`: the units spent by everything but its subjects.
+  rest?: number;
   // A paced reservation's send time, on the ledger's clock, and the latest
   // moment its call may still go out. A caller that cannot send by `sendBy`
   // must not send at all.
@@ -74,9 +99,14 @@ export interface QuotaReading {
   sendBy?: number;
   // The ledger's clock when it answered a paced reservation.
   present?: number;
+  // `peek`: a claim on the subject is held, by any token, until `claimedUntil`.
+  // `claim`: when the claim held (this request's or another's) ends.
+  claimed?: boolean;
+  claimedUntil?: number;
 }
 
-const LEDGER_ACTIONS = new Set<unknown>(['reserve', 'release', 'peek', 'observe']);
+const LEDGER_ACTIONS = new Set<unknown>(['reserve', 'release', 'peek', 'observe', 'claim', 'unclaim']);
+const CLAIM_ACTIONS = new Set<unknown>(['claim', 'unclaim']);
 const MAX_SUBJECT_KEY_LENGTH = 96;
 export const MAX_LIMIT = 1_000_000;
 const RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
@@ -85,7 +115,13 @@ const MAX_EXPLICIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 // every name in one value, so the number of names is bounded here too.
 const TALLY_NAME = /^[a-z]{1,16}\.[a-z]{1,16}$/;
 const MAX_TALLY_NAMES = 16;
+const MAX_APART_SUBJECTS = 4;
 const PACE_SENDS_KEY = 'pace:sends';
+// Every live claim of the object, by subject key, in one value, so the
+// retention sweep can keep them without listing the object's keys.
+const CLAIMS_KEY = 'claims';
+const MAX_CLAIMS = 16;
+const CLAIM_TOKEN = /^[A-Za-z0-9-]{16,64}$/;
 // How late after its send time, or after the answer left the ledger when that
 // time had come, a paced call may still go out: the answer's way back, or a
 // timer firing late. The ledger is placed beside the Worker
@@ -95,6 +131,7 @@ const PACE_SENDS_KEY = 'pace:sends';
 export const PACE_ANSWER_ALLOWANCE_MS = 250;
 // A recorded call goes out at some moment from its start to its end.
 type PacedSend = [start: number, end: number];
+type Claim = { token: string; until: number };
 
 function json(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -130,6 +167,16 @@ function optionalRemaining(value: unknown) {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_LIMIT ? value as number : null;
 }
 
+function optionalRest(value: unknown) {
+  if (value === undefined) return undefined;
+  const { percent, subjectKeys } = (value ?? {}) as { percent?: unknown; subjectKeys?: unknown };
+  if (percent === undefined || !optionalPercent(percent) || !Array.isArray(subjectKeys)
+    || subjectKeys.length === 0 || subjectKeys.length > MAX_APART_SUBJECTS) return null;
+  const keys = (subjectKeys as unknown[]).map(safeSubjectKey);
+  // A key named twice would be taken off the day twice.
+  return keys.every(Boolean) && new Set(keys).size === keys.length ? { percent: percent as number, subjectKeys: keys } : null;
+}
+
 function optionalPace(value: unknown): QuotaPace | undefined | null {
   if (value === undefined) return undefined;
   const { from, by, immediate, spacingMs } = (value ?? {}) as Partial<Record<keyof QuotaPace, unknown>>;
@@ -160,6 +207,17 @@ function pacedSend(sends: PacedSend[], earliest: number, present: number, spacin
   }
   // The last candidate is after every recorded window, so the loop returns.
   throw new Error('unreachable');
+}
+
+// The claims still held at `now`; an expired one is anyone's to take.
+function liveClaims(value: unknown, now: number) {
+  const claims: Record<string, Claim> = {};
+  for (const [key, claim] of Object.entries((value ?? {}) as Record<string, Partial<Claim>>)) {
+    if (typeof claim?.token === 'string' && Number.isFinite(claim.until) && claim.until! > now) {
+      claims[key] = { token: claim.token, until: claim.until! };
+    }
+  }
+  return claims;
 }
 
 function storedTally(value: unknown): QuotaTally {
@@ -210,7 +268,17 @@ export class RequestQuotaLedger {
     const hasPart = payload?.partKey !== undefined || payload?.partLimit !== undefined;
     const partKey = hasPart ? safeSubjectKey(payload?.partKey) : '';
     const partLimit = hasPart ? positiveInteger(payload?.partLimit) : 0;
+    const hasSecondPart = payload?.secondPartKey !== undefined || payload?.secondPartLimit !== undefined;
+    const secondPartKey = hasSecondPart ? safeSubjectKey(payload?.secondPartKey) : '';
+    const secondPartLimit = hasSecondPart ? positiveInteger(payload?.secondPartLimit) : 0;
+    const apartFrom = optionalRest(payload?.apartFrom);
     const pace = optionalPace(payload?.pace);
+    const token = payload?.token;
+    const claiming = CLAIM_ACTIONS.has(action);
+    if ((claiming ? typeof token !== 'string' || !CLAIM_TOKEN.test(token) : token !== undefined)
+      || (action === 'claim' && expiresAt === undefined)) {
+      return json({ code: 'INVALID_REQUEST' }, 400);
+    }
     if (!LEDGER_ACTIONS.has(action) || !subjectKey || !subjectLimit || !globalLimit || !amount
       || !percent || tallyName === null || reportedRemaining === null || pace === null
       || (pace && action !== 'reserve')
@@ -218,24 +286,64 @@ export class RequestQuotaLedger {
       || (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt)
         || Number(expiresAt) <= Date.now() || Number(expiresAt) > Date.now() + MAX_EXPLICIT_RETENTION_MS))
       || (action === 'observe' && reportedRemaining === undefined)
-      || (hasPart && (!partKey || !partLimit))) {
+      || (hasPart && (!partKey || !partLimit)) || (hasSecondPart && (!secondPartKey || !secondPartLimit))
+      || apartFrom === null) {
       return json({ code: 'INVALID_REQUEST' }, 400);
     }
 
-    const result = await this.state.storage.transaction(async transaction => {
+    // The deletion is scheduled before anything is written, never after: a
+    // counter derived from an address or an account must not be stored in an
+    // object that has no alarm. If scheduling fails, this throws with nothing
+    // written, and each caller does what it does when the ledger cannot be
+    // reached. An alarm on an object the transaction then leaves empty clears
+    // nothing.
+    const alarm = await this.state.storage.getAlarm();
+    const cleanupAt = expiresAt === undefined ? Date.now() + RETENTION_MS : Number(expiresAt);
+    if (alarm === null || cleanupAt < alarm) await this.state.storage.setAlarm(cleanupAt);
+
+    let peekClaim: Pick<QuotaReading, 'claimed' | 'claimedUntil'> = {};
+    const result = await this.state.storage.transaction(async (transaction): Promise<QuotaReading> => {
       const subjectStorageKey = `subject:${subjectKey}`;
       const partStorageKey = `subject:${partKey}`;
-      const [subjectValue, globalValue, observedValue, tallyValue, partValue, sendsValue] = await Promise.all([
+      const secondPartStorageKey = `subject:${secondPartKey}`;
+      // A claim is a lease of its own, apart from every counter: taken by one
+      // token while no other holds it, renewed by that token, given back only
+      // by it.
+      if (claiming || action === 'peek') {
+        const claims = liveClaims(await transaction.get(CLAIMS_KEY), Date.now());
+        const held = claims[subjectKey];
+        if (action === 'claim') {
+          if (held && held.token !== token) return { accepted: false, scope: 'claim', claimedUntil: held.until };
+          if (!held && Object.keys(claims).length >= MAX_CLAIMS) return { accepted: false, scope: 'claim' };
+          claims[subjectKey] = { token: token as string, until: Number(expiresAt) };
+          await transaction.put(CLAIMS_KEY, claims);
+          return { accepted: true, claimedUntil: Number(expiresAt) };
+        }
+        if (action === 'unclaim') {
+          if (!held || held.token !== token) return { released: false };
+          delete claims[subjectKey];
+          await (Object.keys(claims).length ? transaction.put(CLAIMS_KEY, claims) : transaction.delete(CLAIMS_KEY));
+          return { released: true };
+        }
+        if (held) peekClaim = { claimed: true, claimedUntil: held.until };
+      }
+
+      const [subjectValue, globalValue, observedValue, tallyValue, partValue, secondPartValue, apartValues, sendsValue] = await Promise.all([
         transaction.get(subjectStorageKey),
         transaction.get('global'),
         transaction.get('observed'),
         transaction.get('tally'),
         partKey ? transaction.get(partStorageKey) : undefined,
+        secondPartKey ? transaction.get(secondPartStorageKey) : undefined,
+        // Read only where the rest is checked or reported.
+        Promise.all(((action === 'reserve' || action === 'peek') && apartFrom ? apartFrom.subjectKeys : []).map(key => transaction.get(`subject:${key}`))),
         pace ? transaction.get(PACE_SENDS_KEY) : undefined,
       ]);
       const subjectUsage = Math.max(0, Number(subjectValue) || 0);
       const globalUsage = Math.max(0, Number(globalValue) || 0);
       const partUsage = Math.max(0, Number(partValue) || 0);
+      const secondPartUsage = Math.max(0, Number(secondPartValue) || 0);
+      const rest = Math.max(0, apartValues.reduce<number>((units, value) => units - Math.max(0, Number(value) || 0), globalUsage));
       const observed = storedObservation(observedValue);
       const tally = storedTally(tallyValue);
 
@@ -251,6 +359,8 @@ export class RequestQuotaLedger {
           remaining: Math.max(0, subjectLimit - subjectUsage),
           ...(observed ? { observed } : {}),
           ...(tallyValue === undefined ? {} : { tally }),
+          ...(apartFrom ? { rest } : {}),
+          ...peekClaim,
         };
       }
 
@@ -275,9 +385,10 @@ export class RequestQuotaLedger {
         if (tallyName) addToTally(tally.used, tallyName, -amount);
         await Promise.all([
           transaction.put(subjectStorageKey, releasedSubjectUsage),
-          transaction.put('global', releasedGlobalUsage),
+          globalAmount > 0 ? transaction.put('global', releasedGlobalUsage) : undefined,
           tallyName ? transaction.put('tally', tally) : undefined,
           partKey ? transaction.put(partStorageKey, Math.max(0, partUsage - amount)) : undefined,
+          secondPartKey ? transaction.put(secondPartStorageKey, Math.max(0, secondPartUsage - amount)) : undefined,
         ]);
         return {
           released: true,
@@ -294,11 +405,16 @@ export class RequestQuotaLedger {
       // the whole day's usage counts against it, whoever spent it.
       const ceiling = observed ? Math.min(globalLimit, observed.ceiling) : globalLimit;
       const limit = Math.floor(ceiling * percent / 100);
+      // The rest of the day refuses as the day's share does: to the request,
+      // the day is closed.
+      const restHasRoom = !apartFrom || rest + globalAmount <= Math.floor(ceiling * apartFrom.percent / 100);
       const scope = subjectUsage + amount > subjectLimit
         ? 'user'
         : partKey && partUsage + amount > partLimit
           ? 'part'
-          : globalAmount > 0 && globalUsage + globalAmount > limit ? 'global' : '';
+          : secondPartKey && secondPartUsage + amount > secondPartLimit
+            ? 'second-part'
+            : globalAmount > 0 && (globalUsage + globalAmount > limit || !restHasRoom) ? 'global' : '';
       // Only the day's share refusing is tallied: a subject's refusal (for
       // OpenAlex, the minute's ceiling) is a burst rather than a closed tier,
       // and counting it would add a write here exactly when the object is
@@ -335,9 +451,11 @@ export class RequestQuotaLedger {
       if (tallyName) addToTally(tally.used, tallyName, amount);
       await Promise.all([
         transaction.put(subjectStorageKey, nextSubjectUsage),
-        transaction.put('global', nextGlobalUsage),
+        // A caller-only reservation counts nothing for the object as a whole.
+        globalAmount > 0 ? transaction.put('global', nextGlobalUsage) : undefined,
         tallyName ? transaction.put('tally', tally) : undefined,
         partKey ? transaction.put(partStorageKey, partUsage + amount) : undefined,
+        secondPartKey ? transaction.put(secondPartStorageKey, secondPartUsage + amount) : undefined,
         paced ? transaction.put(PACE_SENDS_KEY, sends) : undefined,
       ]);
       return {
@@ -348,21 +466,34 @@ export class RequestQuotaLedger {
         ...paced,
       };
     });
-
-    const alarm = await this.state.storage.getAlarm();
-    const cleanupAt = expiresAt === undefined ? Date.now() + RETENTION_MS : Number(expiresAt);
-    if (alarm === null || cleanupAt < alarm) await this.state.storage.setAlarm(cleanupAt);
     return json(result);
   }
 
   // The send times outlive the retention sweep: cleared, the next slot could
-  // go out less than `spacingMs` from a call sent or booked beside it.
+  // go out less than `spacingMs` from a call sent or booked beside it. So does
+  // a claim still held: an alarm set by an earlier, shorter claim or counter
+  // must not end a later claim before its own expiry, or a second request
+  // could take it while its holder still acts under it. A kept claim holds
+  // only a random token and its expiry, and the sweep is scheduled again for
+  // when the last of them ends; if that fails, the alarm throws and the
+  // runtime runs it again.
   async alarm() {
-    const sends = await this.state.storage.transaction(async transaction => transaction.get(PACE_SENDS_KEY));
+    const [sends, claimsValue] = await this.state.storage.transaction(async transaction => Promise.all([
+      transaction.get(PACE_SENDS_KEY),
+      transaction.get(CLAIMS_KEY),
+    ]));
+    const claims = liveClaims(claimsValue, Date.now());
+    const lastClaim = Math.max(0, ...Object.values(claims).map(claim => claim.until));
     await this.state.storage.deleteAll();
-    if (sends !== undefined) {
-      await this.state.storage.transaction(async transaction => { await transaction.put(PACE_SENDS_KEY, sends); });
+    if (sends !== undefined || lastClaim) {
+      await this.state.storage.transaction(async transaction => {
+        await Promise.all([
+          sends === undefined ? undefined : transaction.put(PACE_SENDS_KEY, sends),
+          lastClaim ? transaction.put(CLAIMS_KEY, claims) : undefined,
+        ]);
+      });
     }
+    if (lastClaim) await this.state.storage.setAlarm(lastClaim);
   }
 }
 
@@ -383,6 +514,12 @@ async function sha256(value: unknown) {
 // only when it creates the object, and treats it as best effort.
 const LEDGER_LOCATION_HINT: DurableObjectLocationHint = 'weur';
 
+export function isRequestQuotaLedgerConfigured(
+  namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null,
+): namespace is NonNullable<WorkerEnv['REQUEST_QUOTA_LEDGER']> {
+  return Boolean(namespace?.idFromName && namespace?.get);
+}
+
 async function callRequestQuotaLedger(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null, action: string, {
   periodKey,
   subject,
@@ -395,13 +532,18 @@ async function callRequestQuotaLedger(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER
   tally,
   remaining,
   part,
+  secondPart,
+  apartFrom,
   pace,
+  token,
 }: QuotaRequest): Promise<QuotaReading> {
-  if (!namespace?.idFromName || !namespace?.get) {
+  if (!isRequestQuotaLedgerConfigured(namespace)) {
     return { accepted: false, code: 'QUOTA_LEDGER_NOT_CONFIGURED' };
   }
   const subjectKey = await sha256(subject);
   const partKey = part ? await sha256(part.subject) : undefined;
+  const secondPartKey = secondPart ? await sha256(secondPart.subject) : undefined;
+  const apartKeys = apartFrom && await Promise.all(apartFrom.subjects.map(sha256));
   const id = namespace.idFromName(String(periodKey).slice(0, 160));
   const response = await namespace.get(id, { locationHint: LEDGER_LOCATION_HINT }).fetch(`https://papertok.internal/quota/${action}`, {
     method: 'POST',
@@ -421,7 +563,11 @@ async function callRequestQuotaLedger(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER
       remaining,
       partKey,
       partLimit: part?.limit,
+      secondPartKey,
+      secondPartLimit: secondPart?.limit,
+      apartFrom: apartFrom && { percent: apartFrom.percent, subjectKeys: apartKeys },
       pace,
+      token,
     }),
   });
   if (!response.ok) return { accepted: false, code: 'QUOTA_LEDGER_UNAVAILABLE' };
@@ -458,4 +604,19 @@ export function observeRequestQuota(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER']
  */
 export function releaseRequestQuota(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null, options: QuotaRequest) {
   return callRequestQuotaLedger(namespace, 'release', options);
+}
+
+/**
+ * Takes the subject's claim for `token` until `expiresAt`, or renews it when
+ * `token` already holds it. Refused (`scope: 'claim'`) while another token
+ * holds it. The claim ends at its own expiry whatever the object's retention:
+ * the sweep keeps a claim still held. A `peek` reports whether it is held.
+ */
+export function claimRequestQuota(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null, options: QuotaRequest & { token: string; expiresAt: number }) {
+  return callRequestQuotaLedger(namespace, 'claim', options);
+}
+
+/** Gives the subject's claim back, only when `token` holds it (`released`). */
+export function unclaimRequestQuota(namespace: WorkerEnv['REQUEST_QUOTA_LEDGER'] | null, options: QuotaRequest & { token: string }) {
+  return callRequestQuotaLedger(namespace, 'unclaim', options);
 }

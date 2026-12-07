@@ -3,7 +3,7 @@ import type { QuotaReading } from './request-quota-ledger.ts';
 import type { TestNamespace } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { RequestQuotaLedger, releaseRequestQuota, reserveRequestQuota } from './request-quota-ledger.ts';
+import { RequestQuotaLedger, claimRequestQuota, releaseRequestQuota, reserveRequestQuota, unclaimRequestQuota } from './request-quota-ledger.ts';
 
 function storageHarness() {
   const values = new Map<string, unknown>();
@@ -24,6 +24,45 @@ function storageHarness() {
     },
   };
 }
+
+// A counter is never stored in an object with no scheduled deletion.
+test('a reservation whose deletion cannot be scheduled fails and stores nothing, and the next one stores its counters with an alarm', async () => {
+  const harness = storageHarness();
+  let failing = true;
+  const setAlarm = harness.storage.setAlarm;
+  harness.storage.setAlarm = async (value: number) => {
+    if (failing) throw new Error('alarm not scheduled');
+    await setAlarm(value);
+  };
+  const ledger = new RequestQuotaLedger({ storage: harness.storage });
+  const reserve = () => ledger.fetch(new Request('https://internal', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
+      partKey: 'b'.repeat(64), partLimit: 300,
+    }),
+  }));
+
+  await assert.rejects(reserve(), /alarm not scheduled/);
+  assert.equal(harness.values.size, 0, 'no counter without an alarm');
+  assert.equal(harness.alarm(), null);
+
+  failing = false;
+  assert.equal((await (await reserve()).json<QuotaReading>()).accepted, true);
+  assert.equal(typeof harness.alarm(), 'number');
+  // A caller-only reservation stores the caller's counters and nothing else.
+  const callerKeys = [`subject:${'a'.repeat(64)}`, `subject:${'b'.repeat(64)}`];
+  assert.deepEqual([...harness.values.keys()].sort(), callerKeys);
+  // Giving it back stores nothing else either.
+  await ledger.fetch(new Request('https://internal', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'release', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
+      partKey: 'b'.repeat(64), partLimit: 300,
+    }),
+  }));
+  assert.deepEqual([...harness.values.keys()].sort(), callerKeys);
+});
 
 test('reserves subject and global quota atomically', async () => {
   const harness = storageHarness();
@@ -607,4 +646,223 @@ test('an immediate paced slot is refused once the ledger\'s clock is past its bo
   assert.equal(late.accepted, false);
   assert.equal(late.scope, 'pace');
   assert.equal((await reserve('b'.repeat(64), 5_600)).sendAt, 5_600);
+});
+
+// ENG-225: a reader's OpenAlex miss counts against its address's minute and
+// its address's day, beside the shared minute and day, in one transaction.
+test('a reservation naming a second part stops at it, spends nothing when refused, and gives it back on release', async () => {
+  const { read, call, harness } = dayLedger();
+  const minute = { partKey: 'a'.repeat(64), partLimit: 5 };
+  const day = { secondPartKey: 'b'.repeat(64), secondPartLimit: 7 };
+
+  assert.equal((await read({ action: 'reserve', amount: 5, ...minute, ...day })).accepted, true);
+  // The next minute's part is new; the day's is not.
+  const nextMinute = { partKey: 'c'.repeat(64), partLimit: 5 };
+  const before = new Map(harness.values);
+  const refused = await read({ action: 'reserve', amount: 3, ...nextMinute, ...day });
+  assert.equal(refused.accepted, false);
+  assert.equal(refused.scope, 'second-part');
+  assert.deepEqual(new Map(harness.values), before, 'a refused second part spends nothing');
+  assert.equal((await read({ action: 'reserve', amount: 2, ...nextMinute, ...day })).accepted, true);
+  assert.equal(harness.values.get(`subject:${'b'.repeat(64)}`), 7);
+  assert.equal(harness.values.get('global'), 7);
+
+  await read({ action: 'release', amount: 2, ...nextMinute, ...day });
+  assert.equal(harness.values.get(`subject:${'b'.repeat(64)}`), 5);
+  assert.equal(harness.values.get(`subject:${'c'.repeat(64)}`), 0);
+
+  for (const body of [{ secondPartKey: 'f'.repeat(64) }, { secondPartLimit: 7 }, { secondPartKey: 'not a hash', secondPartLimit: 7 }]) {
+    assert.equal((await call({ action: 'reserve', ...body })).status, 400, JSON.stringify(body));
+  }
+});
+
+// ENG-225: the paper harvest's shares of the OpenAlex day were ceilings on
+// the harvest only, so every other spender could take the day before the
+// harvest ran. The others are counted apart from the harvest's subjects.
+test('a reservation counted apart from some subjects stops at its percent of the ceiling whatever they spend, and a peek reports the rest', async () => {
+  const { read, harness } = dayLedger();
+  const harvest = { subjectKey: 'a'.repeat(64), subjectLimit: 30 };
+  const follows = { subjectKey: 'b'.repeat(64), subjectLimit: 10 };
+  // Half of the day's hundred for everything but the two subjects.
+  const apartFrom = { percent: 50, subjectKeys: [harvest.subjectKey, follows.subjectKey] };
+
+  assert.equal((await read({ action: 'reserve', amount: 50, apartFrom })).accepted, true);
+  const before = new Map(harness.values);
+  const refused = await read({ action: 'reserve', amount: 1, apartFrom, tally: 'essential.list' });
+  assert.equal(refused.accepted, false);
+  assert.equal(refused.scope, 'global');
+  assert.deepEqual(new Map([...harness.values].filter(([key]) => key !== 'tally')), before, 'a refusal spends nothing');
+  assert.deepEqual((await read({ action: 'peek' })).tally?.refused, { 'essential.list': 1 });
+
+  // The subjects spend their own units, which neither takes from the rest nor frees any of it.
+  assert.equal((await read({ action: 'reserve', amount: 30, percent: 90, ...harvest })).accepted, true);
+  assert.equal((await read({ action: 'reserve', amount: 10, percent: 90, ...follows })).accepted, true);
+  assert.equal((await read({ action: 'peek', apartFrom })).rest, 50);
+  assert.equal((await read({ action: 'peek' })).rest, undefined);
+  assert.equal((await read({ action: 'reserve', amount: 1, apartFrom })).accepted, false);
+  assert.equal(harness.values.get('global'), 90);
+
+  // A reading that names the same request is filed as any other.
+  assert.equal(typeof (await read({ action: 'observe', remaining: 5, apartFrom })).observed?.ceiling, 'number');
+  await read({ action: 'observe', remaining: 100, apartFrom });
+
+  // A release naming the same request gives its units back to the rest.
+  assert.equal((await read({ action: 'release', amount: 5, apartFrom })).released, true);
+  assert.equal((await read({ action: 'peek', apartFrom })).rest, 45);
+  assert.equal((await read({ action: 'reserve', amount: 5, apartFrom })).accepted, true);
+});
+
+test('a malformed rest of the day is refused, not ignored', async () => {
+  const { call, harness } = dayLedger();
+  const key = 'a'.repeat(64);
+  const malformed: Array<Record<string, unknown>> = [
+    { action: 'reserve', apartFrom: { subjectKeys: [key] } },
+    { action: 'reserve', apartFrom: { percent: 0, subjectKeys: [key] } },
+    { action: 'reserve', apartFrom: { percent: 50 } },
+    { action: 'reserve', apartFrom: { percent: 50, subjectKeys: [] } },
+    { action: 'reserve', apartFrom: { percent: 50, subjectKeys: ['not a hash'] } },
+    { action: 'reserve', apartFrom: { percent: 50, subjectKeys: Array.from({ length: 5 }, () => key) } },
+    { action: 'reserve', apartFrom: { percent: 50, subjectKeys: [key, key] } },
+    { action: 'reserve', apartFrom: null },
+  ];
+  for (const body of malformed) {
+    const response = await call(body);
+    assert.equal(response.status, 400, JSON.stringify(body));
+    assert.deepEqual(await response.json(), { code: 'INVALID_REQUEST' });
+  }
+  assert.equal(harness.values.size, 0, 'nothing was written');
+});
+
+test('the quota client sends the subjects a request is counted apart from as hashed keys', async () => {
+  let body: Record<string, unknown> = {};
+  const namespace: TestNamespace = {
+    idFromName: (value: string): unknown => value,
+    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
+      fetch: async (_url, options) => {
+        body = JSON.parse(options!.body as string);
+        return new Response(JSON.stringify({ accepted: true }));
+      },
+    })),
+  };
+
+  await reserveRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], {
+    periodKey: 'openalex:day:2026-11-22', subject: 'openalex:minute:2026-11-22T10:00', subjectLimit: 3_000, globalLimit: 10_000,
+    secondPart: { subject: 'caller-day', limit: 1_000 },
+    apartFrom: { percent: 55, subjects: ['openalex:harvest', 'openalex:harvest:new-follows'] },
+  });
+
+  assert.match(String(body.secondPartKey), /^[a-f0-9]{64}$/);
+  assert.equal(body.secondPartLimit, 1_000);
+
+  const apartFrom = body.apartFrom as { percent: number; subjectKeys: string[] };
+  assert.equal(apartFrom.percent, 55);
+  assert.equal(apartFrom.subjectKeys.length, 2);
+  for (const key of apartFrom.subjectKeys) assert.match(key, /^[a-f0-9]{64}$/);
+  assert.notEqual(apartFrom.subjectKeys[0], apartFrom.subjectKeys[1]);
+  assert.doesNotMatch(JSON.stringify(body), /harvest|caller-day/, 'no subject leaves the client unhashed');
+});
+
+function claimLedger() {
+  const harness = storageHarness();
+  const ledger = new RequestQuotaLedger({ storage: harness.storage });
+  const call = (body: Record<string, unknown>) => ledger.fetch(new Request('https://internal', {
+    method: 'POST',
+    body: JSON.stringify({ subjectKey: 'c'.repeat(64), subjectLimit: 1, globalLimit: 1, ...body }),
+  })).then(async response => ({ status: response.status, ...await response.json<QuotaReading & { code?: string }>() }));
+  return { harness, ledger, call };
+}
+
+const HOLDER = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
+
+test('a claim is held by its token alone: another is refused, cannot give it back, and takes it once it is given back or expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { call } = claimLedger();
+  assert.deepEqual(await call({ action: 'claim', token: HOLDER, expiresAt: 1_060_000 }), { status: 200, accepted: true, claimedUntil: 1_060_000 });
+  assert.deepEqual(await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 }), { status: 200, accepted: false, scope: 'claim', claimedUntil: 1_060_000 });
+  assert.deepEqual(await call({ action: 'unclaim', token: OTHER }), { status: 200, released: false });
+  const peek = await call({ action: 'peek' });
+  assert.equal(peek.claimed, true);
+  assert.equal(peek.claimedUntil, 1_060_000);
+  // Its holder renews it.
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_070_000 })).accepted, true);
+  assert.deepEqual(await call({ action: 'unclaim', token: HOLDER }), { status: 200, released: true });
+  assert.equal((await call({ action: 'peek' })).claimed, undefined);
+  assert.equal((await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 })).accepted, true);
+
+  // Expired, it is anyone's, and its former holder cannot give back the new one.
+  t.mock.timers.setTime(1_060_000);
+  assert.equal((await call({ action: 'peek' })).claimed, undefined);
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_120_000 })).accepted, true);
+  assert.deepEqual(await call({ action: 'unclaim', token: OTHER }), { status: 200, released: false });
+  assert.equal((await call({ action: 'peek' })).claimed, true);
+});
+
+test('a claim outlives an earlier, shorter alarm: the sweep keeps it until its own expiry and then clears it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { harness, ledger, call } = claimLedger();
+  // An earlier claim sets the object's alarm for 60 s, and is given back.
+  await call({ action: 'claim', token: OTHER, expiresAt: 1_060_000 });
+  await call({ action: 'unclaim', token: OTHER });
+  assert.equal(harness.alarm(), 1_060_000);
+  // A claim taken at 50 s, until 110 s, inherits that alarm.
+  t.mock.timers.setTime(1_050_000);
+  assert.equal((await call({ action: 'claim', token: HOLDER, expiresAt: 1_110_000 })).accepted, true);
+  assert.equal(harness.alarm(), 1_060_000);
+
+  t.mock.timers.setTime(1_060_000);
+  await ledger.alarm();
+  assert.equal((await call({ action: 'claim', token: OTHER, expiresAt: 1_120_000 })).scope, 'claim', 'still held after the alarm');
+  assert.equal(harness.alarm(), 1_110_000, 'the sweep runs again when the claim ends');
+  assert.deepEqual(await call({ action: 'unclaim', token: HOLDER }), { status: 200, released: true });
+
+  await call({ action: 'claim', token: HOLDER, expiresAt: 1_110_000 });
+  t.mock.timers.setTime(1_110_000);
+  await ledger.alarm();
+  assert.equal(harness.values.size, 0, 'an ended claim is cleared');
+});
+
+test('the sweep keeps a live claim beside the counters it clears', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const { harness, ledger, call } = claimLedger();
+  await call({ action: 'reserve', subjectLimit: 5, globalLimit: 5 });
+  await call({ action: 'claim', token: HOLDER, expiresAt: 1_060_000 });
+  await ledger.alarm();
+  assert.deepEqual([...harness.values.keys()], ['claims']);
+  assert.equal((await call({ action: 'peek', subjectLimit: 5, globalLimit: 5 })).remaining, 5);
+});
+
+test('a claim needs a well-formed token and an expiry, and no other action takes a token', async () => {
+  const { harness, call } = claimLedger();
+  const expiresAt = Date.now() + 60_000;
+  for (const body of [
+    { action: 'claim', expiresAt },
+    { action: 'claim', token: 'short', expiresAt },
+    { action: 'claim', token: 7, expiresAt },
+    { action: 'claim', token: HOLDER },
+    { action: 'unclaim' },
+    { action: 'reserve', token: HOLDER },
+    { action: 'peek', token: HOLDER },
+  ]) {
+    assert.deepEqual(await call(body), { status: 400, code: 'INVALID_REQUEST' }, JSON.stringify(body));
+  }
+  assert.equal(harness.values.size, 0);
+});
+
+test('the claim client sends the token and the hashed subject', async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const namespace: TestNamespace = {
+    idFromName: (value: string): unknown => value,
+    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
+      fetch: async (_url, options) => {
+        bodies.push(JSON.parse(options!.body as string));
+        return Response.json({ accepted: true });
+      },
+    })),
+  };
+  const request = { periodKey: 'tts:paper-claim:x', subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1 };
+  await claimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER, expiresAt: 5 });
+  await unclaimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER });
+  assert.deepEqual(bodies.map(body => [body.action, body.token, body.expiresAt]), [['claim', HOLDER, 5], ['unclaim', HOLDER, undefined]]);
+  assert.match(String(bodies[0].subjectKey), /^[0-9a-f]{64}$/);
 });

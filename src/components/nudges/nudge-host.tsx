@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { EnvelopeSimple } from '@phosphor-icons/react';
+import { EnvelopeSimple, IdentificationBadge } from '@phosphor-icons/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useEmailNotifications } from '../../context/email-notifications-context.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
-import { PRIVACY_NOTICE_BASELINE_VERSION, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from '../../legal/privacy-policy.ts';
-import { ANALYTICS_CONSENT, trackPmfSurvey } from '../../services/analytics-service.ts';
+import { PRIVACY_NOTICE_SHOWN_FROM, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from '../../legal/privacy-policy.ts';
+import { EMAIL_NOT_CONFIGURED_REASON } from '../../utils/email-health.ts';
+import { ANALYTICS_CONSENT, canSendAnalytics, trackPmfSurvey } from '../../services/analytics-service.ts';
 import { analyticsSessionContext } from '../../services/analytics-session.ts';
 import { auth } from '../../services/firebase.ts';
+import { readAccountPmfSurvey, saveAccountPmfSurvey } from '../../services/pmf-survey-service.ts';
 import { readAccountPrivacyNotice, saveAccountPrivacyNotice } from '../../services/privacy-notice-service.ts';
 import {
   NUDGE_DWELL_MS,
+  ORCID_NUDGE_ID,
   PMF_SURVEY_ID,
   PRIVACY_NOTICE_ID,
   VISIT_START,
@@ -26,6 +29,8 @@ import {
   loadAccountNotice,
   modalIsOpen,
   noticeOnScreen,
+  orcidNudgeAnswered,
+  orcidNudgeOffered,
   privacyCardsCover,
   privacyDialogOpen,
   privacyNoticeStatus,
@@ -33,12 +38,15 @@ import {
   readingMinutePassed,
   recordPrivacyNoticeShown,
   rememberNudgeDismissal,
+  rememberOrcidNudgeAnswer,
+  syncLocalPrivacyNotice,
   visitChoiceGates,
+  visitNudgeCandidates,
   visitReaderReady,
   type AccountNoticeRecord,
   type VisitNotices,
 } from '../../utils/nudges.ts';
-import { pmfSurveyAreas, pmfSurveyDue, recordPmfSurveyDay, recordPmfSurveyShown, type PmfSurveyAnswer, type PmfSurveyShown } from '../../utils/pmf-survey.ts';
+import { adoptAccountPmfSurvey, pmfSurveyAreas, pmfSurveyDue, pmfSurveyOffered, pmfSurveyVersionCovers, recordPmfSurveyDay, recordPmfSurveyShown, syncLocalPmfSurvey, type PmfSurveyAnswer, type PmfSurveyShown } from '../../utils/pmf-survey.ts';
 import { setCardsCovered } from '../../utils/visible-time.ts';
 import { pinAnalyticsContext } from '../pdf/viewer-outcome.ts';
 import NudgePanel from './nudge-panel.tsx';
@@ -73,14 +81,23 @@ import PrivacyNotice from './privacy-notice.tsx';
 // never loads shows neither the dialog nor a nudge. A change of account
 // remounts this component, which clears what was picked for the previous reader.
 //
+// The ORCID notice is the last candidate: offered to a signed-in reader whose
+// profile the server confirmed with no iD connected, from the first visit on a
+// later calendar day than the account's creation, and only when neither an
+// email problem nor the survey is. Its button opens My profile and counts as
+// the answer, which is kept for the account and not the device; a
+// connection made in this tab puts it away, and it is not shown on My profile,
+// where the Connect button is (noticeOnScreen).
+//
 // The product-market fit survey is one of the visit's candidates like a nudge,
 // picked after the minute of reading on the feed, and shown like the privacy
 // dialog: over the feed's cards, never over another modal, only on the feed.
 // utils/pmf-survey.ts decides who is due; each mount, and each time the tab
 // is shown again, counts the day for the account. It is not offered while
-// analytics is off, where its answers would go nowhere. Once open, its version
-// counts as asked for the account however it is closed, and it does not open
-// again in the visit. Leaving the feed closes it as a dismissal.
+// analytics is off, nor away from production (localhost, Vercel previews),
+// where its answers would go nowhere, nor before 0.4 (pmfSurveyOffered). Once open, its version counts as asked
+// for the account, on every device, however it is closed, and it does not
+// open again in the visit. Leaving the feed closes it as a dismissal.
 
 // The product version this bundle was built from (package.json, through vite.config.ts).
 const APP_VERSION: string = import.meta.env.VITE_APP_VERSION;
@@ -89,10 +106,15 @@ const COPY = {
   en: {
     surveyThanks: 'Thanks for answering',
     dismiss: 'Dismiss and do not show again',
+    'orcid-connect': {
+      title: 'Connect your ORCID iD',
+      body: 'See your public works on My profile. They can help shape For you. If you get the weekly email, it includes papers that cite your work when available.',
+      cta: 'Open My profile',
+    },
     'email-down': {
       'not-configured': {
         title: 'Email updates are paused',
-        body: 'The service is not connected yet, so no digest will go out.',
+        body: `${EMAIL_NOT_CONFIGURED_REASON}.`,
       },
       unavailable: {
         title: 'Email updates are paused',
@@ -123,7 +145,7 @@ function subscribeToTabVisibility(onChange: () => void) {
 }
 
 export default function NudgeHost() {
-  const { user, loading: authLoading, onboardingComplete, profileLoadError, userPreferences, readingPreferences } = useAuth();
+  const { user, loading: authLoading, onboardingComplete, profileLoadError, userPreferences, readingPreferences, orcid, profileConfirmed } = useAuth();
   const { health, loading: emailLoading } = useEmailNotifications();
   const location = useLocation();
   const navigate = useNavigate();
@@ -136,10 +158,22 @@ export default function NudgeHost() {
   const [visit, setVisit] = useState<VisitNotices>(VISIT_START);
   const { picked, dwellDone } = visit;
 
+  // The day this visit began, so the account's first session is told apart from later ones.
+  const [visitStart] = useState(() => new Date());
+
   const gates = visitChoiceGates({ user, loading: authLoading, onboardingComplete, pathname: location.pathname });
   const { signedIn } = gates;
+  const readerReady = visitReaderReady({ user, loading: authLoading, onboardingComplete, profileLoadError });
+  // This account's own answer, read on every render like the privacy notice's.
+  const orcidAnswered = useSyncExternalStore(
+    subscribeToOtherTabs,
+    () => orcidNudgeAnswered(user?.uid),
+    () => false,
+  );
+  const orcidOffered = orcidNudgeOffered({ orcid, readerReady, profileConfirmed, answered: orcidAnswered, accountCreated: user?.metadata?.creationTime, now: visitStart });
   const emailProblem = emailNudgeProblem({ loading: emailLoading, health });
   const analyticsOn = useAnalyticsConsent().consent !== ANALYTICS_CONSENT.DENIED;
+  const surveyOffered = analyticsOn && canSendAnalytics() && pmfSurveyOffered(APP_VERSION);
 
   useEffect(() => {
     if (!signedIn || dwellDone) return undefined;
@@ -153,6 +187,19 @@ export default function NudgeHost() {
   // The uid whose read failed in this visit, so the visit stops waiting for it.
   const [accountReadFailedFor, setAccountReadFailedFor] = useState<string | null>(null);
   const uid = user?.uid;
+  const noticeSyncAttemptedFor = useRef<string | null>(null);
+
+  // The account transaction checks its own version. Keep this off the dialog's
+  // decision path and leave failed attempts for the next visit.
+  useEffect(() => {
+    if (!signedIn || !uid || noticeSyncAttemptedFor.current === uid) return;
+    const sync = syncLocalPrivacyNotice({ uid, saveToAccount: saveAccountPrivacyNotice });
+    if (!sync) return;
+    noticeSyncAttemptedFor.current = uid;
+    void sync.catch((error: unknown) => {
+      console.warn('Could not sync the browser privacy notice record to the account', error);
+    });
+  }, [signedIn, uid]);
 
   // A tab kept open overnight, as an installed app often is, counts the day it
   // is used on again.
@@ -165,15 +212,53 @@ export default function NudgeHost() {
     return subscribeToTabVisibility(recordDay);
   }, [uid]);
 
+  // An ask this browser recorded before the account kept it reaches the
+  // account once per visit, so the other devices learn of it. A failure is
+  // left for the next visit.
+  const surveySyncAttemptedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!surveyOffered || !signedIn || !uid || surveySyncAttemptedFor.current === uid) return;
+    surveySyncAttemptedFor.current = uid;
+    void syncLocalPmfSurvey({ uid, saveToAccount: saveAccountPmfSurvey })?.catch((error: unknown) => {
+      console.warn('Could not sync the browser fit survey record to the account', error);
+    });
+  }, [surveyOffered, signedIn, uid]);
+
   // Read only while it can decide something: as the visit's choice falls due,
   // and while the survey is the notice picked. Another tab that showed it
   // settles it here too.
-  const surveyMatters = analyticsOn && signedIn && (picked === PMF_SURVEY_ID || (dwellDone && !visit.choiceMade));
-  const surveyDue = useSyncExternalStore(
+  const surveyMatters = surveyOffered && signedIn && (picked === PMF_SURVEY_ID || (dwellDone && !visit.choiceMade));
+  const surveyDueHere = useSyncExternalStore(
     subscribeToOtherTabs,
     () => surveyMatters && pmfSurveyDue(uid, APP_VERSION),
     () => false,
   );
+
+  // Once this browser finds the survey due, as the visit's choice falls due,
+  // the account says whether another device already asked. The choice waits
+  // for that answer (surveyPending), so it is the account's record of that
+  // moment that decides. The survey is due only if the record, kept here for
+  // the visit, does not cover this version; it is also copied to this browser
+  // (adoptAccountPmfSurvey), so the next visit here is settled without asking.
+  // A failed read is not repeated in the visit, and asks nobody in it.
+  const [surveyAccountRead, setSurveyAccountRead] = useState<{ uid: string; ok: boolean; version: string | null } | null>(null);
+  const surveyAccountPending = surveyDueHere && Boolean(uid) && surveyAccountRead?.uid !== uid;
+  useEffect(() => {
+    if (!surveyAccountPending || !uid) return undefined;
+    const controller = new AbortController();
+    readAccountPmfSurvey(uid, controller.signal).then(version => {
+      if (controller.signal.aborted) return;
+      adoptAccountPmfSurvey(uid, version);
+      setSurveyAccountRead({ uid, ok: true, version });
+    }, (error: unknown) => {
+      if (controller.signal.aborted) return;
+      console.warn('Could not read whether the fit survey was asked', error);
+      setSurveyAccountRead({ uid, ok: false, version: null });
+    });
+    return () => controller.abort();
+  }, [surveyAccountPending, uid]);
+  const surveyAccount = uid && surveyAccountRead?.uid === uid ? surveyAccountRead : null;
+  const surveyDue = surveyDueHere && Boolean(surveyAccount?.ok) && !pmfSurveyVersionCovers(surveyAccount?.version, APP_VERSION);
 
   // Read again on every render and whenever another tab writes storage, so a
   // notice shown in another tab puts away the one waiting here as well.
@@ -184,7 +269,7 @@ export default function NudgeHost() {
       signedIn,
       version: PRIVACY_POLICY_VERSION,
       effectiveAt: PRIVACY_POLICY_EFFECTIVE_AT,
-      baseline: PRIVACY_NOTICE_BASELINE_VERSION,
+      shownFrom: PRIVACY_NOTICE_SHOWN_FROM,
       account: accountNotice,
     }),
     () => 'settled' as const,
@@ -214,7 +299,8 @@ export default function NudgeHost() {
     gates,
     privacyOwed,
     privacyPending,
-    eligible: [...(emailProblem ? ['email-down'] : []), ...(surveyDue ? [PMF_SURVEY_ID] : [])],
+    surveyPending: surveyAccountPending,
+    eligible: visitNudgeCandidates({ emailProblem: Boolean(emailProblem), surveyDue, orcidOffered, dismissed }),
     dismissed,
   });
   if (chosen !== visit) setVisit(chosen);
@@ -224,6 +310,12 @@ export default function NudgeHost() {
     setVisit(current => ({ ...current, picked: null }));
   }, []);
 
+  // The ORCID notice is answered by the account, not the device (utils/nudges.ts).
+  const closeOrcid = useCallback(() => {
+    if (uid) rememberOrcidNudgeAnswer(uid);
+    setVisit(current => ({ ...current, picked: null }));
+  }, [uid]);
+
   // The dialog waits for the For You feed's first cards (/feed renders this
   // context's list), so it never covers the loading or error screen. Nor does
   // it open over another modal: one still open, or still playing its exit, is
@@ -232,8 +324,10 @@ export default function NudgeHost() {
   // Whether the privacy or survey dialog was open on the previous render.
   const [noticeOpen, setNoticeOpen] = useState(false);
 
-  const readerReady = visitReaderReady({ user, loading: authLoading, onboardingComplete, profileLoadError });
-  const onScreen = noticeOnScreen({ picked, signedIn: readerReady, pathname: location.pathname, privacyOwed, surveyDue, dialogOpen: noticeOpen });
+  const onScreen = noticeOnScreen({
+    picked, signedIn: readerReady, pathname: location.pathname, privacyOwed, surveyDue,
+    dialogOpen: noticeOpen, orcidConnected: Boolean(orcid), orcidAnswered,
+  });
   const dialogShown = onScreen === PRIVACY_NOTICE_ID || onScreen === PMF_SURVEY_ID;
   const waiting = dialogShown && cardsShown && !noticeOpen;
   const subscribe = useCallback((onChange: () => void) => (waiting ? subscribeToModals(onChange) : () => undefined), [waiting]);
@@ -295,6 +389,7 @@ export default function NudgeHost() {
       track: (eventName, params, stillValid) => trackPmfSurvey(eventName, params, { stillValid }),
       signedInUid: auth.currentUser?.uid,
       stillValid: pinAnalyticsContext(analyticsSessionContext),
+      saveToAccount: saveAccountPmfSurvey,
     });
     shownSurvey.current = shown;
     return () => shown?.close();
@@ -313,6 +408,11 @@ export default function NudgeHost() {
     void navigate('/settings/notifications');
   }, [close, navigate]);
 
+  const handleOrcid = useCallback(() => {
+    closeOrcid();
+    void navigate('/profile');
+  }, [closeOrcid, navigate]);
+
   const copy = COPY.en;
   const emailCopy = emailProblem ? copy['email-down'][emailProblem] : null;
 
@@ -330,6 +430,17 @@ export default function NudgeHost() {
             action={{ label: copy['email-down'].cta, onClick: handleSettings }}
             dismissLabel={copy.dismiss}
             onDismiss={() => close('email-down')}
+          />
+        )}
+        {onScreen === ORCID_NUDGE_ID && (
+          <NudgePanel
+            key="nudge-orcid-connect"
+            icon={<IdentificationBadge size={19} />}
+            title={copy[ORCID_NUDGE_ID].title}
+            body={copy[ORCID_NUDGE_ID].body}
+            action={{ label: copy[ORCID_NUDGE_ID].cta, onClick: handleOrcid }}
+            dismissLabel={copy.dismiss}
+            onDismiss={closeOrcid}
           />
         )}
       </AnimatePresence>

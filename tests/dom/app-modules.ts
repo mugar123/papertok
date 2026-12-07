@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { createServer, createServerModuleRunner } from 'vite';
+import { createServer, createServerModuleRunner, type Plugin } from 'vite';
 import type { FirebaseStub } from './firebase-stub.ts';
 
 /**
@@ -18,7 +18,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const FIREBASE_STUB = fileURLToPath(new URL('./firebase-stub.ts', import.meta.url)).replaceAll('\\', '/');
 const WORKER_ORIGIN = 'https://api.papertok.app';
 
-export async function startAppModules() {
+/** `plugins` lets a loader stand in for one more module the tests cannot run (see `email-notifications-provider.ts`). */
+export async function startAppModules({ plugins = [] }: { plugins?: Plugin[] } = {}) {
   const server = await createServer({
     root,
     configFile: false,
@@ -29,6 +30,7 @@ export async function startAppModules() {
     envDir: false,
     optimizeDeps: { noDiscovery: true },
     define: { 'import.meta.env.VITE_PAPER_API_BASE_URL': JSON.stringify(WORKER_ORIGIN) },
+    plugins,
     resolve: { alias: [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }] },
   });
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
@@ -40,4 +42,15 @@ export async function startAppModules() {
       await server.close();
     },
   };
+}
+
+/** `worker-api-client.ts` with the Firebase stub, so a test can move `auth.currentUser`. */
+export async function loadWorkerApiClient() {
+  const app = await startAppModules();
+  try {
+    return { client: await app.load<typeof import('../../src/services/worker-api-client.ts')>('/src/services/worker-api-client.ts'), firebase: app.firebase, close: app.close };
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
 }

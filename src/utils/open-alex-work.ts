@@ -126,17 +126,13 @@ function normalizeDoi(value: unknown) {
   return String(value || '').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
 }
 
-// The DOI as a path id the Worker relay accepts (`openAlexTargetUrl` in
-// worker/openalex-api.ts): letters, digits and `._:%|,-/`, at most 240
-// characters, nothing that decodes to `..`. `encodeURIComponent` leaves
-// `!'()*~` as they are, and SICI DOIs carry parentheses; the slash after the
-// DOI prefix stays a slash. A `.` or `..` segment would not reach the relay as
-// sent: the URL parser resolves it first, into another path. A DOI the relay
-// would refuse, or the parser rewrite, has no path id ('').
+// The relay checks the encoded id against its 240-character limit. Keep the
+// punctuation it accepts and encode parentheses for SICI DOIs.
 export function doiPathId(doi: string) {
   const id = `doi:${encodeURIComponent(doi)
     .replace(/[!'()*~]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%2F/gi, '/')}`;
+    .replace(/%(?:2C|2F|3A|7C)/g, escape => decodeURIComponent(escape))}`;
+  // URL parsing resolves dot segments between literal path separators.
   return id.length <= 240 && !doi.includes('..') && !doi.split('/').includes('.') ? id : '';
 }
 
@@ -169,13 +165,22 @@ export function getArxivIdFromWork(work: OpenAlexWork | null | undefined) {
  * The OpenAlex id (`S…`) of the journal that published a work: its primary
  * location's source, when OpenAlex types that source a journal. A repository
  * (arXiv, SSRN, Zenodo), a conference, a listed working-paper series (the
- * Explorer's rule for what a reader can follow) or a missing source gives none.
+ * Explorer's rule for what makes a journal feed) or a missing source gives none.
  */
 export function openAlexJournalId(work: OpenAlexWork | null | undefined) {
   const source = work?.primary_location?.source;
   if (source?.type !== 'journal') return undefined;
   const id = String(source.id || '').replace(/^https?:\/\/openalex\.org\//i, '');
   return /^S\d+$/.test(id) && !isListedWorkingPaperSeries(id) ? id : undefined;
+}
+
+/**
+ * OpenAlex's own name for the journal `openAlexJournalId` gives, kept beside
+ * the id so the reader can name the journal it links to (ENG-123). Absent without
+ * the id: the work's `journal` text can be another provider's.
+ */
+export function openAlexJournalName(work: OpenAlexWork | null | undefined) {
+  return openAlexJournalId(work) ? work?.primary_location?.source?.display_name?.trim() || undefined : undefined;
 }
 
 function getReliableEnrichmentDoi(work: OpenAlexWork, arxivId: string) {
@@ -187,6 +192,17 @@ function getReliableEnrichmentDoi(work: OpenAlexWork, arxivId: string) {
 
   const hasPublishedLocation = (work?.locations || []).some(location => location?.is_published && location?.source);
   return work?.type !== 'preprint' || hasPublishedLocation ? doi : undefined;
+}
+
+function workInstitutions(work: OpenAlexWork) {
+  return [...new Map((Array.isArray(work.authorships) ? work.authorships : [])
+    .flatMap(authorship => authorship?.institutions || [])
+    .filter(Boolean)
+    .map(institution => [institution.id || institution.ror || institution.display_name, {
+      id: institution.id,
+      ror: institution.ror,
+      displayName: institution.display_name,
+    }])).values()];
 }
 
 export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlexId: string; arxivId: string; enrichment: OpenAlexEnrichment } | null {
@@ -207,8 +223,10 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
     ? authorships.map(authorship => ({
       name: authorship?.author?.display_name || 'Unknown',
       id: authorship?.author?.id || null,
+      ...(authorship?.institutions?.[0]?.display_name && { affiliation: authorship.institutions[0].display_name }),
     }))
     : undefined;
+  const institutions = workInstitutions(work);
 
   const abstract = usableOpenAlexAbstract(work);
   return {
@@ -216,6 +234,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
     arxivId,
     enrichment: {
       ...(authors ? { authors } : {}),
+      ...(institutions.length > 0 ? { institutions } : {}),
       abstract,
       ...openAlexEvidence(work, abstract),
       concepts: semanticTopics,
@@ -234,6 +253,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
       pmid: normalizePmid(work.ids?.pmid) || undefined,
       journal: work.primary_location?.source?.display_name,
       venueId: openAlexJournalId(work),
+      sourceName: openAlexJournalName(work),
       publisher: work.primary_location?.source?.host_organization_name,
       openAccess: work.open_access?.is_oa,
       pdfUrl: work.open_access?.oa_url,
@@ -255,14 +275,7 @@ export function mapOpenAlexWork(work: OpenAlexWork | null | undefined, provider 
     id: a.author?.id,
     affiliation: a.institutions?.[0]?.display_name || null
   }));
-  const institutions = [...new Map((work.authorships || [])
-    .flatMap(authorship => authorship.institutions || [])
-    .filter(Boolean)
-    .map(institution => [institution.id || institution.ror || institution.display_name, {
-      id: institution.id,
-      ror: institution.ror,
-      displayName: institution.display_name,
-    }])).values()];
+  const institutions = workInstitutions(work);
 
   const abstract = usableOpenAlexAbstract(work) || 'No abstract available.';
 
@@ -326,15 +339,12 @@ export function formatOpenAlexWorkAsPaper(work: OpenAlexWork, includeTopics = fa
   const date = work.publication_date || '';
   const published = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
 
-  const authors = work.authorships?.map(a => ({ name: a.author?.display_name || 'Unknown Author', id: a.author?.id })) || [{ name: 'Unknown Author' }];
-  const institutions = [...new Map((work.authorships || [])
-    .flatMap(authorship => authorship.institutions || [])
-    .filter(Boolean)
-    .map(institution => [institution.id || institution.ror || institution.display_name, {
-      id: institution.id,
-      ror: institution.ror,
-      displayName: institution.display_name,
-    }])).values()];
+  const authors = work.authorships?.map(a => ({
+    name: a.author?.display_name || 'Unknown Author',
+    id: a.author?.id,
+    ...(a.institutions?.[0]?.display_name && { affiliation: a.institutions[0].display_name }),
+  })) || [{ name: 'Unknown Author' }];
+  const institutions = workInstitutions(work);
   const categories = usableOpenAlexConcepts(work.concepts).map(c => c.display_name);
   const openAlexId = work.id!.split('/').pop()!;
   const abstract = usableOpenAlexAbstract(work);
@@ -361,6 +371,7 @@ export function formatOpenAlexWorkAsPaper(work: OpenAlexWork, includeTopics = fa
     pmid: normalizePmid(work.ids?.pmid) || undefined,
     journal: work.primary_location?.source?.display_name,
     venueId: openAlexJournalId(work),
+    sourceName: openAlexJournalName(work),
     publisher: work.primary_location?.source?.host_organization_name,
     citationCount: work.cited_by_count || 0,
     citationCountKnown: Number.isFinite(work.cited_by_count),

@@ -1,6 +1,10 @@
+import { handleAuthorPortrait } from './author-portrait.ts';
+import { AUTHOR_PORTRAIT_UPLOAD_PATHS, handleAuthorPortraitUpload } from './author-portrait-upload.ts';
+import { readBoundedBytes } from './bounded-body.ts';
+import { MAX_REQUEST_BYTES as MAX_REWRITE_REQUEST_BYTES } from './ai-rewrite.ts';
 import { INSTITUTION_VERIFICATION_PATH, handleInstitutionVerificationRequest } from './institution-verification.ts';
-import { captureWorkerException } from './error-tracking.ts';
-import type { UpstreamError } from './provider-runtime.ts';
+import { captureWorkerException, captureWorkerTranslationFailure } from './error-tracking.ts';
+import { upstreamRetryAfter, type UpstreamError } from './provider-runtime.ts';
 import type { VerifiedIdentity } from './firebase-auth.ts';
 
 type ProviderError = UpstreamError & { resetAt?: string };
@@ -13,11 +17,12 @@ import {
   verifyFirebaseAccount,
 } from './ai-explanation.ts';
 import { handlePassageAnnotation } from './ai-annotation.ts';
-import { isAnthropicConfigured } from './anthropic-client.ts';
-import { isNanConfigured } from './nan-client.ts';
+import { fullPaperTranslationAvailable, handleFullPaperTranslation } from './ai-full-paper-translation.ts';
+import { READ_ALOUD_PATH, VOICE_PAPERS_PATH, handleReadAloud, handleVoicePapers } from './read-aloud-tts.ts';
 import {
   EmailNotificationError,
   handleEmailNotificationRequest,
+  handleEmailReactivationRequest,
   handleEmailUnsubscribe,
 } from './email-notifications.ts';
 import { verifyFirebaseIdentity, WorkerAuthError } from './firebase-auth.ts';
@@ -31,8 +36,7 @@ import { INSTITUTION_ACCESS_PATH, InstitutionAccessError, handleInstitutionAcces
 import { INSTITUTION_SERVICES_PATH, handleInstitutionServices } from './institution-services.ts';
 import { ZOTERO_PATHS, ZoteroError, handleZoteroRequest } from './zotero.ts';
 import { ORCID_PATHS, OrcidError, handleOrcidRequest } from './orcid.ts';
-import { isServiceAccountConfigured } from './firebase-service-account.ts';
-import { allowedOrigins, corsHeaders, json } from './http.ts';
+import { allowedOrigins, corsHeaders, json, RESPONSE_SECURITY_HEADERS } from './http.ts';
 import { handleOpenAlex } from './openalex-api.ts';
 import { handleCitationGraph } from './citation-graph.ts';
 import { handleOpenAccess } from './open-access.ts';
@@ -41,12 +45,14 @@ import { PaperStoreError } from './paper-store.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { FeedTimings } from './feed-timings.ts';
 import { handlePdfProxy } from './pdf-proxy.ts';
+import { INSTITUTION_LOGO_PATH, handleInstitutionLogo } from './institution-logo.ts';
 import { handleRelated, handleSemanticScholar } from './semantic-scholar.ts';
-import { handleScopus, isScopusEgressConfigured } from './scopus-api.ts';
+import { handleScopus } from './scopus-api.ts';
 import { handlePhysicsLiterature } from './physics-api.ts';
 import { handleShareRoute } from './share-route.ts';
 import { MCP_PATH, handleMcpRequest } from './mcp-server.ts';
-import { handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
+import { AGENT_TOKEN_PATH, AgentTokenError, handleAgentTokenRequest } from './agent-token.ts';
+import { getConfigurationHealth, handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
 import {
   handleBioRxiv,
   handleCore,
@@ -69,24 +75,6 @@ const PROTECTED_PROVIDER_PATHS = new Set([
   '/sources/physics',
   '/sources/scopus',
 ]);
-
-// What the router tells a client to wait when the upstream refused without
-// saying for how long. Semantic Scholar's 429 carries no `retry-after` (measured
-// 2026-09-03) and its window is one second: the introductory key admits one
-// request per second and refuses the rest of that second at once, so a minute
-// is fifty-nine seconds of a reader waiting for a slot that opened long ago. A
-// minute stays the answer everywhere else, where the window really is a minute.
-const UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS = Object.freeze<Record<string, string>>({
-  '/sources/s2': '2',
-  '/related': '2',
-});
-const DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = '60';
-
-function upstreamRetryAfter(pathname: string, error: ProviderError) {
-  return error?.retryAfter
-    || UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS[pathname]
-    || DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS;
-}
 
 // One mapping for every route that spends a provider. `/sources/*` had it and
 // `/related` did not, so the same Semantic Scholar 429 reached the browser from
@@ -208,12 +196,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       status: 204,
       headers: {
         ...corsHeaders(origin, env),
-        'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'authorization, content-type',
         'access-control-max-age': '86400',
       },
     });
   }
+  if (url.pathname === '/author-portrait') return handleAuthorPortrait(request, env);
+  if (AUTHOR_PORTRAIT_UPLOAD_PATHS.has(url.pathname)) return handleAuthorPortraitUpload(request, env);
   if (url.pathname === AUTHOR_METRIC_SAVE_PATH) {
     const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
     if (!allowedOrigins(env).has(origin)) return new Response(null, { status: 403, headers });
@@ -265,11 +255,31 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   // GET-only provider routes whose handlers its tools call in-process.
   if (url.pathname === MCP_PATH) {
     try {
-      return await handleMcpRequest(request, env);
+      return await handleMcpRequest(request, env, context);
     } catch (error) {
       captureWorkerException(error);
       console.error('MCP request failed', error);
       return json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }, 500, { 'cache-control': 'no-store' });
+    }
+  }
+  // Mints the token an agent presents to `/mcp` for a signed-in reader
+  // (worker/agent-token.ts). The app asks for it, so the Origin must be ours.
+  if (url.pathname === AGENT_TOKEN_PATH) {
+    if (!origin || !allowedOrigins(env).has(origin)) {
+      return json({ code: 'ORIGIN_NOT_ALLOWED' }, 403, { 'cache-control': 'no-store' });
+    }
+    const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
+    if (request.method !== 'POST') return json({ code: 'METHOD_NOT_ALLOWED' }, 405, { ...headers, allow: 'POST' });
+    try {
+      return json(await handleAgentTokenRequest(request, env), 200, headers);
+    } catch (error) {
+      captureWorkerException(error);
+      const known = error instanceof AgentTokenError || error instanceof WorkerAuthError;
+      if (!known) console.error('Agent token request failed', error);
+      return json({ code: known ? error.code : 'AGENT_TOKEN_FAILED' }, known ? error.status : 502, {
+        ...headers,
+        ...(error instanceof AgentTokenError && error.retryAfter ? { 'retry-after': error.retryAfter } : {}),
+      });
     }
   }
   if (url.pathname === '/notifications/unsubscribe' && ['GET', 'POST'].includes(request.method)) {
@@ -278,7 +288,10 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   if (url.pathname.startsWith('/notifications/')) {
     if (origin && !allowedOrigins(env).has(origin)) return json({ code: 'EMAIL_ORIGIN_NOT_ALLOWED' }, 403);
     try {
-      const payload = await handleEmailNotificationRequest(request, env, url.pathname);
+      const handler = url.pathname === '/notifications/reactivation' || url.pathname === '/notifications/visit'
+        ? handleEmailReactivationRequest
+        : handleEmailNotificationRequest;
+      const payload = await handler(request, env, url.pathname);
       return json(payload, 200, {
         ...corsHeaders(origin, env),
         'cache-control': 'private, no-store',
@@ -422,6 +435,32 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       });
     }
   }
+  if (url.pathname === '/ai/translate-paper') {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, corsHeaders(origin, env));
+    if (!fullPaperTranslationAvailable(env)) {
+      return json({ code: 'AI_NOT_CONFIGURED' }, 404, { ...corsHeaders(origin, env), 'cache-control': 'no-store' });
+    }
+    if (!allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
+    try {
+      const body = await handleFullPaperTranslation(request, env);
+      return new Response(body, { headers: {
+        ...corsHeaders(origin, env),
+        ...RESPONSE_SECURITY_HEADERS,
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'private, no-store',
+      } });
+    } catch (error) {
+      const knownError = error instanceof AIExplanationError;
+      const code = knownError ? error.code : 'AI_UNAVAILABLE';
+      const status = knownError ? error.status : 502;
+      captureWorkerTranslationFailure(code, status);
+      return json(
+        { code, ...(knownError && error.quota ? { quota: error.quota } : {}) },
+        status,
+        { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
+      );
+    }
+  }
   // One passage, explained in place. Same daily allowance as /ai/rewrite —
   // it is the same model doing the same kind of work, just less of it — so it
   // is deliberately NOT free: a route that spends nothing is a route with no
@@ -448,15 +487,51 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       );
     }
   }
+  if (url.pathname === READ_ALOUD_PATH || url.pathname === VOICE_PAPERS_PATH) {
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, corsHeaders(origin, env));
+    if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
+    try {
+      if (url.pathname === VOICE_PAPERS_PATH) {
+        return json(await handleVoicePapers(request, env), 200, { ...corsHeaders(origin, env), 'cache-control': 'private, no-store' });
+      }
+      const { body, type, key, size } = await handleReadAloud(request, env, context ? work => context.waitUntil(work) : undefined);
+      // The audio's name, which the viewer hands back to mark a paper whose every paragraph has audio.
+      return new Response(body, {
+        headers: {
+          ...corsHeaders(origin, env),
+          ...(key ? { 'x-tts-audio': key, 'access-control-expose-headers': 'retry-after, x-tts-audio' } : {}),
+          'content-type': type,
+          ...(size === undefined ? {} : { 'content-length': String(size) }),
+          'cache-control': 'private, no-store',
+        },
+      });
+    } catch (error) {
+      captureWorkerException(error);
+      const knownError = error instanceof AIExplanationError;
+      return json(
+        {
+          code: knownError ? error.code : 'AI_UNAVAILABLE',
+          ...(knownError && error.quota ? { quota: error.quota } : {}),
+        },
+        knownError ? error.status : 502,
+        { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
+      );
+    }
+  }
   if (url.pathname === '/ai/rewrite') {
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, corsHeaders(origin, env));
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
     try {
       const sessions = env.PAPER_REWRITE_SESSION;
       if (!sessions) throw new AIExplanationError('AI_NOT_CONFIGURED', 503);
-      // One object per request isolates generation CPU. Forward the body
-      // directly so the Free Worker does not execute per model fragment.
-      return await sessions.get(sessions.newUniqueId()).fetch(request);
+      // One object per request isolates generation CPU; its answer is relayed
+      // as it streams, so the Free Worker does not execute per model fragment.
+      // The request's own body, a few kilobytes, is read here first: the object
+      // can refuse before reading it, and a body still streaming into an object
+      // that has answered throws in the runtime.
+      const body = await readBoundedBytes(request, MAX_REWRITE_REQUEST_BYTES);
+      if (!body) throw new AIExplanationError('AI_REQUEST_TOO_LARGE', 413);
+      return await sessions.get(sessions.newUniqueId()).fetch(new Request(request, { body }));
     } catch (error) {
       captureWorkerException(error);
       const knownError = error instanceof AIExplanationError;
@@ -499,32 +574,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405, corsHeaders(origin, env));
   if (url.pathname === '/health') {
-    return json({
-      ok: true,
-      aiConfigured: Boolean(env.GEMINI_API_KEY || isNanConfigured(env) || isAnthropicConfigured(env)),
-      openAlexConfigured: Boolean(env.OPENALEX_API_KEY),
-      adsConfigured: Boolean(env.NASA_ADS_API_TOKEN),
-      scopusConfigured: isScopusEgressConfigured(env),
-      // Absent means PubMed runs on NCBI's anonymous 3 req/s rather than 10, so
-      // it belongs in the report even though the route works without it.
-      pubmedKeyConfigured: Boolean(env.NCBI_API_KEY),
-      // Not the same kind of flag as PubMed's, despite the shape. Measured on
-      // 2026-08-24, Semantic Scholar's anonymous pool refused 9 of 10 requests
-      // from the Worker and 10 of 10 from a residential address, so absent here
-      // does not mean "slower": it means `/sources/s2` and `/related` are dead.
-      // Present has been the difference between 0/6 and 5/6 since 2026-09-02.
-      semanticScholarKeyConfigured: Boolean(env.SEMANTIC_SCHOLAR_API_KEY),
-      emailConfigured: Boolean(
-        env.NOTIFICATION_STORE
-        && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL,
-      ),
-      publishingConfigured: isServiceAccountConfigured(env),
-      // The `[version_metadata]` binding: which deploy is answering. `tag` is
-      // the one given to `wrangler deploy --tag`, and null for an untagged one.
-      version: env.CF_VERSION_METADATA
-        ? { id: env.CF_VERSION_METADATA.id, tag: env.CF_VERSION_METADATA.tag || null }
-        : null,
-    }, 200, corsHeaders(origin, env));
+    return json(getConfigurationHealth(env), 200, corsHeaders(origin, env));
   }
   if (url.pathname === '/health/email') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
@@ -624,6 +674,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
     } catch (error) {
       captureWorkerException(error);
       return upstreamFailureResponse('/oa', error as ProviderError, origin, env, 'Open-access lookup unavailable');
+    }
+  }
+  if (url.pathname === INSTITUTION_LOGO_PATH) {
+    try {
+      return await handleInstitutionLogo(request, env);
+    } catch (error) {
+      captureWorkerException(error);
+      return json({ code: 'LOGO_UNAVAILABLE' }, 502, { ...corsHeaders(origin, env), 'cache-control': 'no-store' });
     }
   }
   if (url.pathname === '/pdf') {

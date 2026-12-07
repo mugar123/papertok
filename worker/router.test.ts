@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
 import worker from './index.ts';
 import { routeForLog } from './router.ts';
+import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
 import { PAPER_STORE_PING_CRON } from './paper-store.ts';
+import { resetAccessTokenCache } from './firebase-service-account.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import type { WorkerEnv } from './env.ts';
 import type { TestGlobals, TestNamespace } from './test-types.ts';
@@ -16,14 +18,14 @@ const request = (path: string, method = 'GET', origin = ORIGIN) => new Request(`
   headers: origin ? { origin } : {},
 });
 
-for (const path of ['/missing', '/share/paper/missing', '/account/delete', '/related', '/notifications/unsubscribe']) {
+for (const path of ['/missing', '/share/paper/missing', '/account/delete', '/related', '/notifications/unsubscribe', '/notifications/opt-in', '/author-portrait', '/author-portrait/photo']) {
   test(`OPTIONS ${path} runs before route access checks`, async () => {
     const response = await worker.fetch(request(path, 'OPTIONS'), {});
     assert.equal(response.status, 204);
     assert.equal(await response.text(), '');
     assert.equal(response.headers.get('access-control-allow-origin'), ORIGIN);
     assert.equal(response.headers.get('vary'), 'Origin');
-    assert.equal(response.headers.get('access-control-allow-methods'), 'GET, POST, PUT, OPTIONS');
+    assert.equal(response.headers.get('access-control-allow-methods'), 'GET, POST, PUT, DELETE, OPTIONS');
     assert.equal(response.headers.get('access-control-allow-headers'), 'authorization, content-type');
     assert.equal(response.headers.get('access-control-max-age'), '86400');
   });
@@ -33,6 +35,23 @@ test('a disallowed preflight still returns 204 without granting CORS', async () 
   const response = await worker.fetch(request('/account/delete', 'OPTIONS', 'https://other.example'), {});
   assert.equal(response.status, 204);
   assert.equal(response.headers.get('access-control-allow-origin'), null);
+});
+
+test('the digest visit route rejects unsupported methods, foreign origins and unauthenticated writes', async () => {
+  const path = '/notifications/visit';
+  const foreign = await worker.fetch(request(path, 'POST', 'https://other.example'), {});
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+
+  const wrongMethod = await worker.fetch(request(path), {});
+  assert.equal(wrongMethod.status, 405);
+  assert.deepEqual(await wrongMethod.json(), { code: 'EMAIL_METHOD_NOT_ALLOWED' });
+
+  const anonymous = await worker.fetch(request(path, 'POST'), {});
+  assert.equal(anonymous.status, 401);
+  assert.deepEqual(await anonymous.json(), { code: 'EMAIL_AUTH_REQUIRED' });
+  assert.equal(anonymous.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.equal(anonymous.headers.get('cache-control'), 'no-store');
 });
 
 test('unknown paths preserve GET 404 and other-method 405 with allowed-origin CORS', async () => {
@@ -89,7 +108,11 @@ test('a relayed refusal leaves one log line with the route and status, without t
   let warnings: unknown[][];
   try {
     warnings = await warningsDuring(async () => {
-      response = await worker.fetch(request('/openalex/works/W2741809807?search=my+private+question'), {
+      // A lookup by id is counted against its caller, so it needs one.
+      const lookup = request('/openalex/works/W2741809807?search=my+private+question');
+      lookup.headers.set('cf-connecting-ip', '192.0.2.1');
+      response = await worker.fetch(lookup, {
+        PDF_RATE_LIMIT_SECRET: 'test-only-pdf-rate-limit-key-32-bytes',
         REQUEST_QUOTA_LEDGER: {
           idFromName: ((): unknown => 'quota-id') as TestNamespace['idFromName'],
           get: ((): Pick<DurableObjectStub, 'fetch'> => ({ fetch: async () => new Response(JSON.stringify({ accepted: true })) })) as TestNamespace['get'],
@@ -249,6 +272,46 @@ function consoleLines(t: TestContext) {
 
 const minute = { scheduledTime: Date.parse('2026-10-31T21:43:00Z'), cron: PAPER_STORE_PING_CRON };
 
+test('configured photo cleanup uses the minute cron every ten minutes and leaves the paper ping running', async t => {
+  resetAccessTokenCache();
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const key = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
+  assert.ok(key instanceof ArrayBuffer);
+  const { store, PAPER_STORE } = countingPaperStore();
+  let queries = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    if (input === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test-token', expires_in: 3600 });
+    assert.ok(input.endsWith('/documents:runQuery'));
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.structuredQuery.from[0].collectionId, 'authorPortraitUploads');
+    queries++;
+    return Response.json([]);
+  });
+  const env = { PAPER_STORE, AUTHOR_PORTRAITS: {} as R2Bucket,
+    FIREBASE_PROJECT_ID: 'portrait-schedule-test', FIREBASE_SERVICE_ACCOUNT_EMAIL: 'worker@portrait-schedule-test.iam.gserviceaccount.com',
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: `-----BEGIN PRIVATE KEY-----\n${Buffer.from(key).toString('base64')}\n-----END PRIVATE KEY-----` };
+  const pending: Promise<unknown>[] = [];
+  const context = { waitUntil: (job: Promise<unknown>) => { pending.push(job); } };
+  await worker.scheduled(minute, env, context);
+  assert.equal(queries, 0);
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:50:00Z') }, env, context);
+  await Promise.all(pending);
+  assert.equal(queries, 1);
+  assert.equal(store.statements, 2);
+  assert.equal(pending.length, 1);
+});
+
+test('portrait metadata routing preserves unconfigured, validation and method responses', async () => {
+  const path = '/author-portrait?orcid=0000-0001-6128-3356';
+  const response = await worker.fetch(request(path), {});
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { portrait: null, status: 'not-configured' });
+  assert.equal((await worker.fetch(request('/author-portrait?orcid=invalid'), {})).status, 400);
+  assert.equal((await worker.fetch(request(path, 'POST'), {})).status, 405);
+  assert.equal((await worker.fetch(request(path, 'GET', 'https://other.example'), {})).status, 403);
+});
+
 test('the minute cron runs one statement on the paper store, no other job and no log line', async t => {
   const lines = consoleLines(t);
   const { store, PAPER_STORE } = countingPaperStore();
@@ -317,4 +380,30 @@ test('a handled feed refusal exposes only its version id to allowed browser orig
   assert.equal(disallowed.status, 403);
   assert.equal(disallowed.headers.get('access-control-allow-origin'), null);
   assert.equal(disallowed.headers.get('access-control-expose-headers'), null);
+});
+
+test('the welcome opt-in route refuses a foreign origin, and its errors keep their status and code, uncached', async t => {
+  const path = '/notifications/opt-in';
+  const foreign = await worker.fetch(request(path, 'POST', 'https://other.example'), {});
+  assert.equal(foreign.status, 403);
+  assert.deepEqual(await foreign.json(), { code: 'EMAIL_ORIGIN_NOT_ALLOWED' });
+  assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+
+  // A signed-in reader whose body names no consent.
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    users: [{ localId: 'reader', email: 'reader@example.com', emailVerified: true }],
+  })));
+  const NOTIFICATION_STORE = Object.fromEntries(['get', 'put', 'list', 'delete'].map(method => [method, async () => {
+    throw new Error(`the refused request reached KV ${method}`);
+  }])) as unknown as KVNamespace;
+  const refused = await worker.fetch(new Request(`https://api.papertok.test${path}`, {
+    method: 'POST',
+    headers: { origin: ORIGIN, authorization: `Bearer ${fakeIdToken()}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ interests: ['cs.LG'] }),
+  }), { FIREBASE_WEB_API_KEY: 'firebase-web-key', NOTIFICATION_STORE });
+
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { code: 'EMAIL_INVALID_REQUEST' });
+  assert.equal(refused.headers.get('access-control-allow-origin'), ORIGIN);
+  assert.equal(refused.headers.get('cache-control'), 'no-store');
 });
