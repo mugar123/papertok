@@ -234,6 +234,54 @@ test('one ORCID claim excludes another authenticated account holding the same OR
   assert.deepEqual(await eligibility.json(), { eligible: false, owned: false, orcid: ORCID, reason: 'already-claimed' });
 });
 
+test('a claim whose owner no longer holds that connection does not lock the iD for its verified holder', async t => {
+  const changes: Array<[string, (admin: ReturnType<typeof memoryAdmin>) => Promise<unknown>]> = [
+    ['account gone', async admin => admin.commit([{ delete: admin.name(['users', 'bob']) }])],
+    ['another iD', async admin => admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, id: OTHER_ORCID } })])],
+    ['a newer connection', async admin => admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, connectedAt: '2026-12-02T10:00:00.000Z' } })])],
+  ];
+  for (const [label, change] of changes) {
+    for (const method of ['POST', 'DELETE']) {
+      const { env, admin, storage } = fixture(t, memoryAdmin({ 'users/alice': { orcid: connection }, 'users/bob': { orcid: connection } }));
+      assert.equal((await handleAuthorPortraitUpload(request('POST', { uid: 'bob' }), env, { admin })).status, 200);
+      const stale = String(admin.documents.get(`authorPortraits/${ORCID}`)?.objectKey);
+      await change(admin);
+      const eligibility = await handleAuthorPortraitUpload(request('GET', { path: '/author-portrait/ownership' }), env, { admin });
+      assert.deepEqual(await eligibility.json(), { eligible: true, owned: false, orcid: ORCID }, label);
+      assert.equal((await handleAuthorPortraitUpload(request(method), env, { admin })).status, 200, `${label} ${method}`);
+      assert.equal(storage.objects.has(stale), false, label);
+      assert.equal(admin.documents.has('users/bob/orcid/portrait'), false, label);
+      assert.equal(admin.documents.get(`authorPortraits/${ORCID}`)?.ownerUid, method === 'POST' ? UID : undefined, label);
+      assert.equal(storage.objects.size, method === 'POST' ? 1 : 0, label);
+    }
+  }
+});
+
+test('a stale claim renewed while it is being retired is kept, and the other upload is refused', async t => {
+  const { env, admin, storage } = fixture(t, memoryAdmin({ 'users/alice': { orcid: connection }, 'users/bob': { orcid: connection } }));
+  assert.equal((await handleAuthorPortraitUpload(request('POST', { uid: 'bob' }), env, { admin })).status, 200);
+  const reconnected = { ...connection, connectedAt: '2026-12-02T10:00:00.000Z' };
+  await admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, id: OTHER_ORCID } })]);
+  const commit = admin.commit.bind(admin);
+  let renewed = false;
+  t.mock.method(admin, 'commit', async (writes: FirestoreWrite[]) => {
+    if (!renewed && writes.some(write => write.update?.name.includes('/authorPortraits/') && decodeFields(write.update.fields).active === false)) {
+      // Bob reconnects the iD and replaces his photo before the retirement commits.
+      renewed = true;
+      await commit([mergeWrite(admin.name(['users', 'bob']), { orcid: reconnected })]);
+      await commit([mergeWrite(admin.name(['authorPortraits', ORCID]), { connectionAt: reconnected.connectedAt, objectKey: 'renewed-key' })]);
+      await storage.put('renewed-key', new Uint8Array(png()));
+    }
+    await commit(writes);
+  });
+  assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 409);
+  const claim = admin.documents.get(`authorPortraits/${ORCID}`);
+  assert.equal(claim?.ownerUid, 'bob');
+  assert.equal(claim?.active, true);
+  assert.equal(storage.objects.has('renewed-key'), true);
+  assert.ok(await readUploadedAuthorPortrait(ORCID, env, { admin }));
+});
+
 test('a concurrent upload cannot overwrite the winning claim or delete its bytes', async t => {
   const { env, admin, storage } = fixture(t);
   let release = () => {};

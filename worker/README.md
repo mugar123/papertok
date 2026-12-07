@@ -2524,11 +2524,17 @@ with the claim as the author's permission to publish the photo. The image must
 be square, 64 to 512 pixels a side and at most 262,144 bytes. The Worker drops
 optional PNG chunks other than `tRNS`, `sRGB`, `gAMA`, `cHRM` and `pHYs`, and
 JPEG `APP` and comment segments (EXIF, text, colour profiles), before storing
-it. Another account cannot replace a photo it does
-not own (`409 PORTRAIT_ALREADY_CLAIMED`). `DELETE /author-portrait/photo?orcid=<iD>`
+it. Two accounts can connect the same iD. Another account cannot replace or
+remove a photo while its owner still holds the ORCID connection it was
+published under (`409 PORTRAIT_ALREADY_CLAIMED`). Once the owner has lost that
+connection (the account is gone, connected another iD or connected again), the
+photo is no longer served, and an upload or removal by an account holding the
+iD first revokes it as described below; a change to that photo meanwhile makes
+the request `409 PORTRAIT_CHANGED`. `DELETE /author-portrait/photo?orcid=<iD>`
 removes the signed-in account's photo, and
 `GET /author-portrait/ownership?orcid=<iD>` answers
-`{ eligible, owned, orcid, reason? }` for the signed-in account.
+`{ eligible, owned, orcid, reason? }` for the signed-in account, with
+`reason: already-claimed` only for a photo whose owner still holds its connection.
 
 `GET /author-portrait/photo?orcid=<iD>&v=<version>` serves the image to anyone.
 A request with an `Origin` must use an allowed one. `v` is optional; when given
