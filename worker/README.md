@@ -2566,7 +2566,8 @@ and the commit that publishes the claim deletes that record. Cleanup marks a
 record revoked before deleting its image, so an upload still in flight cannot
 publish afterwards. When the minute cron fires on a minute that is a multiple
 of ten, it takes at most 20 records past their `cleanupAfter` and moves
-each one 10 minutes later before working on it. Once its image is no longer a
+each one 10 minutes later before working on it. A slice that fails reaches the
+Worker's error report, and a slice that defers records logs how many. Once its image is no longer a
 published claim's, a record loses its account ID, iD and connection date. When
 the image is not in R2 but its write may still land, the record keeps only the
 random key and is retried a day later. These records can outlive account
