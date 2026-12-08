@@ -56,7 +56,7 @@ function upstream(options: { record?: ReturnType<typeof orcidRecord>; person?: u
       const data = options.record ?? orcidRecord();
       const section = new URL(url).pathname.split('/').at(-1);
       if (section === 'person') return Response.json({ ...data.person, path: `/${data['orcid-identifier'].path}/person` });
-      if (section === 'employments' || section === 'educations' || section === 'works') {
+      if (section === 'employments' || section === 'educations') {
         const activities: Record<string, unknown> = data['activities-summary'];
         const activity = activities[section];
         return Response.json({ ...(activity && typeof activity === 'object' ? activity : {}), path: `/${data['orcid-identifier'].path}/${section}` });
@@ -153,13 +153,19 @@ test('does not use private researcher links or a different record returned for t
   assert.equal((await fixture(mismatch.fetcher, () => handleAuthorPortrait(request(), environment()))).status, 502);
 });
 
-test('requires identity evidence beyond a matching name, and accepts a declared profile with a matching ROR affiliation', async () => {
-  for (const [affiliation, expected] of [[undefined, 'not-found'], [{ '@type': 'Organization', sameAs: 'https://ror.org/012345678', url: 'https://people.university.edu/' }, 'found']] as const) {
-    const { fetcher } = upstream({ person: person({ sameAs: [], affiliation }) });
-    const result = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
-    const answer = await result.json<Answer>();
-    assert.equal(answer.status, expected);
-    if (answer.portrait) { assert.equal(answer.portrait.identityEvidence, 'declared-profile'); assert.equal(answer.portrait.source, 'institutional'); }
+test('accepts a profile only when it names the exact ORCID iD, whatever else it shares with the record', async () => {
+  const affiliation = { '@type': 'Organization', sameAs: 'https://ror.org/012345678', url: 'https://people.university.edu/' };
+  const dois = ['10.1234/first', '10.1234/second'];
+  const data = orcidRecord();
+  const record = { ...data, 'activities-summary': { ...data['activities-summary'], works: { group: dois.map(value => ({
+    'work-summary': [{ visibility: 'public', 'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-relationship': 'self', 'external-id-value': value }] } }],
+  })) } } };
+  // The page has the record's name, links itself and shares an affiliation and two works with the record.
+  for (const sameAs of [[], ['https://orcid.org/0000-0001-5109-3700']]) {
+    const { fetcher, calls } = upstream({ record, person: person({ sameAs, affiliation, subjectOf: dois.map(identifier => ({ identifier })) }) });
+    const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
+    assert.deepEqual(await response.json(), { portrait: null, status: 'not-found', reason: 'identity-unverified' });
+    assert.deepEqual(calls.map(call => call.url), [`https://pub.orcid.org/v3.0/${ORCID}/person`, PROFILE]);
   }
 });
 
@@ -179,31 +185,11 @@ test('preserves institutional attribution for exact ORCID matches and reads educ
     assert.equal(answer.portrait?.identityEvidence, 'orcid');
     assert.equal(calls.filter(call => call.url.endsWith('/employments')).length, 1);
     assert.equal(calls.filter(call => call.url.endsWith('/educations')).length, education ? 1 : 0);
-    assert.ok(!calls.some(call => call.url.endsWith('/works')));
   }
 });
 
-test('keeps the two-publication identity fallback without downloading unrelated affiliations', async () => {
-  const data = orcidRecord();
-  const dois = ['10.1234/first', '10.1234/second'];
-  for (const visibility of ['public', 'limited']) {
-    const record = { ...data, 'activities-summary': { ...data['activities-summary'], works: { group: dois.map(value => ({
-      'work-summary': [{ visibility, 'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-relationship': 'self', 'external-id-value': value }] } }],
-    })) } } };
-    const { fetcher, calls } = upstream({ record, person: person({ sameAs: [], subjectOf: dois.map(identifier => ({ identifier })) }) });
-    const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
-    const answer = await response.json<Answer>();
-    if (visibility === 'public') {
-      assert.equal(answer.portrait?.source, 'personal');
-      assert.equal(answer.portrait?.identityEvidence, 'declared-profile');
-    } else assert.equal(answer.portrait, null);
-    assert.equal(calls.filter(call => call.url.endsWith('/works')).length, 1);
-    assert.ok(!calls.some(call => call.url.endsWith('/employments') || call.url.endsWith('/educations')));
-  }
-});
-
-test('reuses evidence sections across profile candidates and does not accept a mismatched section identity', async () => {
-  const affiliated = person({ sameAs: [], affiliation: { '@type': 'Organization', sameAs: 'https://ror.org/012345678', url: 'https://people.university.edu/' } });
+test('reads a later person on the page and does not accept an affiliation section of another record', async () => {
+  const affiliated = person({ affiliation: { '@type': 'Organization', sameAs: 'https://ror.org/012345678', url: 'https://people.university.edu/' } });
   const { fetcher, calls } = upstream({ person: [person({ ...affiliated, image: undefined }), affiliated] });
   const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
   assert.equal((await response.json<Answer>()).portrait?.source, 'institutional');
@@ -212,8 +198,7 @@ test('reuses evidence sections across profile candidates and does not accept a m
     ...orcidRecord()['activities-summary'].employments, path: '/0000-0001-5109-3700/employments',
   }) } });
   const rejected = await fixture(mismatch.fetcher, () => handleAuthorPortrait(request(), environment()));
-  assert.equal((await rejected.json<Answer>()).status, 'unavailable');
-  assert.ok(!mismatch.calls.some(call => call.url === PHOTO));
+  assert.deepEqual(await rejected.json(), { portrait: null, status: 'unavailable', reason: 'provider-unavailable' });
 });
 
 test('does not inherit a page license, accept a noncommercial license, or mistake a logo for a portrait', async () => {

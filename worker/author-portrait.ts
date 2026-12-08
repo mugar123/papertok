@@ -23,22 +23,17 @@ export interface AuthorPortrait {
   checkedAt: string;
   width: number;
   height: number;
-  identityEvidence: 'authenticated-orcid' | 'orcid' | 'declared-profile';
+  identityEvidence: 'authenticated-orcid' | 'orcid';
 }
 interface PortraitAnswer {
   portrait: AuthorPortrait | null;
   status: 'found' | 'not-found' | 'not-configured' | 'unavailable';
   reason?: PortraitReason;
 }
-interface Identity {
-  orcid: string;
-  name: string;
-  urls: URL[];
-  sections: Map<'employments' | 'educations' | 'works', Promise<Set<string>>>;
-}
+interface Identity { orcid: string; urls: URL[] }
 interface Configuration { mode: 'public-noncommercial' | 'member'; host: string; token?: string; hosts: Set<string> }
 interface Operation { signal: AbortSignal; calls: number; config: Configuration }
-interface GithubAccount { profile: string; avatar: string; defaultAvatar: boolean; blog: URL | null }
+interface GithubAccount { avatar: string; defaultAvatar: boolean; blog: URL | null }
 
 class PortraitError extends Error {
   readonly code: string;
@@ -134,48 +129,30 @@ function decodeJson(bytes: Uint8Array) {
 }
 
 function ror(value: unknown) { return text(value).replace(/^https:\/\/ror\.org\//, '').toLowerCase(); }
-function doi(value: unknown) { return text(value).replace(/^https:\/\/(?:dx\.)?doi\.org\//, '').toLowerCase(); }
 
 function readIdentity(data: RecordValue, expected: string): Identity {
   if (data.path !== `/${expected}/person`) throw new PortraitError('AUTHOR_PORTRAIT_INVALID_SOURCE', 502);
-  const name = publicField(data.name);
   const urls = list(record(data['researcher-urls'])['researcher-url']).slice(0, 20)
     .map(item => httpsUrl(record(publicField(item).url).value)).filter((url): url is URL => Boolean(url));
-  return { orcid: expected, name: [text(record(name['given-names']).value), text(record(name['family-name']).value)].filter(Boolean).join(' '), urls, sections: new Map() };
+  return { orcid: expected, urls };
 }
 
-function identitySection(identity: Identity, section: 'employments' | 'educations' | 'works', operation: Operation): Promise<Set<string>> {
-  const cached = identity.sections.get(section);
-  if (cached) return cached;
-  const pending = (async () => {
-    const response = await fetchBounded(new URL(`https://${operation.config.host}/v3.0/${identity.orcid}/${section}`), operation, 'orcid');
-    if (!response) return new Set<string>();
-    const data = decodeJson(response.bytes);
-    if (data.path !== `/${identity.orcid}/${section}`) throw new PortraitError('AUTHOR_PORTRAIT_INVALID_SOURCE', 502);
-    const identifiers = new Set<string>();
-    if (section === 'works') {
-      for (const group of list(data.group).slice(0, 100)) {
-        for (const summary of list(record(group)['work-summary']).slice(0, 3)) {
-          for (const id of list(record(publicField(summary)['external-ids'])['external-id'])) {
-            const entry = record(id);
-            if (entry['external-id-type'] === 'doi' && entry['external-id-relationship'] === 'self') identifiers.add(doi(entry['external-id-value']));
-          }
-        }
-      }
-    } else {
-      for (const group of list(data['affiliation-group']).slice(0, 30)) {
-        for (const summary of list(record(group).summaries).slice(0, 10)) {
-          const entry = publicField(record(summary)[section === 'employments' ? 'employment-summary' : 'education-summary']);
-          const organization = record(record(entry.organization)['disambiguated-organization']);
-          if (organization['disambiguation-source'] === 'ROR') identifiers.add(ror(organization['disambiguated-organization-identifier']));
-        }
-      }
+/** The ROR ids of the record's public employments or educations. */
+async function affiliationRors(orcid: string, section: 'employments' | 'educations', operation: Operation) {
+  const response = await fetchBounded(new URL(`https://${operation.config.host}/v3.0/${orcid}/${section}`), operation, 'orcid');
+  const identifiers = new Set<string>();
+  if (!response) return identifiers;
+  const data = decodeJson(response.bytes);
+  if (data.path !== `/${orcid}/${section}`) throw new PortraitError('AUTHOR_PORTRAIT_INVALID_SOURCE', 502);
+  for (const group of list(data['affiliation-group']).slice(0, 30)) {
+    for (const summary of list(record(group).summaries).slice(0, 10)) {
+      const entry = publicField(record(summary)[section === 'employments' ? 'employment-summary' : 'education-summary']);
+      const organization = record(record(entry.organization)['disambiguated-organization']);
+      if (organization['disambiguation-source'] === 'ROR') identifiers.add(ror(organization['disambiguated-organization-identifier']));
     }
-    identifiers.delete('');
-    return identifiers;
-  })();
-  identity.sections.set(section, pending);
-  return pending;
+  }
+  identifiers.delete('');
+  return identifiers;
 }
 
 function schemaNodes(html: string) {
@@ -198,31 +175,25 @@ function values(value: unknown): string[] {
   return list(value).flatMap(item => typeof item === 'string' ? [item] : [text(record(item)['@id']), text(record(item).value), text(record(item).url)]).filter(Boolean);
 }
 
-async function matchingAffiliation(affiliations: unknown[], identity: Identity, operation: Operation) {
+async function matchingAffiliation(affiliations: unknown[], orcid: string, operation: Operation) {
   const identifiers = affiliations.flatMap(value => {
     const organization = record(value);
     return [...values(organization['@id']), ...values(organization.sameAs), ...values(organization.identifier)].map(ror).filter(Boolean);
   });
   if (!identifiers.length) return false;
   for (const section of ['employments', 'educations'] as const) {
-    const rors = await identitySection(identity, section, operation);
+    const rors = await affiliationRors(orcid, section, operation);
     if (identifiers.some(id => rors.has(id))) return true;
   }
   return false;
 }
 
-async function identityEvidence(person: RecordValue, identity: Identity, page: URL, account: GithubAccount | null, operation: Operation): Promise<AuthorPortrait['identityEvidence'] | null> {
-  const ids = [...values(person['@id']), ...values(person.sameAs), ...values(person.identifier)];
-  if (ids.some(id => orcidId(id) === identity.orcid)) return 'orcid';
-  if (!identity.name || normalizedName(person.name) !== normalizedName(identity.name)) return null;
-  const linked = values(person.url).some(value => httpsUrl(value, page.href)?.href === page.href)
-    || (account && values(person.sameAs).some(value => httpsUrl(value)?.href === account.profile));
-  if (!linked) return null;
-  if (await matchingAffiliation(list(person.affiliation), identity, operation)) return 'declared-profile';
-  const publications = new Set(list(person.subjectOf).flatMap(work => [...values(record(work).identifier), ...values(record(work).url)]).map(doi).filter(Boolean));
-  if (publications.size < 2) return null;
-  const dois = await identitySection(identity, 'works', operation);
-  return [...publications].filter(id => dois.has(id)).length >= 2 ? 'declared-profile' : null;
+/**
+ * A page identifies the author only by naming the exact iD. The record's name, affiliations
+ * and works are its owner's own claims, so a page that merely shares them proves nothing.
+ */
+function namesOrcid(person: RecordValue, orcid: string) {
+  return [...values(person['@id']), ...values(person.sameAs), ...values(person.identifier)].some(id => orcidId(id) === orcid);
 }
 
 function licenseUrl(value: unknown) {
@@ -245,7 +216,7 @@ async function githubAccount(url: URL, operation: Operation): Promise<GithubAcco
   const avatar = httpsUrl(data.avatar_url);
   if (data.type !== 'User' || !profile || githubLogin(profile).toLowerCase() !== login.toLowerCase() || !avatar
     || !['avatars.githubusercontent.com', 'github.com'].includes(avatar.hostname)) return null;
-  return { profile: profile.href.replace(/\/$/, ''), avatar: avatar.href, defaultAvatar: /\/(?:identicons|default)(?:\/|\.)/i.test(avatar.pathname), blog: httpsUrl(data.blog) };
+  return { avatar: avatar.href, defaultAvatar: /\/(?:identicons|default)(?:\/|\.)/i.test(avatar.pathname), blog: httpsUrl(data.blog) };
 }
 
 async function inspectProfile(page: URL, identity: Identity, account: GithubAccount | null, operation: Operation): Promise<PortraitAnswer> {
@@ -254,8 +225,7 @@ async function inspectProfile(page: URL, identity: Identity, account: GithubAcco
   const nodes = schemaNodes(new TextDecoder().decode(response.bytes));
   let reason: PortraitReason = 'identity-unverified';
   for (const person of nodes.filter(node => schemaType(node, 'Person')).slice(0, 6)) {
-    const evidence = await identityEvidence(person, identity, response.url, account, operation);
-    if (!evidence) continue;
+    if (!namesOrcid(person, identity.orcid)) continue;
     reason = 'image-unverified';
     for (const entry of list(person.image).slice(0, 2)) {
       const raw = record(entry);
@@ -278,11 +248,11 @@ async function inspectProfile(page: URL, identity: Identity, account: GithubAcco
       const size = readPortraitDimensions(downloaded.bytes);
       if (!size || size.contentType !== downloaded.type) continue;
       const institutional = !isGithub && await matchingAffiliation(list(person.affiliation).filter(value =>
-        values(record(value).url).some(value => httpsUrl(value)?.hostname === response.url.hostname)), identity, operation);
+        values(record(value).url).some(value => httpsUrl(value)?.hostname === response.url.hostname)), identity.orcid, operation);
       return { status: 'found', portrait: {
         imageUrl: downloaded.url.href, source: isGithub ? 'github' : institutional ? 'institutional' : 'personal',
         sourceUrl: response.url.href, credit, licenseUrl: license, usageBasis: 'explicit-license', checkedAt: new Date().toISOString(),
-        width: size.width, height: size.height, identityEvidence: evidence,
+        width: size.width, height: size.height, identityEvidence: 'orcid',
       } };
     }
   }
@@ -381,7 +351,7 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
       });
       if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
       return resolvePortrait(orcid, config, signal);
-    }, { canonicalParams: { orcid, version: 2, mode: config.mode, hosts: [...config.hosts].sort().join(',') } });
+    }, { canonicalParams: { orcid, version: 3, mode: config.mode, hosts: [...config.hosts].sort().join(',') } });
     if (uploads) {
       const responseHeaders = new Headers(response.headers);
       responseHeaders.set('cache-control', 'no-store');

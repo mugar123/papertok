@@ -243,6 +243,11 @@ export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
  * starts only from the reader's own yes. Pablo approved this text and asked
  * for its release on 2026-12-06; the three bullets are at the dialog's limit,
  * so the summary and this instant stay as 2026-11-26.15 left them.
+ *
+ * On 2026-12-07 the list of services stopped saying that the server asks
+ * ORCID for an author's works to find a photo: it no longer does, since a
+ * page counts only when it names the author's iD. The sentence says less
+ * than before, so it joined this text without a version.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 
