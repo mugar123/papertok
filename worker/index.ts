@@ -6,7 +6,7 @@ import { runEmailNotificationSchedule } from './email-notifications.ts';
 import { PAPER_HARVEST_CRON } from './paper-harvest.ts';
 import { PAPER_STORE_PING_CRON, pingPaperStore } from './paper-store.ts';
 import { handleRequest, routeForLog } from './router.ts';
-import { captureWorkerResponseFailure } from './error-tracking.ts';
+import { captureWorkerException, captureWorkerResponseFailure } from './error-tracking.ts';
 
 export default {
   // Workers Logs keeps console lines only (wrangler.toml turns invocation logs
@@ -32,7 +32,10 @@ export default {
     // the error report (instrumentation.ts).
     if (controller.cron === PAPER_STORE_PING_CRON) {
       if (authorPortraitUploadsConfigured(env) && Math.floor(controller.scheduledTime / 60000) % 10 === 0) {
-        context.waitUntil(runAuthorPortraitCleanup(env, controller.scheduledTime));
+        // Nothing reports a rejection inside waitUntil, so this one is caught here.
+        context.waitUntil(runAuthorPortraitCleanup(env, controller.scheduledTime).then(result => {
+          if (result?.deferred) console.warn('Author portrait cleanup deferred entries', result.deferred);
+        }, (error: unknown) => { captureWorkerException(error, 'schedule'); }));
       }
       return pingPaperStore(env);
     }

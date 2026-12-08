@@ -1694,7 +1694,9 @@ line for each `POST /store/papers` slower than 1.5 s (see Slow feed requests bel
 request whose call to the quota ledger threw (it names no reader; an error answer or a missing
 binding logs nothing), the daily receipt cleanup's `Author receipt cleanup failed` with an error
 code or class name and `Author receipt cleanup stopped at its cap` with a count (neither names an
-account or a paper; [Author save collection](#author-save-collection)), and one `{ route, status }`
+account or a paper; [Author save collection](#author-save-collection)), the portrait lines
+`Author portrait cleanup deferred entries` with a count and `Uploaded author portrait lookup failed`
+with an error class name (neither names an account or an iD), and one `{ route, status }`
 line from `worker/index.ts` for every 429 or 5xx answer, including an uncaught throw (logged as
 500). Its `route` is the fixed part of the path, such as `/openalex/works`, `/share` or
 `/notifications/unsubscribe`, never an id, a query string or an address. On the Workers Free plan
@@ -2425,9 +2427,10 @@ carries a portrait, with `imageUrl`, `source`, `sourceUrl`, `credit`,
 answer carries a fixed `reason`, such as `permission-unknown` or
 `avatar-unconfirmed`, and no image URL or detail of a rejected profile.
 `source` is `author`, `institutional`, `personal` or `github`. A photo the
-author uploaded (below) is looked up first, before the edge cache and whether
-or not external discovery is configured. It has `source: author`,
-`usageBasis: author-permission` and `identityEvidence: authenticated-orcid`.
+author uploaded (below) is looked up first, before the external discovery
+cache and whether or not external discovery is configured. It has
+`source: author`, `usageBasis: author-permission` and
+`identityEvidence: authenticated-orcid`.
 
 External discovery runs only when `AUTHOR_PORTRAIT_ORCID_MODE` is set. With no
 allowed hosts it still reads the ORCID record and a linked GitHub account, but
@@ -2501,15 +2504,24 @@ expire one minute after UTC midnight. A missing `PDF_RATE_LIMIT_SECRET` or
 ledger is `503 PROVIDER_QUOTA_NOT_CONFIGURED`; a spent allowance is
 `429 PROVIDER_RATE_LIMITED` with `Retry-After: 60`. A 429 from ORCID, GitHub
 or a profile host keeps its own `Retry-After`. When uploads are configured,
-every metadata request first reserves 60 per caller and 600 app-wide per
-minute, before any Firestore read.
+a request that misses the edge copy of the uploaded-photo lookup (below)
+reserves 60 per caller and 600 app-wide per minute before reading Firestore.
 
 The edge caches a found portrait for a day, a miss for an hour and an
 `unavailable` answer for two minutes, keyed by iD, mode, host list and resolver
-version. When uploads are configured, the browser gets `Cache-Control: no-store`,
-so each request looks for an uploaded or revoked photo before using the edge
-copy. ORCID refusing the request, or a malformed `/person` answer, is an error,
-not a missing portrait.
+version. When uploads are configured, the edge also keeps the uploaded-photo
+answer for 60 seconds, under its own key, and the browser gets
+`Cache-Control: no-store`. After an upload, a replacement or a removal the
+metadata answer can therefore be up to a minute old in each Cloudflare
+location. The photo route is not cached, so a removed image stops being served
+at once, and for that minute the answer can still say `found` with an `imageUrl`
+that answers `404`: the removed photo's, or the replaced one's, since its `v` is
+no longer the current version. A client must treat a photo that fails to load
+as no photo. A refused
+allowance is not cached. When the Firestore read of that lookup fails, the
+failure is not cached either: external discovery answers if it is configured,
+and otherwise the request is `502 AUTHOR_PORTRAIT_UNAVAILABLE`. ORCID refusing the request, or a malformed `/person`
+answer, is an error, not a missing portrait.
 
 ### Author-provided photos
 
@@ -2522,12 +2534,20 @@ iD on `orcid.org`. `permission=author-permission` is required and is stored
 with the claim as the author's permission to publish the photo. The image must
 be square, 64 to 512 pixels a side and at most 262,144 bytes. The Worker drops
 optional PNG chunks other than `tRNS`, `sRGB`, `gAMA`, `cHRM` and `pHYs`, and
-JPEG `APP` and comment segments (EXIF, text, colour profiles), before storing
-it. Another account cannot replace a photo it does
-not own (`409 PORTRAIT_ALREADY_CLAIMED`). `DELETE /author-portrait/photo?orcid=<iD>`
+JPEG comment segments and `APP` segments (EXIF, text, colour profiles) other
+than Adobe's `APP14` colour-transform marker (identifier `Adobe` and 7 bytes of
+flags, nothing longer), before storing it. Two accounts can connect the same iD. Another account cannot replace or
+remove a photo while its owner still holds the ORCID connection it was
+published under (`409 PORTRAIT_ALREADY_CLAIMED`). Once the owner has lost that
+connection (the account is gone, connected another iD or connected again), the
+photo is no longer served, and an upload or removal by an account holding the
+iD first revokes it as described below. If its owner publishes it again
+meanwhile, the photo is kept: the upload answers `409 PORTRAIT_CHANGED`, and the
+removal still answers for the caller's own photo. `DELETE /author-portrait/photo?orcid=<iD>`
 removes the signed-in account's photo, and
 `GET /author-portrait/ownership?orcid=<iD>` answers
-`{ eligible, owned, orcid, reason? }` for the signed-in account.
+`{ eligible, owned, orcid, reason? }` for the signed-in account, with
+`reason: already-claimed` only for a photo whose owner still holds its connection.
 
 `GET /author-portrait/photo?orcid=<iD>&v=<version>` serves the image to anyone.
 A request with an `Origin` must use an allowed one. `v` is optional; when given
@@ -2565,7 +2585,8 @@ and the commit that publishes the claim deletes that record. Cleanup marks a
 record revoked before deleting its image, so an upload still in flight cannot
 publish afterwards. When the minute cron fires on a minute that is a multiple
 of ten, it takes at most 20 records past their `cleanupAfter` and moves
-each one 10 minutes later before working on it. Once its image is no longer a
+each one 10 minutes later before working on it. A slice that fails reaches the
+Worker's error report, and a slice that defers records logs how many. Once its image is no longer a
 published claim's, a record loses its account ID, iD and connection date. When
 the image is not in R2 but its write may still land, the record keeps only the
 random key and is retried a day later. These records can outlive account

@@ -134,6 +134,9 @@ function stripMetadata(bytes: Uint8Array, contentType: string) {
       if (marker === 0xd9) { parts.push(bytes.subarray(start, offset)); break; }
       const length = view.getUint16(offset);
       if ((marker === 0xc0 || marker === 0xc2) && ![1, 3].includes(bytes[offset + 7])) throw new UploadError('INVALID_PORTRAIT_IMAGE', 400);
+      // Adobe's APP14 (identifier and 7 bytes of flags) says how the colour
+      // components were transformed; without it some decoders show wrong colours.
+      const adobe = marker === 0xee && length === 14 && String.fromCharCode(...bytes.subarray(offset + 2, offset + 7)) === 'Adobe';
       offset += length;
       if (marker === 0xda) {
         while (offset < bytes.length) {
@@ -143,7 +146,7 @@ function stripMetadata(bytes: Uint8Array, contentType: string) {
           break;
         }
       }
-      if (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe) parts.push(bytes.subarray(start, offset));
+      if (adobe || (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe)) parts.push(bytes.subarray(start, offset));
     }
   }
   const result = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
@@ -206,20 +209,26 @@ export async function runAuthorPortraitCleanup(env: WorkerEnv, scheduledTime: nu
   return { inspected: pending.length, deferred };
 }
 
-async function revokePublished(uid: string, env: WorkerEnv, admin: PortraitAdmin, signal: AbortSignal, onlyConnectionAt?: string) {
+/**
+ * Revokes the claim `uid` owns: the one its pointer names, or `orcid`'s,
+ * whose pointer may be gone. The pointer is deleted only with its own claim.
+ */
+async function revokePublished(uid: string, env: WorkerEnv, admin: PortraitAdmin, signal: AbortSignal, { onlyConnectionAt, orcid }: { onlyConnectionAt?: string; orcid?: string } = {}) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const pointer = await admin.getDocument<Pointer, true>(pointerPath(uid), { withMeta: true });
-    if (!pointer) return;
-    const claim = await admin.getDocument<Claim, true>(claimPath(pointer.data.orcid), { withMeta: true });
+    const found = await admin.getDocument<Pointer, true>(pointerPath(uid), { withMeta: true });
+    const target = orcid ?? found?.data.orcid;
+    if (!target) return;
+    const pointer = found?.data.orcid === target ? found : null;
+    const claim = await admin.getDocument<Claim, true>(claimPath(target), { withMeta: true });
     if (onlyConnectionAt && claim?.data.connectionAt !== onlyConnectionAt) return;
     if (!claim || claim.data.ownerUid !== uid) {
-      await admin.commit([deleteWrite(admin.name(pointerPath(uid)), { updateTime: pointer.updateTime })]);
+      if (pointer) await admin.commit([deleteWrite(admin.name(pointerPath(uid)), { updateTime: pointer.updateTime })]);
       return;
     }
-    if (!claim.updateTime || !pointer.updateTime) throw new UploadError('PORTRAIT_OWNERSHIP_UNAVAILABLE', 503);
+    if (!claim.updateTime || (pointer && !pointer.updateTime)) throw new UploadError('PORTRAIT_OWNERSHIP_UNAVAILABLE', 503);
     if (claim.data.active) {
       try {
-        await admin.commit([mergeWrite(admin.name(claimPath(pointer.data.orcid)), { active: false }, { updateTime: claim.updateTime })]);
+        await admin.commit([mergeWrite(admin.name(claimPath(target)), { active: false }, { updateTime: claim.updateTime })]);
       } catch (error) { if (conflict(error)) continue; throw error; }
       continue;
     }
@@ -227,8 +236,8 @@ async function revokePublished(uid: string, env: WorkerEnv, admin: PortraitAdmin
     await during(() => env.AUTHOR_PORTRAITS!.delete([claim.data.objectKey, ...claim.data.previousKeys]), signal);
     try {
       await admin.commit([
-        deleteWrite(admin.name(claimPath(pointer.data.orcid)), { updateTime: claim.updateTime }),
-        deleteWrite(admin.name(pointerPath(uid)), { updateTime: pointer.updateTime }),
+        deleteWrite(admin.name(claimPath(target)), { updateTime: claim.updateTime }),
+        ...(pointer ? [deleteWrite(admin.name(pointerPath(uid)), { updateTime: pointer.updateTime })] : []),
       ]);
     } catch (error) { if (conflict(error)) continue; throw error; }
     return;
@@ -236,11 +245,30 @@ async function revokePublished(uid: string, env: WorkerEnv, admin: PortraitAdmin
   throw new UploadError('PORTRAIT_CHANGED', 409);
 }
 
+/**
+ * Another account's claim on `orcid` blocks `uid` only while its owner still
+ * holds the connection it was published under; `liveClaim` hides it otherwise.
+ * Two accounts can hold one verified iD, so connection alone decides.
+ */
+async function claimedByAnother(claim: Claim | null, orcid: string, uid: string, admin: PortraitAdmin) {
+  if (!claim || claim.ownerUid === uid) return false;
+  return connected((await admin.getDocument<User>(['users', claim.ownerUid])) ?? undefined, orcid, claim.connectionAt);
+}
+
+/**
+ * Retires another account's stale claim with the same preconditions as any
+ * revocation. Fencing it to the connection it was published under keeps a
+ * claim its owner renews meanwhile.
+ */
+async function retireStaleClaim(claim: Claim, orcid: string, env: WorkerEnv, admin: PortraitAdmin, signal: AbortSignal) {
+  await revokePublished(claim.ownerUid, env, admin, signal, { orcid, onlyConnectionAt: claim.connectionAt });
+}
+
 /** Revocation is committed before bytes are removed; failed cleanup remains retryable. */
 export async function revokeUploadedAuthorPortrait(uid: string, env: WorkerEnv, originalAdmin: PortraitAdmin = portraitAdmin(env), options: { signal?: AbortSignal; onlyConnectionAt?: string } = {}) {
   const signal = options.signal || AbortSignal.timeout(OPERATION_MS);
   const admin = limitedAdmin(originalAdmin, signal);
-  await revokePublished(uid, env, admin, signal, options.onlyConnectionAt);
+  await revokePublished(uid, env, admin, signal, { onlyConnectionAt: options.onlyConnectionAt });
   const pending = await admin.runQuery<PendingUpload>({ collectionId: 'authorPortraitUploads', where: { field: 'ownerUid', value: uid }, limit: 20 });
   for (const upload of pending) {
     if (!options.onlyConnectionAt || upload.data.connectionAt === options.onlyConnectionAt) await cleanupPending(upload.id, env, admin, signal);
@@ -260,8 +288,13 @@ async function upload(request: Request, env: WorkerEnv, uid: string, orcid: stri
   if (pointer && pointer.orcid !== orcid) await revokeUploadedAuthorPortrait(uid, env, admin, { signal });
   let user = await admin.getDocument<User, true>(['users', uid], { withMeta: true });
   if (!user?.updateTime || !connected(user.data, orcid)) throw new UploadError('ORCID_NOT_CONNECTED', 403);
-  const previous = await admin.getDocument<Claim, true>(claimPath(orcid), { withMeta: true });
-  if (previous && previous.data.ownerUid !== uid) throw new UploadError('PORTRAIT_ALREADY_CLAIMED', 409);
+  let previous = await admin.getDocument<Claim, true>(claimPath(orcid), { withMeta: true });
+  if (previous && previous.data.ownerUid !== uid) {
+    if (await claimedByAnother(previous.data, orcid, uid, admin)) throw new UploadError('PORTRAIT_ALREADY_CLAIMED', 409);
+    await retireStaleClaim(previous.data, orcid, env, admin, signal);
+    previous = await admin.getDocument<Claim, true>(claimPath(orcid), { withMeta: true });
+    if (previous) throw new UploadError('PORTRAIT_CHANGED', 409);
+  }
   if (previous && !previous.updateTime) throw new UploadError('PORTRAIT_OWNERSHIP_UNAVAILABLE', 503);
   const bucket = env.AUTHOR_PORTRAITS!;
   if (previous?.data.previousKeys.length) await during(() => bucket.delete(previous.data.previousKeys), signal);
@@ -366,12 +399,14 @@ export async function handleAuthorPortraitUpload(request: Request, env: WorkerEn
     if (await during(() => resolvePortraitOrcid(request, env, input, signal), signal) !== input.orcid) throw new UploadError('AUTHOR_PORTRAIT_IDENTITY_MISMATCH', 400);
     if (ownership) {
       const claim = await admin.getDocument<Claim>(claimPath(input.orcid));
-      return json({ eligible: !claim || claim.ownerUid === identity.uid, owned: claim?.ownerUid === identity.uid && claim.active && claim.connectionAt === user?.orcid?.connectedAt, orcid: input.orcid,
-        ...(claim && claim.ownerUid !== identity.uid ? { reason: 'already-claimed' } : {}) }, 200, headers);
+      const another = await claimedByAnother(claim, input.orcid, identity.uid, admin);
+      return json({ eligible: !another, owned: claim?.ownerUid === identity.uid && claim.active && claim.connectionAt === user?.orcid?.connectedAt, orcid: input.orcid,
+        ...(another ? { reason: 'already-claimed' } : {}) }, 200, headers);
     }
     if (request.method === 'DELETE') {
       const claim = await admin.getDocument<Claim>(claimPath(input.orcid));
-      if (claim && claim.ownerUid !== identity.uid) throw new UploadError('PORTRAIT_ALREADY_CLAIMED', 409);
+      if (await claimedByAnother(claim, input.orcid, identity.uid, admin)) throw new UploadError('PORTRAIT_ALREADY_CLAIMED', 409);
+      if (claim && claim.ownerUid !== identity.uid) await retireStaleClaim(claim, input.orcid, env, admin, signal);
       await revokeUploadedAuthorPortrait(identity.uid, env, admin, { signal });
       return json({ portrait: null, status: 'removed' }, 200, headers);
     }

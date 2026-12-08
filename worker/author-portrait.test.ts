@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { dribblingFetch, settleWithin, withStubbedFetch } from '../src/test-support/deadline-harness.ts';
 import { handleAuthorPortrait } from './author-portrait.ts';
 import type { AuthorPortrait } from './author-portrait.ts';
 import type { WorkerEnv } from './env.ts';
+import { trackErrors } from './error-tracking.ts';
+import { MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { encodeFields } from './firestore-admin.ts';
 
@@ -71,10 +74,14 @@ function upstream(options: { record?: ReturnType<typeof orcidRecord>; person?: u
 async function fixture<T>(fetcher: typeof fetch, run: () => Promise<T>) {
   const globals = globalThis as CacheGlobals;
   const original = globals.caches;
-  const stored = new Map<string, Response>();
+  // Entries expire after their s-maxage, as at the edge.
+  const stored = new Map<string, { response: Response; expires: number }>();
   globals.caches = { default: {
-    match: async key => stored.get(key.url)?.clone(),
-    put: async (key, response) => { stored.set(key.url, response); },
+    match: async key => { const entry = stored.get(key.url); return entry && entry.expires > Date.now() ? entry.response.clone() : undefined; },
+    put: async (key, response) => {
+      const seconds = Number(/s-maxage=(\d+)/.exec(response.headers.get('cache-control') || '')?.[1] || 0);
+      stored.set(key.url, { response, expires: Date.now() + seconds * 1000 });
+    },
   } };
   try { return await withStubbedFetch(fetcher, run); }
   finally { if (original) globals.caches = original; else delete globals.caches; }
@@ -330,30 +337,48 @@ test('bounds oversized upstream bodies and keeps the total deadline armed while 
   assert.equal(response?.status, 502);
 });
 
-test('author uploads work without external harvesting and take precedence over a previously cached external portrait', async () => {
-  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
-  const encoded = Buffer.from(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer)).toString('base64');
-  const key = `-----BEGIN PRIVATE KEY-----\n${encoded}\n-----END PRIVATE KEY-----`;
-  const env = environment({
+let serviceAccountKey: Promise<string> | undefined;
+async function uploadsEnvironment(overrides: WorkerEnv = {}) {
+  serviceAccountKey ??= (async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const encoded = Buffer.from(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer)).toString('base64');
+    return `-----BEGIN PRIVATE KEY-----\n${encoded}\n-----END PRIVATE KEY-----`;
+  })();
+  return environment({
     AUTHOR_PORTRAITS: {} as WorkerEnv['AUTHOR_PORTRAITS'], FIREBASE_PROJECT_ID: 'portrait-test',
-    FIREBASE_SERVICE_ACCOUNT_EMAIL: 'portrait-reader@portrait-test.iam.gserviceaccount.com', FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: key,
+    FIREBASE_SERVICE_ACCOUNT_EMAIL: 'portrait-reader@portrait-test.iam.gserviceaccount.com', FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: await serviceAccountKey,
+    ...overrides,
   });
+}
+/** Firestore holding an uploaded claim for ORCID; anything else goes to the external upstream. */
+function uploadedClaim(external = upstream()) {
   const claim = { ownerUid: 'researcher', orcid: ORCID, connectionAt: '2026-01-01', active: true, version: 'v1', width: 128, height: 128, checkedAt: '2026-01-02T00:00:00.000Z', credit: 'Jane Doe', permission: 'author-permission' };
-  let published = false;
-  let connected = true;
-  const external = upstream();
+  const state: { published: boolean; connected: boolean; claimReads: number; failure?: () => Response | Promise<Response> } = { published: false, connected: true, claimReads: 0 };
   const fetcher: typeof fetch = async (input, init) => {
     const url = String(input);
     if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test-access-token', expires_in: 3600 });
-    if (url.endsWith(`/authorPortraits/${ORCID}`)) return published ? Response.json({ fields: encodeFields(claim) }) : new Response(null, { status: 404 });
-    if (url.endsWith('/users/researcher')) return Response.json({ fields: encodeFields({ orcid: connected ? { id: ORCID, host: 'orcid.org', connectedAt: claim.connectionAt } : null }) });
+    if (url.endsWith(`/authorPortraits/${ORCID}`)) {
+      state.claimReads++;
+      if (state.failure) return state.failure();
+      return state.published ? Response.json({ fields: encodeFields(claim) }) : new Response(null, { status: 404 });
+    }
+    if (url.endsWith('/users/researcher')) return Response.json({ fields: encodeFields({ orcid: state.connected ? { id: ORCID, host: 'orcid.org', connectedAt: claim.connectionAt } : null }) });
     return external.fetcher(input, init);
   };
+  return { state, fetcher };
+}
+
+test('author uploads work without external harvesting and take precedence over a previously cached external portrait', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-07T10:00:00.000Z') });
+  const env = await uploadsEnvironment();
+  const external = upstream();
+  const { state, fetcher } = uploadedClaim(external);
   await fixture(fetcher, async () => {
     const before = await handleAuthorPortrait(request(), env);
     assert.equal((await before.json<Answer>()).portrait?.source, 'personal');
     assert.equal(before.headers.get('cache-control'), 'no-store');
-    published = true;
+    state.published = true;
+    t.mock.timers.tick(61_000);
     for (const settings of [env, { ...env, AUTHOR_PORTRAIT_ORCID_MODE: undefined }]) {
       const response = await handleAuthorPortrait(request(), settings);
       const answer = await response.json<Answer>();
@@ -364,8 +389,99 @@ test('author uploads work without external harvesting and take precedence over a
       assert.ok(!JSON.stringify(answer).includes('ownerUid'));
     }
     assert.equal(external.calls.length, 3);
-    connected = false;
+    state.connected = false;
+    t.mock.timers.tick(61_000);
     const revoked = await handleAuthorPortrait(request(), { ...env, AUTHOR_PORTRAIT_ORCID_MODE: undefined });
     assert.equal((await revoked.json<Answer>()).portrait, null);
+  });
+});
+
+test('repeated lookups of one uploaded photo share the edge copy for a minute and spend the read allowance only on a miss', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-07T10:00:00.000Z') });
+  const ledger = inMemoryQuotaLedger();
+  const env = await uploadsEnvironment({ AUTHOR_PORTRAIT_ORCID_MODE: undefined, REQUEST_QUOTA_LEDGER: ledger.binding });
+  const { state, fetcher } = uploadedClaim();
+  state.published = true;
+  const readReservations = () => ledger.calls.filter(key => key.startsWith('author-portrait-read:')).length;
+  await fixture(fetcher, async () => {
+    // A refusal is not stored: the next request reads the photo.
+    assert.equal((await handleAuthorPortrait(request(), { ...env, REQUEST_QUOTA_LEDGER: undefined })).status, 503);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const response = await handleAuthorPortrait(request(), env);
+      assert.equal((await response.json<Answer>()).portrait?.source, 'author');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    assert.equal(readReservations(), 1);
+    assert.equal(state.claimReads, 1);
+    state.published = false;
+    assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
+    t.mock.timers.tick(61_000);
+    assert.deepEqual(await (await handleAuthorPortrait(request(), env)).json(), { portrait: null, status: 'not-configured' });
+    assert.equal(readReservations(), 2);
+    assert.equal(state.claimReads, 2);
+  });
+});
+
+test('a failed uploaded-photo lookup falls through to external discovery, is reported, and is not remembered as no photo', async () => {
+  const env = await uploadsEnvironment({ POSTHOG_PROJECT_TOKEN: 'phc_test' });
+  const external = upstream();
+  const { state, fetcher } = uploadedClaim(external);
+  state.failure = () => new Response(null, { status: 503 });
+  const reports: Array<Promise<ArrayBuffer>> = [];
+  const pending: Array<Promise<unknown>> = [];
+  const context = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise); } };
+  await fixture(async (input, init) => {
+    if (!String(input).includes('posthog.com')) return fetcher(input, init);
+    reports.push(new Response(init?.body).arrayBuffer());
+    return new Response('{}');
+  }, async () => {
+    const discovered = await trackErrors(env, context, 'http', () => handleAuthorPortrait(request(), env));
+    assert.equal(discovered.status, 200);
+    assert.equal((await discovered.json<Answer>()).portrait?.source, 'personal');
+    // The caller got a photo, so the report is the only trace of the failed read.
+    await Promise.all(pending);
+    const events = (await Promise.all(reports.map(async body => (JSON.parse(gunzipSync(Buffer.from(await body)).toString()) as { batch: Array<{ event: string; properties: Record<string, unknown> }> }).batch))).flat();
+    assert.deepEqual(events.map(event => [event.event, event.properties.operation]), [['$exception', 'http']]);
+    // Without discovery, the failure is still reported.
+    assert.equal((await handleAuthorPortrait(request(), { ...env, AUTHOR_PORTRAIT_ORCID_MODE: undefined })).status, 502);
+    state.failure = undefined;
+    state.published = true;
+    assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
+  });
+});
+
+test('a refused read allowance answers 429 and does not look for a photo elsewhere', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-07T10:00:00.000Z') });
+  const ledger = inMemoryQuotaLedger();
+  const env = await uploadsEnvironment({ REQUEST_QUOTA_LEDGER: ledger.binding });
+  const external = upstream();
+  const { state, fetcher } = uploadedClaim(external);
+  // Other callers have already spent this minute's allowance.
+  await reserveRequestQuota(ledger.binding, { periodKey: 'author-portrait-read:2026-12-07T10:00', subject: 'other callers', subjectLimit: MAX_LIMIT, globalLimit: MAX_LIMIT, amount: MAX_LIMIT });
+  await fixture(fetcher, async () => {
+    const refused = await handleAuthorPortrait(request(), env);
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get('retry-after'), '60');
+    assert.equal(state.claimReads, 0);
+    assert.deepEqual(external.calls, []);
+  });
+});
+
+test('a failure after the uploaded photo was read does not answer with a discovered photo instead', async () => {
+  const env = await uploadsEnvironment();
+  const { state, fetcher } = uploadedClaim(upstream());
+  state.published = true;
+  await fixture(fetcher, async () => {
+    const edge = (globalThis as CacheGlobals).caches!.default;
+    const put = edge.put;
+    let failed = false;
+    edge.put = async (key, response) => {
+      if (failed) return put(key, response);
+      failed = true;
+      throw new Error('cache unavailable');
+    };
+    try { assert.equal((await handleAuthorPortrait(request(), env)).status, 502); }
+    finally { edge.put = put; }
+    assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
   });
 });

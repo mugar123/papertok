@@ -3,6 +3,7 @@ import { isValidOrcidId } from '../src/utils/orcid-id.ts';
 import { readBoundedBytes } from './bounded-body.ts';
 import { callerSubject } from './caller-quota.ts';
 import type { WorkerEnv } from './env.ts';
+import { captureWorkerException } from './error-tracking.ts';
 import { allowedOrigins, corsHeaders, json } from './http.ts';
 import { cacheResponse, fetchWithDeadline } from './provider-runtime.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
@@ -304,21 +305,38 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
   if (!config && !uploads) return json({ portrait: null, status: 'not-configured' }, 200, headers);
   try {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(options.timeoutMs ?? 12000)]);
-    if (uploads) {
-      const now = Date.now();
-      const minute = new Date(now).toISOString().slice(0, 16);
-      const subject = await callerSubject(request, env, `author-portrait-read:${minute}`);
-      if (!subject) throw new PortraitError('PROVIDER_QUOTA_NOT_CONFIGURED', 503);
-      const quota = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, {
-        periodKey: `author-portrait-read:${minute}`, subject, subjectLimit: 60, globalLimit: 600,
-        expiresAt: (Math.floor(now / 60000) + 2) * 60000,
-      });
-      if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
-    }
     const orcid = await resolvePortraitOrcid(request, env, input, signal);
     if (!orcid) return json({ portrait: null, status: 'not-found', reason: 'no-orcid' }, 200, headers);
     if (uploads) {
-      const portrait = await readUploadedAuthorPortrait(orcid, env, { signal });
+      // The edge keeps the answer for a minute, so only a miss spends the read
+      // allowance and reads Firestore. A refusal or a failed read is thrown,
+      // and not stored.
+      let readFailed = false;
+      const readUploaded = async () => {
+        const now = Date.now();
+        const minute = new Date(now).toISOString().slice(0, 16);
+        const subject = await callerSubject(request, env, `author-portrait-read:${minute}`);
+        if (!subject) throw new PortraitError('PROVIDER_QUOTA_NOT_CONFIGURED', 503);
+        const quota = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, {
+          periodKey: `author-portrait-read:${minute}`, subject, subjectLimit: 60, globalLimit: 600,
+          expiresAt: (Math.floor(now / 60000) + 2) * 60000,
+        });
+        if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
+        try { return { portrait: await readUploadedAuthorPortrait(orcid, env, { signal }) }; }
+        catch (error) { readFailed = true; throw error; }
+      };
+      let portrait: AuthorPortrait | null = null;
+      try {
+        const uploaded = await cacheResponse(request, origin, env, 60, readUploaded, { canonicalParams: { orcid, kind: 'uploaded', version: 1 } });
+        ({ portrait } = await uploaded.json<{ portrait: AuthorPortrait | null }>());
+      } catch (error) {
+        // External discovery can still answer when the Firestore read fails. Any
+        // other failure, the caller leaving or the deadline ends the request.
+        if (!readFailed || !config || signal.aborted) throw error;
+        // The answer is a 200, so the failed read is reported here or nowhere.
+        captureWorkerException(error);
+        console.warn('Uploaded author portrait lookup failed', error instanceof Error ? error.name : typeof error);
+      }
       if (portrait) return json({ portrait, status: 'found' }, 200, headers);
     }
     if (!config) return json({ portrait: null, status: 'not-configured' }, 200, headers);

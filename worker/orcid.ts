@@ -254,12 +254,14 @@ export async function handleOrcidRequest(request: Request, env: WorkerEnv, origi
     const quota = await reserveOrcidQuota(env, identity.uid, pathname, now, {
       budget: 'writes', globalLimit: GENERAL_DAILY_WRITE_LIMIT, globalAmount: 3,
     });
-    const holder = await exchangeCode(env, host, code, redirectUri).catch(async (error: unknown) => {
+    // Nothing is written until the commit below, so a failure before it returns the units.
+    const returnWrites = async (error: unknown): Promise<never> => {
       await releaseOrcidWrites(env, quota);
       throw error;
-    });
+    };
+    const holder = await exchangeCode(env, host, code, redirectUri).catch(returnWrites);
     const orcid: OrcidConnection = { ...holder, host, connectedAt: new Date(now).toISOString() };
-    const previous = await admin.getDocument<{ orcid?: { connectedAt?: string } }>(['users', identity.uid]);
+    const previous = await admin.getDocument<{ orcid?: { connectedAt?: string } }>(['users', identity.uid]).catch(returnWrites);
     // One commit, so the state cannot be used again once the iD is written,
     // and the iD starts with no decisions about its works. It deletes only the
     // version of the pending state read above: a Disconnect or a new Connect

@@ -202,6 +202,20 @@ test('JPEG uploads strip EXIF, ICC and comments while retaining compressed image
   assert.deepEqual([...storage.objects.values()][0], new Uint8Array(expected));
 });
 
+test('JPEG uploads keep the Adobe colour-transform segment and drop any other APP14', async t => {
+  const { env, admin, storage } = fixture(t);
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAME/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgQGtAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB//9k=', 'base64');
+  // Identifier, DCT version 100, two flag words and transform 1 (YCbCr).
+  const adobe = Buffer.from([0xff, 0xee, 0, 14, ...Buffer.from('Adobe'), 0, 100, 0, 0, 0, 0, 1]);
+  const personal = Buffer.from('Adobe private camera and location');
+  const other = Buffer.concat([Buffer.from([0xff, 0xee, 0, personal.length + 2]), personal]);
+  const body = Buffer.concat([jpeg.subarray(0, 2), other, adobe, jpeg.subarray(2)]);
+  const req = request('POST', { body });
+  req.headers.set('content-type', 'image/jpeg');
+  assert.equal((await handleAuthorPortraitUpload(req, env, { admin })).status, 200);
+  assert.deepEqual([...storage.objects.values()][0], new Uint8Array(Buffer.concat([jpeg.subarray(0, 2), adobe, jpeg.subarray(20)])));
+});
+
 test('an optional OpenAlex author id must resolve to the authenticated ORCID before upload', async t => {
   const { env, admin, storage } = fixture(t);
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'caches');
@@ -232,6 +246,54 @@ test('one ORCID claim excludes another authenticated account holding the same OR
   assert.equal(storage.objects.size, 1);
   const eligibility = await handleAuthorPortraitUpload(request('GET', { uid: 'bob', path: '/author-portrait/ownership' }), env, { admin });
   assert.deepEqual(await eligibility.json(), { eligible: false, owned: false, orcid: ORCID, reason: 'already-claimed' });
+});
+
+test('a claim whose owner no longer holds that connection does not lock the iD for its verified holder', async t => {
+  const changes: Array<[string, (admin: ReturnType<typeof memoryAdmin>) => Promise<unknown>]> = [
+    ['account gone', async admin => admin.commit([{ delete: admin.name(['users', 'bob']) }])],
+    ['another iD', async admin => admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, id: OTHER_ORCID } })])],
+    ['a newer connection', async admin => admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, connectedAt: '2026-12-02T10:00:00.000Z' } })])],
+  ];
+  for (const [label, change] of changes) {
+    for (const method of ['POST', 'DELETE']) {
+      const { env, admin, storage } = fixture(t, memoryAdmin({ 'users/alice': { orcid: connection }, 'users/bob': { orcid: connection } }));
+      assert.equal((await handleAuthorPortraitUpload(request('POST', { uid: 'bob' }), env, { admin })).status, 200);
+      const stale = String(admin.documents.get(`authorPortraits/${ORCID}`)?.objectKey);
+      await change(admin);
+      const eligibility = await handleAuthorPortraitUpload(request('GET', { path: '/author-portrait/ownership' }), env, { admin });
+      assert.deepEqual(await eligibility.json(), { eligible: true, owned: false, orcid: ORCID }, label);
+      assert.equal((await handleAuthorPortraitUpload(request(method), env, { admin })).status, 200, `${label} ${method}`);
+      assert.equal(storage.objects.has(stale), false, label);
+      assert.equal(admin.documents.has('users/bob/orcid/portrait'), false, label);
+      assert.equal(admin.documents.get(`authorPortraits/${ORCID}`)?.ownerUid, method === 'POST' ? UID : undefined, label);
+      assert.equal(storage.objects.size, method === 'POST' ? 1 : 0, label);
+    }
+  }
+});
+
+test('a stale claim renewed while it is being retired is kept, and the other upload is refused', async t => {
+  const { env, admin, storage } = fixture(t, memoryAdmin({ 'users/alice': { orcid: connection }, 'users/bob': { orcid: connection } }));
+  assert.equal((await handleAuthorPortraitUpload(request('POST', { uid: 'bob' }), env, { admin })).status, 200);
+  const reconnected = { ...connection, connectedAt: '2026-12-02T10:00:00.000Z' };
+  await admin.commit([mergeWrite(admin.name(['users', 'bob']), { orcid: { ...connection, id: OTHER_ORCID } })]);
+  const commit = admin.commit.bind(admin);
+  let renewed = false;
+  t.mock.method(admin, 'commit', async (writes: FirestoreWrite[]) => {
+    if (!renewed && writes.some(write => write.update?.name.includes('/authorPortraits/') && decodeFields(write.update.fields).active === false)) {
+      // Bob reconnects the iD and replaces his photo before the retirement commits.
+      renewed = true;
+      await commit([mergeWrite(admin.name(['users', 'bob']), { orcid: reconnected })]);
+      await commit([mergeWrite(admin.name(['authorPortraits', ORCID]), { connectionAt: reconnected.connectedAt, objectKey: 'renewed-key' })]);
+      await storage.put('renewed-key', new Uint8Array(png()));
+    }
+    await commit(writes);
+  });
+  assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 409);
+  const claim = admin.documents.get(`authorPortraits/${ORCID}`);
+  assert.equal(claim?.ownerUid, 'bob');
+  assert.equal(claim?.active, true);
+  assert.equal(storage.objects.has('renewed-key'), true);
+  assert.ok(await readUploadedAuthorPortrait(ORCID, env, { admin }));
 });
 
 test('a concurrent upload cannot overwrite the winning claim or delete its bytes', async t => {
@@ -305,6 +367,18 @@ test('ORCID disconnect removes the published claim and thumbnail, and rejects la
   assert.equal(storage.objects.size, 0);
   assert.equal(admin.documents.has(`authorPortraits/${ORCID}`), false);
   assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 403);
+});
+
+test('a disconnect with nothing connected removes a photo left from an earlier connection', async t => {
+  const { env, admin, storage } = fixture(t);
+  assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 200);
+  // The connection is gone, but its revocation never completed.
+  await admin.commit([mergeWrite(admin.name(['users', UID]), { orcid: null })]);
+  const disconnected = await handleOrcidRequest(new Request('https://api.papertok.app/orcid/disconnect', { method: 'POST', headers: request().headers }), env, 'https://papertok.app', { admin });
+  assert.deepEqual(disconnected, { orcid: null });
+  assert.equal(storage.objects.size, 0);
+  assert.equal(admin.documents.has(`authorPortraits/${ORCID}`), false);
+  assert.equal(admin.documents.has(`users/${UID}/orcid/portrait`), false);
 });
 
 test('account deletion revokes photos before continuing and retries failed storage cleanup', async t => {

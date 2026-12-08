@@ -8,6 +8,7 @@ import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { encodePaperKey } from '../src/utils/public-navigation.ts';
 import { OPENALEX_PEER_REVIEWED_FILTER } from '../src/utils/publication-status.ts';
 import reportApi from './index.ts';
@@ -18,6 +19,9 @@ import { handleAccountOpenAlex, handleHarvestOpenAlex } from './openalex-api.ts'
 import { fetchArxivPapers } from './paper-sources.ts';
 import { fetchWithDeadline, OPENALEX_HARVEST_DAILY_UNITS, OPENALEX_NEW_FOLLOWS_DAILY_UNITS, OPENALEX_OBSERVATION_MARGIN, OPENALEX_REST_PERCENT, OPENALEX_TIER_PERCENT, OPENALEX_UNIT_USD, readOpenAlexBudget, reserveOpenAlexBudget } from './provider-runtime.ts';
 import { PACE_RETRY_AFTER_SECONDS } from './upstream-pace.ts';
+import { trackErrors } from './error-tracking.ts';
+import { PAPER_STORE_PING_CRON } from './paper-store.ts';
+import { testD1 } from './test-support/sqlite-d1.ts';
 import { dribblingFetch, settleWithin, withStubbedFetch } from '../src/test-support/deadline-harness.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
 import type { WorkerEnv } from './env.ts';
@@ -5165,4 +5169,35 @@ test('a desktop citation page asks for the citing index while OpenAlex looks the
   });
   assert.ok(citingIndexBeforeWork, 'a slow work lookup must not delay the citing index');
   assert.ok(citingIndexSignal?.aborted, 'the index it will not read is not downloaded to the end');
+});
+
+test('a failed author portrait clean-up reaches the error report and the paper-store ping still runs', async () => {
+  const pending: Promise<unknown>[] = [];
+  const reports: Promise<ArrayBuffer>[] = [];
+  const { binding } = testD1();
+  const pinged: string[] = [];
+  const prepare = binding.prepare.bind(binding);
+  binding.prepare = (sql: string) => { pinged.push(sql); return prepare(sql); };
+  const env: WorkerEnv = {
+    POSTHOG_PROJECT_TOKEN: 'phc_test',
+    AUTHOR_PORTRAITS: {} as WorkerEnv['AUTHOR_PORTRAITS'],
+    FIREBASE_PROJECT_ID: 'test-project',
+    FIREBASE_SERVICE_ACCOUNT_EMAIL: 'worker@test-project.iam.gserviceaccount.com',
+    // Not a usable key: the clean-up cannot reach Firestore.
+    FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----',
+    PAPER_STORE: binding,
+  };
+  await withWorkerFetchMock(async (input, init) => {
+    assert.match(String(input), /posthog\.com/);
+    reports.push(new Response(init?.body).arrayBuffer());
+    return new Response('{}');
+  }, async () => {
+    const context = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise); } };
+    // A minute that is a multiple of ten runs the clean-up.
+    await trackErrors(env, context, 'schedule', () => reportApi.scheduled({ cron: PAPER_STORE_PING_CRON, scheduledTime: Date.parse('2026-12-07T10:20:00.000Z') }, env, context));
+    for (let index = 0; index < pending.length; index++) await pending[index].catch(() => undefined);
+  });
+  const events = (await Promise.all(reports.map(async body => (JSON.parse(gunzipSync(Buffer.from(await body)).toString()) as { batch: Array<{ event: string; properties: Record<string, unknown> }> }).batch))).flat();
+  assert.deepEqual(events.map(event => [event.event, event.properties.operation]), [['$exception', 'schedule']]);
+  assert.equal(pinged.length, 1);
 });

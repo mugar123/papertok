@@ -357,6 +357,24 @@ test('a rejected first commit returns its reservation while an unknown outcome s
   }
 });
 
+test('a completion whose account read fails returns its write reservation', async () => {
+  const admin = memoryAdmin();
+  const unreadable = { ...admin, getDocument: <T, Meta extends boolean = false>(segments: string[], options?: { withMeta?: Meta }) => segments.join('/') === `users/${ALICE}`
+    ? Promise.reject(new FirestoreAdminError('FIRESTORE_READ_FAILED', 502))
+    : admin.getDocument<T, Meta>(segments, options) };
+  const upstream = stubFetch(() => orcidAnswer());
+  try {
+    const state = (await connect(admin)).searchParams.get('state');
+    await assert.rejects(complete(unreadable, state), { code: 'FIRESTORE_READ_FAILED' });
+    assert.equal(admin.commits.length, 1);
+    // The day's 1,200 writes hold the connect above and these, and nothing more.
+    for (let i = 0; i < 1199; i++) await connect(admin, { uid: `reader-${Math.floor(i / 6)}` });
+    await assert.rejects(connect(admin, { uid: BOB }), { code: 'ORCID_WRITE_LIMIT', status: 429 });
+  } finally {
+    upstream.restore();
+  }
+});
+
 test('connecting asks ORCID to authenticate the iD and keeps only a hash of the state', async () => {
   const admin = memoryAdmin();
   const upstream = stubFetch(() => new Response('unexpected', { status: 500 }));
