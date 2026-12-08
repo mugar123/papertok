@@ -2452,15 +2452,20 @@ agreement, which nothing here obtains. These settings are separate from
 `ORCID_ENVIRONMENT` and the sign-in flow; portraits always use the production
 registry.
 
-The resolver reads the record's public `/person` section for the name and
-researcher URLs. It reads `/employments`, `/educations` or `/works` only when a
-profile needs a matching ROR affiliation or DOI. It inspects at most three
-declared profiles on allowed hosts, which can include the website of a GitHub
-account the record links to. There is no search by name and no endpoint that
-fetches a caller's URL. A profile page must contain a JSON-LD `Person` that
-names the exact iD, or that has the record's public name, links the page itself
-(or the linked GitHub profile), and shares a ROR affiliation or at least two
-DOIs with the record. The photo must be that person's `ImageObject`, with a
+The resolver reads the record's public `/person` section for the researcher
+URLs. It inspects at most three declared profiles on allowed hosts, which can
+include the website of a GitHub account the record links to. There is no search
+by name and no endpoint that fetches a caller's URL. A profile page must contain
+a JSON-LD `Person` that names the exact iD in `@id`, `sameAs` or `identifier`,
+as `https://orcid.org/<iD>` or the bare iD; a portrait found this way has
+`identityEvidence: orcid`. A page that names no iD or another one is refused
+(`identity-unverified`), even when it has the record's name, affiliation and
+works: the owner of a record writes those, so they do not show that the page is
+about the same person. A portrait that passes every check below has
+`source: institutional` when the page's `Person` lists an affiliation with a URL
+on the page's own host and a ROR id the record also lists. Only for such an
+affiliation does the resolver read `/employments`, and `/educations` when
+`/employments` has no match. The photo must be that person's `ImageObject`, with a
 caption that contains their name and says portrait, headshot, photograph or
 "photo of". The licence must be on the image itself: CC BY or CC BY-SA 2.0, 2.5,
 3.0 or 4.0, or CC0 1.0, with a credit. The answer keeps that licence and credit
