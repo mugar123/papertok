@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { dribblingFetch, settleWithin, withStubbedFetch } from '../src/test-support/deadline-harness.ts';
 import { handleAuthorPortrait } from './author-portrait.ts';
 import type { AuthorPortrait } from './author-portrait.ts';
 import type { WorkerEnv } from './env.ts';
+import { trackErrors } from './error-tracking.ts';
+import { MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { encodeFields } from './firestore-admin.ts';
 
@@ -434,20 +437,48 @@ test('repeated lookups of one uploaded photo share the edge copy for a minute an
   });
 });
 
-test('a failed uploaded-photo lookup falls through to external discovery without being remembered as no photo', async () => {
-  const env = await uploadsEnvironment();
+test('a failed uploaded-photo lookup falls through to external discovery, is reported, and is not remembered as no photo', async () => {
+  const env = await uploadsEnvironment({ POSTHOG_PROJECT_TOKEN: 'phc_test' });
   const external = upstream();
   const { state, fetcher } = uploadedClaim(external);
   state.failure = () => new Response(null, { status: 503 });
-  await fixture(fetcher, async () => {
-    const discovered = await handleAuthorPortrait(request(), env);
+  const reports: Array<Promise<ArrayBuffer>> = [];
+  const pending: Array<Promise<unknown>> = [];
+  const context = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise); } };
+  await fixture(async (input, init) => {
+    if (!String(input).includes('posthog.com')) return fetcher(input, init);
+    reports.push(new Response(init?.body).arrayBuffer());
+    return new Response('{}');
+  }, async () => {
+    const discovered = await trackErrors(env, context, 'http', () => handleAuthorPortrait(request(), env));
     assert.equal(discovered.status, 200);
     assert.equal((await discovered.json<Answer>()).portrait?.source, 'personal');
+    // The caller got a photo, so the report is the only trace of the failed read.
+    await Promise.all(pending);
+    const events = (await Promise.all(reports.map(async body => (JSON.parse(gunzipSync(Buffer.from(await body)).toString()) as { batch: Array<{ event: string; properties: Record<string, unknown> }> }).batch))).flat();
+    assert.deepEqual(events.map(event => [event.event, event.properties.operation]), [['$exception', 'http']]);
     // Without discovery, the failure is still reported.
     assert.equal((await handleAuthorPortrait(request(), { ...env, AUTHOR_PORTRAIT_ORCID_MODE: undefined })).status, 502);
     state.failure = undefined;
     state.published = true;
     assert.equal((await (await handleAuthorPortrait(request(), env)).json<Answer>()).portrait?.source, 'author');
+  });
+});
+
+test('a refused read allowance answers 429 and does not look for a photo elsewhere', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-07T10:00:00.000Z') });
+  const ledger = inMemoryQuotaLedger();
+  const env = await uploadsEnvironment({ REQUEST_QUOTA_LEDGER: ledger.binding });
+  const external = upstream();
+  const { state, fetcher } = uploadedClaim(external);
+  // Other callers have already spent this minute's allowance.
+  await reserveRequestQuota(ledger.binding, { periodKey: 'author-portrait-read:2026-12-07T10:00', subject: 'other callers', subjectLimit: MAX_LIMIT, globalLimit: MAX_LIMIT, amount: MAX_LIMIT });
+  await fixture(fetcher, async () => {
+    const refused = await handleAuthorPortrait(request(), env);
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get('retry-after'), '60');
+    assert.equal(state.claimReads, 0);
+    assert.deepEqual(external.calls, []);
   });
 });
 

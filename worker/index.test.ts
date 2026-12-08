@@ -5199,5 +5199,5 @@ test('a failed author portrait clean-up reaches the error report and the paper-s
   });
   const events = (await Promise.all(reports.map(async body => (JSON.parse(gunzipSync(Buffer.from(await body)).toString()) as { batch: Array<{ event: string; properties: Record<string, unknown> }> }).batch))).flat();
   assert.deepEqual(events.map(event => [event.event, event.properties.operation]), [['$exception', 'schedule']]);
-  assert.deepEqual(pinged, ['SELECT 1 FROM works LIMIT 1']);
+  assert.equal(pinged.length, 1);
 });

@@ -1694,7 +1694,9 @@ line for each `POST /store/papers` slower than 1.5 s (see Slow feed requests bel
 request whose call to the quota ledger threw (it names no reader; an error answer or a missing
 binding logs nothing), the daily receipt cleanup's `Author receipt cleanup failed` with an error
 code or class name and `Author receipt cleanup stopped at its cap` with a count (neither names an
-account or a paper; [Author save collection](#author-save-collection)), and one `{ route, status }`
+account or a paper; [Author save collection](#author-save-collection)), the portrait lines
+`Author portrait cleanup deferred entries` with a count and `Uploaded author portrait lookup failed`
+with an error class name (neither names an account or an iD), and one `{ route, status }`
 line from `worker/index.ts` for every 429 or 5xx answer, including an uncaught throw (logged as
 500). Its `route` is the fixed part of the path, such as `/openalex/works`, `/share` or
 `/notifications/unsubscribe`, never an id, a query string or an address. On the Workers Free plan
@@ -2502,8 +2504,8 @@ reserves 60 per caller and 600 app-wide per minute before reading Firestore.
 
 The edge caches a found portrait for a day, a miss for an hour and an
 `unavailable` answer for two minutes, keyed by iD, mode, host list and resolver
-version. When uploads are configured, the edge also keeps whether the iD has an
-uploaded photo for 60 seconds, under its own key, and the browser gets
+version. When uploads are configured, the edge also keeps the uploaded-photo
+answer for 60 seconds, under its own key, and the browser gets
 `Cache-Control: no-store`. After an upload, a replacement or a removal the
 metadata answer can therefore be up to a minute old in each Cloudflare
 location. The photo route is not cached, so a removed image stops being served

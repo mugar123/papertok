@@ -3,6 +3,7 @@ import { isValidOrcidId } from '../src/utils/orcid-id.ts';
 import { readBoundedBytes } from './bounded-body.ts';
 import { callerSubject } from './caller-quota.ts';
 import type { WorkerEnv } from './env.ts';
+import { captureWorkerException } from './error-tracking.ts';
 import { allowedOrigins, corsHeaders, json } from './http.ts';
 import { cacheResponse, fetchWithDeadline } from './provider-runtime.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
@@ -362,6 +363,8 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
         // External discovery can still answer when the Firestore read fails. Any
         // other failure, the caller leaving or the deadline ends the request.
         if (!readFailed || !config || signal.aborted) throw error;
+        // The answer is a 200, so the failed read is reported here or nowhere.
+        captureWorkerException(error);
         console.warn('Uploaded author portrait lookup failed', error instanceof Error ? error.name : typeof error);
       }
       if (portrait) return json({ portrait, status: 'found' }, 200, headers);
