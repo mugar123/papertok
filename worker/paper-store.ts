@@ -399,7 +399,7 @@ const embeddingText = (paper: Partial<Paper>) => (hasUsableAIAbstract(paper.abst
   ? `${text(paper.title)}\n\n${text(paper.abstract)}`
   : text(paper.title)).slice(0, EMBED_TEXT_CHARS);
 
-interface WorkRow { id: number; paper: string; kept_until: string; enriched_at?: string | null }
+interface WorkRow { id: number; paper: string; kept_until: string; enriched_at: string | null }
 // `arxivCategories`: the paper's categories are those of an arXiv record of
 // the batch. ADS and INSPIRE put arXiv codes in their own lists, so codes
 // alone do not say an eprint brought them.
