@@ -1,7 +1,7 @@
 import type { WorkerEnv } from './env.ts';
 import type { FirestoreAdmin, FirestoreWrite } from './firestore-admin.ts';
 import type { OpenAlexWork } from './openalex-api.ts';
-import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPTS, AUTHOR_METRICS_DEFAULT } from '../src/utils/author-metrics.ts';
+import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPT_SLOTS, AUTHOR_METRIC_RECEIPTS, AUTHOR_METRICS_DEFAULT } from '../src/utils/author-metrics.ts';
 import { encodeFirestoreDocId } from '../src/utils/firestore-doc-id.ts';
 import { normalizeDoi, normalizePmid } from '../src/utils/public-navigation.ts';
 import { doiPathId, getArxivIdFromWork } from '../src/utils/open-alex-work.ts';
@@ -164,7 +164,7 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   const paperId = payload?.paperId;
   const receipt = payload?.receipt;
   if (typeof paperId !== 'string' || !paperId.trim() || paperId.length > 300
-    || typeof receipt !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt)) throw invalid();
+    || typeof receipt !== 'string' || !AUTHOR_METRIC_RECEIPT_SLOTS.includes(receipt)) throw invalid();
   const id = normalizedId(paperId) || paperId.match(/^pmid:[1-9]\d{0,11}$/)?.[0];
   if (!id) return 204;
   const event = { paperId, receipt, now };
@@ -197,17 +197,9 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
 }
 
 /**
- * Deletes save receipts whose `expiresAt` has passed: the ones a browser
- * closed before deleting. Firestore TTL would need billing, so the daily
- * harvest cron runs this instead. An expired receipt can no longer count
- * (the Worker accepts receipts for two minutes), so deleting it changes
- * nothing but what is stored.
- *
- * Each page is one query and one commit of plain deletes. A commit lands
- * whole or not at all, and deleting a receipt the browser already removed
- * succeeds, so a failure at any point leaves the next run the same query.
- * A query costs one Firestore read per receipt it returns, and one read
- * when it returns none.
+ * Release expired slots in the daily harvest cron because Firestore TTL needs
+ * billing. Deletes pin the queried slot version so overlapping runs cannot
+ * delete a new receipt. Legacy UUIDs cannot be created again.
  */
 export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: number) {
   let deleted = 0;
@@ -219,7 +211,12 @@ export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: numb
       limit: RECEIPT_CLEANUP_PAGE,
       select: ['__name__'],
     });
-    if (rows.length) await admin.commit(rows.map(row => deleteWrite(admin.name(row.path))));
+    if (rows.length) await admin.commit(rows.map(row => {
+      const name = admin.name(row.path);
+      if (!AUTHOR_METRIC_RECEIPT_SLOTS.includes(row.id)) return deleteWrite(name);
+      if (!row.updateTime) throw new FirestoreAdminError('AUTHOR_RECEIPT_UPDATE_TIME_MISSING', 502);
+      return deleteWrite(name, { updateTime: row.updateTime });
+    }));
     deleted += rows.length;
     if (rows.length < RECEIPT_CLEANUP_PAGE) return { deleted, complete: true };
   }

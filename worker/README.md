@@ -978,6 +978,8 @@ are loaded by the browser straight from arXiv, PubMed Central's CDN or Europe PM
 
 `POST /author-metrics/save` accepts `{ paperId, receipt }` from an allowed browser origin after
 the save succeeds. It verifies the Firebase ID token and the account's verified email.
+`receipt` must be one of `slot-00` through `slot-49`. A verified account submitting
+a former UUID receipt gets a 400 response.
 It returns an empty 204 for a recorded, duplicate or ineligible save. An eligible
 account can submit 20 requests per UTC minute before receiving a 429. The
 existing quota ledger reserves each eligible request atomically and expires its
@@ -1001,12 +1003,21 @@ A transaction stores verified mappings in
 The first verified mapping stays stable. If new evidence would join two
 previously assigned canonical IDs, collection skips the conflicting save.
 
-A browser tab writes an immutable receipt under `users/{uid}/authorMetricReceipts`
-after the save succeeds. It writes and submits the receipt in the background,
-then deletes it. The browser sets `expiresAt` five minutes after the save. If the
-tab closes first, the receipt stays until the daily 02:30 UTC cron, which deletes
-every receipt whose `expiresAt` has passed (`runAuthorReceiptCleanup` in
-`worker/author-metrics.ts`). Firestore TTL would need billing, and the project
+A browser tab creates and submits a receipt in the background after the save
+succeeds. It tries one of 50 slots under `users/{uid}/authorMetricReceipts` per
+save, cycling through them from a random starting point. A slot taken by another
+save skips the contribution. Firestore rules allow slot creation only. Keeping
+each slot occupied until server cleanup caps storage and prevents repeated
+client deletes and creates from bypassing the write cap. Clients can still
+delete their own legacy UUID receipts while old tabs drain.
+
+The browser sets `expiresAt` five minutes ahead. The daily 02:30 UTC cron
+deletes expired receipts even if they were already submitted
+(`runAuthorReceiptCleanup` in `worker/author-metrics.ts`). Each slot delete
+checks the version the cron queried, so overlapping cleanup runs cannot delete
+a new receipt written into a slot already cleared by another run. If a slot has
+changed, Firestore rejects that page's atomic delete and the next run can retry.
+Firestore TTL would need billing, and the project
 stays on the free Spark plan. The cron queries the `authorMetricReceipts`
 collection group, up to five pages of 200, and logs a warning when it stops at
 that cap. A query costs one Firestore read per receipt it returns, and one read

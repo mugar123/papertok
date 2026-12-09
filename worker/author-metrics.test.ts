@@ -16,9 +16,12 @@ const openAlex = 'users/alice/savedPapers/openalex:W42';
 const doi = 'users/alice/savedPapers/doi:10.1234%2FExample';
 const arxiv = 'users/alice/savedPapers/2611.12345v2';
 const monday = Date.parse('2026-11-23T00:00:00Z');
-const receipt = '00000000-1111-2222-3333-444444444444';
+const receipt = 'slot-00';
 const alias = (id: string) => `authorMetricAliases/${createHash('sha256').update(id).digest('hex')}`;
-const receiptId = (paperId: string) => createHash('sha256').update(paperId).digest('hex');
+const receiptIds = new Map([
+  ['openalex:W42', 'slot-00'], ['doi:10.1234/Example', 'slot-01'], ['2611.12345v2', 'slot-02'], ['W43', 'slot-03'],
+]);
+const receiptId = (paperId: string) => receiptIds.get(paperId) ?? 'slot-49';
 const receiptPath = (paperId: string) => `users/alice/authorMetricReceipts/${receiptId(paperId)}`;
 const event = (paperId: string, now = monday) => ({ paperId, receipt: receiptId(paperId), now });
 const saved = (paperId: string, now = monday) => ({ paperId, savedAt: new Date(now) });
@@ -157,8 +160,8 @@ test('a Sunday receipt arriving after UTC midnight credits the week the save hap
   const id = 'openalex:W42';
   documents.set(openAlex, { savedAt: new Date(nextMonday + 100) });
   documents.set(receiptPath(id), saved(id, nextMonday - 100));
-  documents.set('users/alice/authorMetricReceipts/second-tab', saved(id, nextMonday + 100));
-  await recordAuthorSave(admin, 'alice', { paperId: id, receipt: 'second-tab', now: nextMonday + 100 }, [id]);
+  documents.set('users/alice/authorMetricReceipts/slot-49', saved(id, nextMonday + 100));
+  await recordAuthorSave(admin, 'alice', { paperId: id, receipt: 'slot-49', now: nextMonday + 100 }, [id]);
   await recordAuthorSave(admin, 'alice', event(id, nextMonday + 200), [id]);
   assert.deepEqual(documents.get(week), {
     metric: 'saves', weekStart: '2026-11-23', paperIds: ['openalex:W42'],
@@ -310,6 +313,34 @@ ${btoa(String.fromCharCode(...servicePkcs8))}
   FIREBASE_PROJECT_ID: 'papertok-test',
 };
 
+test('the save route accepts slot IDs and rejects former UUIDs and IDs outside the cap', async t => {
+  resetAccessTokenCache();
+  let configReads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+      return Response.json({ users: [{ localId: 'alice', emailVerified: true }] });
+    }
+    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'token', expires_in: 3600 });
+    assert.match(url, /\/documents\/authorMetricConfig\/saves$/);
+    configReads += 1;
+    return Response.json({ error: { status: 'NOT_FOUND' } }, { status: 404 });
+  });
+  const submit = (receipt: string) => handleRequest(new Request('https://worker.test/author-metrics/save', {
+    method: 'POST',
+    headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ aud: 'papertok-test' })}` },
+    body: JSON.stringify({ paperId: 'openalex:W42', receipt }),
+  }), { ...serviceEnv, FIREBASE_WEB_API_KEY: 'test-key' });
+
+  for (const id of ['00000000-1111-2222-3333-444444444444', 'slot-50', 'slot-0', 'slot-00/anything']) {
+    const response = await submit(id);
+    assert.equal(response.status, 400, id);
+  }
+  assert.equal(configReads, 0);
+  assert.equal((await submit('slot-00')).status, 204);
+  assert.equal((await submit('slot-49')).status, 204);
+  assert.equal(configReads, 2);
+});
+
 async function runHarvestCron(scheduledTime: number) {
   const pending: Promise<unknown>[] = [];
   await worker.scheduled({ cron: '30 2 * * *', scheduledTime }, serviceEnv, { waitUntil: promise => { pending.push(promise); } });
@@ -320,8 +351,10 @@ test('the daily cron logs a refused receipt query without account data and delet
   resetAccessTokenCache();
   const now = Date.parse('2026-11-23T02:30:00Z');
   const expired = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/00000000-1111-2222-3333-444444444444';
+  const slot = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/slot-00';
+  const updateTime = '2026-11-23T01:00:00.123456Z';
   let indexReady = false;
-  const deleted: string[] = [];
+  const deleted: FirestoreWrite[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     if (input === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'token', expires_in: 3600 });
     if (input.endsWith('/documents:runQuery')) {
@@ -329,10 +362,10 @@ test('the daily cron logs a refused receipt query without account data and delet
       assert.deepEqual(structuredQuery.from, [{ collectionId: 'authorMetricReceipts', allDescendants: true }]);
       assert.equal(structuredQuery.where.fieldFilter.value.timestampValue, new Date(now).toISOString());
       if (!indexReady) return Response.json({ error: { status: 'FAILED_PRECONDITION' } }, { status: 400 });
-      return Response.json([{ document: { name: expired } }]);
+      return Response.json([{ document: { name: expired } }, { document: { name: slot, updateTime } }]);
     }
     if (input.endsWith('/documents:commit')) {
-      deleted.push(...JSON.parse(String(init.body)).writes.map((write: FirestoreWrite) => write.delete));
+      deleted.push(...JSON.parse(String(init.body)).writes);
       return Response.json({ commitTime: 'x' });
     }
     throw new Error(`unexpected fetch ${input}`);
@@ -347,6 +380,6 @@ test('the daily cron logs a refused receipt query without account data and delet
 
   indexReady = true;
   await runHarvestCron(now);
-  assert.deepEqual(deleted, [expired]);
+  assert.deepEqual(deleted, [{ delete: expired }, { delete: slot, currentDocument: { updateTime } }]);
   assert.equal(cleanupErrors().length, 1);
 });
