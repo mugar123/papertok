@@ -13,6 +13,7 @@ import {
 } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { FeedTimings } from './feed-timings.ts';
+import { feedCaches } from './feed-cache.ts';
 import { PaperBuilder } from '../src/services/paper-builder.ts';
 import { getAllLeafCategories } from '../src/data/category-taxonomy.ts';
 import { mapAdsPaper } from '../src/services/domain-source-records.ts';
@@ -3760,18 +3761,26 @@ test('a main feed page skips the second D1 wave when notable eligibility is warm
 });
 
 test('a main feed page on cold caches, with likes or without, waits on four D1 round trips one after another', async t => {
+  const { env, likes, rejections } = coldPageCorpus();
+  const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
+  const requests = {
+    liked: { ...body, positiveIds: likes, negativeIds: rejections },
+    rejections: { ...body, negativeIds: rejections },
+    cold: body,
+  };
   const ids = (papers: Paper[]) => papers.map(paper => paper.id);
+  const unheld = {
+    liked: ids(await readFeedPage(env, parseFeedRequest(requests.liked), { now: NOW })),
+    rejections: ids(await readFeedPage(env, parseFeedRequest(requests.rejections), { now: NOW })),
+    cold: ids(await readFeedPage(env, parseFeedRequest(requests.cold), { now: NOW })),
+  };
+  const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
   for (const name of ['liked', 'rejections', 'cold'] as const) {
-    // A fresh store binding starts with cold feed caches.
-    const unheldCorpus = coldPageCorpus();
-    const { likes, rejections } = unheldCorpus;
-    const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
-    const request = { liked: { ...body, positiveIds: likes, negativeIds: rejections }, rejections: { ...body, negativeIds: rejections }, cold: body }[name];
-    const unheld = ids(await readFeedPage(unheldCorpus.env, parseFeedRequest(request), { now: NOW }));
-    const { env } = coldPageCorpus();
-    const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
-    const held = await rounds(readFeedPage(env, parseFeedRequest(request), { now: NOW }));
-    assert.deepEqual(ids(held.answer), unheld, `${name}: the same papers as a page whose calls nothing holds`);
+    // Another binding drops this one's feed caches, so the request starts cold.
+    feedCaches({} as D1Database);
+    const held = await rounds(readFeedPage(env, parseFeedRequest(requests[name]), { now: NOW }));
+    assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
+    assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
     assert.equal(held.rounds, 4, name);
   }
 });
