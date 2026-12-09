@@ -20,6 +20,7 @@ import { FOLLOWED_JOURNAL_WORK_TYPES } from '../src/utils/following.ts';
 import { ARXIV_FEED_AREAS, givesArxivCategories, isArxivCategory } from '../src/services/arxiv-records.ts';
 import { MAX_LIMIT as LEDGER_MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
 import { isKeywordLane } from './keyword-lanes.ts';
+import { feedCaches } from './feed-cache.ts';
 
 // The paper corpus: every source the feed reads, harvested once a day
 // (paper-harvest.ts), merged into one row per paper, enriched and embedded
@@ -1451,10 +1452,10 @@ async function readKeywordRanks(db: D1Database, lanes: string[]) {
 }
 
 /**
- * The notable lanes at `now`, in two round trips. The first reads `inLanes`,
+ * The notable lanes at `now`. The first D1 read gets `inLanes`,
  * every work the lanes hold in the window, and of each year of the window the
  * NOTABLE_READ_PER_YEAR rows of the day's slice, newest first, whose works
- * are `slice`. The second, `offered`, looks up which of the slice the lanes
+ * are `slice`. The second step, `offered`, looks up which of the slice the lanes
  * still offer and gives them as the candidates: a ranking runs it beside the
  * candidates' vectors, which need only `inLanes` (`rankCandidates`). A
  * notable lane keeps a paper two weeks past its last listing; from 1 January,
@@ -1470,7 +1471,8 @@ export async function readNotableCandidates(db: D1Database, lanes: string[], now
   const perLane = await db.batch<{ work_id: number; published: string }>(lanes.map(lane => db.prepare(
     'SELECT work_id, published FROM work_lanes WHERE lane = ? AND published >= ? AND published < ? ORDER BY published DESC, work_id',
   ).bind(lane, notableSince(now), `${new Date(now).getUTCFullYear()}-01-01`)));
-  const slices = perLane.map(({ results }) => daySlice(results, Math.floor(now / DAY_MS) * NOTABLE_READ_PER_YEAR));
+  const day = Math.floor(now / DAY_MS);
+  const slices = perLane.map(({ results }) => daySlice(results, day * NOTABLE_READ_PER_YEAR));
   return {
     inLanes: new Set(perLane.flatMap(({ results }) => results.map(row => row.work_id))),
     slice: [...new Set(slices.flatMap(slice => slice.map(row => row.work_id)))],
@@ -1482,18 +1484,34 @@ export async function readNotableCandidates(db: D1Database, lanes: string[], now
     // a retracted paper or an erratum leaves every lane: a slice row is offered
     // only if its lane still holds it.
     async offered(timings?: FeedTimings) {
-      const offered = lanes.map(() => new Set<number>());
-      const asked = slices.flatMap((slice, index) => (slice.length === 0 ? [] : [index]));
+      const started = Date.now();
+      const cache = feedCaches(db).notable;
+      let hits = 0;
+      const asked: Array<{ index: number; key: string; ids: string }> = [];
+      const offered = slices.map((slice, index) => {
+        if (slice.length === 0) return undefined;
+        const ids = JSON.stringify(slice.map(row => row.work_id));
+        const key = JSON.stringify([day, lanes[index], ids]);
+        const cached = cache.get(key, started);
+        if (cached) hits += 1;
+        else asked.push({ index, key, ids });
+        return cached;
+      });
       if (asked.length) {
-        const started = Date.now();
-        const answers = await db.batch<{ id: number }>(asked.map(index => db.prepare(`SELECT w.id FROM json_each(?) j JOIN works w ON w.id = j.value
+        const answers = await db.batch<{ id: number }>(asked.map(({ index, ids }) => db.prepare(`SELECT w.id FROM json_each(?) j JOIN works w ON w.id = j.value
           WHERE (w.enriched_at IS NOT NULL OR w.paper ->> '$.adsBibcode' IS NULL)
             AND EXISTS (SELECT 1 FROM work_lanes l WHERE l.lane = ? AND l.work_id = w.id)`)
-          .bind(JSON.stringify(slices[index].map(row => row.work_id)), lanes[index])));
-        timings?.since('notableCheck', started);
-        answers.forEach(({ results }, answer) => results.forEach(row => offered[asked[answer]].add(row.id)));
+          .bind(ids, lanes[index])));
+        answers.forEach(({ results }, answer) => {
+          const { index, key } = asked[answer];
+          const ids = new Set(results.map(row => row.id));
+          offered[index] = ids;
+          cache.set(key, ids, 256 + 2 * key.length + 64 * ids.size, started + 60 * 60_000);
+        });
       }
-      return mergeLaneRows(lanes, slices.map((slice, index) => ({ results: slice.filter(row => offered[index].has(row.work_id)) })));
+      if (hits || asked.length) timings?.since('notableCheck', started);
+      if (hits) timings?.count('notableCacheHits', hits);
+      return mergeLaneRows(lanes, slices.map((slice, index) => ({ results: slice.filter(row => offered[index]?.has(row.work_id)) })));
     },
   };
 }
@@ -1548,13 +1566,13 @@ function mergeLaneRows(lanes: string[], perLane: Array<{ results: LaneRow[] }>):
 // As hex text: D1 answers a BLOB as a JSON array of its bytes, about 840
 // bytes and 256 numbers to parse for a vector of 256, where its hex is one
 // string of 512 characters.
-async function readVectors(db: D1Database, workIds: number[], vectors = new Map<number, Int8Array>()) {
+async function readVectors(db: D1Database, workIds: number[]) {
   const chunks: D1PreparedStatement[] = [];
   for (let start = 0; start < workIds.length; start += 2_000) {
     chunks.push(db.prepare('SELECT v.work_id, hex(v.embedding) AS embedding FROM json_each(?) j JOIN work_vectors v ON v.work_id = j.value')
       .bind(JSON.stringify(workIds.slice(start, start + 2_000))));
   }
-  if (chunks.length === 0) return vectors;
+  const vectors = new Map<number, Int8Array>();
   for (const { results } of await db.batch<{ work_id: number; embedding: string }>(chunks)) {
     results.forEach(row => vectors.set(row.work_id, readVector(row.embedding)));
   }
@@ -1959,6 +1977,8 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
     const row = works.get(candidate.workId);
     if (!row) return [];
     const paper = JSON.parse(row.paper) as Paper;
+    // A retraction can land after the lane read or while a kept order is in use.
+    if (!isFeedPublication(paper)) return [];
     const fetchedFor = candidate.lanes.filter(lane => categories.has(lane));
     const follows = query.follows.filter(follow => candidate.lanes.includes(follow.lane));
     return [{
@@ -2198,10 +2218,10 @@ async function readAreaLanes(db: D1Database, workIds: number[]) {
   return areas;
 }
 
-// Two D1 round trips, one after the other. The first reads the works the
+// Two read steps, one after the other. The first reads the works the
 // request's ids name with the likes' and rejections' vectors, the candidates and their eligible quality scores,
 // the notable lanes' window and the keyword lanes' ranks; the second, the
-// candidates' vectors beside the notable check and the rows of the likes no
+// candidates' vectors beside the notable check (D1 for cache misses) and the rows of the likes no
 // group names. Of the pages that read vectors, those with a like with a
 // vector, with `skipsSeen` or with order `daily` read every one beside the
 // check; one with papers a keyword ranks, an exact page that reads no notable
@@ -2278,9 +2298,24 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   // Each D1 round trip for candidate vectors: a page without likes may need
   // several, one after the other.
   let vectorRounds = 0;
-  const readRound = (workIds: number[]) => {
-    if (workIds.length) vectorRounds += 1;
-    return readVectors(db, workIds, vectors);
+  let vectorCacheHits = 0;
+  const vectorCache = feedCaches(db).vectors;
+  const readRound = async (workIds: number[]) => {
+    const started = Date.now();
+    const missing = workIds.filter(id => {
+      const vector = vectorCache.get(id, started);
+      if (!vector) return true;
+      vectors.set(id, vector);
+      vectorCacheHits += 1;
+      return false;
+    });
+    if (missing.length === 0) return;
+    vectorRounds += 1;
+    for (const [id, vector] of await readVectors(db, missing)) {
+      vectors.set(id, vector);
+      // A rewrite or fold can remove a vector and the next embedding pass can replace it.
+      vectorCache.set(id, vector, 256 + vector.byteLength, started + 60_000);
+    }
   };
   const readEvery = (notableIds: number[]) => readRound([...offered.map(candidate => candidate.workId), ...notableIds]).then(() => true);
   let step = Date.now();
@@ -2322,6 +2357,7 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   if (notableLanes.length) timings?.count('notable', notableCandidates.length);
   timings?.count('vectors', vectors.size);
   if (vectorRounds) timings?.count('vectorRounds', vectorRounds);
+  if (vectorCacheHits) timings?.count('vectorCacheHits', vectorCacheHits);
   const groupedLikes = query.groups.map(group => workIdsOf(group.positiveIds));
   const likeGroups = groupsOfLike(query.groups);
   for (const id of ungrouped) {
