@@ -399,7 +399,7 @@ const embeddingText = (paper: Partial<Paper>) => (hasUsableAIAbstract(paper.abst
   ? `${text(paper.title)}\n\n${text(paper.abstract)}`
   : text(paper.title)).slice(0, EMBED_TEXT_CHARS);
 
-interface WorkRow { id: number; paper: string; kept_until: string }
+interface WorkRow { id: number; paper: string; kept_until: string; enriched_at?: string | null }
 // `arxivCategories`: the paper's categories are those of an arXiv record of
 // the batch. ADS and INSPIRE put arXiv codes in their own lists, so codes
 // alone do not say an eprint brought them.
@@ -437,7 +437,7 @@ async function lookUpKeys(db: D1Database, keys: string[]) {
 async function readWorks(db: D1Database, ids: number[]) {
   const works = new Map<number, WorkRow>();
   for (let start = 0; start < ids.length; start += 200) {
-    const { results } = await db.prepare('SELECT w.id, w.paper, w.kept_until FROM json_each(?) j JOIN works w ON w.id = j.value')
+    const { results } = await db.prepare('SELECT w.id, w.paper, w.kept_until, w.enriched_at FROM json_each(?) j JOIN works w ON w.id = j.value')
       .bind(JSON.stringify(ids.slice(start, start + 200))).all<WorkRow>();
     results.forEach(row => works.set(row.id, row));
   }
@@ -768,9 +768,6 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
       db.prepare('DELETE FROM works WHERE id = ?').bind(from),
     );
   }
-  for (let start = 0; start < withdrawn.length; start += WRITE_CHUNK) {
-    statements.push(db.prepare('DELETE FROM work_lanes WHERE work_id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(withdrawn.slice(start, start + WRITE_CHUNK))));
-  }
   // After the folds, which bring a folded row's lanes along.
   for (let start = 0; start < leftJournals.length; start += WRITE_CHUNK) {
     statements.push(db.prepare(`DELETE FROM work_lanes WHERE work_id IN (SELECT value FROM json_each(?)) AND lane LIKE 'source:%'`)
@@ -785,6 +782,13 @@ export async function ingestPapers(env: StoreEnv, items: Harvested[], { keepUnti
       FROM json_each(?) j LEFT JOIN works ON works.id = j.value ->> 'id' WHERE true
       ON CONFLICT (id) DO UPDATE SET paper = excluded.paper, published = excluded.published,
         kept_until = max(works.kept_until, excluded.kept_until)`).bind(now, JSON.stringify(rows.slice(start, start + WRITE_CHUNK))));
+  }
+  // A withdrawn row leaves its lanes only after its retracted row is written:
+  // the batches below are not one transaction, and a request between them
+  // that still finds the paper in a lane (its notable eligibility may be
+  // cached) then reads the retracted row and drops the card.
+  for (let start = 0; start < withdrawn.length; start += WRITE_CHUNK) {
+    statements.push(db.prepare('DELETE FROM work_lanes WHERE work_id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(withdrawn.slice(start, start + WRITE_CHUNK))));
   }
   for (let start = 0; start < keyRows.length; start += WRITE_CHUNK * 4) {
     statements.push(db.prepare(`INSERT OR IGNORE INTO work_keys (key, work_id)
@@ -1979,6 +1983,10 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
     const paper = JSON.parse(row.paper) as Paper;
     // A retraction can land after the lane read or while a kept order is in use.
     if (!isFeedPublication(paper)) return [];
+    // A notable lane's eligibility can be cached from before an ADS record
+    // merged into the row: ADS cannot say a paper is retracted, so a notable
+    // paper ADS brought waits for the enrichment, as the uncached check does.
+    if (notableIds.has(candidate.workId) && paper.adsBibcode && !row.enriched_at) return [];
     const fetchedFor = candidate.lanes.filter(lane => categories.has(lane));
     const follows = query.follows.filter(follow => candidate.lanes.includes(follow.lane));
     return [{

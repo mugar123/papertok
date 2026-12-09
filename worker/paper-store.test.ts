@@ -1960,6 +1960,21 @@ test('a retraction after the cached notable lane was read stays out of the retur
   assert.deepEqual(page, initial.filter(paper => paper.id !== id));
 });
 
+test('an ADS record merged into a notable row after its eligibility was cached keeps the paper off the cards until the enrichment', async () => {
+  const { env, db } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const id = 'openalex:W2493916176';
+  const initial = await readFeedPage(env, request, { now: NOW });
+  assert.ok(initial.some(paper => paper.id === id && paper._notable));
+  // The lane rows stay as they were, so the cached eligibility still holds the paper.
+  db.exec(`UPDATE works SET paper = json_set(paper, '$.adsBibcode', 'synthetic'), enriched_at = NULL WHERE paper ->> '$.id' = '${id}'`);
+  const held = await readFeedPage(env, request, { now: NOW });
+  assert.ok(!held.some(paper => paper.id === id), 'not offered before the enrichment, cached eligibility or not');
+  db.prepare(`UPDATE works SET enriched_at = ? WHERE paper ->> '$.id' = '${id}'`).run(new Date(NOW).toISOString());
+  const enriched = await readFeedPage(env, request, { now: NOW });
+  assert.ok(enriched.some(paper => paper.id === id && paper._notable), 'offered again once enriched');
+});
+
 test('a reader who has seen every notable paper, a request that does not say what was seen or one that asks for none gets none', async () => {
   const { env } = await notableCorpus();
   const seenAll = feedSeenFilter(NOTABLE.map(paper => paper.id));
@@ -3741,6 +3756,23 @@ test('a main feed page skips the second D1 wave when notable eligibility is warm
     assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
     assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
     assert.equal(held.rounds, name === 'cold' ? 3 : 4, name);
+  }
+});
+
+test('a main feed page on cold caches, with likes or without, waits on four D1 round trips one after another', async t => {
+  const ids = (papers: Paper[]) => papers.map(paper => paper.id);
+  for (const name of ['liked', 'rejections', 'cold'] as const) {
+    // A fresh store binding starts with cold feed caches.
+    const unheldCorpus = coldPageCorpus();
+    const { likes, rejections } = unheldCorpus;
+    const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
+    const request = { liked: { ...body, positiveIds: likes, negativeIds: rejections }, rejections: { ...body, negativeIds: rejections }, cold: body }[name];
+    const unheld = ids(await readFeedPage(unheldCorpus.env, parseFeedRequest(request), { now: NOW }));
+    const { env } = coldPageCorpus();
+    const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
+    const held = await rounds(readFeedPage(env, parseFeedRequest(request), { now: NOW }));
+    assert.deepEqual(ids(held.answer), unheld, `${name}: the same papers as a page whose calls nothing holds`);
+    assert.equal(held.rounds, 4, name);
   }
 });
 
