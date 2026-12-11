@@ -1016,14 +1016,21 @@ deletes expired receipts even if they were already submitted
 (`runAuthorReceiptCleanup` in `worker/author-metrics.ts`). Each slot delete
 checks the version the cron queried, so overlapping cleanup runs cannot delete
 a new receipt written into a slot already cleared by another run. If a slot has
-changed, Firestore rejects that page's atomic delete and the next run can retry.
+changed or is gone (account deletion removes slots without a version check),
+Firestore rejects that page's atomic delete with a 409, which deletes nothing;
+the run queries again and goes on, and that page still counts toward the cap.
 Firestore TTL would need billing, and the project
 stays on the free Spark plan. The cron queries the `authorMetricReceipts`
-collection group, up to five pages of 200, and logs a warning when it stops at
-that cap. A query costs one Firestore read per receipt it returns, and one read
-when it returns none. An idle day costs one read; a day with abandoned receipts
-costs one read and one delete per receipt, plus one read when the last page
-comes back empty. A run never exceeds 1,000 reads and 1,000 deletes. The query needs the
+collection group, up to 25 pages of 200, and logs a warning when it stops at
+that cap. Because every receipt keeps its slot until this cleanup, the cap also
+bounds the contributions the service can record: about 5,000 a day across all
+accounts. Past that, a backlog builds, slots reopen later and more saves are
+skipped; the warning in the log is the signal to raise the cap. A query costs
+one Firestore read per receipt it returns, and one read when it returns none.
+An idle day costs one read; a day with receipts costs one read and one delete
+per receipt, plus one read when the last page comes back empty. A run never
+exceeds 5,000 reads and 5,000 deletes, a quarter of the Spark plan's 20,000
+daily deletes. The query needs the
 collection-group index on `expiresAt` in `firestore.indexes.json`. Until that
 index is ready, Firestore refuses the query with `FAILED_PRECONDITION`: the cron
 logs the error code, deletes nothing and tries again the next day. A Worker

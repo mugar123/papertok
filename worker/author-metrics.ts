@@ -21,8 +21,12 @@ const RECEIPT_MAX_AGE_MS = 120_000;
 const WEEKLY_LIMIT = 100;
 const MINUTE_LIMIT = 20;
 
+// Each page is one query and one commit. 25 pages free at most 5,000 slots a
+// run, which bounds how many contributions the service records a day: every
+// receipt keeps its slot until this cleanup. That is a quarter of the Spark
+// plan's 20,000 daily deletes, leaving the rest for account deletion.
 const RECEIPT_CLEANUP_PAGE = 200;
-const RECEIPT_CLEANUP_MAX_PAGES = 5;
+const RECEIPT_CLEANUP_MAX_PAGES = 25;
 
 type MetricsAdmin = Pick<FirestoreAdmin, 'name' | 'batchGet' | 'beginTransaction' | 'commit' | 'rollback'>;
 type CleanupAdmin = Pick<FirestoreAdmin, 'name' | 'runQuery' | 'commit'>;
@@ -211,12 +215,23 @@ export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: numb
       limit: RECEIPT_CLEANUP_PAGE,
       select: ['__name__'],
     });
-    if (rows.length) await admin.commit(rows.map(row => {
-      const name = admin.name(row.path);
-      if (!AUTHOR_METRIC_RECEIPT_SLOTS.includes(row.id)) return deleteWrite(name);
-      if (!row.updateTime) throw new FirestoreAdminError('AUTHOR_RECEIPT_UPDATE_TIME_MISSING', 502);
-      return deleteWrite(name, { updateTime: row.updateTime });
-    }));
+    if (rows.length) {
+      try {
+        await admin.commit(rows.map(row => {
+          const name = admin.name(row.path);
+          if (!AUTHOR_METRIC_RECEIPT_SLOTS.includes(row.id)) return deleteWrite(name);
+          if (!row.updateTime) throw new FirestoreAdminError('AUTHOR_RECEIPT_UPDATE_TIME_MISSING', 502);
+          return deleteWrite(name, { updateTime: row.updateTime });
+        }));
+      } catch (error) {
+        // A slot deleted or re-created since the query (account deletion
+        // removes slots without a precondition) fails the page's commit and
+        // deletes nothing. The next page re-queries, so the run goes on
+        // instead of losing the day; the page still counts toward the cap.
+        if (error instanceof FirestoreAdminError && error.status === 409) continue;
+        throw error;
+      }
+    }
     deleted += rows.length;
     if (rows.length < RECEIPT_CLEANUP_PAGE) return { deleted, complete: true };
   }

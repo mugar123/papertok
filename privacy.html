@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 6 December 2026 (revision 19).</p>
+      <p class="lp-updated">Last updated 12 December 2026 (revision 20).</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -255,10 +255,13 @@
         PaperTok recognizes the paper's identifier. To limit abuse, the server briefly
         keeps a request count under a hashed account identifier that changes each minute.
         PaperTok keeps contributions in Firestore. A temporary receipt records the paper
-        and server time after a save succeeds. Each account has space for up to 50 receipts.
-        PaperTok runs a daily cleanup to delete expired receipts, including receipts it has
-        already counted and receipts left behind when a browser closes. If the cleanup
-        reaches its limit for the day, remaining receipts wait for a later run.
+        and server time after a save succeeds. It is stored under your account, which can hold
+        up to 50 receipts, and the app does not show it to you. A receipt expires five minutes
+        after the save, but stays until a daily cleanup deletes it, usually within a day. That
+        includes receipts already counted and receipts left behind when a browser closes. If
+        the cleanup reaches its daily limit or fails, the remaining receipts wait for a later
+        run. Turning contributions off stops new receipts; receipts already written wait for
+        the cleanup. Deleting your account deletes them.
         PaperTok may look up the public paper identifier in OpenAlex. PostHog receives no contributions
         or counters for author statistics. PaperTok is collecting contributions before
         making any counts available to authors. When weekly totals become available,
