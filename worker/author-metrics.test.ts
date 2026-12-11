@@ -242,7 +242,7 @@ function receiptStore(expiries: number[]) {
   const documents = new Map(expiries.map((ms, index): [string, number] => [`users/u${index}/authorMetricReceipts/r${index}`, ms]));
   const queries: QueryOptions[] = [];
   let failCommits = 0;
-  let conflictCommits = 0;
+  const conflictCommits: string[] = [];
   const admin = {
     name: (path: string[]) => path.join('/'),
     async runQuery<T extends object>(options: QueryOptions) {
@@ -257,10 +257,8 @@ function receiptStore(expiries: number[]) {
         failCommits -= 1;
         throw new FirestoreAdminError('FIRESTORE_WRITE_FAILED', 502, 'UNAVAILABLE');
       }
-      if (conflictCommits > 0) {
-        conflictCommits -= 1;
-        throw new FirestoreAdminError('FIRESTORE_PRECONDITION_FAILED', 409, 'FAILED_PRECONDITION');
-      }
+      const conflict = conflictCommits.shift();
+      if (conflict) throw new FirestoreAdminError('FIRESTORE_PRECONDITION_FAILED', 409, conflict);
       for (const write of writes) {
         assert.ok(write.delete && !write.update && !write.currentDocument);
         documents.delete(write.delete);
@@ -268,13 +266,13 @@ function receiptStore(expiries: number[]) {
       return {};
     },
   };
-  return { documents, queries, admin, failNextCommit: () => { failCommits += 1; }, conflictNextCommit: () => { conflictCommits += 1; } };
+  return { documents, queries, admin, failNextCommit: () => { failCommits += 1; }, conflictNextCommit: (status = 'FAILED_PRECONDITION') => { conflictCommits.push(status); } };
 }
 
 test('receipt cleanup deletes expired receipts across all accounts and keeps unexpired ones', async () => {
   const now = Date.parse('2026-11-23T02:30:00Z');
   const { documents, queries, admin } = receiptStore([now - 86_400_000, now - 1, now, now + 60_000]);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: [] });
   assert.deepEqual([...documents.keys()], ['users/u2/authorMetricReceipts/r2', 'users/u3/authorMetricReceipts/r3']);
   assert.equal(queries.length, 1);
   assert.equal(queries[0].collectionId, 'authorMetricReceipts');
@@ -285,10 +283,10 @@ test('receipt cleanup deletes expired receipts across all accounts and keeps une
 test('receipt cleanup stops at 25 pages of 200 and the next run continues', async () => {
   const now = Date.parse('2026-11-23T02:30:00Z');
   const { documents, queries, admin } = receiptStore(Array.from({ length: 5100 }, (_, index) => now - 1 - index));
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 5000, complete: false });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 5000, complete: false, refusals: [] });
   assert.equal(queries.length, 25);
   assert.equal(documents.size, 100);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now + 86_400_000), { deleted: 100, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now + 86_400_000), { deleted: 100, complete: true, refusals: [] });
   assert.equal(documents.size, 0);
 });
 
@@ -298,7 +296,7 @@ test('a failed receipt commit deletes nothing and the next run deletes everythin
   failNextCommit();
   await assert.rejects(deleteExpiredAuthorReceipts(admin, now), { code: 'FIRESTORE_WRITE_FAILED' });
   assert.equal(documents.size, 2);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: [] });
   assert.equal(documents.size, 0);
 });
 
@@ -306,7 +304,7 @@ test('a receipt commit refused by a changed version re-queries and the run goes 
   const now = Date.parse('2026-11-23T02:30:00Z');
   const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 2, now - 1]);
   conflictNextCommit();
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: ['FAILED_PRECONDITION'] });
   assert.equal(queries.length, 2);
   assert.equal(documents.size, 0);
 });
@@ -314,9 +312,20 @@ test('a receipt commit refused by a changed version re-queries and the run goes 
 test('receipt commits refused on every page stop at the cap without deleting or throwing', async () => {
   const now = Date.parse('2026-11-23T02:30:00Z');
   const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 1]);
-  for (let page = 0; page < 25; page += 1) conflictNextCommit();
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 0, complete: false });
+  for (let page = 0; page < 25; page += 1) conflictNextCommit(page % 2 ? 'ABORTED' : 'NOT_FOUND');
+  const result = await deleteExpiredAuthorReceipts(admin, now);
+  assert.deepEqual({ ...result, refusals: [...new Set(result.refusals)].sort() }, { deleted: 0, complete: false, refusals: ['ABORTED', 'NOT_FOUND'] });
+  assert.equal(result.refusals.length, 25);
   assert.equal(queries.length, 25);
+  assert.equal(documents.size, 1);
+});
+
+test('a receipt commit refused with ALREADY_EXISTS fails the run instead of being retried', async () => {
+  const now = Date.parse('2026-11-23T02:30:00Z');
+  const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 1]);
+  conflictNextCommit('ALREADY_EXISTS');
+  await assert.rejects(deleteExpiredAuthorReceipts(admin, now), { code: 'FIRESTORE_PRECONDITION_FAILED', detail: 'ALREADY_EXISTS' });
+  assert.equal(queries.length, 1);
   assert.equal(documents.size, 1);
 });
 

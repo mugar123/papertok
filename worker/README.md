@@ -1017,20 +1017,24 @@ deletes expired receipts even if they were already submitted
 checks the version the cron queried, so overlapping cleanup runs cannot delete
 a new receipt written into a slot already cleared by another run. If a slot has
 changed or is gone (account deletion removes slots without a version check),
-Firestore rejects that page's atomic delete with a 409, which deletes nothing;
-the run queries again and goes on, and that page still counts toward the cap.
+Firestore rejects that page's atomic delete, which deletes nothing; on
+`FAILED_PRECONDITION`, `NOT_FOUND` or `ABORTED` the run queries again and goes
+on, and that page still counts toward the cap (`ALREADY_EXISTS`, impossible for
+deletes, fails the run). A run that stops at its cap after refused pages logs
+their statuses, so contention is not read as a backlog.
 Firestore TTL would need billing, and the project
 stays on the free Spark plan. The cron queries the `authorMetricReceipts`
 collection group, up to 25 pages of 200, and logs a warning when it stops at
-that cap. Because every receipt keeps its slot until this cleanup, the cap also
-bounds the contributions the service can record: about 5,000 a day across all
-accounts. Past that, a backlog builds, slots reopen later and more saves are
-skipped; the warning in the log is the signal to raise the cap. A query costs
-one Firestore read per receipt it returns, and one read when it returns none.
-An idle day costs one read; a day with receipts costs one read and one delete
-per receipt, plus one read when the last page comes back empty. A run never
-exceeds 5,000 reads and 5,000 deletes, a quarter of the Spark plan's 20,000
-daily deletes. The query needs the
+that cap. A run frees at most 5,000 slots. Every receipt keeps its slot until
+this cleanup, so with more receipts than that a day a backlog builds, slots
+reopen later and more saves are skipped. Before raising the cap, check the
+Spark plan's 50,000 daily reads: each accepted save already costs the Worker
+about 11 reads, so 5,000 accepted saves a day would pass it on their own. A
+query costs one Firestore read per receipt it returns, and one read when it
+returns none. An idle day costs one read; a day with receipts costs one read
+and one delete per receipt, plus one read when the last page comes back empty,
+and a refused page is read again. A run never exceeds 5,000 reads and 5,000
+deletes, a quarter of the Spark plan's 20,000 daily deletes. The query needs the
 collection-group index on `expiresAt` in `firestore.indexes.json`. Until that
 index is ready, Firestore refuses the query with `FAILED_PRECONDITION`: the cron
 logs the error code, deletes nothing and tries again the next day. A Worker
