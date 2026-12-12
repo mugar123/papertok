@@ -380,6 +380,27 @@ test("the minute cron opens the next hour's feed ledger object in the hour's las
   assert.deepEqual(ledger.calls[1], { periodKey: 'store-feed:hour:2026-10-31T22', action: 'reserve', hint: 'weur' });
 });
 
+test("the minute cron at 23:59 on New Year's Eve opens the first hour of the next year", async t => {
+  consoleLines(t);
+  const ledger = feedLedger();
+  const { PAPER_STORE } = countingPaperStore();
+  const jobs: Promise<unknown>[] = [];
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-12-31T23:59:00Z') }, { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding }, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.deepEqual(ledger.calls.map(call => call.periodKey), ['store-feed:hour:2027-01-01T00']);
+});
+
+test('a next-hour feed ledger that answers with an error code is logged, and the ping still runs', async t => {
+  const lines = consoleLines(t);
+  const ledger = feedLedger(async () => Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }));
+  const { store, PAPER_STORE } = countingPaperStore();
+  const jobs: Promise<unknown>[] = [];
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:59:00Z') }, { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding }, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.equal(store.statements, 1, 'the ping ran');
+  assert.match(String(lines.at(-1)?.[0]), /Next hour feed quota ledger did not open/);
+});
+
 test('a next-hour feed ledger that cannot be opened leaves the minute cron and its ping running', async t => {
   const lines = consoleLines(t);
   const ledger = feedLedger(async () => { throw new Error('Durable Object reset'); });

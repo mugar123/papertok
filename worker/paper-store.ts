@@ -1346,7 +1346,9 @@ function feedQuotaHour(env: FeedQuotaEnv, at: string) {
  */
 export async function openNextFeedQuotaHour(env: FeedQuotaEnv, scheduledTime: number) {
   const { periodKey, subjectLimit, globalLimit } = feedQuotaHour(env, new Date(scheduledTime + 60_000).toISOString());
-  await peekRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, { periodKey, subject: 'cron:open', subjectLimit, globalLimit });
+  const reading = await peekRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, { periodKey, subject: 'cron:open', subjectLimit, globalLimit });
+  // An error answer or a missing binding comes back as a code, not a throw.
+  if (reading.code) throw new Error(`the ledger answered ${reading.code}`);
 }
 
 export async function reserveFeedRequest(env: FeedQuotaEnv, uid: string) {
