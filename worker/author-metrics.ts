@@ -199,17 +199,17 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   return 204;
 }
 
-/**
- * Release expired slots in the daily harvest cron because Firestore TTL needs
- * billing. Deletes pin the queried slot version so overlapping runs cannot
- * delete a new receipt. Legacy UUIDs cannot be created again.
- */
 // Commit refusals that a fresh query can get past: a slot changed or deleted
 // since the query, or a commit Firestore aborted under contention (retryable
 // outside a transaction). ALREADY_EXISTS, also a 409, cannot come from a
 // delete-only batch and fails the run.
 const RETRIED_REFUSALS = new Set(['FAILED_PRECONDITION', 'NOT_FOUND', 'ABORTED']);
 
+/**
+ * Release expired slots in the daily harvest cron because Firestore TTL needs
+ * billing. Deletes pin the queried slot version so overlapping runs cannot
+ * delete a new receipt. Legacy UUIDs cannot be created again.
+ */
 export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: number) {
   let deleted = 0;
   const refusals: string[] = [];
