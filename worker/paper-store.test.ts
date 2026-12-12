@@ -1979,7 +1979,7 @@ test('an ADS record merged into a notable row after its eligibility was cached k
 test('a notable eligibility entry that is not a set counts as a miss, and the page still has its notable card', async () => {
   const { env } = await notableCorpus();
   const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
-  const notable = feedCaches(env.PAPER_STORE).notable;
+  const notable = feedCaches(env.PAPER_STORE!).notable;
   const get = notable.get.bind(notable);
   // Every entry reads back as something other than a set of work ids.
   notable.get = ((key: string, now: number) => (get(key, now) === undefined ? undefined : {})) as typeof notable.get;
