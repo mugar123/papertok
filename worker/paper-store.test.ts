@@ -13,6 +13,7 @@ import {
 } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { FeedTimings } from './feed-timings.ts';
+import { feedCaches } from './feed-cache.ts';
 import { PaperBuilder } from '../src/services/paper-builder.ts';
 import { getAllLeafCategories } from '../src/data/category-taxonomy.ts';
 import { mapAdsPaper } from '../src/services/domain-source-records.ts';
@@ -1914,7 +1915,8 @@ test("a page that asks for notable papers gets the unseen ones of the reader's c
 
 // ADS's listing cannot leave out retracted papers; the enrichment is what
 // learns that OpenAlex marks one retracted (README step 5).
-test('a notable paper ADS listed is not offered until the enrichment has asked OpenAlex about it', async () => {
+test('a notable paper ADS listed becomes offerable after enrichment and cache expiration', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const { env, db } = await notableCorpus();
   const listed = mapAdsPaper({
     bibcode: '2018Natur.556...74Z', title: ['Quantized Majorana conductance'], author: ['Zhang, Hao'],
@@ -1927,7 +1929,85 @@ test('a notable paper ADS listed is not offered until the enrichment has asked O
   assert.ok(!(await offered()).includes('1710.10701'), 'not offered before the enrichment');
   assert.equal((await offered()).length, 3, 'the notable papers OpenAlex listed still are');
   db.prepare("UPDATE works SET enriched_at = ? WHERE paper ->> '$.arxivId' = '1710.10701'").run(new Date(NOW).toISOString());
+  t.mock.timers.tick(59 * 60_000);
+  assert.ok(!(await offered()).includes('1710.10701'), 'the cached eligibility is still in use');
+  t.mock.timers.tick(60_000);
   assert.ok((await offered()).includes('1710.10701'), 'offered once enriched and not retracted');
+});
+
+test('a retraction after the cached notable lane was read stays out of the returned cards', async t => {
+  const { env, db } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const id = 'openalex:W4309674289';
+  const initial = await readFeedPage(env, request, { now: NOW });
+  assert.deepEqual(initial.filter(paper => paper._notable).map(paper => paper.id), [id, 'openalex:W2493916176', 'openalex:W2107743791']);
+
+  const timings = new FeedTimings();
+  const count = t.mock.method(timings, 'count');
+  const since = timings.since.bind(timings);
+  t.mock.method(timings, 'since', (...args: Parameters<FeedTimings['since']>) => {
+    if (args[0] === 'wave1') {
+      db.exec(`BEGIN;
+        UPDATE works SET paper = json_set(paper, '$.publicationStatus', 'retracted') WHERE paper ->> '$.id' = '${id}';
+        DELETE FROM work_lanes WHERE work_id IN (SELECT id FROM works WHERE paper ->> '$.id' = '${id}');
+        COMMIT;`);
+    }
+    since(...args);
+  });
+  const page = await readFeedPage(env, request, { now: NOW, timings });
+  assert.deepEqual(count.mock.calls.map(call => call.arguments).filter(([name]) => name === 'notableCacheHits' || name === 'notable'), [
+    ['notableCacheHits', 1], ['notable', 3],
+  ]);
+  assert.deepEqual(page, initial.filter(paper => paper.id !== id));
+});
+
+test('an ADS record merged into a notable row after its eligibility was cached keeps the paper off the cards until the enrichment', async () => {
+  const { env, db } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const id = 'openalex:W2493916176';
+  const initial = await readFeedPage(env, request, { now: NOW });
+  assert.ok(initial.some(paper => paper.id === id && paper._notable));
+  // The lane rows stay as they were, so the cached eligibility still holds the paper.
+  db.exec(`UPDATE works SET paper = json_set(paper, '$.adsBibcode', 'synthetic'), enriched_at = NULL WHERE paper ->> '$.id' = '${id}'`);
+  const held = await readFeedPage(env, request, { now: NOW });
+  assert.ok(!held.some(paper => paper.id === id), 'not offered before the enrichment, cached eligibility or not');
+  db.prepare(`UPDATE works SET enriched_at = ? WHERE paper ->> '$.id' = '${id}'`).run(new Date(NOW).toISOString());
+  const enriched = await readFeedPage(env, request, { now: NOW });
+  assert.ok(enriched.some(paper => paper.id === id && paper._notable), 'offered again once enriched');
+});
+
+test('a notable eligibility entry that is not a set counts as a miss, and the page still has its notable card', async () => {
+  const { env } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const notable = feedCaches(env.PAPER_STORE!).notable;
+  const get = notable.get.bind(notable);
+  // Every entry reads back as something other than a set of work ids.
+  notable.get = ((key: string, now: number) => (get(key, now) === undefined ? undefined : {})) as typeof notable.get;
+  try {
+    await readFeedPage(env, request, { now: NOW });
+    const page = await readFeedPage(env, request, { now: NOW });
+    assert.equal(page.filter(paper => paper._notable).length, 3);
+  } finally {
+    notable.get = get;
+  }
+});
+
+test('a paper retracted while a kept order holds it is passed over, and the walk sends the next one', async () => {
+  const { env } = corpus();
+  const ids = ['2610.00001', '2610.00002', '2610.00003', '2610.00004'];
+  const fixture = (id: string, index: number) => ({ id, title: `Synthetic fixture paper ${id}`, published: `2026-10-${21 - index}`, categories: ['cs.LG'], provider: 'arxiv' }) as Paper;
+  await ingestPapers(env, ids.map((id, index) => ({ paper: fixture(id, index), lanes: ['cs.LG'] })), { now: NOW });
+  const orders = new Map<string, KeptRanking>();
+  const keep = async (key: string, ranking: KeptRanking) => { orders.set(key, ranking); };
+  const cache: RankingCache = { get: async key => orders.get(key) ?? null, put: keep, update: keep };
+  const page = async (number: number, seen: string[]) => (await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG'], page: number, pageSize: 1, seen: feedSeenFilter(seen), skipsSeen: true }), { now: NOW, cache }))
+    .map(paper => paper.id);
+  assert.deepEqual(await page(0, []), [ids[0]]);
+  // The next paper of the kept order is retracted: it leaves its lane, and its row stays.
+  await ingestPapers(env, [{ paper: { ...fixture(ids[1], 1), publicationStatus: 'retracted' }, lanes: ['cs.LG'] }], { now: NOW });
+  assert.equal(orders.size, 1, 'the order is still kept');
+  assert.deepEqual(await page(1, [ids[0]]), [ids[2]], 'the walk goes on past it instead of sending an empty page');
+  assert.deepEqual(await page(2, [ids[0], ids[2]]), [ids[3]]);
 });
 
 test('a reader who has seen every notable paper, a request that does not say what was seen or one that asks for none gets none', async () => {
@@ -1989,6 +2069,27 @@ async function notableRead({ env, db }: ReturnType<typeof corpus>, lanes: string
 }
 const yearOf = (id: string) => id.slice('openalex:W'.length, 'openalex:W'.length + 4);
 const DAY = 86_400_000;
+
+test('notable eligibility is scoped to the UTC day, lane and slice ids', async () => {
+  const store = corpus();
+  const laneA = 'notable:cs.LG';
+  const laneB = 'notable:cs.CL';
+  const [paper, other] = NOTABLE;
+  const now = Date.parse('2026-10-22T23:59:59Z');
+  await ingestPapers(store.env, [{ paper, lanes: [laneA, laneB] }], { now, keepUntil: LISTED_UNTIL });
+  const offeredIds = async (lane: string, at = now) => (await notableRead(store, [lane], at)).map(work => work.id);
+  assert.deepEqual(await offeredIds(laneA), [paper.id]);
+
+  // Same ids in both lanes and on both sides of midnight. Only the previous
+  // day's lane A result can reuse eligibility from before the metadata changed.
+  store.db.exec("UPDATE works SET paper = json_set(paper, '$.adsBibcode', 'synthetic'), enriched_at = NULL");
+  assert.deepEqual(await offeredIds(laneA), [paper.id]);
+  assert.deepEqual(await offeredIds(laneB), []);
+  assert.deepEqual(await offeredIds(laneA, now + 1_000), []);
+
+  await ingestPapers(store.env, [{ paper: other, lanes: [laneA] }], { now, keepUntil: LISTED_UNTIL });
+  assert.deepEqual(await offeredIds(laneA), [other.id]);
+});
 
 test('a page reads each notable lane by year: 25 of every year, a slice that moves on each UTC day, so every notable is offered within four days', async () => {
   const store = corpus();
@@ -3709,9 +3810,9 @@ function sequentialRoundTrips(t: TestContext, binding: D1Database) {
 
 // A main feed page reads, in one round trip, the works its ids name with the
 // vectors of its likes and rejections, its candidates and its notable lanes;
-// in the next, the candidates' vectors beside the notable check; then it walks
-// past the seen papers and reads its own rows.
-test('a main feed page, with likes or without, waits on four D1 round trips one after another', async t => {
+// then it reads missing vectors or notable eligibility, walks past the seen
+// papers and reads its own rows.
+test('a main feed page skips the second D1 wave when notable eligibility is warm and it needs no vectors', async t => {
   const { env, likes, rejections } = coldPageCorpus();
   const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
   const requests = {
@@ -3727,6 +3828,31 @@ test('a main feed page, with likes or without, waits on four D1 round trips one 
   };
   const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
   for (const name of ['liked', 'rejections', 'cold'] as const) {
+    const held = await rounds(readFeedPage(env, parseFeedRequest(requests[name]), { now: NOW }));
+    assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
+    assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
+    assert.equal(held.rounds, name === 'cold' ? 3 : 4, name);
+  }
+});
+
+test('a main feed page on cold caches, with likes or without, waits on four D1 round trips one after another', async t => {
+  const { env, likes, rejections } = coldPageCorpus();
+  const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
+  const requests = {
+    liked: { ...body, positiveIds: likes, negativeIds: rejections },
+    rejections: { ...body, negativeIds: rejections },
+    cold: body,
+  };
+  const ids = (papers: Paper[]) => papers.map(paper => paper.id);
+  const unheld = {
+    liked: ids(await readFeedPage(env, parseFeedRequest(requests.liked), { now: NOW })),
+    rejections: ids(await readFeedPage(env, parseFeedRequest(requests.rejections), { now: NOW })),
+    cold: ids(await readFeedPage(env, parseFeedRequest(requests.cold), { now: NOW })),
+  };
+  const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
+  for (const name of ['liked', 'rejections', 'cold'] as const) {
+    // Another binding drops this one's feed caches, so the request starts cold.
+    feedCaches({} as D1Database);
     const held = await rounds(readFeedPage(env, parseFeedRequest(requests[name]), { now: NOW }));
     assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
     assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
@@ -4192,6 +4318,7 @@ test('a page without likes reads the vectors of its newest candidates only, and 
 });
 
 test('deciding vectors account for quality even when a rejected copy is last by date', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const { env, db, rejections } = coldPageCorpus();
   // Quality can put the oldest paper in the diversity pool until its vector
   // reveals that it duplicates the rejection.
@@ -4206,6 +4333,7 @@ test('deciding vectors account for quality even when a rejected copy is last by 
   const cache: RankingCache = { get: async () => null, put: async (_key, ranking) => { kept.push(ranking); } };
   await readFeedPage(env, parseFeedRequest(request), { now: NOW, cache });
   const partialReads = count();
+  t.mock.timers.tick(60_000);
   await readFeedPage(env, parseFeedRequest({ ...request, seen: feedSeenFilter([]), skipsSeen: true }), { now: NOW, cache });
   assert.ok(partialReads < count() - partialReads, 'the numbered page skipped vectors');
   const through = kept[0].decided;
@@ -4239,8 +4367,10 @@ test('a slow page without likes times every round of its vector reads as vectors
   const body = { categories: ['cs.LG', 'cs.CL'], negativeIds: rejections };
   // The newest 600 decide the page and the diversity pool.
   assert.deepEqual(await line({ ...body, page: 3, pageSize: 5 }), { vectors: 400, wave1: 400, rounds: 1, read: 546 });
+  t.mock.timers.tick(60_000);
   // Ranks 930 to 960: the newest 1,030 do not decide them, and a second round reads the rest.
   assert.deepEqual(await line({ ...body, page: 31, pageSize: 30 }), { vectors: 800, wave1: 400, rounds: 2, read: 1_273 });
+  t.mock.timers.tick(60_000);
   // A like reads every candidate's vector in one round.
   assert.deepEqual(await line({ ...body, positiveIds: rejections.slice(0, 1), negativeIds: rejections.slice(1), page: 31, pageSize: 30 }), { vectors: 400, wave1: 400, rounds: 1, read: 1_273 });
   // Without a like or a rejection, no candidate vector is read.
@@ -4337,13 +4467,49 @@ test('a daily page without likes ranks what a read of every vector gives', async
 
 // A like ranks every candidate by its closeness, and a page that skips seen
 // papers can walk past any rank: both read every candidate's vector, as before.
-test('a page with likes, or one that skips seen papers, reads every candidate vector as before', async t => {
+test('a warm feed serves the same cards and order while skipping D1 reads for present candidate vectors', async t => {
   const { env, likes, rejections } = coldPageCorpus();
   const rows = vectorRowsRead(t, env.PAPER_STORE!);
-  await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG', 'cs.CL'], positiveIds: likes.slice(0, 1), negativeIds: rejections, pageSize: 5 }), { now: NOW });
-  assert.equal(rows(), 1_273 + 1 + 3);
-  await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG', 'cs.CL'], negativeIds: rejections, seen: feedSeenFilter([]), skipsSeen: true, pageSize: 5 }), { now: NOW });
-  assert.equal(rows(), 2 * (1_273 + 3) + 1);
+  const request = parseFeedRequest({
+    categories: ['cs.LG', 'cs.CL'], positiveIds: likes.slice(0, 1), negativeIds: rejections,
+    seen: feedSeenFilter([]), skipsSeen: true, notable: 3, pageSize: 5,
+  });
+  const cold = await readFeedPage(env, request, { now: NOW });
+  assert.equal(cold.length, 8);
+  assert.equal(cold.filter(paper => paper._notable).length, 3);
+  assert.equal(rows(), 1_273 + 60 + 1 + 3);
+  const timings = new FeedTimings();
+  const count = t.mock.method(timings, 'count');
+  const warm = await readFeedPage(env, request, { now: NOW, timings });
+  assert.deepEqual(warm, cold);
+  assert.equal(rows(), 1_273 + 60 + 2 * (1 + 3));
+  assert.deepEqual(count.mock.calls.map(call => call.arguments).filter(([name]) => name.endsWith('CacheHits')), [
+    ['notableCacheHits', 1], ['vectorCacheHits', 1_333],
+  ]);
+});
+
+test('candidate vectors expire after deletion or replacement, and missing vectors are read again', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { env, db } = corpus();
+  await ingestPapers(env, recentPapers(3), { now: NOW });
+  const [liked, removed, added] = recentIds(0, 3);
+  const setVector = db.prepare("INSERT OR REPLACE INTO work_vectors (work_id, embedding) SELECT id, ? FROM works WHERE paper ->> '$.id' = ?");
+  setVector.run(quantize([1, 0]), liked);
+  setVector.run(quantize([1, 0]), removed);
+  const request = parseFeedRequest({ categories: ['cs.LG'], positiveIds: [liked] });
+  const scores = async () => Object.fromEntries((await readFeedPage(env, request, { now: NOW })).map(paper => [paper.id, paper._semanticScore]));
+  assert.deepEqual(await scores(), { [removed]: 1, [added]: 0 });
+
+  db.prepare("DELETE FROM work_vectors WHERE work_id IN (SELECT id FROM works WHERE paper ->> '$.id' = ?)").run(removed);
+  setVector.run(quantize([1, 0]), added);
+  assert.deepEqual(await scores(), { [removed]: 1, [added]: 1 });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 1 });
+
+  setVector.run(quantize([0, 1]), added);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 1 });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 0 });
 });
 
 // ─── Keyword lanes (`query:<text>`) ───

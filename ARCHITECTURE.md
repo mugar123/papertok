@@ -375,9 +375,10 @@ with no kept pages for its account and topics, as after a reload, the list
 opens on its first card rather than on the card remembered for the tab. Most
 recent and custom feeds page through [useCorpusFeedPages](src/hooks/use-corpus-feed-pages.ts);
 pressing either tab again asks its page for a new run through `requestRefresh`
-with the tab's key. Like a custom feed, Most recent leaves out a paper no feed
-shows (`isFeedPublication`), which the Worker can still serve from a ranking it
-kept, and goes on past it. While either list shows nothing it asks for at most
+with the tab's key. The Worker drops a paper no feed shows
+(`isFeedPublication`) when it builds cards, kept rankings included; like a
+custom feed, Most recent also leaves such a paper out as a second check, and
+goes on past it. While either list shows nothing it asks for at most
 three more pages by itself; then, while it has more, its empty state offers the
 next pages instead of saying it is empty or caught up.
 [paper-search-service.ts](src/services/paper-search-service.ts) separately merges
