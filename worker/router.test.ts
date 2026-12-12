@@ -376,7 +376,7 @@ test("the minute cron opens the next hour's feed ledger object in the hour's las
   assert.deepEqual(ledger.calls, [{ periodKey: 'store-feed:hour:2026-10-31T22', action: 'peek', hint: 'weur' }], 'one peek, only at :59, for 22:00-22:59');
 
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-31T22:00:05Z') });
-  await reserveFeedRequest(env as Parameters<typeof reserveFeedRequest>[0], 'reader-uid');
+  await reserveFeedRequest(env, 'reader-uid');
   assert.deepEqual(ledger.calls[1], { periodKey: 'store-feed:hour:2026-10-31T22', action: 'reserve', hint: 'weur' });
 });
 
