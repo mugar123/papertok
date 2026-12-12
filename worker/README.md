@@ -2001,7 +2001,7 @@ existing secret before deploying these routes. Local requests need a test
 | Billed `/openalex/*` | 300 units (30 searches or 300 lists), and 1,000 units per UTC day | Existing minute, daily and tier ceilings |
 | `/openalex/*` lookups by id | 300 cache misses, and 3,000 per UTC day | None: a lookup costs no unit |
 | `/share/*` | 20 uncached lookups | Existing 60/minute and 1,000/day lookup ceilings and provider budgets |
-| `/mcp` | 30 tool calls, cache hits included; a request with an agent token is counted per account instead | The limits above of the routes its tools call (see [MCP server](#mcp-server)) |
+| `/mcp` | 30 tool calls, cache hits included; a request with an agent token is counted per account instead, and that account's write tools look up 60 papers and entities a minute, counted apart | The limits above of the routes its tools call (see [MCP server](#mcp-server)) |
 
 OpenAlex and share attach the caller as the existing reservation’s second
 subject (OpenAlex the caller's day as a third), so a refused caller spends no shared
@@ -2030,8 +2030,14 @@ worker/open-access-route.test.ts worker/paper-feed.test.ts worker/paper-sources.
 `POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server (ENG-91). A request without an `Authorization` header is public,
 read-only and has no account: it lists and calls the three tools of phase 1.
-Since those tools were published, the one thing such a request sees changed is
-`serverInfo.version` in the `initialize` answer, now `1.2.0`. A request with an
+Since those tools were published, what such a request sees changed is
+`serverInfo.version` in the `initialize` answer, now `1.2.0`, the description
+`tools/list` gives of `search_papers`' `limit`, and three answers: a `limit`
+above 10 is read as 10 where it was `INVALID_ARGUMENTS` (whose text for a
+`limit` that is no integer of 1 or more changed with it),
+`get_paper` finds some arXiv preprints through OpenAlex that it answered with
+arXiv's refusal, and a refusal of the 30 calls a minute carries a `message`
+(all below). A request with an
 agent token also gets the account tools its scopes allow: tools that read the
 account, and tools that write to it for a token that asked for a write scope
 (see [Agent tokens](#agent-tokens), [Account tools](#account-tools) and
@@ -2055,8 +2061,8 @@ SDK is not used, so the package lock is unchanged.
 
 | Tool | Route asked in-process | Result |
 | --- | --- | --- |
-| `search_papers(query, sources?, since?, limit?)` | `/openalex/works?search=` filtered to the app's search types (`OPENALEX_SEARCH_TYPES`: articles, conference papers, reviews, preprints), and `/arxiv?search_query=all:"<query>"`, 10 results each whatever `limit` asks | Up to `limit` (default 5, at most 10) papers merged with `PaperBuilder.deduplicate` (by DOI, arXiv id, or an identical title whose first authors can be one person: one surname with given names that agree, as "Ana Economist" and "Economist A" do and "Maria Garcia" and "Jose Garcia" do not; the `Unknown` the OpenAlex mappers write for a missing name is no name, and a title under 20 letters and digits, such as "Introduction", joins no two records whose DOIs differ unless one is arXiv's own) and ranked by title match with the app's `mergeRankedPapers`, plus the sources that refused or failed. A paper has OpenAlex's `openalex:W…` id when OpenAlex found it, else its arXiv id, and arXiv's categories when arXiv found it, else OpenAlex's concept names, or its topic names for a work without concepts. Unlike the app's search, which drops weak title matches when the query reads as a title, it keeps papers found only through their abstract |
-| `get_paper(id)` | `/openalex/works/<id>` for a DOI, PubMed or OpenAlex id, as the app's paper page asks; `/arxiv?id_list=` for an arXiv id, and when the arXiv beat refuses the agent (about one try in two) or the arXiv relay fails, `/openalex/works?filter=locations.landing_page_url:` with the arXiv landing page, as the paper page falls back. A successful relay response with an unreadable feed or an Atom error entry returns `UPSTREAM_UNAVAILABLE` without an OpenAlex lookup | One paper from `formatOpenAlexWorkAsPaper` (as the paper page builds it) or `arxivRecordPaper`. An OpenAlex work keeps its `openalex:W…` id for OpenAlex, DOI and PMID lookups. Detail includes the source taxonomies available to the lookup (below). Successful fallback adds `fallback: { from: 'arxiv', to: 'openalex', code }` beside `paper`, where `code` is the arXiv error. The fallback returns the work only when its arXiv id is the one asked for, and otherwise arXiv's error; a valid arXiv listing without the paper is `NOT_FOUND` |
+| `search_papers(query, sources?, since?, limit?)` | `/openalex/works?search=` filtered to the app's search types (`OPENALEX_SEARCH_TYPES`: articles, conference papers, reviews, preprints), and `/arxiv?search_query=all:"<query>"`, 10 results each whatever `limit` asks | Up to `limit` (default 5, at most 10; a larger `limit` is read as 10) papers merged with `PaperBuilder.deduplicate` (by DOI, arXiv id, or an identical title whose first authors can be one person: one surname with given names that agree, as "Ana Economist" and "Economist A" do and "Maria Garcia" and "Jose Garcia" do not; the `Unknown` the OpenAlex mappers write for a missing name is no name, and a title under 20 letters and digits, such as "Introduction", joins no two records whose DOIs differ unless one is arXiv's own) and ranked by title match with the app's `mergeRankedPapers`, plus the sources that refused or failed. A paper has OpenAlex's `openalex:W…` id when OpenAlex found it, else its arXiv id, and arXiv's categories when arXiv found it, else OpenAlex's concept names, or its topic names for a work without concepts. Unlike the app's search, which drops weak title matches when the query reads as a title, it keeps papers found only through their abstract |
+| `get_paper(id)` | `/openalex/works/<id>` for a DOI, PubMed or OpenAlex id, as the app's paper page asks; `/arxiv?id_list=` for an arXiv id, and when the arXiv beat refuses the agent (about one try in two) or the arXiv relay fails, `/openalex/works?filter=locations.landing_page_url:` with the arXiv landing page, as the paper page falls back, and when that list does not hold the preprint `/openalex/works/doi:10.48550/arxiv.<id>`, one unbilled lookup by id: OpenAlex's filter leaves out some works whose record lists the landing page (arXiv:2503.13773 on 2026-11-28, which the lookup by DOI returned). A successful relay response with an unreadable feed or an Atom error entry returns `UPSTREAM_UNAVAILABLE` without an OpenAlex lookup | One paper from `formatOpenAlexWorkAsPaper` (as the paper page builds it) or `arxivRecordPaper`. An OpenAlex work keeps its `openalex:W…` id for OpenAlex, DOI and PMID lookups. Detail includes the source taxonomies available to the lookup (below). Successful fallback adds `fallback: { from: 'arxiv', to: 'openalex', code }` beside `paper`, where `code` is the arXiv error. The fallback returns the work only when its arXiv id is the one asked for, and otherwise arXiv's error; a valid arXiv listing without the paper is `NOT_FOUND` |
 | `find_open_access(doi)` | `/oa` | `is_oa`, `oa_status`, best location, licence and up to 5 locations, with `omitted` counting the rest. It takes a DOI only: a paper known by its arXiv or OpenAlex id needs `get_paper` first for its DOI |
 
 ENG-91's phase 1 also lists `get_citation_graph(id)` and `get_figures(arxiv_id)`.
@@ -2160,7 +2166,10 @@ reserves the unit against its account instead (`reserveAccountMinute`): 30
 calls per account per UTC minute, from any address. A refusal, a missing
 `PDF_RATE_LIMIT_SECRET` and a provider failure are tool results with
 `isError: true` and a `code` (`PROVIDER_RATE_LIMITED` with
-`retryAfterSeconds`, `PROVIDER_QUOTA_NOT_CONFIGURED` for a missing secret or
+`retryAfterSeconds` and, for this allowance and for the write tools' lookups
+([Account write tools](#account-write-tools)), a `message` that names the
+allowance and says the same call can be sent again after that wait: the
+routes' own refusals carry the code without one; `PROVIDER_QUOTA_NOT_CONFIGURED` for a missing secret or
 ledger binding, `QUOTA_LEDGER_UNAVAILABLE` with `retryAfterSeconds` when the
 ledger did not answer (logged as a 503), `NOT_FOUND`,
 `INVALID_ARGUMENTS`, `UPSTREAM_RATE_LIMITED`, `UPSTREAM_TIMEOUT`,
@@ -2293,7 +2302,7 @@ showed. `get_paper` returns the paper itself.
 
 | Tool | Asked | Result |
 | --- | --- | --- |
-| `find_similar_papers(id, limit?)` | `/related` in-process with the account, which answers from the cache the app's requests fill when both ask with the same identifier, and charges a miss to the account's share of the providers' minute. The cache key keeps the identifier's case: a tool sends a DOI lowercased and the app sends it as its record holds it, so a DOI with capitals has an entry for each. Semantic Scholar is asked by a publisher's DOI, else by arXiv id (it does not resolve arXiv's own DOIs); an OpenAlex or PubMed id is first looked up as `get_paper` looks it up, one unbilled OpenAlex work | Up to `limit` (default and most 10) of Semantic Scholar's 20 recommendations in its order: `title`, up to 20 `authors` (names), `year`, `doi`, `arxivId` and an `id` for `get_paper` (the publisher's DOI, else the arXiv id) where the record has them. `omitted.papers` counts the recommendations past the limit and a paper's `omitted.authors` the names cut. No venue, review status, citation count, abstract or categories. A paper Semantic Scholar has not indexed is the error `PAPER_NOT_INDEXED`; one with neither a DOI nor an arXiv id is `INVALID_ARGUMENTS` |
+| `find_similar_papers(id, limit?)` | `/related` in-process with the account, which answers from the cache the app's requests fill when both ask with the same identifier, and charges a miss to the account's share of the providers' minute. The cache key keeps the identifier's case: a tool sends a DOI lowercased and the app sends it as its record holds it, so a DOI with capitals has an entry for each. Semantic Scholar is asked by a publisher's DOI, else by arXiv id (it does not resolve arXiv's own DOIs); an OpenAlex or PubMed id is first looked up as `get_paper` looks it up, one unbilled OpenAlex work | Up to `limit` (default and most 10; a larger `limit` is read as 10) of Semantic Scholar's 20 recommendations in its order: `title`, up to 20 `authors` (names), `year`, `doi`, `arxivId` and an `id` for `get_paper` (the publisher's DOI, else the arXiv id) where the record has them. `omitted.papers` counts the recommendations past the limit and a paper's `omitted.authors` the names cut. No venue, review status, citation count, abstract or categories. A paper Semantic Scholar has not indexed is the error `PAPER_NOT_INDEXED`; one with neither a DOI nor an arXiv id is `INVALID_ARGUMENTS` |
 | `get_citation_graph(id)` | `/citation-graph?doi=&limit=8` in-process with the account. The limit is the app's, so a tool and the app share one cache entry, and one set of billed OpenAlex calls (`exploration` tier), when they send the DOI in the same case; the key keeps the case, and a tool sends the DOI lowercased. An arXiv id is asked as arXiv's own DOI (`10.48550/arxiv.<id>`), and an OpenAlex or PubMed id is looked up for the work's DOI first | `references` and `citations`, up to 8 each: `id` (a DOI or `openalex:W…`), `title`, up to 5 `authors` (names; `omitted.authors` counts the names cut, of at most 20 the route keeps), `year`, `doi`, and `citationCount` where the route knows it. `counts` relays how many papers of each relation the sources list and `omitted` how many of those are not returned. `source`, `partial` and `degraded` are the route's: `degraded: true` means a source failed and the lists and counts can be short |
 | `list_my_lists()` | One Firestore query of `users/{uid}/lists` for 51 documents, and a count when there are more | Up to 50 lists in document-id order: `id`, `name`, `paperCount`, `public` (true only when the Worker has set `publicShareId`) `updatedAt` when the list records it, and `url`, `https://papertok.app/lists/<id>`, which opens for that account only. `omitted.lists` counts the rest |
 | `get_list(listId)` | `users/{uid}/lists/{listId}`, then one `batchGet` of the first 100 `paperIds` in `users/{uid}/savedPapers` | The list as above with `papers` in its order, up to 100 and inside 36,000 bytes of JSON; `omitted.papers` counts the rest. A paper has its PaperTok `id` and, from its saved copy, `title`, up to 5 `authors` (of at most 20 a copy keeps), `published`, `doi` and `arxivId`. A paper without a saved copy is `{ id, metadata: "unavailable" }`. An entry of `paperIds` that is not a usable document name (not text, empty, `.`, `..`, a name Firestore reserves (`__…__`) or above 500 characters) is not counted or returned. A `listId` of that kind is `INVALID_ARGUMENTS`, and a list that does not exist under this account is `NOT_FOUND` |
@@ -2421,10 +2430,35 @@ so a caller that reuses a `requestId` for a different call reads that from
 `existing: true` and the returned name, `paperCount` or ingredients. Without a
 `requestId` the id is random.
 
-**Limits.** Each paper or OpenAlex entity a tool looks up counts as one more
-call of the account's minute (30 calls), so a `create_list` with 25 papers
-costs 26 and a call cannot ask the providers for more than `get_paper` could;
-past the minute the call is `PROVIDER_RATE_LIMITED` before any lookup. Per
+**Limits.** A call of a write tool counts once against the account's 30 calls
+a minute, as every call does. Each paper or OpenAlex entity it looks up counts
+against a minute of its own: 60 lookups per account per UTC minute, for the
+three tools together (`MCP_LOOKUP_MINUTE`; ledger namespace `mcp-lookups`,
+with a subject derived as the calls' counter's is, by `reserveAccountMinute`).
+A call's lookups are reserved whole
+before the first is asked, so a `create_list` with 25 papers and an
+`add_papers_to_list` with 25 more, a list of 50, fit in one minute and leave
+10. A call the minute cannot hold is `PROVIDER_RATE_LIMITED` before any
+lookup, with `limit`, `remaining` (the lookups a smaller call could still make
+this minute) and a `message` that names the 60, says that nothing was written
+and that the same call can be sent again after `retryAfterSeconds`; it stays
+counted as a call, none of its lookups are counted, and the day's units it
+had reserved (below) are given back. Before this rule a lookup was one more of
+the 30 calls, so a call with 25 papers cost 26 and a list of 50 took two
+minutes, in which the calls that found the papers counted too; Nicolás
+authorized the separate count on 2026-11-28. An account can now make the
+providers answer 60 lookups and 30 calls in a minute, where it could make 30
+in all. A lookup of an arXiv id can be three requests: arXiv, one billed
+OpenAlex list when arXiv's pacing refuses it, and the unbilled work by DOI.
+The daily counts below are of what was written, not of what was looked up: a
+paper that is not added is given back to the day, so lookups that find nothing
+are bounded by this minute and by the addresses' allowances alone. Each lookup
+still goes out with the caller's address, through
+`paperOf` or the agent-tier relay, so the per-address allowances bound it as
+they bound `get_paper`'s (300 lookups by id a minute and 3,000 a day, 300
+billed units a minute and 1,000 a day, 5 arXiv misses a minute: see
+[Public lookup caller limits](#public-lookup-caller-limits)); an account that
+calls from several addresses has an allowance at each, as it had. Per
 account and UTC day, in the request-quota ledger (`reserveAccountDay`):
 
 | Counted | A day | Code |

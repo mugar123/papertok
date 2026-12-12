@@ -71,6 +71,12 @@ const MAX_BODY_BYTES = 16 * 1024;
 // one account when the request carries an agent token. The routes behind them
 // keep their own per-address limits on misses.
 const MCP_CALLER_MINUTE = Object.freeze({ namespace: 'mcp', limit: 30 });
+// What a refusal of that minute, or of the write tools' lookups
+// (MCP_LOOKUP_MINUTE), says beside its code. The routes' own refusals (arXiv's
+// pacing, OpenAlex's budget) carry the same code, so the code alone tells a
+// client neither which allowance is spent nor that the same call passes once
+// the minute ends.
+const SEND_AGAIN = 'Wait retryAfterSeconds seconds, then send the call again.';
 const MAX_RESULTS = 10;
 const DEFAULT_SEARCH_LIMIT = 5;
 // A client reads a tool result up to a ceiling (Claude Code's default is about
@@ -115,10 +121,13 @@ const MAX_LIST_ID_LENGTH = 160;
 const MAX_PAPER_ID_LENGTH = 500;
 const ARXIV_DOI_PREFIX = '10.48550/arxiv.';
 // What one call of a write tool may ask the providers for: each paper or
-// OpenAlex entity is one lookup, and each lookup counts as one more call
-// against the account's minute (MCP_CALLER_MINUTE), as a get_paper would.
+// OpenAlex entity is one lookup.
 const MAX_WRITE_PAPERS = 25;
 const MAX_ENTITY_LOOKUPS = 10;
+// The lookups the write tools of one account may make in a UTC minute, all
+// three tools together, counted apart from its calls (MCP_CALLER_MINUTE): two
+// calls of MAX_WRITE_PAPERS papers, which is a list of fifty, and ten more.
+const MCP_LOOKUP_MINUTE = Object.freeze({ namespace: 'mcp-lookups', limit: 60 });
 const LOOKUP_CONCURRENCY = 4;
 // Every lookup of one call answers within this, or its paper or entity is not added.
 const LOOKUP_DEADLINE_MS = 20_000;
@@ -165,6 +174,7 @@ const READ_OWN = Object.freeze({ ...READ_ONLY, openWorldHint: false });
 const WRITE_OWN = Object.freeze({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
 const REQUEST_ID_SCHEMA = { type: 'string', pattern: '^[A-Za-z0-9_-]{8,64}$', description: 'Any value of 8 to 64 letters, digits, "_" or "-". Pass the same value when retrying the same call, so a retry does not create a second one. Use a new value for a different call: a value already used returns what its first call made and ignores the other arguments.' };
 const PAPER_ID_SCHEMA = { type: 'string', description: 'A DOI (10.xxxx/...), arXiv id (2401.01234), OpenAlex work id (W123...) or PubMed id (pmid:123). URLs and doi:/arxiv: prefixes are accepted.' };
+const LIMIT_DESCRIPTION = `At most ${MAX_RESULTS}: a larger limit is read as ${MAX_RESULTS}.`;
 const DOI_SCHEMA = { type: 'string', description: 'The DOI, with or without https://doi.org/.' };
 
 const TOOLS = [
@@ -178,7 +188,7 @@ const TOOLS = [
         query: { type: 'string', minLength: 2, maxLength: 300, description: 'Search words.' },
         sources: { type: 'array', items: { type: 'string', enum: ['openalex', 'arxiv'] }, minItems: 1, uniqueItems: true, description: 'Defaults to both. Case does not matter.' },
         since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Only papers published or submitted on or after this date (YYYY-MM-DD).' },
-        limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS, default: DEFAULT_SEARCH_LIMIT },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS, default: DEFAULT_SEARCH_LIMIT, description: LIMIT_DESCRIPTION },
       },
       required: ['query'],
       additionalProperties: false,
@@ -209,10 +219,10 @@ const ACCOUNT_TOOLS = [
   {
     name: 'find_similar_papers',
     title: 'Find similar papers',
-    description: `Papers Semantic Scholar recommends for one paper. Semantic Scholar knows a paper by its DOI or arXiv id, so an OpenAlex work id or PubMed id is first looked up on OpenAlex for one of them. Returns up to "limit" recommendations in Semantic Scholar's order. Each has the title, up to ${MAX_AUTHORS} author names, the year, the DOI and the arXiv id its record carries, and an "id" for get_paper when it has a DOI or arXiv id. A recommendation carries no venue, review status, citation count or categories: get_paper returns those. "omitted.papers" counts the recommendations past the limit, and a paper's "omitted.authors" the names cut. A paper Semantic Scholar has not indexed is PAPER_NOT_INDEXED.`,
+    description: `Papers Semantic Scholar recommends for one paper. Semantic Scholar knows a paper by its DOI or arXiv id, so an OpenAlex work id or PubMed id is first looked up on OpenAlex for one of them. Returns up to "limit" recommendations, at most ${MAX_RESULTS} a call, in Semantic Scholar's order. Each has the title, up to ${MAX_AUTHORS} author names, the year, the DOI and the arXiv id its record carries, and an "id" for get_paper when it has a DOI or arXiv id. A recommendation carries no venue, review status, citation count or categories: get_paper returns those. "omitted.papers" counts the recommendations past the limit, and a paper's "omitted.authors" the names cut. A paper Semantic Scholar has not indexed is PAPER_NOT_INDEXED.`,
     inputSchema: {
       type: 'object',
-      properties: { id: PAPER_ID_SCHEMA, limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS, default: MAX_RESULTS } },
+      properties: { id: PAPER_ID_SCHEMA, limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS, default: MAX_RESULTS, description: LIMIT_DESCRIPTION } },
       required: ['id'],
       additionalProperties: false,
     },
@@ -254,7 +264,7 @@ const ACCOUNT_TOOLS = [
   {
     name: 'create_list',
     title: 'Create a private list',
-    description: `Creates a private paper list in the signed-in PaperTok account, optionally with up to ${MAX_WRITE_PAPERS} papers. The list is private: this tool cannot publish it, and no tool here deletes or renames a list. Each paper id is looked up as get_paper looks it up, and each lookup counts as one more call against the account's minute. A paper is filed under the id of the record found (an arXiv id, or openalex:W…), and a copy of its title, authors and identifiers is saved with the account. "added" lists the papers in the list. "notAdded" lists each id left out with a code: INVALID_ID, DUPLICATE, LOOKUP_TIMEOUT, or the code get_paper would give (NOT_FOUND, PROVIDER_RATE_LIMITED, UPSTREAM_UNAVAILABLE). When ids were given and none could be added, nothing is created and the error is NO_PAPERS_ADDED. The first call with a requestId wins: a later call with that requestId returns the list the first one made, with "existing": true and without "added" or "notAdded", and changes nothing, whatever name or papers it asks for. Compare the returned name and paperCount with what you asked for. An account's agents create at most ${DAILY_WRITES.lists.limit} lists and add at most ${DAILY_WRITES.papers.limit} papers a UTC day (LISTS_DAILY_LIMIT, PAPERS_DAILY_LIMIT, with retryAfterSeconds). Returns the list's id, name, paperCount and the url of its page in PaperTok, which opens for that account only.`,
+    description: `Creates a private paper list in the signed-in PaperTok account, optionally with up to ${MAX_WRITE_PAPERS} papers. The list is private: this tool cannot publish it, and no tool here deletes or renames a list. Each paper id is looked up as get_paper looks it up. The call counts once against the account's ${MCP_CALLER_MINUTE.limit} calls a minute, and each paper against the ${MCP_LOOKUP_MINUTE.limit} papers and entities the account's write tools look up a minute: a call that minute cannot hold is refused whole with PROVIDER_RATE_LIMITED, how many lookups the minute has left as "remaining" and retryAfterSeconds, and can be sent again after that wait. A longer list takes add_papers_to_list calls after this one. A paper is filed under the id of the record found (an arXiv id, or openalex:W…), and a copy of its title, authors and identifiers is saved with the account. "added" lists the papers in the list. "notAdded" lists each id left out with a code: INVALID_ID, DUPLICATE, LOOKUP_TIMEOUT, or the code get_paper would give (NOT_FOUND, PROVIDER_RATE_LIMITED, UPSTREAM_UNAVAILABLE). When ids were given and none could be added, nothing is created and the error is NO_PAPERS_ADDED. The first call with a requestId wins: a later call with that requestId returns the list the first one made, with "existing": true and without "added" or "notAdded", and changes nothing, whatever name or papers it asks for. Compare the returned name and paperCount with what you asked for. An account's agents create at most ${DAILY_WRITES.lists.limit} lists and add at most ${DAILY_WRITES.papers.limit} papers a UTC day (LISTS_DAILY_LIMIT, PAPERS_DAILY_LIMIT, with retryAfterSeconds). Returns the list's id, name, paperCount and the url of its page in PaperTok, which opens for that account only.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -270,7 +280,7 @@ const ACCOUNT_TOOLS = [
   {
     name: 'add_papers_to_list',
     title: 'Add papers to a private list',
-    description: `Adds up to ${MAX_WRITE_PAPERS} papers to the end of one private list of the signed-in PaperTok account, by the list id list_my_lists gives. A list that is public (published as a share page) is refused with LIST_IS_PUBLIC: this tool changes private lists only. Nothing is removed or reordered. Papers are looked up, filed and copied as create_list does. A list holds at most ${MAX_LIST_PAPER_IDS} papers. "added" lists the papers added. "notAdded" lists each id left out with a code: ALREADY_IN_LIST, LIST_FULL, INVALID_ID, DUPLICATE, LOOKUP_TIMEOUT, or the code get_paper would give. When no paper is added and none was already in the list, the error is NO_PAPERS_ADDED. Adding the same papers again changes nothing. An account's agents add at most ${DAILY_WRITES.papers.limit} papers a UTC day (PAPERS_DAILY_LIMIT, with retryAfterSeconds and what is left as "remaining").`,
+    description: `Adds up to ${MAX_WRITE_PAPERS} papers to the end of one private list of the signed-in PaperTok account, by the list id list_my_lists gives. A list that is public (published as a share page) is refused with LIST_IS_PUBLIC: this tool changes private lists only. Nothing is removed or reordered. Papers are looked up, filed and copied as create_list does, and counted against the account's minute of lookups as they are there. A list holds at most ${MAX_LIST_PAPER_IDS} papers. "added" lists the papers added. "notAdded" lists each id left out with a code: ALREADY_IN_LIST, LIST_FULL, INVALID_ID, DUPLICATE, LOOKUP_TIMEOUT, or the code get_paper would give. When no paper is added and none was already in the list, the error is NO_PAPERS_ADDED. Adding the same papers again changes nothing. An account's agents add at most ${DAILY_WRITES.papers.limit} papers a UTC day (PAPERS_DAILY_LIMIT, with retryAfterSeconds and what is left as "remaining").`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -285,7 +295,7 @@ const ACCOUNT_TOOLS = [
   {
     name: 'create_feed',
     title: 'Create a custom feed',
-    description: `Creates a custom feed in the signed-in PaperTok account: a named set of ingredients whose recent papers PaperTok shows the reader. A feed is private to the account, and no tool here deletes or edits one. Give either "fromPaperId" or "ingredients". With fromPaperId, PaperTok reads the paper's OpenAlex record and uses its topics (the primary one first, at most ${MAX_PAPER_FEED_TOPICS}), and with "include": ["topics", "authors"] also its first ${MAX_PAPER_FEED_AUTHORS} authors. With ingredients, each is { "kind": "area" | "category", "id" } from PaperTok's taxonomy, { "kind": "topic" | "author" | "journal", "id" } with an OpenAlex id (T…, A…, S…), or { "kind": "keyword", "query" }. PaperTok looks each topic, author and journal up on OpenAlex and stores OpenAlex's name for it, at most ${MAX_ENTITY_LOOKUPS} a call; a "label" sent with one is ignored. Each lookup counts as one more call against the account's minute. "notAdded" lists each ingredient left out with a code: INVALID_INGREDIENT, TOO_MANY_LOOKUPS, LOOKUP_TIMEOUT, ENTITY_NOT_CONFIRMED, the lookup's own code, or the limit it met (DUPLICATE, FEED_FULL, JOURNALS_FULL, ENTITIES_FULL, KEYWORDS_FULL). When no ingredient is left the error is NO_FEED_INGREDIENTS. An account holds at most ${MAX_CUSTOM_FEEDS} feeds (FEED_LIMIT_REACHED) with different names (FEED_NAME_TAKEN). The first call with a requestId wins: a later call with that requestId returns the feed the first one made, with "existing": true and without "notAdded", and changes nothing, whatever name, order or ingredients it asks for. An account's agents create at most ${DAILY_WRITES.feeds.limit} feeds a UTC day (FEEDS_DAILY_LIMIT, with retryAfterSeconds). Returns the feed's id, name, order, ingredients and the url of its page in PaperTok.`,
+    description: `Creates a custom feed in the signed-in PaperTok account: a named set of ingredients whose recent papers PaperTok shows the reader. A feed is private to the account, and no tool here deletes or edits one. Give either "fromPaperId" or "ingredients". With fromPaperId, PaperTok reads the paper's OpenAlex record and uses its topics (the primary one first, at most ${MAX_PAPER_FEED_TOPICS}), and with "include": ["topics", "authors"] also its first ${MAX_PAPER_FEED_AUTHORS} authors. With ingredients, each is { "kind": "area" | "category", "id" } from PaperTok's taxonomy, { "kind": "topic" | "author" | "journal", "id" } with an OpenAlex id (T…, A…, S…), or { "kind": "keyword", "query" }. PaperTok looks each topic, author and journal up on OpenAlex and stores OpenAlex's name for it, at most ${MAX_ENTITY_LOOKUPS} a call; a "label" sent with one is ignored. Each of those lookups, and the one of a fromPaperId paper, counts against the ${MCP_LOOKUP_MINUTE.limit} papers and entities the account's write tools look up a minute: a call that minute cannot hold is refused whole with PROVIDER_RATE_LIMITED and retryAfterSeconds. "notAdded" lists each ingredient left out with a code: INVALID_INGREDIENT, TOO_MANY_LOOKUPS, LOOKUP_TIMEOUT, ENTITY_NOT_CONFIRMED, the lookup's own code, or the limit it met (DUPLICATE, FEED_FULL, JOURNALS_FULL, ENTITIES_FULL, KEYWORDS_FULL). When no ingredient is left the error is NO_FEED_INGREDIENTS. An account holds at most ${MAX_CUSTOM_FEEDS} feeds (FEED_LIMIT_REACHED) with different names (FEED_NAME_TAKEN). The first call with a requestId wins: a later call with that requestId returns the feed the first one made, with "existing": true and without "notAdded", and changes nothing, whatever name, order or ingredients it asks for. An account's agents create at most ${DAILY_WRITES.feeds.limit} feeds a UTC day (FEEDS_DAILY_LIMIT, with retryAfterSeconds). Returns the feed's id, name, order, ingredients and the url of its page in PaperTok.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -353,12 +363,15 @@ function onlyKeys(args: Arguments, allowed: string[]) {
   if (unknown.length) throw new InvalidArguments(`Unknown argument: ${unknown[0]}`);
 }
 
-function integerArgument(value: unknown, fallback: number, name: string) {
+// A model asked for twenty papers sends `limit: 20` whatever maximum the
+// schema states, and a refusal costs that request its first call. A larger
+// limit is read as the most a call returns.
+function limitArgument(value: unknown, fallback: number) {
   if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > MAX_RESULTS) {
-    throw new InvalidArguments(`${name} must be an integer from 1 to ${MAX_RESULTS}`);
+  if (!Number.isInteger(value) || (value as number) < 1) {
+    throw new InvalidArguments(`limit must be an integer of 1 or more; a call returns at most ${MAX_RESULTS} papers`);
   }
-  return value as number;
+  return Math.min(value as number, MAX_RESULTS);
 }
 
 // A DOI link carries the DOI percent-encoded (`https://doi.org/10.1234/a%3Fb`
@@ -412,7 +425,7 @@ function searchArguments(args: Arguments) {
     if (!valid) throw new InvalidArguments('since must be a date as YYYY-MM-DD');
     since = args.since as string;
   }
-  return { query, sources: sources as string[], since, limit: integerArgument(args.limit, DEFAULT_SEARCH_LIMIT, 'limit') };
+  return { query, sources: sources as string[], since, limit: limitArgument(args.limit, DEFAULT_SEARCH_LIMIT) };
 }
 
 // ─── Asking the routes ───
@@ -817,8 +830,9 @@ function openAlexPaper(work: OpenAlexWork, caller: Request, bounds: PaperBounds)
 // about one try in two on an idle Worker. OpenAlex indexes the same
 // preprints, so a refusal or failure asks it for the work at the arXiv
 // landing page, as the app's paper page does (`fetchPaperByArxivIdViaOpenAlex`):
-// one billed unit, in the agent tier. arXiv's answer that it has no such
-// paper stands.
+// one billed unit, in the agent tier. When that list does not hold the
+// preprint, it asks for the work by arXiv's own DOI. arXiv's answer that it
+// has no such paper stands.
 async function getArxivPaper(arxivId: string, caller: Request, env: WorkerEnv, bounds: PaperBounds) {
   let papers: Paper[];
   try {
@@ -830,13 +844,18 @@ async function getArxivPaper(arxivId: string, caller: Request, env: WorkerEnv, b
       throw new ToolFailure({ code: 'UPSTREAM_UNAVAILABLE' });
     }
     if (error.details.code === 'INVALID_ARGUMENTS') throw error;
+    // The paper's `arxivId` is read off the work, so it has to be this one.
+    const isThisPreprint = (found: OpenAlexWork) => (arxivIdOnWork(found) ?? arxivIdInDoi(found)) === arxivId;
     const work = await ask(handleAgentOpenAlex, '/openalex/works', {
       filter: `locations.landing_page_url:http://arxiv.org/abs/${arxivId}|https://arxiv.org/abs/${arxivId}`,
       per_page: 1,
     }, caller, env)
       .then(response => response.json<{ results?: OpenAlexWork[] }>())
-      // The paper's `arxivId` is read off the work, so it has to be this one.
-      .then(({ results = [] }) => results.find(found => (arxivIdOnWork(found) ?? arxivIdInDoi(found)) === arxivId))
+      // The filter leaves out some works whose record lists this landing page
+      // (arXiv:2503.13773 on 2026-11-28), and OpenAlex holds those under
+      // arXiv's own DOI: one more work by id, which it does not bill.
+      .then(({ results = [] }) => results.find(isThisPreprint)
+        ?? openAlexWork({ type: 'doi', value: `${ARXIV_DOI_PREFIX}${arxivId}` }, caller, env).then(found => (isThisPreprint(found) ? found : undefined)))
       .catch((failure: unknown) => {
         recordFailure('get_paper', sourceFailure('openalex', failure));
         return undefined;
@@ -953,7 +972,7 @@ async function doiAndArxivId(identity: ReturnType<typeof paperIdArgument>, calle
 
 function similarArguments(args: Arguments) {
   onlyKeys(args, ['id', 'limit']);
-  return { identity: paperIdArgument(args.id), limit: integerArgument(args.limit, MAX_RESULTS, 'limit') };
+  return { identity: paperIdArgument(args.id), limit: limitArgument(args.limit, MAX_RESULTS) };
 }
 
 // What a tool reads of a Semantic Scholar record; `/related` asks for more.
@@ -1194,17 +1213,29 @@ async function reserveDaily(kind: keyof typeof DAILY_WRITES, amount: number, { a
   };
 }
 
-// Each paper or entity a write tool looks up is one more call of the
-// account's minute, so a call that names 25 papers costs what 25 get_paper
-// calls would and cannot ask the providers for more than they could.
+// Each paper or entity a write tool looks up is one of the account's lookups
+// of the minute (MCP_LOOKUP_MINUTE), reserved whole before the first is
+// asked: a call the minute cannot hold asks nothing. The call itself was
+// counted once, as every call is (`callTool`). A lookup also spends what
+// get_paper's would of the per-address allowances of the routes behind it.
 async function countLookups(lookups: number, { account, env }: AccountCall) {
   if (lookups <= 0) return;
-  const minute = await reserveAccountMinute(account.uid, env, MCP_CALLER_MINUTE.namespace, MCP_CALLER_MINUTE.limit, lookups);
+  const minute = await reserveAccountMinute(account.uid, env, MCP_LOOKUP_MINUTE.namespace, MCP_LOOKUP_MINUTE.limit, lookups);
   if (minute.reading.code === 'CALLER_IDENTITY_NOT_CONFIGURED' || minute.reading.code === 'QUOTA_LEDGER_NOT_CONFIGURED') {
     throw new ToolFailure({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' });
   }
   if (minute.reading.code) throw new ToolFailure({ code: 'QUOTA_LEDGER_UNAVAILABLE', retryAfterSeconds: Number(minute.retryAfter) });
-  if (!minute.reading.accepted) throw new ToolFailure({ code: 'PROVIDER_RATE_LIMITED', retryAfterSeconds: Number(minute.retryAfter) });
+  if (!minute.reading.accepted) {
+    // `remaining` says how many a smaller call could still look up this minute, as a day's refusal does.
+    const { limit } = MCP_LOOKUP_MINUTE;
+    throw new ToolFailure({
+      code: 'PROVIDER_RATE_LIMITED',
+      limit,
+      remaining: Math.max(0, limit - (minute.reading.subjectUsage ?? limit)),
+      retryAfterSeconds: Number(minute.retryAfter),
+      message: `The write tools of one account look up ${limit} papers and entities a minute, and this minute has fewer than ${lookups} left. Nothing was written. ${SEND_AGAIN}`,
+    });
+  }
 }
 
 // Runs `lookup` over `items`, LOOKUP_CONCURRENCY at a time, and gives each
@@ -1752,7 +1783,11 @@ async function callTool(called: NonNullable<ReturnType<typeof toolFor>>, params:
     }
     if (caller.reading.code) return failed({ code: 'QUOTA_LEDGER_UNAVAILABLE', retryAfterSeconds: Number(caller.retryAfter) });
     if (!caller.reading.accepted) {
-      return failed({ code: 'PROVIDER_RATE_LIMITED', retryAfterSeconds: Number(caller.retryAfter) });
+      return failed({
+        code: 'PROVIDER_RATE_LIMITED',
+        retryAfterSeconds: Number(caller.retryAfter),
+        message: `This ${agent ? 'account' : 'address'} has made its ${MCP_CALLER_MINUTE.limit} PaperTok calls of this minute. ${SEND_AGAIN}`,
+      });
     }
     return toolResult(await run(request, env, context));
   } catch (error) {
