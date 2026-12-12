@@ -297,7 +297,8 @@ export function createFirestoreAdmin(env: WorkerEnv, { fetchImpl = fetch, now = 
           ? rest.split('/').map(segment => decodeURIComponent(segment))
           : [name.slice(name.lastIndexOf('/') + 1)];
         const id = path[path.length - 1];
-        return [{ id, data: decodeFields<T>(row.document!.fields), path }];
+        const updateTime = row.document?.updateTime;
+        return [{ id, data: decodeFields<T>(row.document!.fields), path, ...(updateTime && { updateTime }) }];
       });
     },
 

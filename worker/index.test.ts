@@ -1950,6 +1950,39 @@ test('an OpenAlex answer fetched in one location is served from the shared store
   assert.equal(entry.ttl, 24 * 60 * 60, 'kept for a day');
 });
 
+for (const [run, ask, ttl] of [
+  ['the nightly harvest', { part: { subject: 'openalex:harvest:follows', limit: 700 } }, 2 * 60 * 60],
+  // Enrichment asks with no ask at all.
+  ['the nightly enrichment', undefined, 2 * 60 * 60],
+  ['a run a new follow started', { newFollow: true }, 24 * 60 * 60],
+] as const) {
+  test(`an OpenAlex answer ${run} fetched is kept in the shared store for ${ttl / 3600} hours and serves the step's next attempt`, async () => {
+    const store = fakeOpenAlexStore();
+    const ledger = recordingLedger();
+    const env = openAlexEnv({ NOTIFICATION_STORE: store, REQUEST_QUOTA_LEDGER: ledger.binding });
+    const bodies: string[] = [];
+    const calls = await withCountedUpstream(
+      async () => new Response(JSON.stringify({ results: [{ id: 'W1' }] }), { status: 200 }),
+      async () => {
+        // Two attempts, each without an edge cache, as inside the Workflow.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await withIdentityAndCacheStore(async () => {
+            const response = await handleHarvestOpenAlex(new Request(OPENALEX_LIST_URL), env, ask);
+            assert.equal(response.status, 200);
+            bodies.push(await response.text());
+          });
+        }
+      },
+    );
+
+    assert.equal(calls.length, 1, 'the second attempt reads the store, not OpenAlex');
+    assert.equal(ledger.reservations.length, 1, 'and reserves nothing for it');
+    assert.equal(bodies[1], bodies[0]);
+    const [entry] = [...store.entries.values()];
+    assert.equal(entry?.ttl, ttl);
+  });
+}
+
 for (const source of ['edge', 'shared store via a concurrent reader']) {
   test(`the harvest bypasses a rejected list from the ${source}`, async () => {
     const store = fakeOpenAlexStore();

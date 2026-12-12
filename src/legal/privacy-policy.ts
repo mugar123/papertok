@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
+export const PRIVACY_POLICY_VERSION = '2026-12-12.20';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -243,6 +243,20 @@ export const PRIVACY_POLICY_VERSION = '2026-12-06.19';
  * starts only from the reader's own yes. Pablo approved this text and asked
  * for its release on 2026-12-06; the three bullets are at the dialog's limit,
  * so the summary and this instant stay as 2026-11-26.15 left them.
+ *
+ * Version 2026-12-12.20 changes how long the receipts of save contributions
+ * stay (ENG-220, #656). Before, the browser deleted a receipt as soon as it
+ * was sent for counting. Now each account has 50 receipt slots, the browser
+ * can no longer delete them, and the daily cleanup deletes every expired
+ * receipt, counted or not, so a receipt stays with the account usually up to a
+ * day, and longer if the cleanup reaches its limit or fails. Turning
+ * contributions off stops new receipts but leaves those already written for
+ * the cleanup. Account deletion still deletes them. Pablo approved the design,
+ * including keeping receipts until the cleanup, on 2026-12-11. Collection is
+ * still switched off (`authorMetricConfig/saves`), and the three bullets are at
+ * the dialog's limit, so the summary and this instant stay as 2026-11-26.15
+ * left them. If the merge slips past 12 December UTC, move the page's date
+ * and this version to the merge day before merging.
  *
  * On 2026-12-07 the list of services stopped saying that the server asks
  * ORCID for an author's works to find a photo: it no longer does, since a

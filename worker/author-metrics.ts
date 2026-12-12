@@ -1,7 +1,7 @@
 import type { WorkerEnv } from './env.ts';
 import type { FirestoreAdmin, FirestoreWrite } from './firestore-admin.ts';
 import type { OpenAlexWork } from './openalex-api.ts';
-import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPTS, AUTHOR_METRICS_DEFAULT } from '../src/utils/author-metrics.ts';
+import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPT_SLOTS, AUTHOR_METRIC_RECEIPTS, AUTHOR_METRICS_DEFAULT } from '../src/utils/author-metrics.ts';
 import { encodeFirestoreDocId } from '../src/utils/firestore-doc-id.ts';
 import { normalizeDoi, normalizePmid } from '../src/utils/public-navigation.ts';
 import { doiPathId, getArxivIdFromWork } from '../src/utils/open-alex-work.ts';
@@ -21,8 +21,11 @@ const RECEIPT_MAX_AGE_MS = 120_000;
 const WEEKLY_LIMIT = 100;
 const MINUTE_LIMIT = 20;
 
+// Each page is one query and one commit. 25 pages free at most 5,000 slots a
+// run (every receipt keeps its slot until this cleanup), a quarter of the
+// Spark plan's 20,000 daily deletes, leaving the rest for account deletion.
 const RECEIPT_CLEANUP_PAGE = 200;
-const RECEIPT_CLEANUP_MAX_PAGES = 5;
+const RECEIPT_CLEANUP_MAX_PAGES = 25;
 
 type MetricsAdmin = Pick<FirestoreAdmin, 'name' | 'batchGet' | 'beginTransaction' | 'commit' | 'rollback'>;
 type CleanupAdmin = Pick<FirestoreAdmin, 'name' | 'runQuery' | 'commit'>;
@@ -164,7 +167,7 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   const paperId = payload?.paperId;
   const receipt = payload?.receipt;
   if (typeof paperId !== 'string' || !paperId.trim() || paperId.length > 300
-    || typeof receipt !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt)) throw invalid();
+    || typeof receipt !== 'string' || !AUTHOR_METRIC_RECEIPT_SLOTS.includes(receipt)) throw invalid();
   const id = normalizedId(paperId) || paperId.match(/^pmid:[1-9]\d{0,11}$/)?.[0];
   if (!id) return 204;
   const event = { paperId, receipt, now };
@@ -196,21 +199,20 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   return 204;
 }
 
+// Commit refusals that a fresh query can get past: a slot changed or deleted
+// since the query, or a commit Firestore aborted under contention (retryable
+// outside a transaction). ALREADY_EXISTS, also a 409, cannot come from a
+// delete-only batch and fails the run.
+const RETRIED_REFUSALS = new Set(['FAILED_PRECONDITION', 'NOT_FOUND', 'ABORTED']);
+
 /**
- * Deletes save receipts whose `expiresAt` has passed: the ones a browser
- * closed before deleting. Firestore TTL would need billing, so the daily
- * harvest cron runs this instead. An expired receipt can no longer count
- * (the Worker accepts receipts for two minutes), so deleting it changes
- * nothing but what is stored.
- *
- * Each page is one query and one commit of plain deletes. A commit lands
- * whole or not at all, and deleting a receipt the browser already removed
- * succeeds, so a failure at any point leaves the next run the same query.
- * A query costs one Firestore read per receipt it returns, and one read
- * when it returns none.
+ * Release expired slots in the daily harvest cron because Firestore TTL needs
+ * billing. Deletes pin the queried slot version so overlapping runs cannot
+ * delete a new receipt. Legacy UUIDs cannot be created again.
  */
 export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: number) {
   let deleted = 0;
+  const refusals: string[] = [];
   for (let page = 0; page < RECEIPT_CLEANUP_MAX_PAGES; page += 1) {
     const rows = await admin.runQuery({
       collectionId: AUTHOR_METRIC_RECEIPTS,
@@ -219,11 +221,30 @@ export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: numb
       limit: RECEIPT_CLEANUP_PAGE,
       select: ['__name__'],
     });
-    if (rows.length) await admin.commit(rows.map(row => deleteWrite(admin.name(row.path))));
+    if (rows.length) {
+      try {
+        await admin.commit(rows.map(row => {
+          const name = admin.name(row.path);
+          if (!AUTHOR_METRIC_RECEIPT_SLOTS.includes(row.id)) return deleteWrite(name);
+          if (!row.updateTime) throw new FirestoreAdminError('AUTHOR_RECEIPT_UPDATE_TIME_MISSING', 502);
+          return deleteWrite(name, { updateTime: row.updateTime });
+        }));
+      } catch (error) {
+        // A slot deleted or re-created since the query (account deletion
+        // removes slots without a precondition) fails the page's commit and
+        // deletes nothing. The next page re-queries, so the run goes on
+        // instead of losing the day; the page still counts toward the cap.
+        if (error instanceof FirestoreAdminError && error.status === 409 && RETRIED_REFUSALS.has(error.detail)) {
+          refusals.push(error.detail);
+          continue;
+        }
+        throw error;
+      }
+    }
     deleted += rows.length;
-    if (rows.length < RECEIPT_CLEANUP_PAGE) return { deleted, complete: true };
+    if (rows.length < RECEIPT_CLEANUP_PAGE) return { deleted, complete: true, refusals };
   }
-  return { deleted, complete: false };
+  return { deleted, complete: false, refusals };
 }
 
 /**
@@ -234,8 +255,11 @@ export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: numb
  */
 export async function runAuthorReceiptCleanup(env: WorkerEnv, now: number) {
   try {
-    const { deleted, complete } = await deleteExpiredAuthorReceipts(createFirestoreAdmin(env), now);
-    if (!complete) console.warn('Author receipt cleanup stopped at its cap', deleted);
+    const { deleted, complete, refusals } = await deleteExpiredAuthorReceipts(createFirestoreAdmin(env), now);
+    // Refused pages count toward the cap, so a run that stops there after
+    // refusals says so with their Firestore statuses: contention, not a backlog.
+    if (!complete) console.warn('Author receipt cleanup stopped at its cap', deleted, refusals.length ? `after ${refusals.length} refused pages: ${[...new Set(refusals)].join(', ')}` : 'with no refused page');
+    else if (refusals.length) console.warn('Author receipt cleanup retried refused pages', refusals.length, [...new Set(refusals)].join(', '));
   } catch (error) {
     const known = error instanceof FirestoreAdminError || error instanceof FirebaseServiceAccountError;
     console.error('Author receipt cleanup failed', known ? error.message : error instanceof Error ? error.name : typeof error);

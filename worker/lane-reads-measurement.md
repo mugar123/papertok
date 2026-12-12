@@ -233,7 +233,7 @@ These bullets describe the tables above, measured before ENG-150.
   (see Limits).
 - **CPU is far from `cpu_ms`.** A first page takes 0.6 to 1.1 s of this
   process's CPU with likes and 0.1 to 0.4 s without, against `limits.cpu_ms` of
-  120,000 ms in `wrangler.toml`. That CPU includes decoding D1's answers.
+  120,000 ms in `wrangler.toml` when measured (300,000 since 2026-12-06). That CPU includes decoding D1's answers.
 - **Time here does not predict production.** D1's own statement time is at
   most 243 ms. Wall time reaches 3.4 s for 12 categories with likes. D1's
   statements and this process's CPU account for 1.4 s or less of that. The rest is spent

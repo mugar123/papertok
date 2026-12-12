@@ -185,7 +185,7 @@ async function storeAuthorBatch(db: D1Database, env: WorkerEnv, batch: string[],
   const fetchedAt = new Date().toISOString();
   const unanswered = batch.filter(id => !fetched.has(id));
   // A D1 retry skips committed batches. If this write fails, the same sorted
-  // filter can reuse the relay's shared 24-hour answer before reserving another unit.
+  // filter can reuse the relay's shared two-hour answer before reserving another unit.
   await db.batch([
     db.prepare(`INSERT INTO openalex_author_impact (author_id, h_index, fetched_at)
       SELECT key, value, ? FROM json_each(?) WHERE true

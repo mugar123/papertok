@@ -1520,8 +1520,9 @@ test('verified owners can create immutable save receipts only after launch and b
   const db = testEnv.authenticatedContext(ALICE, { email_verified: true }).firestore();
   const path = `users/${ALICE}/authorMetricReceipts`;
   const values = { paperId: 'openalex:W42', savedAt: serverTimestamp(), expiresAt: new Date(Date.now() + 5 * 60_000) };
-  const first = doc(db, path, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
-  const second = doc(db, path, 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee');
+  const first = doc(db, path, 'slot-00');
+  const second = doc(db, path, 'slot-49');
+  const third = doc(db, path, 'slot-01');
   await assertSucceeds(setDoc(doc(db, 'users', ALICE), { onboardingComplete: true }));
   const saved = doc(db, 'users', ALICE, 'savedPapers', 'openalex:W42');
   await assertSucceeds(setDoc(saved, { title: 'A paper', savedAt: '2026-01-01T00:00:00Z' }));
@@ -1547,18 +1548,55 @@ test('verified owners can create immutable save receipts only after launch and b
   await assertFails(getDoc(first));
   await assertFails(updateDoc(first, { paperId: 'openalex:W43' }));
   const unverified = testEnv.authenticatedContext(ALICE, { email_verified: false }).firestore();
-  await assertFails(setDoc(doc(unverified, path, 'cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee'), values));
+  await assertFails(setDoc(doc(unverified, third.path), values));
   const bob = testEnv.authenticatedContext(BOB, { email_verified: true }).firestore();
+  await assertFails(setDoc(doc(bob, third.path), values));
   await assertFails(deleteDoc(doc(bob, first.path)));
-  await assertSucceeds(deleteDoc(first));
+  await assertFails(deleteDoc(first));
   await testEnv.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(), 'users', ALICE), { authorMetricsDeleting: true });
   });
-  await assertFails(setDoc(first, values));
+  await assertFails(setDoc(third, values));
   await assertFails(deleteDoc(doc(db, 'users', ALICE)));
   await assertFails(setDoc(doc(db, 'users', ALICE, 'authorMetricConsent', 'saves'), {
     enabled: true, changedAt: serverTimestamp(),
   }));
+});
+
+test('accounts can fill 50 receipt slots and only server deletion releases an expired slot', async () => {
+  await reset();
+  const alice = testEnv.authenticatedContext(ALICE, { email_verified: true }).firestore();
+  const bob = testEnv.authenticatedContext(BOB, { email_verified: true }).firestore();
+  const path = `users/${ALICE}/authorMetricReceipts`;
+  const first = doc(alice, path, 'slot-00');
+  const legacy = doc(alice, path, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  const values = { paperId: 'openalex:W42', savedAt: serverTimestamp(), expiresAt: new Date(Date.now() + 5 * 60_000) };
+  await testEnv.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'authorMetricConfig', 'saves'), { enabled: true, launchedAt: new Date('2026-01-01') });
+    await setDoc(doc(db, 'users', ALICE), { onboardingComplete: true });
+    await setDoc(doc(db, 'users', BOB), { onboardingComplete: true });
+    await setDoc(doc(db, first.path), { ...values, expiresAt: new Date(0) });
+    await setDoc(doc(db, legacy.path), { ...values, expiresAt: new Date(0) });
+  });
+  await assertFails(setDoc(first, values));
+  await assertFails(deleteDoc(first));
+  await assertFails(getDocs(collection(alice, path)));
+  await assertFails(deleteDoc(doc(bob, legacy.path)));
+  await assertSucceeds(deleteDoc(legacy));
+  await assertFails(setDoc(legacy, values));
+
+  await testEnv.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), first.path)));
+  for (let slot = 0; slot < 50; slot += 1) {
+    const id = `slot-${String(slot).padStart(2, '0')}`;
+    await assertSucceeds(setDoc(doc(alice, path, id), values))
+      .catch((error: Error) => assert.fail(`${id} was refused: ${error.message}`));
+  }
+  for (const id of ['slot-50', 'slot-1', 'slot-001', 'slot-00x']) {
+    await assertFails(setDoc(doc(alice, path, id), values));
+  }
+  await assertFails(setDoc(first, { ...values, paperId: 'openalex:W43' }));
+  await assertSucceeds(setDoc(doc(bob, 'users', BOB, 'authorMetricReceipts', 'slot-00'), values));
 });
 
 test('savedPapers accepts what buildSavedPaperPayload sends, for a paper missing everything optional', async () => {
