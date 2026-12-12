@@ -1,6 +1,7 @@
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import type { AuthorProgress, QualityCursor } from './paper-quality.ts';
 import type { AbstractRetries } from './paper-enrichment.ts';
+import type { EmbeddingCursor } from './paper-store.ts';
 import type { WorkerEnv } from './env.ts';
 import type { LaneJob } from './paper-sources.ts';
 import type { UpstreamError } from './provider-runtime.ts';
@@ -178,10 +179,15 @@ async function followedJobs(db: D1Database, now: number) {
   return results.map(row => followedLaneJob(row.lane)).filter(Boolean) as LaneJob[];
 }
 
+// Each step claims after the last one's cursor. A step a Worker before the
+// cursor stored returns a number: it has no `embedded`, so the phase ends
+// there and the next run embeds the rest.
 async function embedAll(env: WorkerEnv, step: WorkflowStep, lanes?: string[], phaseName = 'embed') {
+  let after: EmbeddingCursor | undefined;
   for (let batch = 0; ; batch += 1) {
-    const embedded = await step.do(`${phaseName} ${batch}`, PAGE_STEP, () => embedPending(env, EMBED_STEP_PAPERS, { lanes }));
-    if (embedded === 0) break;
+    const page = await step.do(`${phaseName} ${batch}`, PAGE_STEP, () => embedPending(env, EMBED_STEP_PAPERS, { lanes, after }));
+    if (!page.embedded) break;
+    after = page.after;
   }
 }
 

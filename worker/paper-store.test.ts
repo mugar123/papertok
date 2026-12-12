@@ -1394,7 +1394,7 @@ test('a paper without an abstract is embedded by its title alone, not by the wor
   const withoutAbstract = mapOpenAlexWork({ ...physicsWork, abstract_inverted_index: null })!;
   assert.equal(withoutAbstract.abstract, 'No abstract available.');
   await ingestPapers(env, [{ paper: withoutAbstract, lanes: ['area:physics'] }, { paper: arxivRecord, lanes: [] }], { now: NOW });
-  assert.equal(await embedPending(env, 10), 2);
+  assert.equal((await embedPending(env, 10)).embedded, 2);
   // Newest first: the article is from 2026-10-21, the preprint from 2026-10-10.
   assert.deepEqual(embedded, ['High-harmonic Generation Spectroscopy in van der Waals Materials', 'Sparse attention for long documents\n\nWe make attention sparse.']);
 });
@@ -3147,10 +3147,51 @@ test('two embedding passes at once embed each paper once', async () => {
     lanes: ['cs.CL'],
   })), { now: NOW });
   // The daily run's pass, and a followed lanes' run started beside it.
-  const embedded = await Promise.all([embedPending(env, 256), embedPending(env, 256)]);
+  const embedded = (await Promise.all([embedPending(env, 256), embedPending(env, 256)])).map(page => page.embedded);
   assert.equal(embedded[0] + embedded[1], 64);
   assert.equal(texts.length, 64);
   assert.equal(new Set(texts).size, 64);
+});
+
+test("a run's embedding passes read on from the last one's cursor, newest first, and embed each paper once", async () => {
+  const { binding, db } = testD1();
+  const { AI, texts } = embeddingModel();
+  const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, AI } as Parameters<typeof embedPending>[0];
+  // Ten papers over five days, two a day: equal dates are ordered by id.
+  await ingestPapers(env, Array.from({ length: 10 }, (_, index) => ({
+    paper: {
+      ...arxivRecord, id: `2610.003${index}`, arxivId: `2610.003${index}`, title: `Cursor paper ${index}`,
+      published: `2026-10-${String(20 - Math.floor(index / 2)).padStart(2, '0')}T00:00:00Z`, allCategories: [], categories: [],
+    },
+    lanes: ['cs.CL'],
+  })), { now: NOW });
+  // Newest first, then by id, as the store orders them.
+  const order = (db.prepare(`SELECT id, paper ->> '$.title' AS title FROM works ORDER BY published DESC, id`).all() as Array<{ id: number; title: string }>);
+  const titles = (from: number, to: number) => new Set(order.slice(from, to).map(row => row.title));
+  const embeddedSince = (start: number) => new Set(texts.slice(start).map(text => text.split('\n')[0]));
+
+  const first = await embedPending(env, 3);
+  assert.equal(first.embedded, 3);
+  assert.deepEqual(embeddedSince(0), titles(0, 3));
+  assert.equal(first.after?.id, order[2].id, 'the cursor is the third newest paper');
+  // A paper above the cursor that lost its vector waits for a pass without a cursor.
+  db.prepare('DELETE FROM work_vectors WHERE work_id = ?').run(order[0].id);
+  db.prepare('UPDATE works SET embedding_claimed_until = NULL WHERE id = ?').run(order[0].id);
+  let after: typeof first.after = first.after;
+  const passes: number[] = [];
+  for (;;) {
+    const start = texts.length;
+    const page = await embedPending(env, 3, { after });
+    if (!page.embedded) break;
+    assert.deepEqual(embeddedSince(start), titles(3 + passes.length * 3, 6 + passes.length * 3), 'each pass takes the next three after the cursor');
+    passes.push(page.embedded);
+    after = page.after;
+  }
+  assert.deepEqual(passes, [3, 3, 1]);
+  assert.equal(texts.length, 10, 'each paper once');
+  const start = texts.length;
+  assert.equal((await embedPending(env, 3)).embedded, 1, 'a pass without a cursor starts from the newest again');
+  assert.deepEqual(embeddedSince(start), titles(0, 1));
 });
 
 test("one reader's lookups embed a small share of the day, and the harvest and other readers keep the rest", async () => {
@@ -3180,7 +3221,7 @@ test("one reader's lookups embed a small share of the day, and the harvest and o
   }
   assert.ok(readerEmbedded > 0 && readerEmbedded <= 100, `one reader embedded ${readerEmbedded}`);
   assert.equal(await embedWorks(env, refused, 'reader-2'), 10, "another reader's lookup of the same papers is embedded");
-  assert.equal(await embedPending(env, 64), 64, 'the harvest still embeds');
+  assert.equal((await embedPending(env, 64)).embedded, 64, 'the harvest still embeds');
 });
 
 test("many readers together embed a capped share of the day, and the daily run keeps the rest", async () => {
@@ -3204,7 +3245,7 @@ test("many readers together embed a capped share of the day, and the daily run k
   }
   assert.ok(asked > 0 && asked < ids.length - 64, `readers embedded ${asked} of ${ids.length}`);
   assert.equal(await embedWorks(env, ids.slice(asked, asked + 10), 'reader-late'), 0, "past the readers' share, nobody's likes are embedded");
-  assert.equal(await embedPending(env, 64), 64, 'the harvest still embeds');
+  assert.equal((await embedPending(env, 64)).embedded, 64, 'the harvest still embeds');
 });
 
 test("runs for new follows embed within their own share of the day, and the daily run keeps the rest", async () => {
@@ -3224,12 +3265,12 @@ test("runs for new follows embed within their own share of the day, and the dail
   let followRuns = 0;
   for (let lane = 0; lane < 20; lane += 1) {
     for (let embedded = -1; embedded !== 0;) {
-      embedded = await embedPending(env, 256, { lanes: [`query:search ${lane}`] });
+      embedded = (await embedPending(env, 256, { lanes: [`query:search ${lane}`] })).embedded;
       followRuns += embedded;
     }
   }
   assert.ok(followRuns > 0 && followRuns < 3_000, `follow runs embedded ${followRuns} of 3,000`);
-  assert.equal(await embedPending(env, 256), 256, 'the daily run still embeds');
+  assert.equal((await embedPending(env, 256)).embedded, 256, 'the daily run still embeds');
 });
 
 // The feed's request ceiling, counted by the real ledger. `ask` answers
