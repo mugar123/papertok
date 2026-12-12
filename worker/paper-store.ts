@@ -434,6 +434,18 @@ async function lookUpKeys(db: D1Database, keys: string[]) {
   return found;
 }
 
+/**
+ * Takes out of `works` the rows the feed may not show (a retraction or an
+ * erratum the enrichment or a listing learned after the lane read or the kept
+ * order): the walks then pass over them as over a work the corpus dropped and
+ * send the next paper, rather than a page one paper short, or an empty page
+ * the app takes as the end of the feed.
+ */
+function dropUnservable(works: Map<number, WorkRow>) {
+  for (const [id, row] of works) if (!isFeedPublication(JSON.parse(row.paper) as Paper)) works.delete(id);
+  return works;
+}
+
 async function readWorks(db: D1Database, ids: number[]) {
   const works = new Map<number, WorkRow>();
   for (let start = 0; start < ids.length; start += 200) {
@@ -1496,7 +1508,9 @@ export async function readNotableCandidates(db: D1Database, lanes: string[], now
         if (slice.length === 0) return undefined;
         const ids = JSON.stringify(slice.map(row => row.work_id));
         const key = JSON.stringify([day, lanes[index], ids]);
-        const cached = cache.get(key, started);
+        // Anything but a set is a miss, so a bad entry costs one query, not the page.
+        const entry = cache.get(key, started);
+        const cached = entry instanceof Set ? entry : undefined;
         if (cached) hits += 1;
         else asked.push({ index, key, ids });
         return cached;
@@ -1924,18 +1938,19 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
   let fallback = own && !own.unseen.length && !query.pastLastPage ? await walkNamed() : null;
   if (own || unseen) timings?.since('walk', step);
   step = Date.now();
-  const works = await readWorks(db, [...(own ? (fallback ?? own).unseen : named), ...(unseen?.unseen ?? [])].map(candidate => candidate.workId));
+  const works = dropUnservable(await readWorks(db, [...(own ? (fallback ?? own).unseen : named), ...(unseen?.unseen ?? [])].map(candidate => candidate.workId)));
   timings?.since('works', step);
   step = Date.now();
   // A walk trusts the ids pages left on the kept order, and a work the corpus
   // has dropped since (merged into another, evicted) has no row: the walk
-  // goes on past it, and the order loses its id.
+  // goes on past it, and the order loses its id. A row the feed may no longer
+  // show (retracted since) counts as dropped (`dropUnservable`).
   if (own?.unseen.length && query.seen) {
     await walkPastDropped(db, own, ranking, query.seen, query.pageSize, works);
     // Every unseen paper of the order is gone: the named page, as when it holds none.
     if (own.unseen.length === 0 && !query.pastLastPage) {
       fallback = await walkNamed();
-      (await readWorks(db, fallback.unseen.map(candidate => candidate.workId))).forEach((row, workId) => works.set(workId, row));
+      dropUnservable(await readWorks(db, fallback.unseen.map(candidate => candidate.workId))).forEach((row, workId) => works.set(workId, row));
     }
   }
   if (fallback?.unseen.length) await walkPastDropped(db, fallback, ranking, null, query.pageSize, works);
@@ -2091,7 +2106,7 @@ async function walkPastDropped(db: D1Database, walk: Awaited<ReturnType<typeof u
   const found = walk.unseen.filter(candidate => works.has(candidate.workId));
   if (found.length === walk.unseen.length) return;
   const more = await unseenRanks(db, ranks, seen, wanted - found.length, { from: walk.end, recheck: true });
-  (await readWorks(db, more.unseen.map(candidate => candidate.workId))).forEach((row, workId) => works.set(workId, row));
+  dropUnservable(await readWorks(db, more.unseen.map(candidate => candidate.workId))).forEach((row, workId) => works.set(workId, row));
   for (const candidate of [...walk.unseen, ...more.unseen]) if (!works.has(candidate.workId)) candidate.paperId = '';
   walk.unseen = [...found, ...more.unseen.filter(candidate => works.has(candidate.workId))];
   walk.end = more.end;

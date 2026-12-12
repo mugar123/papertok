@@ -1976,6 +1976,40 @@ test('an ADS record merged into a notable row after its eligibility was cached k
   assert.ok(enriched.some(paper => paper.id === id && paper._notable), 'offered again once enriched');
 });
 
+test('a notable eligibility entry that is not a set counts as a miss, and the page still has its notable card', async () => {
+  const { env } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const notable = feedCaches(env.PAPER_STORE).notable;
+  const get = notable.get.bind(notable);
+  // Every entry reads back as something other than a set of work ids.
+  notable.get = ((key: string, now: number) => (get(key, now) === undefined ? undefined : {})) as typeof notable.get;
+  try {
+    await readFeedPage(env, request, { now: NOW });
+    const page = await readFeedPage(env, request, { now: NOW });
+    assert.equal(page.filter(paper => paper._notable).length, 3);
+  } finally {
+    notable.get = get;
+  }
+});
+
+test('a paper retracted while a kept order holds it is passed over, and the walk sends the next one', async () => {
+  const { env } = corpus();
+  const ids = ['2610.00001', '2610.00002', '2610.00003', '2610.00004'];
+  const fixture = (id: string, index: number) => ({ id, title: `Synthetic fixture paper ${id}`, published: `2026-10-${21 - index}`, categories: ['cs.LG'], provider: 'arxiv' }) as Paper;
+  await ingestPapers(env, ids.map((id, index) => ({ paper: fixture(id, index), lanes: ['cs.LG'] })), { now: NOW });
+  const orders = new Map<string, KeptRanking>();
+  const keep = async (key: string, ranking: KeptRanking) => { orders.set(key, ranking); };
+  const cache: RankingCache = { get: async key => orders.get(key) ?? null, put: keep, update: keep };
+  const page = async (number: number, seen: string[]) => (await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG'], page: number, pageSize: 1, seen: feedSeenFilter(seen), skipsSeen: true }), { now: NOW, cache }))
+    .map(paper => paper.id);
+  assert.deepEqual(await page(0, []), [ids[0]]);
+  // The next paper of the kept order is retracted: it leaves its lane, and its row stays.
+  await ingestPapers(env, [{ paper: { ...fixture(ids[1], 1), publicationStatus: 'retracted' }, lanes: ['cs.LG'] }], { now: NOW });
+  assert.equal(orders.size, 1, 'the order is still kept');
+  assert.deepEqual(await page(1, [ids[0]]), [ids[2]], 'the walk goes on past it instead of sending an empty page');
+  assert.deepEqual(await page(2, [ids[0], ids[2]]), [ids[3]]);
+});
+
 test('a reader who has seen every notable paper, a request that does not say what was seen or one that asks for none gets none', async () => {
   const { env } = await notableCorpus();
   const seenAll = feedSeenFilter(NOTABLE.map(paper => paper.id));
