@@ -16,9 +16,12 @@ const openAlex = 'users/alice/savedPapers/openalex:W42';
 const doi = 'users/alice/savedPapers/doi:10.1234%2FExample';
 const arxiv = 'users/alice/savedPapers/2611.12345v2';
 const monday = Date.parse('2026-11-23T00:00:00Z');
-const receipt = '00000000-1111-2222-3333-444444444444';
+const receipt = 'slot-00';
 const alias = (id: string) => `authorMetricAliases/${createHash('sha256').update(id).digest('hex')}`;
-const receiptId = (paperId: string) => createHash('sha256').update(paperId).digest('hex');
+const receiptIds = new Map([
+  ['openalex:W42', 'slot-00'], ['doi:10.1234/Example', 'slot-01'], ['2611.12345v2', 'slot-02'], ['W43', 'slot-03'],
+]);
+const receiptId = (paperId: string) => receiptIds.get(paperId) ?? 'slot-49';
 const receiptPath = (paperId: string) => `users/alice/authorMetricReceipts/${receiptId(paperId)}`;
 const event = (paperId: string, now = monday) => ({ paperId, receipt: receiptId(paperId), now });
 const saved = (paperId: string, now = monday) => ({ paperId, savedAt: new Date(now) });
@@ -157,8 +160,8 @@ test('a Sunday receipt arriving after UTC midnight credits the week the save hap
   const id = 'openalex:W42';
   documents.set(openAlex, { savedAt: new Date(nextMonday + 100) });
   documents.set(receiptPath(id), saved(id, nextMonday - 100));
-  documents.set('users/alice/authorMetricReceipts/second-tab', saved(id, nextMonday + 100));
-  await recordAuthorSave(admin, 'alice', { paperId: id, receipt: 'second-tab', now: nextMonday + 100 }, [id]);
+  documents.set('users/alice/authorMetricReceipts/slot-49', saved(id, nextMonday + 100));
+  await recordAuthorSave(admin, 'alice', { paperId: id, receipt: 'slot-49', now: nextMonday + 100 }, [id]);
   await recordAuthorSave(admin, 'alice', event(id, nextMonday + 200), [id]);
   assert.deepEqual(documents.get(week), {
     metric: 'saves', weekStart: '2026-11-23', paperIds: ['openalex:W42'],
@@ -239,6 +242,7 @@ function receiptStore(expiries: number[]) {
   const documents = new Map(expiries.map((ms, index): [string, number] => [`users/u${index}/authorMetricReceipts/r${index}`, ms]));
   const queries: QueryOptions[] = [];
   let failCommits = 0;
+  const conflictCommits: string[] = [];
   const admin = {
     name: (path: string[]) => path.join('/'),
     async runQuery<T extends object>(options: QueryOptions) {
@@ -253,6 +257,8 @@ function receiptStore(expiries: number[]) {
         failCommits -= 1;
         throw new FirestoreAdminError('FIRESTORE_WRITE_FAILED', 502, 'UNAVAILABLE');
       }
+      const conflict = conflictCommits.shift();
+      if (conflict) throw new FirestoreAdminError('FIRESTORE_PRECONDITION_FAILED', 409, conflict);
       for (const write of writes) {
         assert.ok(write.delete && !write.update && !write.currentDocument);
         documents.delete(write.delete);
@@ -260,13 +266,13 @@ function receiptStore(expiries: number[]) {
       return {};
     },
   };
-  return { documents, queries, admin, failNextCommit: () => { failCommits += 1; } };
+  return { documents, queries, admin, failNextCommit: () => { failCommits += 1; }, conflictNextCommit: (status = 'FAILED_PRECONDITION') => { conflictCommits.push(status); } };
 }
 
 test('receipt cleanup deletes expired receipts across all accounts and keeps unexpired ones', async () => {
   const now = Date.parse('2026-11-23T02:30:00Z');
   const { documents, queries, admin } = receiptStore([now - 86_400_000, now - 1, now, now + 60_000]);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: [] });
   assert.deepEqual([...documents.keys()], ['users/u2/authorMetricReceipts/r2', 'users/u3/authorMetricReceipts/r3']);
   assert.equal(queries.length, 1);
   assert.equal(queries[0].collectionId, 'authorMetricReceipts');
@@ -274,13 +280,13 @@ test('receipt cleanup deletes expired receipts across all accounts and keeps une
   assert.deepEqual(queries[0].where, { field: 'expiresAt', op: 'LESS_THAN', value: new Date(now) });
 });
 
-test('receipt cleanup stops at five pages of 200 and the next run continues', async () => {
+test('receipt cleanup stops at 25 pages of 200 and the next run continues', async () => {
   const now = Date.parse('2026-11-23T02:30:00Z');
-  const { documents, queries, admin } = receiptStore(Array.from({ length: 1100 }, (_, index) => now - 1 - index));
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 1000, complete: false });
-  assert.equal(queries.length, 5);
+  const { documents, queries, admin } = receiptStore(Array.from({ length: 5100 }, (_, index) => now - 1 - index));
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 5000, complete: false, refusals: [] });
+  assert.equal(queries.length, 25);
   assert.equal(documents.size, 100);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now + 86_400_000), { deleted: 100, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now + 86_400_000), { deleted: 100, complete: true, refusals: [] });
   assert.equal(documents.size, 0);
 });
 
@@ -290,8 +296,37 @@ test('a failed receipt commit deletes nothing and the next run deletes everythin
   failNextCommit();
   await assert.rejects(deleteExpiredAuthorReceipts(admin, now), { code: 'FIRESTORE_WRITE_FAILED' });
   assert.equal(documents.size, 2);
-  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true });
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: [] });
   assert.equal(documents.size, 0);
+});
+
+test('a receipt commit refused by a changed version re-queries and the run goes on', async () => {
+  const now = Date.parse('2026-11-23T02:30:00Z');
+  const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 2, now - 1]);
+  conflictNextCommit();
+  assert.deepEqual(await deleteExpiredAuthorReceipts(admin, now), { deleted: 2, complete: true, refusals: ['FAILED_PRECONDITION'] });
+  assert.equal(queries.length, 2);
+  assert.equal(documents.size, 0);
+});
+
+test('receipt commits refused on every page stop at the cap without deleting or throwing', async () => {
+  const now = Date.parse('2026-11-23T02:30:00Z');
+  const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 1]);
+  for (let page = 0; page < 25; page += 1) conflictNextCommit(page % 2 ? 'ABORTED' : 'NOT_FOUND');
+  const result = await deleteExpiredAuthorReceipts(admin, now);
+  assert.deepEqual({ ...result, refusals: [...new Set(result.refusals)].sort() }, { deleted: 0, complete: false, refusals: ['ABORTED', 'NOT_FOUND'] });
+  assert.equal(result.refusals.length, 25);
+  assert.equal(queries.length, 25);
+  assert.equal(documents.size, 1);
+});
+
+test('a receipt commit refused with ALREADY_EXISTS fails the run instead of being retried', async () => {
+  const now = Date.parse('2026-11-23T02:30:00Z');
+  const { documents, queries, admin, conflictNextCommit } = receiptStore([now - 1]);
+  conflictNextCommit('ALREADY_EXISTS');
+  await assert.rejects(deleteExpiredAuthorReceipts(admin, now), { code: 'FIRESTORE_PRECONDITION_FAILED', detail: 'ALREADY_EXISTS' });
+  assert.equal(queries.length, 1);
+  assert.equal(documents.size, 1);
 });
 
 const servicePair = await crypto.subtle.generateKey(
@@ -310,6 +345,34 @@ ${btoa(String.fromCharCode(...servicePkcs8))}
   FIREBASE_PROJECT_ID: 'papertok-test',
 };
 
+test('the save route accepts slot IDs and rejects former UUIDs and IDs outside the cap', async t => {
+  resetAccessTokenCache();
+  let configReads = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('identitytoolkit.googleapis.com/v1/accounts:lookup')) {
+      return Response.json({ users: [{ localId: 'alice', emailVerified: true }] });
+    }
+    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'token', expires_in: 3600 });
+    assert.match(url, /\/documents\/authorMetricConfig\/saves$/);
+    configReads += 1;
+    return Response.json({ error: { status: 'NOT_FOUND' } }, { status: 404 });
+  });
+  const submit = (receipt: string) => handleRequest(new Request('https://worker.test/author-metrics/save', {
+    method: 'POST',
+    headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ aud: 'papertok-test' })}` },
+    body: JSON.stringify({ paperId: 'openalex:W42', receipt }),
+  }), { ...serviceEnv, FIREBASE_WEB_API_KEY: 'test-key' });
+
+  for (const id of ['00000000-1111-2222-3333-444444444444', 'slot-50', 'slot-0', 'slot-00/anything']) {
+    const response = await submit(id);
+    assert.equal(response.status, 400, id);
+  }
+  assert.equal(configReads, 0);
+  assert.equal((await submit('slot-00')).status, 204);
+  assert.equal((await submit('slot-49')).status, 204);
+  assert.equal(configReads, 2);
+});
+
 async function runHarvestCron(scheduledTime: number) {
   const pending: Promise<unknown>[] = [];
   await worker.scheduled({ cron: '30 2 * * *', scheduledTime }, serviceEnv, { waitUntil: promise => { pending.push(promise); } });
@@ -320,8 +383,10 @@ test('the daily cron logs a refused receipt query without account data and delet
   resetAccessTokenCache();
   const now = Date.parse('2026-11-23T02:30:00Z');
   const expired = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/00000000-1111-2222-3333-444444444444';
+  const slot = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/slot-00';
+  const updateTime = '2026-11-23T01:00:00.123456Z';
   let indexReady = false;
-  const deleted: string[] = [];
+  const deleted: FirestoreWrite[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     if (input === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'token', expires_in: 3600 });
     if (input.endsWith('/documents:runQuery')) {
@@ -329,10 +394,10 @@ test('the daily cron logs a refused receipt query without account data and delet
       assert.deepEqual(structuredQuery.from, [{ collectionId: 'authorMetricReceipts', allDescendants: true }]);
       assert.equal(structuredQuery.where.fieldFilter.value.timestampValue, new Date(now).toISOString());
       if (!indexReady) return Response.json({ error: { status: 'FAILED_PRECONDITION' } }, { status: 400 });
-      return Response.json([{ document: { name: expired } }]);
+      return Response.json([{ document: { name: expired } }, { document: { name: slot, updateTime } }]);
     }
     if (input.endsWith('/documents:commit')) {
-      deleted.push(...JSON.parse(String(init.body)).writes.map((write: FirestoreWrite) => write.delete));
+      deleted.push(...JSON.parse(String(init.body)).writes);
       return Response.json({ commitTime: 'x' });
     }
     throw new Error(`unexpected fetch ${input}`);
@@ -347,6 +412,6 @@ test('the daily cron logs a refused receipt query without account data and delet
 
   indexReady = true;
   await runHarvestCron(now);
-  assert.deepEqual(deleted, [expired]);
+  assert.deepEqual(deleted, [{ delete: expired }, { delete: slot, currentDocument: { updateTime } }]);
   assert.equal(cleanupErrors().length, 1);
 });

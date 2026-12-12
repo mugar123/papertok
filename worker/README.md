@@ -994,6 +994,8 @@ are loaded by the browser straight from arXiv, PubMed Central's CDN or Europe PM
 
 `POST /author-metrics/save` accepts `{ paperId, receipt }` from an allowed browser origin after
 the save succeeds. It verifies the Firebase ID token and the account's verified email.
+`receipt` must be one of `slot-00` through `slot-49`. A verified account submitting
+a former UUID receipt gets a 400 response.
 It returns an empty 204 for a recorded, duplicate or ineligible save. An eligible
 account can submit 20 requests per UTC minute before receiving a 429. The
 existing quota ledger reserves each eligible request atomically and expires its
@@ -1017,18 +1019,38 @@ A transaction stores verified mappings in
 The first verified mapping stays stable. If new evidence would join two
 previously assigned canonical IDs, collection skips the conflicting save.
 
-A browser tab writes an immutable receipt under `users/{uid}/authorMetricReceipts`
-after the save succeeds. It writes and submits the receipt in the background,
-then deletes it. The browser sets `expiresAt` five minutes after the save. If the
-tab closes first, the receipt stays until the daily 02:30 UTC cron, which deletes
-every receipt whose `expiresAt` has passed (`runAuthorReceiptCleanup` in
-`worker/author-metrics.ts`). Firestore TTL would need billing, and the project
+A browser tab creates and submits a receipt in the background after the save
+succeeds. It tries one of 50 slots under `users/{uid}/authorMetricReceipts` per
+save, cycling through them from a random starting point. A slot taken by another
+save skips the contribution. Firestore rules allow slot creation only. Keeping
+each slot occupied until server cleanup caps storage and prevents repeated
+client deletes and creates from bypassing the write cap. Clients can still
+delete their own legacy UUID receipts while old tabs drain.
+
+The browser sets `expiresAt` five minutes ahead. The daily 02:30 UTC cron
+deletes expired receipts even if they were already submitted
+(`runAuthorReceiptCleanup` in `worker/author-metrics.ts`). Each slot delete
+checks the version the cron queried, so overlapping cleanup runs cannot delete
+a new receipt written into a slot already cleared by another run. If a slot has
+changed or is gone (account deletion removes slots without a version check),
+Firestore rejects that page's atomic delete, which deletes nothing; on
+`FAILED_PRECONDITION`, `NOT_FOUND` or `ABORTED` the run queries again and goes
+on, and that page still counts toward the cap (`ALREADY_EXISTS`, impossible for
+deletes, fails the run). A run that stops at its cap after refused pages logs
+their statuses, so contention is not read as a backlog.
+Firestore TTL would need billing, and the project
 stays on the free Spark plan. The cron queries the `authorMetricReceipts`
-collection group, up to five pages of 200, and logs a warning when it stops at
-that cap. A query costs one Firestore read per receipt it returns, and one read
-when it returns none. An idle day costs one read; a day with abandoned receipts
-costs one read and one delete per receipt, plus one read when the last page
-comes back empty. A run never exceeds 1,000 reads and 1,000 deletes. The query needs the
+collection group, up to 25 pages of 200, and logs a warning when it stops at
+that cap. A run frees at most 5,000 slots. Every receipt keeps its slot until
+this cleanup, so with more receipts than that a day a backlog builds, slots
+reopen later and more saves are skipped. Before raising the cap, check the
+Spark plan's 50,000 daily reads: each accepted save already costs the Worker
+about 11 reads, so 5,000 accepted saves a day would pass it on their own. A
+query costs one Firestore read per receipt it returns, and one read when it
+returns none. An idle day costs one read; a day with receipts costs one read
+and one delete per receipt, plus one read when the last page comes back empty,
+and a refused page is read again. A run never exceeds 5,000 reads and 5,000
+deletes, a quarter of the Spark plan's 20,000 daily deletes. The query needs the
 collection-group index on `expiresAt` in `firestore.indexes.json`. Until that
 index is ready, Firestore refuses the query with `FAILED_PRECONDITION`: the cron
 logs the error code, deletes nothing and tries again the next day. A Worker
