@@ -18,7 +18,7 @@ import { hasSeenPaper, readFeedSeenFilter } from '../src/utils/seen-paper-filter
 import { entityLane, servedFollows } from '../src/utils/follow-lanes.ts';
 import { FOLLOWED_JOURNAL_WORK_TYPES } from '../src/utils/following.ts';
 import { ARXIV_FEED_AREAS, givesArxivCategories, isArxivCategory } from '../src/services/arxiv-records.ts';
-import { MAX_LIMIT as LEDGER_MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
+import { MAX_LIMIT as LEDGER_MAX_LIMIT, peekRequestQuota, reserveRequestQuota } from './request-quota-ledger.ts';
 import { isKeywordLane } from './keyword-lanes.ts';
 import { feedCaches } from './feed-cache.ts';
 
@@ -1315,24 +1315,52 @@ function selectDiverseEagerly<C extends DiversityCandidate>(candidates: C[]): C[
   return selected;
 }
 
-export async function reserveFeedRequest(env: StoreEnv & Pick<WorkerEnv, 'PROVIDER_USER_MINUTE_LIMIT' | 'PROVIDER_GLOBAL_MINUTE_LIMIT'>, uid: string) {
-  // One ledger object holds the UTC hour, with each minute's counts as keys in
-  // it. A new object takes a median of 0.49 s to answer its first call, against
-  // 39 ms for one already in use (production, 2026-10-28 to 30); with an object
-  // per minute, nearly every session's first page would wait for a new one.
-  const now = new Date().toISOString();
-  const minute = now.slice(0, 16);
+type FeedQuotaEnv = StoreEnv & Pick<WorkerEnv, 'PROVIDER_USER_MINUTE_LIMIT' | 'PROVIDER_GLOBAL_MINUTE_LIMIT'>;
+
+// One ledger object holds the UTC hour, with each minute's counts as keys in
+// it. A new object takes a median of 0.49 s to answer its first call, against
+// 39 ms for one already in use (production, 2026-10-28 to 30); with an object
+// per minute, nearly every session's first page would wait for a new one.
+function feedQuotaHour(env: FeedQuotaEnv, at: string) {
   const appMinuteLimit = Math.floor(Number(env.PROVIDER_GLOBAL_MINUTE_LIMIT)) || DEFAULT_FEED_GLOBAL_MINUTE_LIMIT;
-  const reservation = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, {
-    periodKey: `store-feed:hour:${now.slice(0, 13)}`,
-    subject: `uid:${uid}:${minute}`,
+  return {
+    periodKey: `store-feed:hour:${at.slice(0, 13)}`,
     subjectLimit: Math.floor(Number(env.PROVIDER_USER_MINUTE_LIMIT)) || DEFAULT_FEED_USER_MINUTE_LIMIT,
-    part: { subject: `minute:${minute}`, limit: appMinuteLimit },
+    appMinuteLimit,
     // The object's own count is the hour's total, which 60 full minutes reach
     // and do not pass. It stays within the ledger's maximum: a limit above it
     // makes the ledger refuse the request as malformed, which lets every page
     // through.
     globalLimit: Math.min(appMinuteLimit * 60, LEDGER_MAX_LIMIT),
+  };
+}
+
+/**
+ * Opens the feed ledger object of the UTC hour after `scheduledTime`'s, which
+ * the per-minute cron does in each hour's last minute, so that the hour's first
+ * page does not wait for a new object. A peek counts nothing; like every call,
+ * it schedules the object's cleanup. The cron is not placed in Frankfurt, but
+ * the ledger's location hint creates the object in Western Europe all the
+ * same. A failure leaves the hour's first page to open the object, as it did
+ * before.
+ */
+export async function openNextFeedQuotaHour(env: FeedQuotaEnv, scheduledTime: number) {
+  const { periodKey, subjectLimit, globalLimit } = feedQuotaHour(env, new Date(scheduledTime + 60_000).toISOString());
+  const reading = await peekRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, { periodKey, subject: 'cron:open', subjectLimit, globalLimit });
+  // An error answer or a missing binding comes back as a code, not a throw.
+  if (reading.code) throw new Error(`the ledger answered ${reading.code}`);
+}
+
+export async function reserveFeedRequest(env: FeedQuotaEnv, uid: string) {
+  const now = new Date().toISOString();
+  const minute = now.slice(0, 16);
+  const { periodKey, subjectLimit, appMinuteLimit, globalLimit } = feedQuotaHour(env, now);
+  const reservation = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER ?? null, {
+    periodKey,
+    subject: `uid:${uid}:${minute}`,
+    subjectLimit,
+    part: { subject: `minute:${minute}`, limit: appMinuteLimit },
+    globalLimit,
   }).catch((error: unknown) => {
     // The call throws, rather than answering with a code, when the object is
     // overloaded or reset during a deploy. The error is the object's own and
