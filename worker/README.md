@@ -2462,30 +2462,29 @@ answered.
 `status` is `found`, `not-found`, `not-configured` or `unavailable`. Only `found`
 carries a portrait, with `imageUrl`, `source`, `sourceUrl`, `credit`,
 `usageBasis`, `identityEvidence`, `checkedAt`, `width` and `height`, plus
-`licenseUrl` for an image found on a profile. A `not-found` or `unavailable`
+`licenseUrl` (`string` for an `explicit-license` image, or `null` for
+`declared-profile` images). A `not-found` or `unavailable`
 answer carries a fixed `reason`, such as `permission-unknown` or
 `avatar-unconfirmed`, and no image URL or detail of a rejected profile.
-`source` is `author`, `institutional`, `personal` or `github`. A photo the
-author uploaded (below) is looked up first, before the external discovery
-cache and whether or not external discovery is configured. It has
+`source` is `author`, `institutional`, `personal`, `github` or `gravatar`. A
+photo the author uploaded (below) is looked up first, before the external
+discovery cache and whether or not external discovery is configured. It has
 `source: author`, `usageBasis: author-permission` and
 `identityEvidence: authenticated-orcid`.
 
-External discovery runs only when `AUTHOR_PORTRAIT_ORCID_MODE` is set. With no
-allowed hosts it still reads the ORCID record and a linked GitHub account, but
-fetches no profile page, so it finds nothing. `wrangler.toml` sets
-`public-noncommercial`, recorded there as chosen after Nicolas confirmed on
-2026-12-01 that PaperTok has no revenue, and four hosts: `strdb.s.isct.ac.jp`,
-`cris.maastrichtuniversity.nl`, `egonw.github.io` and
-`chem-bla-ics.linkedchemistry.info`. An allowed host still has to pass the
-identity and licence checks below.
+External discovery runs only when `AUTHOR_PORTRAIT_ORCID_MODE` is set.
+`wrangler.toml` sets `public-noncommercial`, recorded there as chosen after
+Nicolas confirmed on 2026-12-01 that PaperTok has no revenue, and prioritizes
+four audited hosts (`strdb.s.isct.ac.jp`, `cris.maastrichtuniversity.nl`,
+`egonw.github.io` and `chem-bla-ics.linkedchemistry.info`) for explicit-license
+JSON-LD portrait checks.
 
 | Setting | Meaning |
 | --- | --- |
 | `AUTHOR_PORTRAIT_ORCID_MODE=public-noncommercial` | Reads `/v3.0/<iD>/person`, and the activity sections it needs, from `pub.orcid.org` without a token. Use it only while PaperTok qualifies under ORCID's public API terms. |
 | `AUTHOR_PORTRAIT_ORCID_MODE=member` | Reads the same sections from `api.orcid.org` with `AUTHOR_PORTRAIT_ORCID_TOKEN`. Without the token, external discovery is off. |
 | `AUTHOR_PORTRAIT_ORCID_TOKEN` | Secret for member mode, sent as a bearer token only to `api.orcid.org`. The sign-in client's `ORCID_CLIENT_SECRET` is not this token. |
-| `AUTHOR_PORTRAIT_ALLOWED_HOSTS` | Comma-separated exact hostnames whose profile pages and images may be fetched; the first 20 valid ones are used. A subdomain is not covered by its parent. Empty means no institutional or personal page is fetched. |
+| `AUTHOR_PORTRAIT_ALLOWED_HOSTS` | Comma-separated exact hostnames prioritized for explicit-license JSON-LD profile checks; the first 20 valid ones are used. A subdomain is not covered by its parent. |
 
 [ORCID's public API terms](https://info.orcid.org/public-client-terms-of-service/)
 restrict use in revenue-generating products, and a public record grants no
@@ -2494,46 +2493,63 @@ agreement, which nothing here obtains. These settings are separate from
 `ORCID_ENVIRONMENT` and the sign-in flow; portraits always use the production
 registry.
 
-The resolver reads the record's public `/person` section for the researcher
-URLs. It inspects at most three declared profiles on allowed hosts, which can
-include the website of a GitHub account the record links to. There is no search
-by name and no endpoint that fetches a caller's URL. A profile page must contain
-a JSON-LD `Person` that names the exact iD in `@id`, `sameAs` or `identifier`,
-as `https://orcid.org/<iD>` or the bare iD; a portrait found this way has
-`identityEvidence: orcid`. A page that names no iD or another one is refused
-(`identity-unverified`), even when it has the record's name, affiliation and
-works: the owner of a record writes those, so they do not show that the page is
-about the same person. A portrait that passes every check below has
+The resolver reads the record's public `/person` section for the author's name,
+researcher URLs and public verified emails. It inspects at most three declared
+profiles (prioritizing `AUTHOR_PORTRAIT_ALLOWED_HOSTS`, then other public
+ORCID-declared personal or institutional homepages, including the website of a
+GitHub account the record links to, while skipping social networks, directories
+and GitHub repo/gist pages). There is no search by name and no endpoint that
+fetches a caller's URL.
+
+For each declared profile, the resolver first checks for an explicit-license
+JSON-LD `Person` that names the exact iD in `@id`, `sameAs` or `identifier`,
+with a CC BY, CC BY-SA (2.0, 2.5, 3.0 or 4.0) or CC0 1.0 `ImageObject`
+captioned as their portrait, headshot, photograph or "photo of" and carrying a
+credit. A portrait that passes explicit-license checks has
 `source: institutional` when the page's `Person` lists an affiliation with a URL
-on the page's own host and a ROR id the record also lists. Only for such an
-affiliation does the resolver read `/employments`, and `/educations` when
-`/employments` has no match. The photo must be that person's `ImageObject`, with a
-caption that contains their name and says portrait, headshot, photograph or
-"photo of". The licence must be on the image itself: CC BY or CC BY-SA 2.0, 2.5,
-3.0 or 4.0, or CC0 1.0, with a credit. The answer keeps that licence and credit
-for display.
+on the page's own host and a ROR id the record also lists (reading
+`/employments`, and `/educations` when `/employments` has no match). If no
+explicit-license portrait is found on an ORCID-declared homepage, the resolver
+checks whether the page confirms the author's ORCID or full name without a
+conflicting ORCID, then evaluates `Person.image`, `og:image` or `twitter:image`
+candidates on the same site or a known static image CDN, rejecting logos,
+icons, banners, explicit restrictive licenses and non-portrait aspect ratios
+(outside `0.5` to `1.8`). Qualifying images return
+`usageBasis: declared-profile` with `licenseUrl: null`.
 
 GitHub's API is asked, without a token, only about the first GitHub profile
-the ORCID record links to, and only a user account counts. Its `avatar_url` counts only when an allowed
-profile page names that exact image as the author's portrait, with a licence
-as above. Identicon and default avatars are refused.
+the ORCID record links to, and only a user account counts. Identicon and
+default avatars (both by URL and GitHub's 420×420 identicon PNGs) are refused.
+When an explicit-license profile portrait matches the GitHub avatar it is
+returned with `usageBasis: explicit-license`; otherwise a verified custom
+GitHub avatar is returned as a `declared-profile` fallback (`licenseUrl: null`).
+
+If neither a declared profile nor GitHub yields a portrait, the resolver hashes
+up to two public, verified email addresses from ORCID `/person` with SHA-256
+and checks `https://gravatar.com/avatar/<sha256>?s=256&d=404`. Gravatar hits
+return `source: gravatar`, `usageBasis: declared-profile`,
+`identityEvidence: orcid` and `licenseUrl: null`. Email addresses are never
+returned, logged or placed in cache keys.
 
 Profile and image requests use HTTPS on a hostname with a dot. They refuse
 credentials, an explicit port, IPv4 and IPv6 literals, hostnames ending in a
 dot and the suffixes `localhost`, `local`, `internal`, `test`, `invalid`,
 `example`, `home` and `lan`. A redirect must stay on the same host, at most two
-per resource. ORCID and GitHub's API are fixed hosts, and a GitHub avatar must
-be on `avatars.githubusercontent.com` or `github.com`. Hostnames are not
-resolved or pinned before the request, so the host list is what keeps the
-Worker from fetching arbitrary addresses.
+per resource. Social networks and directory hosts are skipped before fetching,
+and portrait image fetches on declared homepages stay within the page's site,
+`AUTHOR_PORTRAIT_ALLOWED_HOSTS` or known static image CDNs. ORCID, GitHub's
+API, GitHub avatars and Gravatar use their fixed provider hosts. On Cloudflare
+Workers, outbound fetches are additionally blocked from private and link-local
+IP ranges at the runtime boundary.
 
 A metadata request has 12 seconds in total. It makes at most 12 requests to
-ORCID, GitHub and profile hosts, redirects included, each with 4 seconds and
-no retry. JSON and HTML bodies are cut off at 512,000 bytes and images at
-2,000,000. An image must be PNG, JPEG or non-animated WebP, match its
-`Content-Type`, and measure 32 to 4,096 pixels a side and at most 16 million
-pixels. PNG chunk checksums are verified and trailing bytes are refused. The
-Worker reads only the container; the browser decodes the pixels.
+ORCID, GitHub, Gravatar and profile hosts, redirects included, each with 4
+seconds and no retry. JSON and HTML bodies are cut off at 512,000 bytes and
+images at 2,000,000. An image must be PNG, JPEG or non-animated WebP, match its
+`Content-Type`, and measure 32 to 4,096 pixels a side (`>= 64` pixels for
+`declared-profile`, GitHub avatar and Gravatar portraits) and at most 16
+million pixels. PNG chunk checksums are verified and trailing bytes are
+refused. The Worker reads only the container; the browser decodes the pixels.
 
 Each request that misses the edge cache and runs external discovery reserves
 in the request quota ledger: 20 per caller per UTC minute, 100 app-wide per
@@ -2541,10 +2557,12 @@ minute and 1,000 app-wide per UTC day. The caller is the keyed
 `cf-connecting-ip` (an IPv6 address counts by its /64). The daily counters
 expire one minute after UTC midnight. A missing `PDF_RATE_LIMIT_SECRET` or
 ledger is `503 PROVIDER_QUOTA_NOT_CONFIGURED`; a spent allowance is
-`429 PROVIDER_RATE_LIMITED` with `Retry-After: 60`. A 429 from ORCID, GitHub
-or a profile host keeps its own `Retry-After`. When uploads are configured,
-a request that misses the edge copy of the uploaded-photo lookup (below)
-reserves 60 per caller and 600 app-wide per minute before reading Firestore.
+`429 PROVIDER_RATE_LIMITED` with `Retry-After: 60`. A 429 from ORCID or GitHub
+keeps its own `Retry-After`; a 429 from a personal homepage falls through to
+other candidates and omits third-party `Retry-After` headers. When uploads are
+configured, a request that misses the edge copy of the uploaded-photo lookup
+(below) reserves 60 per caller and 600 app-wide per minute before reading
+Firestore.
 
 The edge caches a found portrait for a day, a miss for an hour and an
 `unavailable` answer for two minutes, keyed by iD, mode, host list and resolver

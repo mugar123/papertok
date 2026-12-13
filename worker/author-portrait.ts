@@ -15,25 +15,31 @@ type RecordValue = Record<string, unknown>;
 type PortraitReason = 'no-orcid' | 'no-declared-profile' | 'identity-unverified' | 'image-unverified' | 'permission-unknown' | 'default-avatar' | 'avatar-unconfirmed' | 'source-not-allowed' | 'provider-unavailable';
 export interface AuthorPortrait {
   imageUrl: string;
-  source: 'author' | 'institutional' | 'personal' | 'github';
+  source: 'author' | 'institutional' | 'personal' | 'github' | 'gravatar';
   sourceUrl: string;
   credit: string;
-  licenseUrl?: string;
-  usageBasis: 'author-permission' | 'explicit-license';
+  licenseUrl?: string | null;
+  usageBasis: 'author-permission' | 'explicit-license' | 'declared-profile';
   checkedAt: string;
   width: number;
   height: number;
-  identityEvidence: 'authenticated-orcid' | 'orcid';
+  identityEvidence: 'authenticated-orcid' | 'orcid' | 'declared-profile';
 }
 interface PortraitAnswer {
   portrait: AuthorPortrait | null;
   status: 'found' | 'not-found' | 'not-configured' | 'unavailable';
   reason?: PortraitReason;
 }
-interface Identity { orcid: string; urls: URL[] }
+interface Identity {
+  orcid: string;
+  name: string;
+  names: string[];
+  urls: URL[];
+  emails: string[];
+}
 interface Configuration { mode: 'public-noncommercial' | 'member'; host: string; token?: string; hosts: Set<string> }
 interface Operation { signal: AbortSignal; calls: number; config: Configuration }
-interface GithubAccount { avatar: string; defaultAvatar: boolean; blog: URL | null }
+interface GithubAccount { login: string; profile: string; avatar: string; defaultAvatar: boolean; blog: URL | null }
 
 class PortraitError extends Error {
   readonly code: string;
@@ -48,7 +54,87 @@ function record(value: unknown): RecordValue {
 function list(value: unknown): unknown[] { return Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]; }
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 function normalizedName(value: unknown) { return text(value).normalize('NFKC').toLowerCase().replace(/\s+/g, ' '); }
+function stripMiddleInitials(value: string) { return value.replace(/(?<=\p{L}{2})\s+(?:[A-Za-z]\.\s+)+/gu, ' ').replace(/\s+/g, ' ').trim(); }
 function publicField(value: unknown) { const field = record(value); return field.visibility === 'public' ? field : {}; }
+
+const BLOCKED_HOMEPAGE_HOSTS = new Set([
+  'twitter.com', 'x.com', 'linkedin.com', 'facebook.com', 'instagram.com', 'bsky.app',
+  'threads.net', 'tiktok.com', 'youtube.com', 'youtu.be', 'reddit.com', 'mastodon.social',
+  'researchgate.net', 'academia.edu', 'orcid.org', 'ncbi.nlm.nih.gov', 'scopus.com',
+  'webofscience.com', 'publons.com', 'clarivate.com', 'arxiv.org', 'doi.org', 'crossref.org',
+  'dblp.org', 'semanticscholar.org', 'openreview.net', 'wikipedia.org', 'wikidata.org',
+  'mendeley.com', 'figshare.com', 'zenodo.org', 'osf.io', 'medium.com', 'substack.com',
+  'frontiersin.org', 'github.com', 'gitlab.com', 'bitbucket.org', 'huggingface.co', 'kaggle.com',
+]);
+
+const MULTI_TENANT_SUFFIXES = new Set([
+  'github.io', 'gitlab.io', 'netlify.app', 'vercel.app', 'pages.dev', 'blogspot.com',
+  'wordpress.com', 'wixsite.com', 'web.app', 'firebaseapp.com', 'herokuapp.com', 'google.com',
+  'workers.dev', 'r2.dev', 'appspot.com', 'amazonaws.com', 'cloudfront.net',
+  'webflow.io', 'notion.site', 'squarespace.com', 'carrd.co',
+]);
+
+const TRUSTED_IMAGE_CDNS = new Set([
+  'avatars.githubusercontent.com', 'user-images.githubusercontent.com', 'raw.githubusercontent.com',
+  'lh3.googleusercontent.com', 'images.squarespace-cdn.com', 'static.wixstatic.com',
+  'cdn.prod.website-files.com', 'res.cloudinary.com',
+  'i0.wp.com', 'i1.wp.com', 'i2.wp.com', 'i3.wp.com',
+]);
+
+const NON_PORTRAIT_URL_PATTERN = /(?:^|[/._-])(?:favicon|logo|icon|banner|hero|header|cover|og-default|placeholder|default|badge|sprite|wordmark|seal|crest|emblem|share-card|social-card)(?:[/._-]|$)|\.(?:svg|ico)$/i;
+const NON_PORTRAIT_TEXT_PATTERN = /\b(?:logo|favicon|icon|banner|wordmark|seal|crest|emblem|placeholder|default avatar)\b/i;
+
+function isBlockedHomepageHost(host: string) {
+  if (host.startsWith('scholar.google.')) return true;
+  for (const blocked of BLOCKED_HOMEPAGE_HOSTS) {
+    if (host === blocked || host.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+}
+
+function sameSiteDomain(a: string, b: string) {
+  if (a === b) return true;
+  const partsA = a.split('.');
+  const partsB = b.split('.');
+  if (partsA.length < 2 || partsB.length < 2) return false;
+  const suffixA = partsA.slice(-2).join('.');
+  const suffixB = partsB.slice(-2).join('.');
+  if (suffixA !== suffixB || MULTI_TENANT_SUFFIXES.has(suffixA)) return false;
+  if (a.endsWith(`.${b}`) || b.endsWith(`.${a}`)) return true;
+  const twoLabelPublicSuffix = /^(?:ac|edu|gov|gob|gouv|go|lg|org|or|co|com|net|ne)\.[a-z]{2}$/.test(suffixA);
+  return !twoLabelPublicSuffix || (partsA.length >= 3 && partsB.length >= 3 && partsA.slice(-3).join('.') === partsB.slice(-3).join('.'));
+}
+
+function isAllowedPortraitImageHost(imageHost: string, pageHost: string, allowedHosts: Set<string>, account: GithubAccount | null) {
+  return sameSiteDomain(imageHost, pageHost)
+    || allowedHosts.has(imageHost)
+    || TRUSTED_IMAGE_CDNS.has(imageHost)
+    || Boolean(account && new URL(account.avatar).hostname === imageHost);
+}
+
+function isAcademicHost(host: string) {
+  return /(?:^|\.)(?:edu|ac\.[a-z]{2}|edu\.[a-z]{2}|uni-[a-z0-9-]+\.de|ethz\.ch|epfl\.ch|mpg\.de|inria\.fr|cnrs\.fr|cern\.ch|nih\.gov|nasa\.gov)$/.test(host);
+}
+
+function isGithubIdenticonBytes(url: URL, size: { width: number; height: number; contentType: string }, bytes: Uint8Array) {
+  return url.hostname === 'avatars.githubusercontent.com' && size.width === 420 && size.height === 420
+    && size.contentType === 'image/png' && bytes.length < 6000;
+}
+
+function isNonPortraitImageUrl(url: URL) {
+  return NON_PORTRAIT_URL_PATTERN.test(url.pathname);
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsPersonName(haystack: string, target: string) {
+  const normalizedHaystack = normalizedName(haystack);
+  const normalizedTarget = normalizedName(target);
+  if (!normalizedHaystack || !normalizedTarget || normalizedTarget.split(' ').length < 2) return false;
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(normalizedTarget)}(?:$|[^\\p{L}\\p{N}])`, 'u').test(normalizedHaystack);
+}
 
 function httpsUrl(value: unknown, base?: string): URL | null {
   const raw = text(value);
@@ -107,7 +193,7 @@ async function fetchBounded(url: URL, operation: Operation, kind: 'orcid' | 'git
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 404) return null;
-      const retryAfter = response.headers.get('retry-after') || undefined;
+      const retryAfter = kind === 'orcid' || kind === 'github' ? response.headers.get('retry-after') || undefined : undefined;
       throw new PortraitError(response.status === 401 || response.status === 403 ? 'AUTHOR_PORTRAIT_SOURCE_REFUSED' : 'AUTHOR_PORTRAIT_UPSTREAM_UNAVAILABLE', response.status === 429 ? 429 : 502, retryAfter);
     }
     const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -132,9 +218,22 @@ function ror(value: unknown) { return text(value).replace(/^https:\/\/ror\.org\/
 
 function readIdentity(data: RecordValue, expected: string): Identity {
   if (data.path !== `/${expected}/person`) throw new PortraitError('AUTHOR_PORTRAIT_INVALID_SOURCE', 502);
+  const nameField = publicField(data.name);
+  const fullName = [text(record(nameField['given-names']).value), text(record(nameField['family-name']).value)].filter(Boolean).join(' ');
+  const creditName = text(record(nameField['credit-name']).value);
+  const name = fullName || creditName;
+  const names = [...new Set([fullName, creditName].flatMap(value => value ? [normalizedName(value), normalizedName(stripMiddleInitials(value))] : []).filter(value => value.split(' ').length >= 2))];
   const urls = list(record(data['researcher-urls'])['researcher-url']).slice(0, 20)
     .map(item => httpsUrl(record(publicField(item).url).value)).filter((url): url is URL => Boolean(url));
-  return { orcid: expected, urls };
+  const emails = [...new Set(list(record(data.emails).email).slice(0, 10)
+    .map(item => {
+      const entry = publicField(item);
+      if (entry.verified !== true) return '';
+      const raw = text(entry.email).toLowerCase();
+      return raw.length > 3 && raw.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) ? raw : '';
+    })
+    .filter(Boolean))].slice(0, 2);
+  return { orcid: expected, name, names, urls, emails };
 }
 
 /** The ROR ids of the record's public employments or educations. */
@@ -155,7 +254,7 @@ async function affiliationRors(orcid: string, section: 'employments' | 'educatio
   return identifiers;
 }
 
-function schemaNodes(html: string) {
+function parsePageDocument(html: string) {
   const document = parseHTML(html).document;
   const nodes: RecordValue[] = [];
   for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 12)) {
@@ -167,7 +266,7 @@ function schemaNodes(html: string) {
       }
     } catch { /* An unrelated malformed JSON-LD script supplies no identity evidence. */ }
   }
-  return nodes.slice(0, 200);
+  return { document, nodes: nodes.slice(0, 200) };
 }
 
 function schemaType(value: RecordValue, expected: string) { return list(value['@type']).some(type => type === expected || type === `https://schema.org/${expected}`); }
@@ -189,8 +288,7 @@ async function matchingAffiliation(affiliations: unknown[], orcid: string, opera
 }
 
 /**
- * A page identifies the author only by naming the exact iD. The record's name, affiliations
- * and works are its owner's own claims, so a page that merely shares them proves nothing.
+ * For explicit-license JSON-LD portraits, the page must name the exact ORCID iD.
  */
 function namesOrcid(person: RecordValue, orcid: string) {
   return [...values(person['@id']), ...values(person.sameAs), ...values(person.identifier)].some(id => orcidId(id) === orcid);
@@ -216,13 +314,114 @@ async function githubAccount(url: URL, operation: Operation): Promise<GithubAcco
   const avatar = httpsUrl(data.avatar_url);
   if (data.type !== 'User' || !profile || githubLogin(profile).toLowerCase() !== login.toLowerCase() || !avatar
     || !['avatars.githubusercontent.com', 'github.com'].includes(avatar.hostname)) return null;
-  return { avatar: avatar.href, defaultAvatar: /\/(?:identicons|default)(?:\/|\.)/i.test(avatar.pathname), blog: httpsUrl(data.blog) };
+  return { login: githubLogin(profile), profile: profile.href.replace(/\/$/, ''), avatar: avatar.href, defaultAvatar: /\/(?:identicons|default)(?:\/|\.)/i.test(avatar.pathname), blog: httpsUrl(data.blog) };
 }
 
-async function inspectProfile(page: URL, identity: Identity, account: GithubAccount | null, operation: Operation): Promise<PortraitAnswer> {
+function pageIdentityEvidence(document: ReturnType<typeof parseHTML>['document'], nodes: RecordValue[], identity: Identity): 'orcid' | 'declared-profile' | null {
+  const persons = nodes.filter(node => schemaType(node, 'Person')).slice(0, 6);
+  let sawOtherOrcid = false;
+  for (const person of persons) {
+    const ids = [...values(person['@id']), ...values(person.sameAs), ...values(person.identifier)].map(orcidId).filter(Boolean);
+    if (ids.includes(identity.orcid)) return 'orcid';
+    if (ids.length > 0) sawOtherOrcid = true;
+  }
+  if (sawOtherOrcid) return null;
+  let sawMatchingOrcid = false;
+  let sawMatchingMeOrcid = false;
+  let sawOtherMeOrcid = false;
+  for (const link of [...document.querySelectorAll('a[href], link[href]')].slice(0, 120)) {
+    const href = text(link.getAttribute('href'));
+    const linkedOrcid = href ? orcidId(href.replace(/\/$/, '')) : '';
+    if (!linkedOrcid) continue;
+    const rel = text(link.getAttribute('rel')).toLowerCase().split(/\s+/);
+    const isMe = rel.includes('me');
+    if (linkedOrcid === identity.orcid) {
+      sawMatchingOrcid = true;
+      if (isMe) sawMatchingMeOrcid = true;
+    } else if (isMe) {
+      sawOtherMeOrcid = true;
+    }
+  }
+  if (sawOtherMeOrcid && !sawMatchingMeOrcid) return null;
+  if (sawMatchingOrcid) return 'orcid';
+  if (!identity.names.length) return null;
+  const texts = [
+    ...persons.map(person => text(person.name)),
+    text(document.querySelector('title')?.textContent),
+    text(document.querySelector('meta[property="og:title"]')?.getAttribute('content')),
+    text(document.querySelector('meta[name="author"]')?.getAttribute('content')),
+    ...[...document.querySelectorAll('h1')].slice(0, 3).map(node => text(node.textContent)),
+  ].filter(Boolean);
+  return texts.some(snippet => identity.names.some(name => containsPersonName(snippet, name))) ? 'declared-profile' : null;
+}
+
+function declaredPortraitCandidates(document: ReturnType<typeof parseHTML>['document'], nodes: RecordValue[], pageUrl: URL, identity: Identity): URL[] {
+  const seen = new Set<string>();
+  const rejected = new Set<string>();
+  const candidates: URL[] = [];
+  const rejectUrl = (raw: unknown) => {
+    const url = httpsUrl(raw, pageUrl.href);
+    if (url) rejected.add(url.href);
+  };
+  const push = (raw: unknown) => {
+    const url = httpsUrl(raw, pageUrl.href);
+    if (!url || seen.has(url.href) || rejected.has(url.href) || isNonPortraitImageUrl(url)) return;
+    seen.add(url.href);
+    candidates.push(url);
+  };
+  for (const person of nodes.filter(node => schemaType(node, 'Person')).slice(0, 6)) {
+    const ids = [...values(person['@id']), ...values(person.sameAs), ...values(person.identifier)].map(orcidId).filter(Boolean);
+    if (ids.length > 0 && !ids.includes(identity.orcid)) continue;
+    const personName = text(person.name);
+    const nameMatches = identity.names.length > 0 && Boolean(personName) && identity.names.some(name => containsPersonName(personName, name));
+    if (!ids.includes(identity.orcid) && !nameMatches) continue;
+    for (const entry of list(person.image).slice(0, 2)) {
+      if (typeof entry === 'string') {
+        const linked = nodes.find(node => schemaType(node, 'ImageObject') && node['@id'] === entry);
+        if (linked) {
+          const target = linked.contentUrl || linked.url;
+          if (linked.license !== undefined && !licenseUrl(linked.license)) { rejectUrl(target); continue; }
+          const caption = [linked.description, linked.caption, linked.name].map(text).join(' ');
+          if (caption && NON_PORTRAIT_TEXT_PATTERN.test(caption)) { rejectUrl(target); continue; }
+          push(target);
+        } else {
+          push(entry);
+        }
+        continue;
+      }
+      const raw = record(entry);
+      const imageId = text(raw['@id']);
+      const image = (imageId && nodes.find(node => schemaType(node, 'ImageObject') && node['@id'] === imageId)) || raw;
+      const target = image.contentUrl || image.url;
+      if (image.license !== undefined && !licenseUrl(image.license)) { rejectUrl(target); continue; }
+      const caption = [image.description, image.caption, image.name].map(text).join(' ');
+      if (caption && NON_PORTRAIT_TEXT_PATTERN.test(caption)) { rejectUrl(target); continue; }
+      push(target);
+    }
+  }
+  const ogAlt = text(document.querySelector('meta[property="og:image:alt"]')?.getAttribute('content'));
+  const ogSecure = document.querySelector('meta[property="og:image:secure_url"]')?.getAttribute('content');
+  const ogImage = document.querySelector('meta[property="og:image"]')?.getAttribute('content');
+  if (ogAlt && NON_PORTRAIT_TEXT_PATTERN.test(ogAlt)) {
+    rejectUrl(ogSecure);
+    rejectUrl(ogImage);
+  } else {
+    push(ogSecure);
+    push(ogImage);
+  }
+  const twitterAlt = text(document.querySelector('meta[name="twitter:image:alt"]')?.getAttribute('content'));
+  if (!twitterAlt || !NON_PORTRAIT_TEXT_PATTERN.test(twitterAlt)) {
+    push(document.querySelector('meta[name="twitter:image"]')?.getAttribute('content'));
+    push(document.querySelector('meta[name="twitter:image:src"]')?.getAttribute('content'));
+  }
+  return candidates.slice(0, 2);
+}
+
+async function inspectProfile(page: URL, identity: Identity, account: GithubAccount | null, operation: Operation): Promise<{ answer: PortraitAnswer; declared?: AuthorPortrait; failed?: boolean }> {
   const response = await fetchBounded(page, operation, 'page');
-  if (!response) return { portrait: null, status: 'not-found', reason: 'no-declared-profile' };
-  const nodes = schemaNodes(new TextDecoder().decode(response.bytes));
+  if (!response) return { answer: { portrait: null, status: 'not-found', reason: 'no-declared-profile' } };
+  const { document, nodes } = parsePageDocument(new TextDecoder().decode(response.bytes));
+  const explicitHostAllowed = operation.config.hosts.has(response.url.hostname);
   let reason: PortraitReason = 'identity-unverified';
   for (const person of nodes.filter(node => schemaType(node, 'Person')).slice(0, 6)) {
     if (!namesOrcid(person, identity.orcid)) continue;
@@ -235,7 +434,8 @@ async function inspectProfile(page: URL, identity: Identity, account: GithubAcco
       const url = httpsUrl(image.contentUrl || image.url, response.url.href);
       if (!url) continue;
       const isGithub = account?.avatar === url.href;
-      if (!operation.config.hosts.has(url.hostname) && !isGithub) { reason = 'source-not-allowed'; continue; }
+      if (!isAllowedPortraitImageHost(url.hostname, response.url.hostname, operation.config.hosts, account)
+        || (explicitHostAllowed && !operation.config.hosts.has(url.hostname) && !isGithub)) { reason = 'source-not-allowed'; continue; }
       if (isGithub && account?.defaultAvatar) { reason = 'default-avatar'; continue; }
       const caption = [image.description, image.caption, image.name].map(text).join(' ');
       const name = normalizedName(person.name);
@@ -249,14 +449,119 @@ async function inspectProfile(page: URL, identity: Identity, account: GithubAcco
       if (!size || size.contentType !== downloaded.type) continue;
       const institutional = !isGithub && await matchingAffiliation(list(person.affiliation).filter(value =>
         values(record(value).url).some(value => httpsUrl(value)?.hostname === response.url.hostname)), identity.orcid, operation);
-      return { status: 'found', portrait: {
+      return { answer: { status: 'found', portrait: {
         imageUrl: downloaded.url.href, source: isGithub ? 'github' : institutional ? 'institutional' : 'personal',
         sourceUrl: response.url.href, credit, licenseUrl: license, usageBasis: 'explicit-license', checkedAt: new Date().toISOString(),
         width: size.width, height: size.height, identityEvidence: 'orcid',
-      } };
+      } } };
     }
   }
-  return { portrait: null, status: 'not-found', reason };
+
+  // Declared-profile fallback: the author's public ORCID record explicitly linked
+  // this homepage, and the page confirms the author's ORCID or full name.
+  let declared: AuthorPortrait | undefined;
+  let imageFailure = false;
+  const pageEvidence = pageIdentityEvidence(document, nodes, identity);
+  if (pageEvidence) {
+    if (reason === 'identity-unverified') reason = 'image-unverified';
+    const candidates = declaredPortraitCandidates(document, nodes, response.url, identity);
+    for (const url of candidates) {
+      if (!isAllowedPortraitImageHost(url.hostname, response.url.hostname, operation.config.hosts, account)) continue;
+      const isGithub = account?.avatar === url.href;
+      if (isGithub && account?.defaultAvatar) { reason = 'default-avatar'; continue; }
+      try {
+        const downloaded = await fetchBounded(url, operation, 'image');
+        if (!downloaded) continue;
+        const size = readPortraitDimensions(downloaded.bytes);
+        if (!size || size.contentType !== downloaded.type || size.width < 64 || size.height < 64) continue;
+        if (isGithubIdenticonBytes(downloaded.url, size, downloaded.bytes)) { reason = 'default-avatar'; continue; }
+        const ratio = size.width / size.height;
+        if (ratio < 0.5 || ratio > 1.8) continue;
+        const institutional = !isGithub && isAcademicHost(response.url.hostname);
+        const rawCredit = identity.name ? `${identity.name} · ${response.url.hostname}` : response.url.hostname;
+        declared = {
+          imageUrl: downloaded.url.href,
+          source: isGithub ? 'github' : institutional ? 'institutional' : 'personal',
+          sourceUrl: response.url.href,
+          credit: rawCredit.slice(0, 300),
+          licenseUrl: null,
+          usageBasis: 'declared-profile',
+          checkedAt: new Date().toISOString(),
+          width: size.width,
+          height: size.height,
+          identityEvidence: pageEvidence,
+        };
+        break;
+      } catch (error) {
+        if (operation.signal.aborted) throw error;
+        if (error instanceof PortraitError && error.status === 429) throw error;
+        imageFailure = true;
+      }
+    }
+  }
+  return { answer: { portrait: null, status: 'not-found', reason }, ...(declared ? { declared } : {}), ...(imageFailure && !declared ? { failed: true } : {}) };
+}
+
+async function githubAvatarPortrait(account: GithubAccount, operation: Operation): Promise<PortraitAnswer> {
+  if (account.defaultAvatar) return { portrait: null, status: 'not-found', reason: 'default-avatar' };
+  const avatarUrl = httpsUrl(account.avatar);
+  if (!avatarUrl || !['avatars.githubusercontent.com', 'github.com'].includes(avatarUrl.hostname)) {
+    return { portrait: null, status: 'not-found', reason: 'avatar-unconfirmed' };
+  }
+  const downloaded = await fetchBounded(avatarUrl, operation, 'image');
+  if (!downloaded) return { portrait: null, status: 'not-found', reason: 'avatar-unconfirmed' };
+  const size = readPortraitDimensions(downloaded.bytes);
+  if (!size || size.contentType !== downloaded.type || size.width < 64 || size.height < 64) {
+    return { portrait: null, status: 'not-found', reason: 'image-unverified' };
+  }
+  if (isGithubIdenticonBytes(downloaded.url, size, downloaded.bytes)) {
+    return { portrait: null, status: 'not-found', reason: 'default-avatar' };
+  }
+  return {
+    status: 'found',
+    portrait: {
+      imageUrl: downloaded.url.href,
+      source: 'github',
+      sourceUrl: account.profile,
+      credit: `@${account.login} on GitHub`,
+      licenseUrl: null,
+      usageBasis: 'declared-profile',
+      checkedAt: new Date().toISOString(),
+      width: size.width,
+      height: size.height,
+      identityEvidence: 'orcid',
+    },
+  };
+}
+
+async function sha256Hex(value: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function gravatarPortrait(identity: Identity, operation: Operation): Promise<AuthorPortrait | null> {
+  for (const email of identity.emails) {
+    if (operation.signal.aborted) break;
+    const hash = await sha256Hex(email);
+    const url = new URL(`https://gravatar.com/avatar/${hash}?s=256&d=404`);
+    const downloaded = await fetchBounded(url, operation, 'image');
+    if (!downloaded) continue;
+    const size = readPortraitDimensions(downloaded.bytes);
+    if (!size || size.contentType !== downloaded.type || size.width < 64 || size.height < 64) continue;
+    return {
+      imageUrl: downloaded.url.href,
+      source: 'gravatar',
+      sourceUrl: `https://orcid.org/${identity.orcid}`,
+      credit: 'Gravatar',
+      licenseUrl: null,
+      usageBasis: 'declared-profile',
+      checkedAt: new Date().toISOString(),
+      width: size.width,
+      height: size.height,
+      identityEvidence: 'orcid',
+    };
+  }
+  return null;
 }
 
 async function resolvePortrait(orcid: string, config: Configuration, signal: AbortSignal): Promise<PortraitAnswer> {
@@ -274,20 +579,57 @@ async function resolvePortrait(orcid: string, config: Configuration, signal: Abo
       failure = true;
     }
   }
-  const declared = [...identity.urls, ...(account?.blog ? [account.blog] : [])];
-  const profiles = [...new Map(declared.filter(url => config.hosts.has(url.hostname) && !githubLogin(url)).map(url => [url.href, url])).values()].slice(0, 3);
+  const declaredUrls = [...identity.urls, ...(account?.blog ? [account.blog] : [])]
+    .filter(url => !githubLogin(url) && !isBlockedHomepageHost(url.hostname));
+  const prioritized = [
+    ...declaredUrls.filter(url => config.hosts.has(url.hostname)),
+    ...declaredUrls.filter(url => !config.hosts.has(url.hostname)),
+  ];
+  const profiles = [...new Map(prioritized.map(url => [url.href, url])).values()].slice(0, 3);
   let answer: PortraitAnswer = { portrait: null, status: 'not-found', reason: account ? account.defaultAvatar ? 'default-avatar' : 'avatar-unconfirmed' : identity.urls.length ? 'source-not-allowed' : 'no-declared-profile' };
-  for (const page of profiles) {
+  let declaredFallback: AuthorPortrait | undefined;
+  for (let index = 0; index < profiles.length; index++) {
+    const page = profiles[index];
     try {
-      const candidate = await inspectProfile(page, identity, account, operation);
-      if (candidate.portrait) return candidate;
-      answer = candidate;
+      const inspected = await inspectProfile(page, identity, account, operation);
+      if (inspected.answer.portrait) return inspected.answer;
+      if (!declaredFallback && inspected.declared) declaredFallback = inspected.declared;
+      if (inspected.failed) failure = true;
+      answer = inspected.answer;
+      const moreAllowlisted = profiles.slice(index + 1).some(next => config.hosts.has(next.hostname));
+      if (declaredFallback && !moreAllowlisted) break;
     } catch (error) {
-      if (error instanceof PortraitError && error.status === 429) throw error;
-      failure = true;
+      if (signal.aborted) throw error;
+      if (error instanceof PortraitError && error.status === 429) { if (!rateLimit?.retryAfter) rateLimit = error; }
+      else failure = true;
     }
     if (signal.aborted) break;
   }
+  if (declaredFallback) return { portrait: declaredFallback, status: 'found' };
+  signal.throwIfAborted();
+  if (account) {
+    try {
+      const githubAnswer = await githubAvatarPortrait(account, operation);
+      if (githubAnswer.portrait) return githubAnswer;
+      answer = githubAnswer;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof PortraitError && error.status === 429) { if (!rateLimit?.retryAfter) rateLimit = error; }
+      else failure = true;
+    }
+  }
+  signal.throwIfAborted();
+  if (identity.emails.length > 0) {
+    try {
+      const gravatar = await gravatarPortrait(identity, operation);
+      if (gravatar) return { portrait: gravatar, status: 'found' };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof PortraitError && error.status === 429) { if (!rateLimit?.retryAfter) rateLimit = error; }
+      else failure = true;
+    }
+  }
+  signal.throwIfAborted();
   if (rateLimit) throw rateLimit;
   return failure ? { portrait: null, status: 'unavailable', reason: 'provider-unavailable' } : answer;
 }
@@ -351,7 +693,7 @@ export async function handleAuthorPortrait(request: Request, env: WorkerEnv, opt
       });
       if (!quota.accepted) throw new PortraitError(quota.code ? 'PROVIDER_QUOTA_NOT_CONFIGURED' : 'PROVIDER_RATE_LIMITED', quota.code ? 503 : 429, quota.code ? undefined : '60');
       return resolvePortrait(orcid, config, signal);
-    }, { canonicalParams: { orcid, version: 3, mode: config.mode, hosts: [...config.hosts].sort().join(',') } });
+    }, { canonicalParams: { orcid, version: 4, mode: config.mode, hosts: [...config.hosts].sort().join(',') } });
     if (uploads) {
       const responseHeaders = new Headers(response.headers);
       responseHeaders.set('cache-control', 'no-store');
