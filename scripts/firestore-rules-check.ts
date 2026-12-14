@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPTS } from '../src/utils/author-metrics.ts';
+import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPT_SLOTS, AUTHOR_METRIC_RECEIPTS } from '../src/utils/author-metrics.ts';
 import { interestPreferencesWrite, onboardingProfileWrite } from '../src/utils/profile-writes.ts';
 import { normalizeReadingPreferences } from '../src/utils/user-settings.ts';
 
@@ -114,7 +114,7 @@ function mockLookup(fn: 'get' | 'exists', path: string, value: unknown) {
 }
 
 function contractCase(label: string, path: string, data: object, options: {
-  before?: object; method?: 'update' | 'create'; deny?: boolean; actor?: string;
+  before?: object; method?: 'update' | 'create' | 'delete'; deny?: boolean; actor?: string;
   functionMocks?: ReturnType<typeof mockLookup>[];
 } = {}) {
   const method = options.method ?? 'update';
@@ -123,7 +123,7 @@ function contractCase(label: string, path: string, data: object, options: {
     request: {
       method, path: `${userPath}${path}`, time,
       auth: { uid: options.actor ?? uid, token: { email_verified: true } },
-      resource: { data },
+      ...(method === 'delete' ? {} : { resource: { data } }),
     },
     // Omission triggers a null-value error on `resource == null` in the simulator.
     resource: method === 'create' ? null : { data: options.before ?? {} },
@@ -146,6 +146,9 @@ export function firestoreWriteCases() {
   // timestamps, so use an opaque string to exercise the connection equality.
   const connectedAt = 'smoke-orcid-connection';
   const consent = `/${AUTHOR_METRIC_CONSENT}/saves`;
+  // The web writes receipts to a fixed set of slots, and only the daily cleanup deletes them.
+  const receipt = `/${AUTHOR_METRIC_RECEIPTS}/${AUTHOR_METRIC_RECEIPT_SLOTS[0]}`;
+  const receiptData = { paperId: 'smoke-paper', savedAt: time, expiresAt: '2026-12-01T12:05:00Z' };
   const accountMocks = [mockLookup('exists', userPath, true), mockLookup('get', userPath, { data: profile })];
   const orcidMocks = [mockLookup('get', userPath, { data: { orcid: { connectedAt } } })];
   const agentHighlight = {
@@ -179,15 +182,14 @@ export function firestoreWriteCases() {
       before: { paperId: 'smoke-paper', kind: 'user' }, deny: true,
     }),
     contractCase('author metrics consent', consent, { enabled: true, changedAt: time }, { functionMocks: accountMocks }),
-    contractCase('author metrics receipt', `/${AUTHOR_METRIC_RECEIPTS}/00000000-0000-4000-8000-000000000000`, {
-      paperId: 'smoke-paper', savedAt: time, expiresAt: '2026-12-01T12:05:00Z',
-    }, { method: 'create', functionMocks: [
+    contractCase('author metrics receipt', receipt, receiptData, { method: 'create', functionMocks: [
       ...accountMocks,
       mockLookup('exists', `${userPath}${consent}`, false),
       mockLookup('get', `${documents}/authorMetricConfig/saves`, {
         data: { enabled: true, launchedAt: '2026-11-01T12:00:00Z' },
       }),
     ] }),
+    contractCase('author metrics receipt deletion', receipt, {}, { method: 'delete', before: receiptData, deny: true }),
     contractCase('paper interaction', '/interactions/smoke-paper', {
       liked: true, saved: true, readLater: false, paperTitle: 'Smoke fixture', paperAuthors: ['Test Author'],
       paperCategory: 'cs.AI',

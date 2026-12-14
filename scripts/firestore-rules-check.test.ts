@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareFieldOverrides, compareIndexes, compareRules, firestoreWriteCases, reportContract } from './firestore-rules-check.ts';
+import { AUTHOR_METRIC_RECEIPT_SLOTS } from '../src/utils/author-metrics.ts';
 
 test('rules comparison ignores CR and detects source changes and extra files', () => {
   const local = "rules_version = '2';\n// café\n";
@@ -126,6 +127,7 @@ test('the onboarding contract simulates a new profile with all optional onboardi
   assert.ok(onboarding);
   assert.equal(onboarding.testCase.resource, null);
   assert.equal(onboarding.testCase.request.method, 'create');
+  assert.ok(onboarding.testCase.request.resource);
   assert.deepEqual(onboarding.testCase.request.resource.data, {
     onboardingComplete: true,
     preferences: ['cs.AI'],
@@ -141,7 +143,7 @@ test('the onboarding contract simulates a new profile with all optional onboardi
 test('the write contract covers retired interest removal, ORCID feed seeds, and agent records', () => {
   const cases = new Map(firestoreWriteCases().map(entry => [entry.label, entry.testCase]));
   const interests = cases.get('interest settings');
-  assert.ok(interests);
+  assert.ok(interests?.request.resource);
   assert.equal('interestMix' in interests.request.resource.data, false);
   assert.equal('areaPreferences' in interests.request.resource.data, false);
   assert.equal((interests.resource?.data as Record<string, unknown> | undefined)?.interestMix, 'mostly-work');
@@ -151,4 +153,20 @@ test('the write contract covers retired interest removal, ORCID feed seeds, and 
   assert.equal(cases.get('fit survey setting')?.request.path.endsWith('/settings/pmfSurvey'), true);
   assert.equal(cases.get('agent highlight creation')?.expectation, 'ALLOW');
   assert.equal(cases.get('agent highlight over reader highlight')?.expectation, 'DENY');
+});
+
+test('the receipt contract writes to a slot the web uses and checks that the web cannot delete it', () => {
+  const cases = new Map(firestoreWriteCases().map(entry => [entry.label, entry.testCase]));
+  const receipt = cases.get('author metrics receipt');
+  assert.ok(receipt);
+  assert.equal(receipt.expectation, 'ALLOW');
+  assert.equal(receipt.request.method, 'create');
+  assert.ok(AUTHOR_METRIC_RECEIPT_SLOTS.includes(receipt.request.path.split('/').at(-1) ?? ''));
+  const deletion = cases.get('author metrics receipt deletion');
+  assert.ok(deletion);
+  assert.equal(deletion.expectation, 'DENY');
+  assert.equal(deletion.request.method, 'delete');
+  assert.equal(deletion.request.path, receipt.request.path);
+  assert.equal('resource' in deletion.request, false);
+  assert.deepEqual(deletion.resource?.data, receipt.request.resource?.data);
 });
