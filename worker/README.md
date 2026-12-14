@@ -526,15 +526,21 @@ The older version then refreshes each of those rows once its `enriched_at` is mo
 `LEXICAL_RANKING` turns on a prototype that ranks For you by a paper's words as well as its vector (`worker/lexical-terms.ts`). It is unset in `wrangler.toml`, and any value other than `index` or `hybrid` leaves it off. While it is off, the store neither reads nor writes `work_vectors.terms` and ranks as before (`paper-store.test.ts` compares the pages with and without the column).
 
 - `index`: each embedding stores the paper's 48 most frequent words and word pairs, stop words left out, in the row of its vector: about 190 bytes as little-endian 32-bit entries `id << 8 | count`. After the `embed` phase, the harvest's `lexical terms` phase fills in the vectors stored without terms, up to 50,000 a run (about ten runs for the 459,000 vectors of December 2026). It walks `work_vectors` in work id order from the start each night, so once every vector has terms it reads the table once a night to find none: about 459,000 rows read, 14 million a month, under 0.1% of the 25 billion the Workers Paid plan includes.
-- `hybrid`: as `index`, and a page with likes blends the embedding's cosine to the closest like with the terms' mean cosine with the likes, TF-IDF over the candidates and likes the ranking reads. Each half weighs 0.5 (`LEXICAL_SHARE`, not tuned), with the terms' cosine replaced by its rank among the candidates, mapped onto the embedding's cosines: the closest terms take the highest cosine any candidate has, so the blend stays within the embedding's range and a word match cannot outweigh a rejection more than the best embedding match could. A candidate whose terms are missing takes the median cosine for that half. The terms come in the same row as the vectors, so a ranking reads no more rows. A page without likes, the notable papers and `_semanticScore` stay the embedding's.
+- `hybrid`: as `index`, and a page with likes blends the embedding's cosine to the closest like with the terms' mean cosine with the likes, TF-IDF over the candidates and likes the ranking reads. Each half weighs 0.5 (`LEXICAL_SHARE`, not tuned), with the terms' cosine replaced by its rank among the candidates, mapped onto the embedding's cosines: the closest terms take the highest cosine any candidate has, so the blend stays within the embedding's range and a word match cannot outweigh a rejection more than the best embedding match could. A candidate whose terms are not stored yet counts as sharing no word with the likes. The terms come in the same row as the vectors, so a ranking reads no more rows. A page without likes, the notable papers and `_semanticScore` stay the embedding's.
 
-Both values need migration [0017](migrations/0017-work-vectors-lexical-terms.sql), which adds the nullable column and nothing else, so it neither reads nor rewrites the table. Apply it before setting either. Set `index` first, and `hybrid` only once fewer than 1% of the vectors (about 4,600) are still without terms. This count reads every row of `work_vectors` once (about 459,000 rows read), so run it once a day at most:
+Both values need migration [0017](migrations/0017-work-vectors-lexical-terms.sql), which adds the nullable column and nothing else, so it neither reads nor rewrites the table. Apply it before setting either, and check that the column exists (`terms` is in the list) before setting the variable: no code checks for it. Without the column, either value makes every embedding fail, and `hybrid` also makes every For you request with a like or rejection fail.
+
+```bash
+npx wrangler d1 execute PAPER_STORE --remote --command "PRAGMA table_info(work_vectors)"
+```
+
+Set `index` first, and `hybrid` only once fewer than 1% of the vectors (about 4,600) are still without terms. This count reads every row of `work_vectors` once (about 459,000 rows read), so run it once a day at most:
 
 ```bash
 npx wrangler d1 execute PAPER_STORE --remote --command "SELECT COUNT(*) FROM work_vectors WHERE terms IS NULL"
 ```
 
-Turning on `hybrid` changes how For you ranks for every reader, so it needs authorization (`AGENTS.md`). To turn the prototype off, unset the variable. Leave the column in place: a Worker without the variable ignores it, and `ALTER TABLE work_vectors DROP COLUMN terms` rewrites the whole table (about 233 MB), which blocks D1 while it runs.
+Turning on `hybrid` changes how For you ranks for every reader, so it needs authorization (`AGENTS.md`). Turning it on or off changes the ranking digest, so each reader's kept order is ranked again once. To turn the prototype off, unset the variable. Leave the column in place: a Worker without the variable ignores it, and `ALTER TABLE work_vectors DROP COLUMN terms` rewrites the whole table (about 233 MB), which blocks D1 while it runs.
 
 ### Nightly paper quality
 

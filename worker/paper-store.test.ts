@@ -1476,18 +1476,22 @@ test("a hybrid ranking puts first the paper whose words match the like's when th
   assert.deepEqual(ids(await readFeedPage(hybrid, lexicalQuery(), { now: NOW })), ids(off), 'no term left to blend');
 });
 
-test("a hybrid ranking's word match cannot lift a paper past a rejection: its terms' part is at most the best embedding cosine", async () => {
+// A like about twisted graphene, a rejected paper about the ocean, a near-copy
+// of the rejected paper with the like's words (00103), and 20 fillers on the
+// same day with cosines to the like from 0.1 to 0.9, the first `sharing` of
+// which share one word with the like. Returns the page's ids in a ranking.
+async function fillerCorpus(sharing: number) {
   const { binding, db } = testD1();
   const env = { PAPER_STORE: binding } as Parameters<typeof readFeedPage>[0];
   const published = '2026-10-19T00:00:00.000Z';
   const paper = (id: string, title: string, abstract: string) => ({ ...arxivRecord, id, arxivId: id, title, abstract, published });
   const words = ['volcano', 'glacier', 'orchid', 'sparrow', 'granite', 'lantern', 'harbor', 'meadow', 'canyon', 'falcon', 'prairie', 'coral', 'tundra', 'willow', 'basalt', 'heron', 'marsh', 'cedar', 'dune', 'lagoon'];
+  const filler = (index: number) => `2610.${String(200 + index).padStart(5, '0')}`;
   await ingestPapers(env, [
     { paper: paper('2610.00101', 'Superconductivity in twisted bilayer graphene', 'Twisted bilayer graphene becomes a superconductor near the magic angle.'), lanes: [] },
     { paper: paper('2610.00102', 'Ocean heat content since 1950', 'The upper ocean has warmed since 1950.'), lanes: [] },
-    // The same words as the like, and a near-copy of the rejected paper.
     { paper: paper('2610.00103', 'Twisted bilayer graphene near the magic angle', 'A superconductor in twisted bilayer graphene.'), lanes: [] },
-    ...words.map((word, index) => ({ paper: paper(`2610.${String(200 + index).padStart(5, '0')}`, `${word} ecology field notes`, `Observations of the ${word} over decades.`), lanes: [] })),
+    ...words.map((word, index) => ({ paper: paper(filler(index), `${word} ecology field notes`, `Observations of the ${word} over decades${index < sharing ? ', near a superconductor' : ''}.`), lanes: [] })),
   ], { now: NOW });
   const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
   const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
@@ -1495,25 +1499,36 @@ test("a hybrid ranking's word match cannot lift a paper past a rejection: its te
   insert.run(idOf('2610.00101'), Buffer.from(quantize(axis(0)).buffer));
   insert.run(idOf('2610.00102'), Buffer.from(quantize(axis(1)).buffer));
   insert.run(idOf('2610.00103'), Buffer.from(quantize(axis(1)).buffer));
-  // Cosines with the like from 0.1 to 0.9, each filler on an axis of its own besides.
+  // Each filler on an axis of its own besides the like's.
   words.forEach((_, index) => {
     const cosine = 0.1 + (0.8 * index) / (words.length - 1);
-    insert.run(idOf(`2610.${String(200 + index).padStart(5, '0')}`), Buffer.from(quantize(axis(0, cosine).map((value, dimension) => (dimension === 2 + index ? Math.sqrt(1 - cosine ** 2) : value))).buffer));
+    insert.run(idOf(filler(index)), Buffer.from(quantize(axis(0, cosine).map((value, dimension) => (dimension === 2 + index ? Math.sqrt(1 - cosine ** 2) : value))).buffer));
   });
   const hybrid = { ...env, LEXICAL_RANKING: 'hybrid' };
   await fillLexicalTerms(hybrid, 100);
   const query = parseFeedRequest({ categories: ['cs.CL'], positiveIds: ['2610.00101'], negativeIds: ['2610.00102'], pageSize: 30 });
-  const last = async (ranked: typeof env) => {
+  const ids = async (ranked: typeof env) => {
+    // Another binding drops this one's feed caches, so the request starts cold.
     feedCaches({} as D1Database);
     const page = await readFeedPage(ranked, query, { now: NOW });
     assert.equal(page.length, words.length + 1);
-    return page.at(-1)!.id;
+    return page.map(item => item.id);
   };
-  assert.equal(await last(env), '2610.00103', 'unset');
-  assert.equal(await last(hybrid), '2610.00103', 'hybrid');
-  // A filler the backfill has not reached takes the median for its terms' part.
-  db.exec(`UPDATE work_vectors SET terms = NULL WHERE work_id = ${idOf('2610.00219')}`);
-  assert.equal(await last(hybrid), '2610.00103', 'hybrid, one filler without terms');
+  return { env, hybrid, ids, dropTerms: (paperId: string) => db.exec(`UPDATE work_vectors SET terms = NULL WHERE work_id = ${idOf(paperId)}`) };
+}
+
+test("a hybrid ranking's word match cannot lift a paper past a rejection: its terms' part is at most the best embedding cosine", async () => {
+  const { env, hybrid, ids } = await fillerCorpus(0);
+  assert.equal((await ids(env)).at(-1), '2610.00103', 'unset');
+  assert.equal((await ids(hybrid)).at(-1), '2610.00103', 'hybrid');
+});
+
+test('in a hybrid ranking, a paper whose terms are not stored yet counts as sharing no word with the likes', async () => {
+  const { hybrid, ids, dropTerms } = await fillerCorpus(5);
+  const blended = await ids(hybrid);
+  // 2610.00206 shares no word with the like: without its terms, it keeps its place.
+  dropTerms('2610.00206');
+  assert.deepEqual(await ids(hybrid), blended);
 });
 
 test('with LEXICAL_RANKING set, embedding stores the terms with the vector, and the harvest fills in the vectors stored without them', async () => {

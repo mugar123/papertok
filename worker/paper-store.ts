@@ -1299,41 +1299,36 @@ interface LexicalBlend<T> { vectorOf: (row: T) => LexicalVector | null; profile:
  * any candidate has, the next one the next, and so on (tied terms share the
  * mean of their places), so the blended similarity stays within the range the
  * embedding gives and a word match cannot outweigh a rejection more than the
- * embedding's best match could. A candidate with a vector but no terms takes
- * the median cosine for its terms' part; one without a vector keeps its score.
- * Nothing changes when fewer than two candidates have terms or all their
- * terms score the same. The semantic score the app reads stays the embedding's.
+ * embedding's best match could. A candidate with a vector but no terms yet
+ * counts as sharing no word with the likes; one without a vector keeps its
+ * score. Nothing changes when fewer than two candidates have terms or all
+ * score the same. The semantic score the app reads stays the embedding's.
  */
 function blendLexical<T>(ranked: Array<{ row: T; embedding: Float64Array | null; score: number }>, similarities: number[], { vectorOf, profile }: LexicalBlend<T>) {
-  const embedded: number[] = [];
-  const withTerms: Array<{ index: number; lexical: number }> = [];
+  const entries: Array<{ index: number; lexical: number }> = [];
+  let withTerms = 0;
   ranked.forEach(({ row, embedding }, index) => {
     if (!embedding) return;
-    embedded.push(index);
     const vector = vectorOf(row);
-    if (vector) withTerms.push({ index, lexical: lexicalSimilarity(profile, vector) });
+    if (vector) withTerms += 1;
+    entries.push({ index, lexical: vector ? lexicalSimilarity(profile, vector) : 0 });
   });
-  if (withTerms.length < 2) return;
-  withTerms.sort((a, b) => a.lexical - b.lexical);
-  if (withTerms[0].lexical === withTerms.at(-1)!.lexical) return;
-  const cosines = Float64Array.from(embedded, index => similarities[index]).sort();
-  // The cosine at quantile q, between the two closest places.
-  const quantile = (q: number) => {
-    const place = q * (cosines.length - 1);
-    const below = Math.floor(place);
-    return below + 1 < cosines.length ? cosines[below] + (place - below) * (cosines[below + 1] - cosines[below]) : cosines[below];
-  };
-  const rescaled = new Map<number, number>();
-  for (let first = 0; first < withTerms.length;) {
+  if (withTerms < 2) return;
+  entries.sort((a, b) => a.lexical - b.lexical);
+  if (entries[0].lexical === entries.at(-1)!.lexical) return;
+  const cosines = Float64Array.from(entries, ({ index }) => similarities[index]).sort();
+  for (let first = 0; first < entries.length;) {
     let last = first;
-    while (last + 1 < withTerms.length && withTerms[last + 1].lexical === withTerms[first].lexical) last += 1;
+    while (last + 1 < entries.length && entries[last + 1].lexical === entries[first].lexical) last += 1;
     let sum = 0;
-    for (let place = first; place <= last; place += 1) sum += quantile(place / (withTerms.length - 1));
-    for (let place = first; place <= last; place += 1) rescaled.set(withTerms[place].index, sum / (last - first + 1));
+    for (let place = first; place <= last; place += 1) sum += cosines[place];
+    const rescaled = sum / (last - first + 1);
+    for (let place = first; place <= last; place += 1) {
+      const { index } = entries[place];
+      ranked[index].score += LEXICAL_SHARE * (rescaled - similarities[index]);
+    }
     first = last + 1;
   }
-  const median = quantile(0.5);
-  for (const index of embedded) ranked[index].score += LEXICAL_SHARE * ((rescaled.get(index) ?? median) - similarities[index]);
 }
 
 interface DiversityCandidate { embedding: Float64Array | null; score: number }
