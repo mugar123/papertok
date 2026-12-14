@@ -74,8 +74,8 @@ const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|h
 // Also arXiv's own "Cite as" line, `arXiv:2307.09288 [cs.CL]`.
 const ARXIV_PREFIXED = /^arxiv:\s*(\S+?)(?:\s+\[[^\]\s]+\])?$/i;
 // The DOI arXiv registers for every paper, `10.48550/arXiv.<id>`, bare, as
-// `doi:` or as a doi.org link, query and fragment dropped.
-const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/arxiv\.([^?#\s]+?)(?:[?#]\S*)?$/i;
+// `doi:` or as a doi.org link, trailing slash, query and fragment dropped.
+const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/arxiv\.([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
 
 /**
  * The id part of a search that says it names an arXiv paper (a link, `arXiv:`

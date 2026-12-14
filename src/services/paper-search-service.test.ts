@@ -449,6 +449,16 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['arXiv:2307.09288.', '2307.09288'],
     ['https://arxiv.org/abs/2307.09288v2),', '2307.09288v2'],
     ['10.48550/arXiv.2307.09288.', '2307.09288'],
+    // A DOI copied with the slash that ends a link, with or without a query after it.
+    ['10.48550/arXiv.2307.09288/', '2307.09288'],
+    ['doi:10.48550/arXiv.2307.09288/', '2307.09288'],
+    ['https://doi.org/10.48550/arXiv.2307.09288/', '2307.09288'],
+    ['http://dx.doi.org/10.48550/arXiv.2307.09288/', '2307.09288'],
+    ['https://doi.org/10.48550/arXiv.hep-th/9901001/', 'hep-th/9901001'],
+    ['10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
+    ['doi:10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
+    ['https://doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
+    ['http://dx.doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -506,8 +516,10 @@ test('arXiv\'s DOI for a paper is looked up by its id, like a link, and nobody i
   };
   const found = await searchPapersAcrossSources('https://doi.org/10.48550/arXiv.2307.09288', { providers });
   assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
+  const slashed = await searchPapersAcrossSources('https://doi.org/10.48550/arXiv.2307.09288/', { providers });
+  assert.deepEqual(slashed.map(paper => paper.arxivId), ['2307.09288']);
   assert.deepEqual(await searchPapersAcrossSources('10.48550/arXiv.2401.99999', { providers }), []);
-  assert.deepEqual(asked, ['arxiv 2307.09288', 'arxiv 2401.99999']);
+  assert.deepEqual(asked, ['arxiv 2307.09288', 'arxiv 2307.09288', 'arxiv 2401.99999']);
 });
 
 test('an empty answer for a search that names an arXiv paper says arXiv has no paper with that id', () => {
