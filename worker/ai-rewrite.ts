@@ -86,6 +86,7 @@ import {
 } from './nan-client.ts';
 import { extractPaperText, formatPaperTextForPrompt } from './paper-text.ts';
 import { DEGRADED_CACHE_SECONDS } from './provider-runtime.ts';
+import { checkRewriteGrounding, type GroundingResult } from './rewrite-grounding.ts';
 
 // Bump when the prompt or output budget changes so cached rewrites use that policy.
 export const REWRITE_PROMPT_VERSION = 'paper-rewrite-v3';
@@ -920,6 +921,7 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
     let closed = false;
     let cachedWrite = false;
     let refunded = false;
+    let grounding: GroundingResult = { outcome: 'unchecked', unsupported: [] };
     // Which model is actually writing. `meta.model` went out before the first
     // request, so from the retry onwards it is the name of the model that was
     // asked first, not of the one that answered.
@@ -1136,6 +1138,13 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
           // undetectable is the whole failure this flag exists to end.
           ...(finish === 'complete' ? {} : { truncated: true, ...(stoppedBy ? { finishReason: stoppedBy } : {}) }),
         });
+        // A measurement only: it changes neither the cache nor the stream. Run
+        // after `done` so the reader does not wait for it. The source is what the
+        // model was given: the metadata and the extracted text, when there was any.
+        grounding = checkRewriteGrounding(
+          sections,
+          source?.text ? [paper.title, paper.year, paper.doi, source.text].filter(Boolean).join('\n') : '',
+        );
       }
 
       console.info('AI rewrite', JSON.stringify({
@@ -1160,6 +1169,11 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
         // firing (or a regenerate cut short or answered by the fallback model),
         // and it is the only way to see it happening from the logs.
         cached: cachedWrite,
+        // Whether every number in the rewrite is supported by the source text
+        // (`passed`), some are not (`flagged`), or there was no text to check
+        // (`unchecked`). Only the count is logged, never the numbers or their text.
+        grounding: grounding.outcome,
+        ...(grounding.outcome === 'unchecked' ? {} : { ungroundedNumbers: grounding.unsupported.length }),
         outcome: sections.length === 0
           ? emptyRewriteCode(rawLength, finishReason)
           : 'success',
