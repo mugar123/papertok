@@ -14,9 +14,10 @@ type HistoryOperations = Partial<{
   readDocuments: (target: ReturnType<typeof query>) => Promise<Pick<QuerySnapshot, 'docs'> & Partial<Pick<QuerySnapshot, 'empty' | 'size' | 'metadata'>>>;
 }>;
 /**
- * `promptVersion` is the worker's REWRITE_PROMPT_VERSION for the text. A saved
- * copy is reopened whatever prompt is current, so this is what would let a
- * later prompt tell the copies an older one wrote apart.
+ * `promptVersion` is the worker's prompt version for the level that wrote the
+ * text (`rewritePromptVersion` in worker/ai-rewrite.ts). A saved copy is
+ * reopened whatever prompt is current, so this is what would let a later
+ * prompt tell the copies an older one wrote apart.
  */
 export interface SavedSummary { sections: RewriteSection[]; model: string; sourceBasis: string; promptVersion: string }
 export interface SummaryHistoryPage { rows: SummaryHistoryRow[]; cursor: SummaryHistoryCursor; hasMore: boolean }

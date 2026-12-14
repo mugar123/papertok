@@ -7,7 +7,7 @@ type MockProvider = (url: RequestInfo | URL, options?: RequestInit) => Response 
 type HarnessOptions = { pdf?: MockProvider; provider?: MockProvider };
 type RewriteEvent = Partial<RewriteSection> & {
   type: string; language?: string; code?: string; detail?: string; partial?: boolean; truncated?: boolean;
-  finishReason?: string; sectionCount?: number; cached?: boolean; model?: string; provider?: string;
+  finishReason?: string; sectionCount?: number; cached?: boolean; model?: string; provider?: string; level?: string; promptVersion?: string;
   sourceBasis?: string; remainingUses?: number; quota?: { remainingUses?: number; resetAt?: string; scope?: string; retryAfterSeconds?: number };
 };
 type ModelBody = { stream?: boolean; model: string; messages: NanMessage[]; chat_template_kwargs: { enable_thinking: boolean }; contents: Array<{ parts: Array<{ text: string; inlineData?: { mimeType: string; data: string } }> }> };
@@ -32,6 +32,7 @@ import {
   streamModelSections,
   REWRITE_LEVEL_IDS,
   rewriteCacheKey,
+  rewritePromptVersion,
 } from './ai-rewrite.ts';
 
 const extractSseTextDelta = (line: string) => parseSseEvent(line)?.text || '';
@@ -351,7 +352,21 @@ test('cache keys separate level, model and paper', async () => {
   const keys = new Set([base, otherLevel, otherModel, otherPaper]);
   assert.equal(keys.size, 4);
   // The key format keeps its language segment; it is always 'en' now.
-  assert.match(base, /^paper-rewrite-v4:gemini-3\.5-flash:en:university:/);
+  assert.match(base, /^paper-rewrite-v3:gemini-3\.5-flash:en:university:/);
+});
+
+test('only the Beginner prompt moved to v4, so the other levels keep their cached rewrites', async () => {
+  // v4 changed only the Beginner register. University and Researcher send the
+  // same request as under v3, and must keep the keys their entries live under.
+  assert.match(await rewriteCacheKey(paper, 'beginner', 'en', 'claude-opus-5-5'), /^paper-rewrite-v4:claude-opus-5-5:en:beginner:[0-9a-f]{64}$/);
+  assert.match(await rewriteCacheKey(paper, 'university', 'en', 'claude-opus-5-5'), /^paper-rewrite-v3:claude-opus-5-5:en:university:[0-9a-f]{64}$/);
+  assert.match(await rewriteCacheKey(paper, 'researcher', 'en', 'claude-opus-5-5'), /^paper-rewrite-v3:claude-opus-5-5:en:researcher:[0-9a-f]{64}$/);
+  assert.equal(rewritePromptVersion('beginner'), 'paper-rewrite-v4');
+  assert.equal(rewritePromptVersion('university'), 'paper-rewrite-v3');
+  assert.equal(rewritePromptVersion('researcher'), 'paper-rewrite-v3');
+  // A saved copy stores the version, and firestore.rules accepts at most 40 characters.
+  for (const level of REWRITE_LEVEL_IDS) assert.ok(rewritePromptVersion(level).length <= 40, level);
+  assert.throws(() => rewritePromptVersion('simple'), /AI_INVALID_LEVEL/);
 });
 
 test('the same paper and settings reuse one cache key', async () => {
@@ -373,7 +388,7 @@ test('the same paper and settings reuse one cache key', async () => {
  */
 test('the same arXiv paper hashes to one key whatever mirror named it', async () => {
   const base = { title: 'T', arxivId: '2401.00001' };
-  const key = (url: string) => rewriteCacheKey({ ...base, pdfUrl: url }, 'simple', 'en', 'm');
+  const key = (url: string) => rewriteCacheKey({ ...base, pdfUrl: url }, 'beginner', 'en', 'm');
 
   const canonical = await key('https://arxiv.org/pdf/2401.00001');
   assert.equal(await key('https://arxiv.org/pdf/2401.00001v2.pdf'), canonical);
@@ -384,7 +399,7 @@ test('the same arXiv paper hashes to one key whatever mirror named it', async ()
   // A different paper is still a different key, and a URL that is not arXiv at
   // all is left exactly as it came.
   assert.notEqual(
-    await rewriteCacheKey({ ...base, arxivId: '2401.00002', pdfUrl: 'https://arxiv.org/pdf/2401.00002' }, 'simple', 'en', 'm'),
+    await rewriteCacheKey({ ...base, arxivId: '2401.00002', pdfUrl: 'https://arxiv.org/pdf/2401.00002' }, 'beginner', 'en', 'm'),
     canonical,
   );
   assert.notEqual(await key('https://europepmc.org/articles/PMC1?pdf=render'), canonical);
@@ -2227,6 +2242,25 @@ test('with Claude a researcher rewrite asks for medium effort on ANTHROPIC_MODEL
   assert.equal(events.find((event) => event.type === 'meta')!.model, 'claude-sonnet-5-5');
   const [key] = [...store.entries.keys()];
   assert.match(key, /:claude-sonnet-5-5:/);
+});
+
+test('a rewrite records the prompt version of the level that wrote it', async () => {
+  // A saved copy keeps meta.promptVersion, so it must name the version this
+  // level's key was written under, not the newest version of any level.
+  for (const [level, version] of [['beginner', 'paper-rewrite-v4'], ['university', 'paper-rewrite-v3']]) {
+    const store = fakeRewriteStore();
+    const { events } = await runRewrite({
+      provider: async () => anthropicRewrite(),
+    }, anthropicEnv({ AI_REWRITE_STORE: store }), { level });
+
+    const meta = events.find((event) => event.type === 'meta')!;
+    assert.equal(meta.level, level);
+    assert.equal(meta.promptVersion, version);
+    assert.equal(events.at(-1)!.type, 'done');
+    const [[key, entry]] = [...store.entries];
+    assert.ok(key.startsWith(`${version}:claude-opus-5-5:en:${level}:`), key);
+    assert.equal(JSON.parse(entry.value).meta.promptVersion, version);
+  }
 });
 
 test('when the PDF will not convert, Claude is handed the PDF as a document block', async () => {

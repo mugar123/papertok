@@ -1487,16 +1487,21 @@ With `AI_PROVIDER = "gemini"`, `/ai/rewrite` streams from `AI_REWRITE_MODEL` (or
 
 Since prompt v3 the rewrite allocates the word budget across the whole document, including
 discussion and conclusion. University requests up to 24,000 output tokens; its
-previous 16,000-token ceiling cut JWST off before those final sections. The prompt
-version is part of the shared cache key, so older shared rewrites are regenerated on
-the next open. A summary saved in a reader's account is reopened whatever the prompt
+previous 16,000-token ceiling cut JWST off before those final sections. Each level has
+its own prompt version (`rewritePromptVersion` in `ai-rewrite.ts`), and that version is
+the first part of the level's shared cache key. When a level's version moves, that
+level's older shared rewrites are regenerated on the next open; the other levels keep
+theirs. A summary saved in a reader's account is reopened whatever the prompt
 version, until that reader chooses Write it again; it records the version that wrote it.
 
 Prompt v4 keeps Beginner rewrites to the document: terms and units are explained only
 with what the paper says, with no added conversions, dates, names or background facts.
 When the paper leaves a general term of the field unexplained, the rewrite may add one
-short gloss in words, written inside the paragraph as `(General term, not from the paper: …)`
-and never highlighted. University and Researcher prompts did not change in v4.
+short gloss in words, written inside the paragraph as `(General term, not from the paper: …)`.
+The prompt asks the model never to highlight it; no code enforces that. Only Beginner
+moved to v4: its cache keys start with `paper-rewrite-v4`. University and Researcher
+prompts did not change, so they stay at v3 and keep their `paper-rewrite-v3` keys and
+cached rewrites.
 
 The reader considers a rewrite complete only after a `done` event whose `sectionCount`
 matches the received sections, with no error and no `truncated` flag. EOF alone is not
