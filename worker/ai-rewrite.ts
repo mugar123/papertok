@@ -58,11 +58,11 @@ type TokenCounts = { inputTokens?: number; outputTokens?: number; cacheReadToken
  * The token counts one provider stream reported, under one set of names. Each
  * number is the provider's own, copied as it came; a count the provider did not
  * report is absent, never estimated. The providers do not count alike, and the
- * names do not hide it: Anthropic's `inputTokens` excludes the cache reads,
- * Gemini's and NaN's include them, and only Gemini reports its thinking apart
- * from `outputTokens`, as `thoughtTokens`. `tokenAttempts` is Anthropic's per-attempt
- * record, kept only when its server-side fallback made more than one attempt:
- * the top-level counts then cover only the attempt that wrote the text.
+ * names do not hide it: Anthropic's `inputTokens` excludes the cache reads and
+ * writes, Gemini's and NaN's include the cache reads, and only Gemini reports
+ * its thinking apart from `outputTokens`, as `thoughtTokens`. `tokenAttempts` is
+ * Anthropic's per-attempt record, kept only when its server-side fallback made
+ * more than one attempt; the top-level counts are kept as Anthropic sent them.
  */
 export type TokenUsage = TokenCounts & {
   thoughtTokens?: number;
@@ -487,11 +487,14 @@ function anthropicCounts(usage: ProviderUsage | NonNullable<ProviderUsage['itera
 
 /**
  * Anthropic sends `usage` twice: in `message_start`, with the input counts, and
- * in the final `message_delta`, with the output count so far. Both are running
- * totals, so the later count of the same name replaces the earlier one.
+ * in the final `message_delta`, with the output count. The later count of the
+ * same name replaces the earlier one. `message_start`'s output count is only the
+ * count when the stream opened, not what the model went on to write, so it is
+ * not read: a stream that fails before `message_delta` logs no `outputTokens`.
  */
-function anthropicUsage(usage: ProviderUsage | undefined): TokenUsage | undefined {
+function anthropicUsage(usage: ProviderUsage | undefined, { output = true } = {}): TokenUsage | undefined {
   if (!usage || typeof usage !== 'object') return undefined;
+  if (!output) return anthropicUsage({ ...usage, output_tokens: undefined });
   const attempts = Array.isArray(usage.iterations) && usage.iterations.length > 1
     ? usage.iterations.map(entry => {
       const model = cleanText(entry?.model, 100);
@@ -561,7 +564,7 @@ export function parseSseEvent(line: unknown): SseEvent | null {
       );
     }
     if (parsed?.type === 'message_start') {
-      return withUsage({ text: '', finishReason: '', model: cleanText(parsed.message?.model, 100) }, anthropicUsage(parsed.message?.usage));
+      return withUsage({ text: '', finishReason: '', model: cleanText(parsed.message?.model, 100) }, anthropicUsage(parsed.message?.usage, { output: false }));
     }
     // A fallback model takes over from the one that declined. It continues the
     // text that model had written, so this changes who is writing, not the text.
@@ -619,7 +622,7 @@ export function createSseLineSplitter() {
  *
  * The token counts go into `usage` as they arrive rather than on the `end`
  * event, because a stream that fails part-way never reaches `end`, and the
- * counts it did report are still what the provider will bill.
+ * failure line still wants the counts it did report.
  *
  * Separated from the response plumbing so the whole SSE-to-sections path can be
  * exercised against a synthetic body, line endings included.
@@ -1044,7 +1047,7 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
     let pdfMs = 0;
     let pdfBytes = 0;
     let upstreamStatus = 0;
-    // What the model was handed, unless it is Gemini: how much extracted text, or
+    // `textChars` and `textReason`, except for Gemini: how much extracted text, or
     // why it got the PDF instead — the one fact that explains a slow first section.
     let source: RewriteSource | null = null;
     // `source` says which of the two the model got, and `textTruncated` whether

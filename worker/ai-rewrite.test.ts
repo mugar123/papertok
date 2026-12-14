@@ -2672,7 +2672,8 @@ test('a stream that fails part-way still logs the counts the provider had report
   assert.equal(lines[0].source, 'text');
   assert.equal(lines[0].textTruncated, false);
   assert.equal(lines[0].inputTokens, 36048);
-  assert.equal(lines[0].outputTokens, 1);
+  // The output count only comes at the end of the stream; the opening placeholder is not it.
+  assert.equal('outputTokens' in lines[0], false);
   // The refund is the one it was before the counts were logged.
   assert.equal(state.release, 1);
 });
@@ -2712,7 +2713,7 @@ test('when Claude\'s fallback model served the turn, each attempt\'s counts are 
   }, anthropicEnv());
 
   assert.equal(lines.length, 1);
-  // The top-level counts are the attempt that wrote the text, as the API reports them.
+  // The top-level counts are copied as this stream sent them.
   assert.equal(lines[0].inputTokens, 412);
   assert.equal(lines[0].outputTokens, 264);
   assert.deepEqual(lines[0].tokenAttempts, [

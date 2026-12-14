@@ -1556,11 +1556,12 @@ has no `source`.
 The line also copies the provider's token counts from the stream, on success and on
 failure: `inputTokens`, `outputTokens`, `cacheReadTokens` and `cacheWriteTokens`. A count
 the provider did not report is absent; the Worker never estimates one and logs no prices.
-The counts keep each provider's meaning. Claude's `inputTokens` excludes the cache reads,
-while Gemini's and NaN's include them. Gemini reports its thinking apart, as
-`thoughtTokens`. When Claude's server-side fallback made more than one attempt,
-`tokenAttempts` lists each attempt's type, model and counts, and the top-level counts
-cover only the attempt that wrote the text. NaN reports counts only when its stream ends
+Claude reports its output count at the end of the stream, so a Claude stream that failed
+before the end logs `inputTokens` but no `outputTokens`. The counts keep each provider's
+meaning. Claude's `inputTokens` excludes the cache reads and writes, while Gemini's and
+NaN's include the cache reads. Gemini reports its thinking apart, as `thoughtTokens`.
+When Claude's server-side fallback made more than one attempt, `tokenAttempts` lists each
+attempt's type, model and counts; the top-level counts are kept as Claude sent them. NaN reports counts only when its stream ends
 with a `usage` chunk; the Worker does not ask it for one, so a NaN line usually has none.
 
 The Worker limits AI usage per user and globally per UTC day with atomic reservations in the
