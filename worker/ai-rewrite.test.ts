@@ -2592,3 +2592,237 @@ test('a rewrite written from the PDF itself is logged as unchecked', async () =>
   assert.equal(lines[0].grounding, 'unchecked');
   assert.equal('ungroundedNumbers' in lines[0], false);
 });
+
+/* ============================================================
+   What the model was handed, and what the provider counted
+   ============================================================ */
+
+/** A Claude turn whose two `usage` objects carry the counts the way the API streams them. */
+const countedClaudeRewrite = () => sseResponse([
+  anthropicFrame({
+    type: 'message_start',
+    message: {
+      id: 'msg_test', type: 'message', role: 'assistant', content: [], model: 'claude-opus-5-5',
+      usage: { input_tokens: 36048, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 },
+    },
+  }),
+  anthropicText(sectionLine('intro', 'It began.')),
+  anthropicText(sectionLine('results', 'It worked.')),
+  anthropicFrame({
+    type: 'message_delta',
+    delta: { stop_reason: 'end_turn', stop_sequence: null },
+    // Running totals: the output count replaces the 1 above, and a count sent as
+    // null is not a count.
+    usage: { input_tokens: 36048, cache_creation_input_tokens: null, cache_read_input_tokens: 0, output_tokens: 4046 },
+  }),
+  anthropicFrame({ type: 'message_stop' }),
+]);
+
+test('a rewrite from the extracted text logs the text, that it was whole, and Claude\'s own token counts', async () => {
+  const store = fakeRewriteStore();
+  const state = newLedgerState();
+  const { events, lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI_REWRITE_STORE: store,
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(state),
+  }));
+
+  assert.equal(lines.length, 1);
+  const [logged] = lines;
+  assert.equal(logged.source, 'text');
+  assert.equal(logged.textTruncated, false);
+  assert.equal(logged.textChars, PAPER_TEXT.trim().length);
+  assert.equal('textReason' in logged, false);
+  assert.equal(logged.inputTokens, 36048);
+  assert.equal(logged.outputTokens, 4046);
+  assert.equal(logged.cacheReadTokens, 0);
+  assert.equal(logged.cacheWriteTokens, 0);
+  assert.equal('thoughtTokens' in logged, false);
+  assert.equal('tokenAttempts' in logged, false);
+  // Counts and names only: nothing of the paper or the rewrite.
+  assert.equal(JSON.stringify(logged).includes('ultracold'), false);
+  assert.equal(JSON.stringify(logged).includes('It began'), false);
+  // Logged only: the reader's stream, the cache and the ledger are as before.
+  assert.deepEqual(Object.keys(events.at(-1)!).sort(), ['model', 'sectionCount', 'type']);
+  assert.equal(events.some(event => 'inputTokens' in event || 'source' in event), false);
+  assert.equal(store.entries.size, 1);
+  assert.equal([...store.entries.values()][0].ttl, 30 * 24 * 60 * 60);
+  assert.equal(state.reserve, 1);
+  assert.equal(state.release, 0);
+});
+
+test('a rewrite from text cut at the extraction cap logs that the text was cut', async () => {
+  const long = 'The cooling rate depends on the field amplitude and its frequency. '.repeat(5_000);
+  assert.ok(long.length > 300_000);
+  const { lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI: workersAI(long),
+  }));
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].source, 'text');
+  assert.equal(lines[0].textTruncated, true);
+  assert.equal(lines[0].textChars, 300_000);
+  assert.equal('textReason' in lines[0], false);
+  assert.equal(lines[0].inputTokens, 36048);
+});
+
+test('a rewrite from the PDF logs the PDF and why it was not text, with no cut to report', async () => {
+  const { lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI: undefined,
+  }));
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].source, 'pdf');
+  assert.equal('textTruncated' in lines[0], false);
+  assert.equal(lines[0].textChars, 0);
+  assert.equal(lines[0].textReason, 'unavailable');
+  assert.equal(lines[0].outputTokens, 4046);
+});
+
+test('Gemini is logged as reading the PDF, with the counts of its last chunk', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: sectionLine('intro', 'It began.') }] } }],
+        usageMetadata: { promptTokenCount: 44271, candidatesTokenCount: 12, totalTokenCount: 44283 },
+      })}\r\n\r\n`,
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '' }] }, finishReason: 'STOP' }],
+        usageMetadata: {
+          promptTokenCount: 44271,
+          candidatesTokenCount: 7425,
+          cachedContentTokenCount: 1024,
+          thoughtsTokenCount: 310,
+          totalTokenCount: 52006,
+        },
+      })}\r\n\r\n`,
+    ]),
+  }, {
+    ...REWRITE_ENV,
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
+  });
+
+  assert.equal(lines.length, 1);
+  const [logged] = lines;
+  assert.equal(logged.source, 'pdf');
+  // Gemini is handed the PDF by design, so there is no text to measure.
+  assert.equal('textChars' in logged, false);
+  assert.equal('textTruncated' in logged, false);
+  assert.equal(logged.inputTokens, 44271);
+  assert.equal(logged.outputTokens, 7425);
+  assert.equal(logged.cacheReadTokens, 1024);
+  assert.equal(logged.thoughtTokens, 310);
+  assert.equal('cacheWriteTokens' in logged, false);
+});
+
+test('NaN\'s counts are logged when its stream ends with them, and nothing is guessed when it does not', async () => {
+  const counted = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      chunkFrame(sectionLine('intro', 'It began.')),
+      chunkFrame(null, 'stop'),
+      `data: ${JSON.stringify({
+        object: 'chat.completion.chunk',
+        choices: [],
+        usage: { prompt_tokens: 25828, completion_tokens: 6401, total_tokens: 32229, prompt_tokens_details: { cached_tokens: 512 } },
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ]),
+  }, nanEnv({ REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()) }));
+  assert.equal(counted.lines[0].inputTokens, 25828);
+  assert.equal(counted.lines[0].outputTokens, 6401);
+  assert.equal(counted.lines[0].cacheReadTokens, 512);
+  assert.equal('cacheWriteTokens' in counted.lines[0], false);
+
+  const silent = await runRewriteCapturingLogs({ provider: async () => nanRewrite() }, nanEnv({
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
+  }));
+  assert.equal(silent.lines[0].source, 'text');
+  for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'thoughtTokens', 'tokenAttempts']) {
+    assert.equal(field in silent.lines[0], false, `${field} was not reported, so it is not logged`);
+  }
+});
+
+test('a stream that fails part-way still logs the counts the provider had reported', async () => {
+  const state = newLedgerState();
+  const { events, lines } = await runRewriteCapturingLogs({
+    provider: async () => {
+      let sent = false;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (sent) throw new Error('Connection reset by peer');
+          sent = true;
+          controller.enqueue(new TextEncoder().encode([
+            anthropicFrame({
+              type: 'message_start',
+              message: { id: 'msg_test', type: 'message', role: 'assistant', content: [], usage: { input_tokens: 36048, output_tokens: 1 } },
+            }),
+            anthropicText(sectionLine('intro', 'It began.')),
+          ].join('')));
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }, anthropicEnv({ REQUEST_QUOTA_LEDGER: countingQuotaLedger(state) }));
+
+  assert.equal(events.at(-1)!.type, 'error');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'stream_failed');
+  assert.equal(lines[0].source, 'text');
+  assert.equal(lines[0].textTruncated, false);
+  assert.equal(lines[0].inputTokens, 36048);
+  // The output count only comes at the end of the stream; the opening placeholder is not it.
+  assert.equal('outputTokens' in lines[0], false);
+  // The refund is the one it was before the counts were logged.
+  assert.equal(state.release, 1);
+});
+
+test('a failure before the model was asked logs neither a source nor any counts', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    pdf: async () => new Response('gone', { status: 404 }),
+    provider: async () => { throw new Error('The model must not be asked without a PDF'); },
+  }, anthropicEnv());
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'stream_failed');
+  assert.equal('source' in lines[0], false);
+  assert.equal('inputTokens' in lines[0], false);
+});
+
+test('when Claude\'s fallback model served the turn, each attempt\'s counts are logged apart', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      messageStart('claude-opus-4-8'),
+      anthropicText(sectionLine('intro', 'It began.')),
+      anthropicFrame({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn', stop_sequence: null },
+        usage: {
+          input_tokens: 412,
+          output_tokens: 264,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          iterations: [
+            { type: 'message', model: 'claude-opus-5-5', input_tokens: 535, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+            { type: 'fallback_message', model: 'claude-opus-4-8', input_tokens: 412, output_tokens: 264, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          ],
+        },
+      }),
+    ]),
+  }, anthropicEnv());
+
+  assert.equal(lines.length, 1);
+  // The top-level counts are copied as this stream sent them.
+  assert.equal(lines[0].inputTokens, 412);
+  assert.equal(lines[0].outputTokens, 264);
+  assert.deepEqual(lines[0].tokenAttempts, [
+    { type: 'message', model: 'claude-opus-5-5', inputTokens: 535, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    { type: 'fallback_message', model: 'claude-opus-4-8', inputTokens: 412, outputTokens: 264, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  ]);
+});
+
+test('a line that reports no counts carries no usage, and a malformed count is not one', () => {
+  assert.equal('usage' in parseSseEvent(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}`)!, false);
+  assert.deepEqual(parseSseEvent(`data: ${JSON.stringify({
+    type: 'message_delta',
+    delta: { stop_reason: 'end_turn' },
+    usage: { input_tokens: '36048', output_tokens: -1, cache_read_input_tokens: 1.5, cache_creation_input_tokens: 7 },
+  })}`)!.usage, { cacheWriteTokens: 7 });
+});
