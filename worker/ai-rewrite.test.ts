@@ -105,6 +105,26 @@ test('the prompt folds subsections, so the cap is not reached before the conclus
   assert.doesNotMatch(prompt, /3\.2 Ablation study/);
 });
 
+test('the Beginner prompt explains terms from the document and labels any outside gloss', () => {
+  // At v3 the Beginner rule "define every term" won over "use only the
+  // document": a rewrite of the LIGO paper added "one megaparsec is about 3.26
+  // million light-years", which the paper never says.
+  const beginner = buildRewritePrompt(paper, 'beginner', 'en');
+  assert.match(beginner, /using only what the document says/);
+  assert.match(beginner, /Do not add conversions, dates, names, or background facts the document does not state/);
+  assert.match(beginner, /keep the paper's own unit and describe what it measures/);
+  assert.match(beginner, /with no numbers, dates, or names/);
+  assert.match(beginner, /"\(General term, not from the paper: …\)"/);
+});
+
+test('the outside-gloss allowance stays out of the University and Researcher prompts', () => {
+  for (const level of ['university', 'researcher']) {
+    const prompt = buildRewritePrompt(paper, level, 'en');
+    assert.doesNotMatch(prompt, /General term, not from the paper/);
+    assert.doesNotMatch(prompt, /using only what the document says/);
+  }
+});
+
 test('an unknown level is rejected before any request is made', () => {
   assert.throws(() => buildRewritePrompt(paper, 'nope', 'en'), /AI_INVALID_LEVEL/);
 });
@@ -326,7 +346,7 @@ test('cache keys separate level, model and paper', async () => {
   const keys = new Set([base, otherLevel, otherModel, otherPaper]);
   assert.equal(keys.size, 4);
   // The key format keeps its language segment; it is always 'en' now.
-  assert.match(base, /^paper-rewrite-v3:gemini-3\.5-flash:en:university:/);
+  assert.match(base, /^paper-rewrite-v4:gemini-3\.5-flash:en:university:/);
 });
 
 test('the same paper and settings reuse one cache key', async () => {
