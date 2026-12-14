@@ -28,7 +28,7 @@ import {
   enrichAuthorInstitutionLocalization,
 } from '../../services/open-alex-service.ts';
 import { searchProjects } from '../../services/open-aire-service.ts';
-import { searchPapersAcrossSources } from '../../services/paper-search-service.ts';
+import { arxivSearchMiss, searchPapersAcrossSources } from '../../services/paper-search-service.ts';
 import { searchEntities } from '../../services/entity-search-service.ts';
 import { useFollowing } from '../../context/following-context.tsx';
 import { followName, toastFollowRefused } from '../following/follow-refused-toast.ts';
@@ -483,9 +483,12 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
   // The exact copy the visible empty state renders below, shared with the
   // hidden live region so the two can never say different things.
-  const emptyResultsMessage = hasResults && activeSearchFilter !== 'all'
-    ? (`No ${activeFilterOption.label.toLowerCase()} found for "${query}"`)
-    : (`No results found for "${query}"`);
+  // A pasted arXiv link, id or DOI that found no paper says why.
+  const arxivMiss = activeSearchFilter === 'all' || activeSearchFilter === 'papers' ? arxivSearchMiss(query) : null;
+  const emptyResultsMessage = arxivMiss
+    ?? (hasResults && activeSearchFilter !== 'all'
+      ? (`No ${activeFilterOption.label.toLowerCase()} found for "${query}"`)
+      : (`No results found for "${query}"`));
 
   /**
    * The settled outcome of a search: how many results this filter is

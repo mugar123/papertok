@@ -14,6 +14,7 @@ import {
   ARXIV_SEARCH_TIMEOUT_MS,
   DEFAULT_PAPER_SEARCH_PROVIDERS,
   arxivIdFromSearchText,
+  arxivSearchMiss,
   openReviewSearchPapers,
   searchPapersAcrossSources,
 } from './paper-search-service.ts';
@@ -430,6 +431,17 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['cond-mat/0703001', 'cond-mat/0703001'],
     ['hep-th/9108001', 'hep-th/9108001'],
     ['math-ph/0601001', 'math-ph/0601001'],
+    ['arxiv.org/abs/2307.09288', '2307.09288'],
+    ['www.arxiv.org/pdf/2307.09288v2', '2307.09288v2'],
+    ['https://arxiv.org/pdf/hep-th/9901001v1.pdf', 'hep-th/9901001v1'],
+    ['arXiv:hep-th/9901001', 'hep-th/9901001'],
+    ['arXiv: 2307.09288v2', '2307.09288v2'],
+    // The DOI arXiv registers for each paper, bare, as doi: and as a link.
+    ['10.48550/arXiv.2307.09288', '2307.09288'],
+    ['doi:10.48550/arxiv.2307.09288', '2307.09288'],
+    ['https://doi.org/10.48550/arXiv.2307.09288', '2307.09288'],
+    ['http://dx.doi.org/10.48550/ARXIV.1412.6980', '1412.6980'],
+    ['doi.org/10.48550/arXiv.hep-th/9901001', 'hep-th/9901001'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -455,7 +467,9 @@ test('text that only looks like an arXiv id is searched as text', () => {
     'https://arxiv.org/list/cs.CL/recent',
     'https://notarxiv.org/abs/2307.09288',
     'https://arxiv.org/abs/2307.09288 llama',
-    '10.48550/arXiv.2307.09288',
+    '10.48550/arXiv.2399.12345', // arXiv's DOI for an id it could not have issued
+    '10.1000/arXiv.2307.09288', // another registrant's DOI
+    'https://doi.org/10.48550/arXiv.2307.09288 llama',
   ]) assert.equal(arxivIdFromSearchText(text), '', text);
 });
 
@@ -473,6 +487,49 @@ test('a pasted arXiv link is looked up by its id, and nobody is asked to match i
   assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
   assert.deepEqual(await searchPapersAcrossSources('arXiv:2401.99999', { providers }), []);
   assert.deepEqual(asked, ['arxiv 2307.09288v2', 'arxiv 2401.99999']);
+});
+
+test('arXiv\'s DOI for a paper is looked up by its id, like a link, and nobody is asked to match its text', async () => {
+  const asked: string[] = [];
+  const providers = {
+    searchOpenAlex: async () => { asked.push('openalex'); return { papers: [openAlexPaper('W1', 'Unrelated')] }; },
+    searchArxiv: async () => { asked.push('arxiv search'); return []; },
+    findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return id === '2307.09288' ? llama2() : null; },
+  };
+  const found = await searchPapersAcrossSources('https://doi.org/10.48550/arXiv.2307.09288', { providers });
+  assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
+  assert.deepEqual(await searchPapersAcrossSources('10.48550/arXiv.2401.99999', { providers }), []);
+  assert.deepEqual(asked, ['arxiv 2307.09288', 'arxiv 2401.99999']);
+});
+
+test('an empty answer for a search that names an arXiv paper says arXiv has no paper with that id', () => {
+  const cases: Array<[string, string]> = [
+    // arXiv's API answered id_list=2401.99999 with totalResults 0 on 2026-12-13.
+    ['https://arxiv.org/abs/2401.99999v2', 'arXiv has no paper with the id 2401.99999v2.'],
+    ['arXiv:2401.99999', 'arXiv has no paper with the id 2401.99999.'],
+    ['2401.99999', 'arXiv has no paper with the id 2401.99999.'],
+    ['https://doi.org/10.48550/arXiv.2401.99999', 'arXiv has no paper with the id 2401.99999.'],
+    ['math.AG/0601999', 'arXiv has no paper with the id math/0601999.'],
+  ];
+  for (const [text, message] of cases) assert.equal(arxivSearchMiss(text), message, text);
+});
+
+test('a link, arXiv: or DOI whose id arXiv could not have issued says it is not an arXiv id', () => {
+  const cases: Array<[string, string]> = [
+    ['https://arxiv.org/abs/2399.12345', '2399.12345'],
+    ['arXiv:2307.0928', '2307.0928'],
+    ['https://arxiv.org/abs/foo/0601001', 'foo/0601001'],
+    ['10.48550/arXiv.2399.12345', '2399.12345'],
+  ];
+  for (const [text, id] of cases) {
+    assert.equal(arxivSearchMiss(text), `${id} is not an arXiv id. arXiv ids look like 2307.09288 or hep-th/9901001.`, text);
+  }
+});
+
+test('a search that names no arXiv paper keeps the ordinary empty state', () => {
+  for (const text of ['llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '']) {
+    assert.equal(arxivSearchMiss(text), null, text);
+  }
 });
 
 test('a bare arXiv id is looked up beside the text search, and its paper leads once', async () => {
