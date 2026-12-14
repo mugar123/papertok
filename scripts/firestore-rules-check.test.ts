@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { compareFieldOverrides, compareIndexes, compareRules, firestoreWriteCases, reportContract } from './firestore-rules-check.ts';
 import { AUTHOR_METRIC_RECEIPT_SLOTS } from '../src/utils/author-metrics.ts';
+import { PRIVACY_POLICY_VERSION } from '../src/legal/privacy-policy.ts';
 
 test('rules comparison ignores CR and detects source changes and extra files', () => {
   const local = "rules_version = '2';\n// café\n";
   const file = { name: 'firestore.rules', content: "rules_version = '2';\r\n// café\r\n" };
   assert.deepEqual(compareRules(local, { files: [file] }), {
-    passed: true, label: 'Firestore rules', detail: 'rules match main (checked-out firestore.rules)',
+    passed: true, label: 'Firestore rules', detail: 'rules match the checked-out firestore.rules',
   });
   assert.deepEqual(compareRules(local.trimEnd(), { files: [file] }), {
     passed: false, label: 'Firestore rules', detail: 'deployed rules differ from firestore.rules',
@@ -169,4 +171,11 @@ test('the receipt contract writes to a slot the web uses and checks that the web
   assert.equal(deletion.request.path, receipt.request.path);
   assert.equal('resource' in deletion.request, false);
   assert.deepEqual(deletion.resource?.data, receipt.request.resource?.data);
+});
+
+test('the settings contract writes the versions the web writes today', () => {
+  const cases = new Map(firestoreWriteCases().map(entry => [entry.label, entry.testCase]));
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  assert.deepEqual(cases.get('privacy notice setting')?.request.resource?.data, { shownVersion: PRIVACY_POLICY_VERSION });
+  assert.deepEqual(cases.get('fit survey setting')?.request.resource?.data, { askedVersion: version });
 });

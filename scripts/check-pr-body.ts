@@ -11,7 +11,11 @@ const REQUIRED_SECTIONS = ['Documentation', 'Verification', 'Review'];
 
 type Line = { text: string; code: boolean };
 
-const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])( {1,4})(?=\S)/;
+// An item whose marker ends the line starts its text on the next line, one
+// column after the marker.
+const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)|[ \t]*$)/;
+// `- - -` and `* * *` are thematic breaks, not list items.
+const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}|>)/;
 
 // Marks the lines of fenced code blocks, so that the headings and deploy
@@ -43,8 +47,9 @@ function markFencedCode(lines: string[]): Line[] {
     }
     let column = items.at(-1) ?? 0;
     let rest = indent >= column ? text.slice(column) : '';
-    for (let marker = LIST_MARKER.exec(rest); marker; marker = LIST_MARKER.exec(rest)) {
-      column += marker[0].length;
+    for (let marker = LIST_MARKER.exec(rest); marker && !THEMATIC_BREAK.test(rest); marker = LIST_MARKER.exec(rest)) {
+      const width = marker[0].length === rest.length ? marker[0].trimEnd().length + 1 : marker[0].length;
+      column += width;
       items.push(column);
       rest = rest.slice(marker[0].length);
     }
@@ -86,7 +91,7 @@ export function prBodyProblems(body: string, changedFiles: string[] = []) {
   for (const [file, change] of [['firestore.rules', 'rules'], ['firestore.indexes.json', 'indexes']]) {
     const instruction = `Deploy Firestore ${change} before the web merge.`;
     if (changedFiles.includes(file) && !production.some(line =>
-      !/^(?: {4}|\t)/.test(line) && line.trim().replace(/^-\s+/, '').toLowerCase() === instruction.toLowerCase())) {
+      !/^(?: {4}|\t)/.test(line) && line.trim().replace(/^(?:[-+*]|\d{1,9}[.)])\s+/, '').toLowerCase() === instruction.toLowerCase())) {
       problems.push(`Changes to ${file} require this line in "## Production": ${instruction}`);
     }
   }

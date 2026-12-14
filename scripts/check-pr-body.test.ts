@@ -132,3 +132,22 @@ test('a fenced block is section content, but not a deploy statement', () => {
   const listFence = '## Production\n- ```\n  Deploy Firestore rules before the web merge.\n  ```';
   assert.equal(prBodyProblems(`${completeBody}\n${listFence}`, ['firestore.rules']).length, 1);
 });
+
+test('a thematic break is not a list item, so the fence after it starts at the margin', () => {
+  for (const rule of ['- - -', '* * *']) {
+    const example = `${rule}\n  \`\`\`markdown\n## Production\nDeploy Firestore rules before the web merge.\n  \`\`\``;
+    assert.equal(prBodyProblems(`${completeBody}\n${example}`, ['firestore.rules']).length, 1, rule);
+  }
+});
+
+test('a list item whose marker ends the line keeps its fence inside the item', () => {
+  const body = `## Change\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`;
+  assert.deepEqual(prBodyProblems(body), []);
+});
+
+test('a deploy statement counts under any list marker', () => {
+  for (const marker of ['-', '*', '+', '1.', '2)']) {
+    const production = `## Production\n${marker} Deploy Firestore rules before the web merge.`;
+    assert.deepEqual(prBodyProblems(`${completeBody}\n${production}`, ['firestore.rules']), [], marker);
+  }
+});

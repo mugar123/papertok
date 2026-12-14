@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PRIVACY_POLICY_VERSION } from '../src/legal/privacy-policy.ts';
 import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPT_SLOTS, AUTHOR_METRIC_RECEIPTS } from '../src/utils/author-metrics.ts';
 import { interestPreferencesWrite, onboardingProfileWrite } from '../src/utils/profile-writes.ts';
 import { normalizeReadingPreferences } from '../src/utils/user-settings.ts';
@@ -33,7 +34,7 @@ export function compareRules(local: string, deployed: Source): Report {
   // Firebase uploads a single UTF-8 source file. Ignore CR and preserve all other bytes.
   const passed = deployed.files.length === 1 && deployed.files[0].name === 'firestore.rules'
     && local.replaceAll('\r', '') === deployed.files[0].content.replaceAll('\r', '');
-  return { passed, label: 'Firestore rules', detail: passed ? 'rules match main (checked-out firestore.rules)' : 'deployed rules differ from firestore.rules' };
+  return { passed, label: 'Firestore rules', detail: passed ? 'rules match the checked-out firestore.rules' : 'deployed rules differ from firestore.rules' };
 }
 
 function indexKey(collectionGroup: string, index: Index) {
@@ -108,6 +109,8 @@ const uid = 'papertok-rules-smoke';
 const documents = '/databases/(default)/documents';
 const userPath = `${documents}/users/${uid}`;
 const time = '2026-12-01T12:00:00Z';
+// The fit survey records the app version, which the build reads from package.json.
+const appVersion = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 
 function mockLookup(fn: 'get' | 'exists', path: string, value: unknown) {
   return { function: fn, args: [{ exactValue: path }], result: { value } };
@@ -164,9 +167,9 @@ export function firestoreWriteCases() {
     contractCase('another account’s onboarding profile', '', profile, { deny: true, actor: 'papertok-other-smoke-user' }),
     contractCase('interest settings', '', { ...profile, ...interestPreferencesWrite(['cs.LG'], ['cs.AI'], ['cs.LG']) }, { before: legacyProfile }),
     contractCase('email digest setting', '', { ...profile, emailDigestOptIn: true }, { before: profile }),
-    contractCase('privacy notice setting', '/settings/privacyNotice', { shownVersion: '2026-11-06' }),
+    contractCase('privacy notice setting', '/settings/privacyNotice', { shownVersion: PRIVACY_POLICY_VERSION }),
     contractCase('agent intro setting', '/settings/agentIntro', { shownVersion: '2026-11-26' }),
-    contractCase('fit survey setting', '/settings/pmfSurvey', { askedVersion: '0.3.0' }),
+    contractCase('fit survey setting', '/settings/pmfSurvey', { askedVersion: appVersion }),
     contractCase('following updates setting', '/settings/followingUpdates', { seenIds: ['smoke-paper'], updatedAt: time }),
     contractCase('custom feeds setting', '/settings/customFeeds', { feeds: [], updatedAt: time }),
     // The simulator interprets RFC 3339 strings as timestamps in comparisons with request.time.

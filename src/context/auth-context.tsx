@@ -111,19 +111,16 @@ import { accountLooksOnboarded } from '../utils/account-onboarding.ts';
 import { nextAdded, nextDeselected } from '../utils/interest-memory.ts';
 import { clearGuestInterests, guestDigestConsent, readGuestInterests } from '../utils/guest-interests.ts';
 import { DIGEST_CONSENT_FIRST_FOLLOW, DIGEST_CONSENT_FROM_SIGNUP } from '../utils/digest-consent.ts';
-import {
-  RETIRED_INTEREST_SETTING_KEYS,
-  interestPreferencesWrite,
-  onboardingProfileWrite,
-} from '../utils/profile-writes.ts';
+import { interestPreferencesWrite, onboardingProfileWrite } from '../utils/profile-writes.ts';
 import { toggleFollowedAuthor } from '../utils/followed-authors.ts';
 
 const PROFILE_CACHE_TIMEOUT_MS = 800;
 const PROFILE_NETWORK_TIMEOUT_MS = 7000;
 
-const RETIRED_INTEREST_SETTINGS = Object.fromEntries(
-  RETIRED_INTEREST_SETTING_KEYS.map(key => [key, deleteField()]),
-);
+// Per-area priorities, the feed mix and per-area reading levels were retired on
+// 2026-11-24 (ENG-229). Saving interests removes what an account still holds;
+// the Firestore rules keep accepting both keys for documents that have them.
+const RETIRED_INTEREST_SETTINGS = { interestMix: deleteField(), areaPreferences: deleteField() };
 
 // The redirect sign-in this page load comes back from, if any, read once and
 // at import: its destination is back in auth-return.ts before the first

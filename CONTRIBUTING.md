@@ -28,7 +28,9 @@ tests, Vite build and Worker dry-run. Run `npm run test:rules` separately with J
 firebase-tools as described in [`tests/README.md`](tests/README.md). CI runs the same
 commands; a pull request also needs Documentation, Verification and Review sections
 filled in as described in [documentation maintenance](#documentation-maintenance)
-and `.github/workflows/pr-body.yml`.
+and `.github/workflows/pr-body.yml`. A pull request that changes `firestore.rules`
+or `firestore.indexes.json` also needs its deploy line in `## Production`, as
+described in [Firestore rules and indexes](#firestore-rules-and-indexes).
 
 ESLint and knip findings are fixed, not recorded or suppressed. A disable directive is only
 for a constraint a dependency or platform imposes, on one line, with its reason after `--`.
@@ -195,6 +197,10 @@ firebase deploy --only firestore:rules,firestore:indexes --project papertok-168d
 node scripts/firestore-rules-check.ts --firebase-cli-token
 ```
 
+Between that deploy and the web merge, the daily check reports that the deployed
+rules differ from `main`, because it compares them with `main`. Merge in the
+same release window so that the monitoring issue closes on the next run.
+
 Wait for new composite indexes to reach `READY` before merging. For a PR that
 changes `firestore.rules`, put `Deploy Firestore rules before the web merge.` in
 its `## Production` section. For `firestore.indexes.json`, put
@@ -212,6 +218,9 @@ explicitly. Omitting `resource` triggers a null-value error when rules compare
 it to `null`. Rules tests use synthetic identities and mock document lookups.
 The ORCID fixture uses an opaque connection string because the simulator
 otherwise converts the ISO string stored by the Worker into a timestamp.
+The synthetic writes are a sample of the web's writes: sign-up, interest and
+digest settings, the settings documents, ORCID, highlights, author save receipts
+and paper interactions. Saved papers, lists, following and summaries have no case.
 
 #### Configure the daily Firestore check
 
@@ -303,7 +312,8 @@ git ls-files --cached --others --exclude-standard '*.md' ':!:.agents/skills/impe
 ```
 
 The PR check also runs when its description is edited. It reads the event JSON
-as data, without executing PR text, and needs no provider credentials.
+as data, without executing PR text, and needs no provider credentials. It lists
+the PR's changed files through the GitHub API with the workflow's own token.
 `npm run check` also tests the PR-body checker; CI runs link validation as a step
 in the `check` job. The repository ruleset already requires `check` and `pr-body`,
 so both gates block merging without adding a separate required status. Local

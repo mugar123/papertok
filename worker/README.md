@@ -721,8 +721,11 @@ commit. The script checks Worker health, AI provider availability, ORCID's
 sign-in challenge, public MCP search, guest paper discovery and the website.
 It makes one AI health request and limits MCP search to OpenAlex.
 
-GitHub Actions runs the same script daily and on manual dispatch. A failed run
-opens or updates **Production smoke check failing** with the failed probes.
+GitHub Actions runs the same script daily and on manual dispatch from the
+default branch, followed by the Firestore rules and index check described in
+[CONTRIBUTING.md](../CONTRIBUTING.md#firestore-rules-and-indexes). A failed run
+opens or updates **Production smoke check failing** with the failed probes and
+Firestore checks.
 The next successful run closes that issue.
 
 ### Email digest subscription deploy
