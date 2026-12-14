@@ -1533,6 +1533,16 @@ binding returns `AI_NOT_CONFIGURED`; an unavailable session returns `AI_UNAVAILA
 There is no edge-execution fallback. Existing cache, quota, refund, heartbeat and
 client-disconnect behavior remains owned by `handlePaperRewrite`.
 
+The `AI rewrite` log line of a generated rewrite holds `grounding`. It is `passed` when
+the text the model was given (the paper's metadata and extracted text) supports every
+number in the rewritten headings and paragraphs, and `flagged` when it does not; both add
+the count of unsupported numbers as `ungroundedNumbers`. It is `unchecked` when the model
+read the PDF itself (Gemini, or a failed conversion) or wrote no section.
+`worker/rewrite-grounding.ts` states what supports a number and which invented numbers it
+lets through. The check runs after the `done` event and changes neither the cache nor the
+stream, and the line holds no number or text from the rewrite. A rewrite served from the
+cache logs no `grounding`.
+
 The Worker limits AI usage per user and globally per UTC day with atomic reservations in the
 `RequestQuotaLedger` Durable Object. A reservation is consumed before contacting the provider,
 so concurrent tabs cannot exceed the configured limit and failed provider calls fail safely.

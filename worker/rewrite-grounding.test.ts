@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { checkRewriteGrounding } from './rewrite-grounding.ts';
+
+// Rewrites and source text from the TAC-376 capstone runs (branch
+// pablo/capstone-exp2, capstone/runs/): each rewrite as the model wrote it, and
+// a short excerpt of the Workers AI extraction the model was given. The
+// extraction prints "+" as "þ" and "=" as "¼".
+
+const check = (paragraphs: string[], source: string) => checkRewriteGrounding([{ heading: 'Results', paragraphs }], source);
+
+/** GW150914 (arXiv 1602.03837): abstract, introduction and parameter table as extracted (cases N1, N1r2, N1r4). */
+const LIGO_SOURCE = `The signal sweeps upwards in
+frequency from 35 to 250 Hz with a peak gravitational-wave strain of 1.0 × 10−21. It matches the waveform
+predicted by general relativity for the inspiral and merger of a pair of black holes and the ringdown of the
+resulting single black hole. The signal was observed with a matched-filter signal-to-noise ratio of 24 and a
+false alarm rate estimated to be less than 1 event per 203 000 years, equivalent to a significance greater
+than 5.1σ. The source lies at a luminosity distance of 410þ160−180 Mpc corresponding to a redshift z ¼ 0.09þ0.03−0.04 .
+In the source frame, the initial black hole masses are 36þ5−4 M⊙ and 29þ4−4 M⊙, and the final black hole mass is62þ4−4 M⊙, with 3.0þ0.5−0.5 M⊙c2 radiated in gravitational waves. All uncertainties define 90% credible intervals.
+The discovery of the binary pulsar system PSR B1913þ16by Hulse and Taylor [20] and subsequent observations of
+its energy loss by Taylor and Weisberg [21] demonstrated
+Final black hole mass 62þ4−4 M⊙Final black hole spin 0.67þ0.05−0.07Luminosity distance 410þ160−180 Mpc`;
+
+test('flags the light-year conversion the beginner rewrite added to N1, and nothing else in that paragraph', () => {
+  // Exp 2 also flagged 230 and 570: they are 410 − 180 and 410 + 160.
+  const n1 = 'The source is about 410 megaparsecs away. The range is 230 to 570. A megaparsec is about 3.26 million light-years. The starting black holes weighed about 36 and 29 times the Sun. The final one weighed about 62 Suns. About 3 Suns\' worth of mass became gravitational-wave energy. All ranges are 90% credible intervals. The authors call this the first direct detection of gravitational waves and the first observed black hole merger.';
+  assert.deepEqual(check([n1], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['3.26 million'] });
+
+  const n1r2 = 'The source is about 410 megaparsecs away, with a range of $-180$ to $+160$. One megaparsec is about 3.26 million light-years. The two black holes weighed about 36 and 29 times our Sun. The final black hole weighed about 62 Suns. About 3 Suns\' worth of mass was turned into gravitational-wave energy. Each range given is a 90% credible range.';
+  assert.deepEqual(check([n1r2], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['3.26 million'] });
+});
+
+test('a range computed from a value and its error bars is supported, written with "to" or a dash', () => {
+  assert.deepEqual(check(['The source is about 410 megaparsecs away. The range is 230 to 570.'], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['The source is about 410 megaparsecs away (230–570).'], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('an endpoint that no single step from a nearby source number gives is still flagged', () => {
+  assert.deepEqual(check(['The source is about 410 megaparsecs away. The range is 230 to 640.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['640'] });
+});
+
+test('numbers printed with a thousands separator match the source in another separator', () => {
+  const n1 = 'The authors estimate noise would fake such a signal less than once every 203,000 years. That is a significance above $5.1\\sigma$, a standard measure of how unlikely a fluke is.';
+  assert.deepEqual(check([n1], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('a set is read as its members, not as one twelve-digit number (N2)', () => {
+  const source = 'conv feature maps on an image pyramid, where the\nimage’s shorter sides are s ∈ {200, 400, 600, 800, 1000}.';
+  const n2 = 'Multi-scale testing on scales $s \\in \\{200,400,600,800,1000\\}$ adds over 2 points; multi-scale training was not done for lack of time.';
+  assert.deepEqual(check([n2], `${source} We gain over 2 points.`), { outcome: 'passed', unsupported: [] });
+  // No sum, difference, product or ratio of two members gives 1300.
+  assert.deepEqual(check([n2.replace('1000', '1300')], `${source} We gain over 2 points.`), { outcome: 'flagged', unsupported: ['1300'] });
+});
+
+test('k and M magnitudes in the source support the expanded numbers (B2)', () => {
+  // BERT (arXiv 1810.04805): Exp 2 flagged 2500, 113000 and 500000 in both runs.
+  const source = `For the pre-training corpus we
+use the BooksCorpus (800M words) (Zhu et al.,
+2015) and English Wikipedia (2,500M words). The Situations With Adversarial Generations
+(SWAG) dataset contains 113k sentence-pair com-
+pletion examples. Answer: Yes, BERTBASE achieves almost
+1.0% additional accuracy on MNLI when
+trained on 1M steps compared to 500k steps.`;
+  const rewrites = [
+    'Training text came from BooksCorpus (800 million words) and English Wikipedia (2,500 million words).',
+    'SWAG has 113,000 examples asking which of four continuations is most plausible.',
+    'Training for 1 million steps instead of 500,000 gave almost 1.0 point more MNLI accuracy.',
+    'In the appendix, training for 1 million steps gave almost 1.0% more MNLI accuracy than 500,000 steps.',
+  ];
+  assert.deepEqual(check(rewrites, source), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['SWAG has 113 million examples.'], source), { outcome: 'flagged', unsupported: ['113 million'] });
+});
+
+test('a section number the extraction glued to the number before it is not a false alarm (N3)', () => {
+  const source = 'The dimensionality of input and output is dmodel = 512, and the inner-layer has dimensionalitydf f = 2048.3.4 Embeddings and SoftmaxSimilarly to other sequence transduction models';
+  const n3 = 'Embeddings and softmax (3.4). Learned embeddings map tokens to $d_{\\text{model}}$-dimensional vectors, and a learned linear transformation plus softmax produces next-token probabilities.';
+  assert.deepEqual(check([n3, 'The inner dimension is $d_{ff}=2048$ and $d_{\\text{model}}=512$.'], source), { outcome: 'passed', unsupported: [] });
+});
+
+test('years, citation markers and references to sections, tables and equations are not counted', () => {
+  // The baseline N1 rewrite's decades are not in the paper; years are out of scope.
+  const n1 = 'In the 1970s and 1980s, a pair of orbiting stars called the binary pulsar PSR B1913+16 was observed losing energy. That loss showed indirectly that gravitational waves exist. Detector experiments began in the 1960s.';
+  assert.deepEqual(check([n1], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['As Table 4 and Section 3.2 show [12, 15], the ratio in Eq. (7) holds (see §2.1 and Figures 2–3).'], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(checkRewriteGrounding([{ heading: '5. Results', paragraphs: [] }], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+  // A bare integer past 2039 is checked: 2048 is more often a dimension than a year.
+  assert.deepEqual(check(['The inner dimension is 2048.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['2048'] });
+});
+
+test('percentages match the same percentage, its fraction, or a percentage change of numbers printed together', () => {
+  const source = 'metric mAP@.5 mAP@[.5, .95]\nVGG-16 41.5 21.2\nResNet-101 48.4 27.2 Accuracy is 0.93 on the test set.';
+  assert.deepEqual(check(['On COCO, mAP rises from 21.2% to 27.2%, a 28% relative improvement.', 'Test accuracy is 93 percent.'], source), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['On COCO, mAP rises from 21.2% to 27.2%, a 35% relative improvement.'], source), { outcome: 'flagged', unsupported: ['35%'] });
+});
+
+test('a value rounded to the precision the rewrite prints is supported; more precision than the source is not', () => {
+  assert.deepEqual(check(['The final spin is about 0.7.'], 'Final black hole spin 0.67þ0.05−0.07'), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['The final spin is 0.672.'], 'Final black hole spin 0.67þ0.05−0.07'), { outcome: 'flagged', unsupported: ['0.672'] });
+});
+
+test('magnitude words and suffixes are compared by value', () => {
+  const source = 'The corpus has 3.3bn tokens, 2,000,000 documents and 40 thousand authors.';
+  assert.deepEqual(check(['It has 3.3 billion tokens, 2 million documents and 40,000 authors.'], source), { outcome: 'passed', unsupported: [] });
+});
+
+test('without extracted text there is nothing to check against', () => {
+  assert.deepEqual(check(['A megaparsec is about 3.26 million light-years.'], ''), { outcome: 'unchecked', unsupported: [] });
+});

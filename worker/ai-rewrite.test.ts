@@ -2455,3 +2455,43 @@ test('a Claude stream that fails before any text gives the use back', async () =
   assert.equal(events.at(-1)!.code, 'AI_UNAVAILABLE');
   assert.equal(state.release, 1);
 });
+
+/* ============================================================
+   The numbers-grounding metric: logged, never acted on
+   ============================================================ */
+
+const LIGO_TEXT = `${PAPER_TEXT}The source lies at a luminosity distance of 410þ160−180 Mpc.`;
+
+const rewriteOf = (...paragraphs: string[]) => () => sseResponse([
+  ...paragraphs.map(paragraph => anthropicText(sectionLine('results', paragraph))),
+  anthropicStop('end_turn'),
+]);
+
+test('the log line says whether the rewrite\'s numbers are in the source, and how many are not, without the numbers', async () => {
+  const store = fakeRewriteStore();
+  const flagged = await runRewriteCapturingLogs({
+    provider: rewriteOf('It lies 410 Mpc away, between 230 and 570.', 'A megaparsec is about 3.26 million light-years.'),
+  }, anthropicEnv({ AI: workersAI(LIGO_TEXT), AI_REWRITE_STORE: store }));
+  assert.equal(flagged.lines.length, 1);
+  assert.equal(flagged.lines[0].grounding, 'flagged');
+  assert.equal(flagged.lines[0].ungroundedNumbers, 1);
+  assert.equal(JSON.stringify(flagged.lines[0]).includes('3.26'), false);
+  // Measured only: the reader's stream and the shared cache are as before.
+  const done = flagged.events.at(-1)!;
+  assert.deepEqual(Object.keys(done).sort(), ['model', 'sectionCount', 'type']);
+  assert.equal(store.entries.size, 1);
+
+  const passed = await runRewriteCapturingLogs({
+    provider: rewriteOf('It lies 410 Mpc away, between 230 and 570.'),
+  }, anthropicEnv({ AI: workersAI(LIGO_TEXT) }));
+  assert.equal(passed.lines[0].grounding, 'passed');
+  assert.equal(passed.lines[0].ungroundedNumbers, 0);
+});
+
+test('a rewrite written from the PDF itself is logged as unchecked', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: rewriteOf('A megaparsec is about 3.26 million light-years.'),
+  }, anthropicEnv({ AI: undefined }));
+  assert.equal(lines[0].grounding, 'unchecked');
+  assert.equal('ungroundedNumbers' in lines[0], false);
+});
