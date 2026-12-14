@@ -1407,7 +1407,7 @@ test('a paper without an abstract is embedded by its title alone, not by the wor
 async function lexicalCorpus({ withoutTermsColumn = false } = {}) {
   const { binding, db } = testD1();
   // A store before migration 0017.
-  if (withoutTermsColumn) db.exec('DROP INDEX work_vectors_without_terms; ALTER TABLE work_vectors DROP COLUMN terms');
+  if (withoutTermsColumn) db.exec('ALTER TABLE work_vectors DROP COLUMN terms');
   const env = { PAPER_STORE: binding } as Parameters<typeof readFeedPage>[0];
   const paper = (id: string, title: string, abstract: string, published: string) => ({ ...arxivRecord, id, arxivId: id, title, abstract, published });
   await ingestPapers(env, [
@@ -1447,7 +1447,7 @@ test('without LEXICAL_RANKING the store never names the terms column, and a page
 });
 
 test("a hybrid ranking puts first the paper whose words match the like's when the embedding cannot tell two apart, and keeps the embedding's semantic score", async () => {
-  const { env } = await lexicalCorpus();
+  const { env, db } = await lexicalCorpus();
   const hybrid = { ...env, LEXICAL_RANKING: 'hybrid' };
   await fillLexicalTerms(hybrid, 10);
   const off = await readFeedPage(env, lexicalQuery(), { now: NOW });
@@ -1458,6 +1458,62 @@ test("a hybrid ranking puts first the paper whose words match the like's when th
   assert.equal(blended[0].id, '2610.00003', 'the one about twisted bilayer graphene');
   const scores = (page: Paper[]) => Object.fromEntries(page.map(item => [item.id, item._semanticScore]));
   assert.deepEqual(scores(blended), scores(off));
+  // Warm: the caches hold the terms the first request read, and after a
+  // request without the variable, which cached the vectors alone, a hybrid
+  // one reads the terms it lacks.
+  const ids = (page: Paper[]) => page.map(item => item.id);
+  assert.deepEqual(ids(await readFeedPage(hybrid, lexicalQuery(), { now: NOW })), ids(blended), 'warm');
+  feedCaches({} as D1Database);
+  assert.deepEqual(ids(await readFeedPage(env, lexicalQuery(), { now: NOW })), ids(off), 'off, cold');
+  assert.deepEqual(ids(await readFeedPage(hybrid, lexicalQuery(), { now: NOW })), ids(blended), 'hybrid after off');
+  assert.deepEqual(ids(await readFeedPage(env, lexicalQuery(), { now: NOW })), ids(off), 'off after hybrid');
+  // Without 00004's terms (a vector the backfill has not reached), the pool
+  // holds three papers, and the words 00003 shares with the like are in two of
+  // them, more than half: no term tells the candidates apart, so the page keeps
+  // the embedding's order.
+  db.exec("UPDATE work_vectors SET terms = NULL WHERE work_id = (SELECT work_id FROM work_keys WHERE key = 'arxiv:2610.00004')");
+  feedCaches({} as D1Database);
+  assert.deepEqual(ids(await readFeedPage(hybrid, lexicalQuery(), { now: NOW })), ids(off), 'no term left to blend');
+});
+
+test("a hybrid ranking's word match cannot lift a paper past a rejection: its terms' part is at most the best embedding cosine", async () => {
+  const { binding, db } = testD1();
+  const env = { PAPER_STORE: binding } as Parameters<typeof readFeedPage>[0];
+  const published = '2026-10-19T00:00:00.000Z';
+  const paper = (id: string, title: string, abstract: string) => ({ ...arxivRecord, id, arxivId: id, title, abstract, published });
+  const words = ['volcano', 'glacier', 'orchid', 'sparrow', 'granite', 'lantern', 'harbor', 'meadow', 'canyon', 'falcon', 'prairie', 'coral', 'tundra', 'willow', 'basalt', 'heron', 'marsh', 'cedar', 'dune', 'lagoon'];
+  await ingestPapers(env, [
+    { paper: paper('2610.00101', 'Superconductivity in twisted bilayer graphene', 'Twisted bilayer graphene becomes a superconductor near the magic angle.'), lanes: [] },
+    { paper: paper('2610.00102', 'Ocean heat content since 1950', 'The upper ocean has warmed since 1950.'), lanes: [] },
+    // The same words as the like, and a near-copy of the rejected paper.
+    { paper: paper('2610.00103', 'Twisted bilayer graphene near the magic angle', 'A superconductor in twisted bilayer graphene.'), lanes: [] },
+    ...words.map((word, index) => ({ paper: paper(`2610.${String(200 + index).padStart(5, '0')}`, `${word} ecology field notes`, `Observations of the ${word} over decades.`), lanes: [] })),
+  ], { now: NOW });
+  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
+  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
+  const axis = (index: number, value = 1) => Array.from({ length: 2 + words.length }, (_, dimension) => (dimension === index ? value : 0));
+  insert.run(idOf('2610.00101'), Buffer.from(quantize(axis(0)).buffer));
+  insert.run(idOf('2610.00102'), Buffer.from(quantize(axis(1)).buffer));
+  insert.run(idOf('2610.00103'), Buffer.from(quantize(axis(1)).buffer));
+  // Cosines with the like from 0.1 to 0.9, each filler on an axis of its own besides.
+  words.forEach((_, index) => {
+    const cosine = 0.1 + (0.8 * index) / (words.length - 1);
+    insert.run(idOf(`2610.${String(200 + index).padStart(5, '0')}`), Buffer.from(quantize(axis(0, cosine).map((value, dimension) => (dimension === 2 + index ? Math.sqrt(1 - cosine ** 2) : value))).buffer));
+  });
+  const hybrid = { ...env, LEXICAL_RANKING: 'hybrid' };
+  await fillLexicalTerms(hybrid, 100);
+  const query = parseFeedRequest({ categories: ['cs.CL'], positiveIds: ['2610.00101'], negativeIds: ['2610.00102'], pageSize: 30 });
+  const last = async (ranked: typeof env) => {
+    feedCaches({} as D1Database);
+    const page = await readFeedPage(ranked, query, { now: NOW });
+    assert.equal(page.length, words.length + 1);
+    return page.at(-1)!.id;
+  };
+  assert.equal(await last(env), '2610.00103', 'unset');
+  assert.equal(await last(hybrid), '2610.00103', 'hybrid');
+  // A filler the backfill has not reached takes the median for its terms' part.
+  db.exec(`UPDATE work_vectors SET terms = NULL WHERE work_id = ${idOf('2610.00219')}`);
+  assert.equal(await last(hybrid), '2610.00103', 'hybrid, one filler without terms');
 });
 
 test('with LEXICAL_RANKING set, embedding stores the terms with the vector, and the harvest fills in the vectors stored without them', async () => {

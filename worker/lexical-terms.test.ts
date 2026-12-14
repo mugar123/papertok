@@ -5,11 +5,12 @@ import { LEXICAL_TERM_COUNT, lexicalProfile, lexicalSimilarity, lexicalTerms, le
 
 const countsOf = (text: string) => [...unpackLexicalTerms(lexicalTerms(text))].map(entry => entry & 255).sort((a, b) => b - a);
 
-test("a paper's terms are its words and word pairs without stop words, the most frequent first, stored the same every time", () => {
+test("a paper's terms are its words and word pairs without stop words, the most frequent first", () => {
   const text = 'Twisted bilayer graphene. We show that twisted bilayer graphene is a superconductor, and that the graphene is twisted.';
   // graphene x3, twisted x3, bilayer x2, "twisted bilayer" x2, "bilayer graphene" x2, then the words and pairs seen once.
   assert.deepEqual(countsOf(text).slice(0, 5), [3, 3, 2, 2, 2]);
-  assert.deepEqual(lexicalTerms(text), lexicalTerms(text));
+  // 5 words (twisted, bilayer, graphene, show, superconductor) and the 7 different pairs of neighbours among them.
+  assert.equal(unpackLexicalTerms(lexicalTerms(text)).length, 12);
   // Stop words and one-letter tokens make no term: "the", "and", "a", "is", "we".
   assert.deepEqual(lexicalTerms('The and a is we'), new Uint8Array());
   const entries = unpackLexicalTerms(lexicalTerms(text));

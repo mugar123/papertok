@@ -7,7 +7,7 @@
 // a ranking reads no more rows. A ranking weighs them by how rare each is among
 // the papers it ranks (the candidate pool's IDF), so no table of word
 // frequencies ships with the Worker, and compares a candidate with the mean of
-// the reader's examples, the TF-IDF scoring that led the DSO-464 offline test.
+// the reader's examples.
 
 export const LEXICAL_TERM_COUNT = 48;
 
@@ -80,7 +80,7 @@ export interface LexicalVector { ids: Uint32Array; weights: Float64Array }
  * TF-IDF over a pool of papers' entries: each term's sublinear count times its
  * smoothed IDF among the pool, ln((1 + n) / (1 + df)) + 1, as scikit-learn's,
  * with the terms of fewer than 2 papers or more than half of them left out
- * (`min_df` 2, `max_df` 0.5, as the DSO-464 notebook), then L2-normalized.
+ * (`min_df` 2, `max_df` 0.5), then L2-normalized.
  */
 export function lexicalWeighting(pool: Iterable<Uint32Array>) {
   const frequency = new Map<number, number>();

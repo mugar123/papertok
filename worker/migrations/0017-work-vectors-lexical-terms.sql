@@ -6,9 +6,7 @@
 -- the column only then, so a Worker without the variable runs as before this
 -- migration.
 --
--- The partial index holds the vectors still without terms, which the
--- harvest's `lexical terms` phase fills (`fillLexicalTerms`): it reads only
--- those, not every vector. Applied to the about 459,000 vectors stored, it
--- adds an entry for each and reads the table once.
+-- Adding a nullable column changes only the schema: it neither reads nor
+-- rewrites the table's rows. The harvest's `lexical terms` phase
+-- (`fillLexicalTerms`) walks the vectors in work id order and fills the NULLs.
 ALTER TABLE work_vectors ADD COLUMN terms BLOB;
-CREATE INDEX IF NOT EXISTS work_vectors_without_terms ON work_vectors (work_id) WHERE terms IS NULL;

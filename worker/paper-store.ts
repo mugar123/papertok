@@ -1103,25 +1103,26 @@ async function embedRows(env: StoreEnv, rows: Array<{ id: number; paper: string 
 
 /**
  * Stores the terms (`lexicalTerms`) of up to `limit` vectors stored without
- * them, from the text their vector was made from, the vectors after work id
- * `after` first (migration 0017's partial index holds only those). Returns
- * the last work id it filled, from which the next call goes on, or null when
- * none was left. Only while `LEXICAL_RANKING` is set: 0017 must be applied.
+ * them, in work id order after `after`, from the title and abstract their
+ * vector was made from. Returns the last work id it read, from which the next
+ * call goes on, or null when none was left. Only while `LEXICAL_RANKING` is
+ * set: migration 0017 must be applied.
  */
 export async function fillLexicalTerms(env: StoreEnv, limit: number, after = 0) {
   if (lexicalRanking(env) === 'off') return null;
   const db = database(env);
-  const { results } = await db.prepare(`SELECT v.work_id AS id, w.paper FROM work_vectors v JOIN works w ON w.id = v.work_id
+  const { results } = await db.prepare(`SELECT v.work_id AS id, w.paper ->> 'title' AS title, w.paper ->> 'abstract' AS abstract
+      FROM work_vectors v JOIN works w ON w.id = v.work_id
       WHERE v.terms IS NULL AND v.work_id > ? ORDER BY v.work_id LIMIT ?`)
-    .bind(after, limit).all<{ id: number; paper: string }>();
+    .bind(after, limit).all<{ id: number; title: string | null; abstract: string | null }>();
   if (results.length === 0) return null;
-  const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  const filled = results.map(row => [row.id, hex(lexicalTerms(embeddingText(JSON.parse(row.paper) as Paper)))]);
   const statements = [];
-  for (let start = 0; start < filled.length; start += WRITE_CHUNK) {
-    statements.push(db.prepare(`UPDATE work_vectors SET terms = unhex(j.value ->> 1)
-        FROM json_each(?) j WHERE work_vectors.work_id = j.value ->> 0`)
-      .bind(JSON.stringify(filled.slice(start, start + WRITE_CHUNK))));
+  // Two parameters a row, within D1's 100 a statement.
+  for (let start = 0; start < results.length; start += 50) {
+    const chunk = results.slice(start, start + 50);
+    statements.push(db.prepare(`UPDATE work_vectors SET terms = t.column2 FROM (VALUES ${chunk.map(() => '(?, ?)').join(',')}) AS t
+        WHERE work_vectors.work_id = t.column1 AND work_vectors.terms IS NULL`)
+      .bind(...chunk.flatMap(row => [row.id, lexicalTerms(embeddingText({ title: row.title ?? undefined, abstract: row.abstract ?? undefined })).buffer])));
   }
   await db.batch(statements);
   return results.at(-1)!.id;
@@ -1284,13 +1285,7 @@ function scorer(likedVectors: Float64Array[], rejectedVectors: Float64Array[], {
   };
 }
 
-/**
- * The prototype's share of a candidate's similarity that its terms decide
- * (`LEXICAL_RANKING` = `hybrid`): not tuned. The DSO-464 data that would tune
- * it on readers who are not PaperTok's (CiteULike-a) was not on the machine
- * that wrote this, and PaperTok's own readers may be used only by an
- * authorized person, locally and without AI tools.
- */
+/** The share of a candidate's similarity that its terms decide in a hybrid ranking: not tuned. */
 const LEXICAL_SHARE = 0.5;
 
 /** A ranking's terms: each row's TF-IDF vector over the pool, and the mean of the examples'. */
@@ -1299,32 +1294,46 @@ interface LexicalBlend<T> { vectorOf: (row: T) => LexicalVector | null; profile:
 /**
  * Blends each candidate's similarity to the likes with its terms' similarity
  * to them: (1 - LEXICAL_SHARE) of the embedding's cosine to the closest like,
- * and LEXICAL_SHARE of the terms' mean cosine with the likes, rescaled to the
- * mean and spread the embedding's cosines have over the same candidates, so
- * the share means the same in every pool and recency, quality and rejections
- * weigh as much as before. A candidate without a vector or terms keeps its
- * embedding's similarity, and so do all of them when fewer than two have both
- * or either spread is zero. The semantic score the app reads stays the
- * embedding's.
+ * and LEXICAL_SHARE of the terms' rank mapped onto the embedding's cosines.
+ * The candidate whose terms are closest to the likes takes the highest cosine
+ * any candidate has, the next one the next, and so on (tied terms share the
+ * mean of their places), so the blended similarity stays within the range the
+ * embedding gives and a word match cannot outweigh a rejection more than the
+ * embedding's best match could. A candidate with a vector but no terms takes
+ * the median cosine for its terms' part; one without a vector keeps its score.
+ * Nothing changes when fewer than two candidates have terms or all their
+ * terms score the same. The semantic score the app reads stays the embedding's.
  */
 function blendLexical<T>(ranked: Array<{ row: T; embedding: Float64Array | null; score: number }>, similarities: number[], { vectorOf, profile }: LexicalBlend<T>) {
-  const both: Array<{ index: number; lexical: number }> = [];
+  const embedded: number[] = [];
+  const withTerms: Array<{ index: number; lexical: number }> = [];
   ranked.forEach(({ row, embedding }, index) => {
-    const vector = embedding ? vectorOf(row) : null;
-    if (vector) both.push({ index, lexical: lexicalSimilarity(profile, vector) });
+    if (!embedding) return;
+    embedded.push(index);
+    const vector = vectorOf(row);
+    if (vector) withTerms.push({ index, lexical: lexicalSimilarity(profile, vector) });
   });
-  if (both.length < 2) return;
-  const spread = (values: number[]) => {
-    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-    return { mean, deviation: Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length) };
+  if (withTerms.length < 2) return;
+  withTerms.sort((a, b) => a.lexical - b.lexical);
+  if (withTerms[0].lexical === withTerms.at(-1)!.lexical) return;
+  const cosines = Float64Array.from(embedded, index => similarities[index]).sort();
+  // The cosine at quantile q, between the two closest places.
+  const quantile = (q: number) => {
+    const place = q * (cosines.length - 1);
+    const below = Math.floor(place);
+    return below + 1 < cosines.length ? cosines[below] + (place - below) * (cosines[below + 1] - cosines[below]) : cosines[below];
   };
-  const embedding = spread(both.map(({ index }) => similarities[index]));
-  const lexical = spread(both.map(entry => entry.lexical));
-  if (embedding.deviation === 0 || lexical.deviation === 0) return;
-  for (const { index, lexical: value } of both) {
-    const rescaled = embedding.mean + (embedding.deviation * (value - lexical.mean)) / lexical.deviation;
-    ranked[index].score += LEXICAL_SHARE * (rescaled - similarities[index]);
+  const rescaled = new Map<number, number>();
+  for (let first = 0; first < withTerms.length;) {
+    let last = first;
+    while (last + 1 < withTerms.length && withTerms[last + 1].lexical === withTerms[first].lexical) last += 1;
+    let sum = 0;
+    for (let place = first; place <= last; place += 1) sum += quantile(place / (withTerms.length - 1));
+    for (let place = first; place <= last; place += 1) rescaled.set(withTerms[place].index, sum / (last - first + 1));
+    first = last + 1;
   }
+  const median = quantile(0.5);
+  for (const index of embedded) ranked[index].score += LEXICAL_SHARE * ((rescaled.get(index) ?? median) - similarities[index]);
 }
 
 interface DiversityCandidate { embedding: Float64Array | null; score: number }
@@ -2674,8 +2683,10 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
  */
 function lexicalBlends(offered: Candidate[], likes: number[], candidateTerms: ReadonlyMap<number, Uint32Array | null>, likeTerms: ReadonlyMap<number, Uint32Array | null>) {
   const stored = (id: number, terms: ReadonlyMap<number, Uint32Array | null>) => terms.get(id) ?? null;
-  const pool = [...offered.map(candidate => stored(candidate.workId, candidateTerms)), ...likes.map(id => stored(id, likeTerms))];
-  const weigh = lexicalWeighting(pool.filter(terms => terms !== null));
+  // Each paper once, whether it is offered, liked or both.
+  const pool = new Map(offered.map(candidate => [candidate.workId, stored(candidate.workId, candidateTerms)]));
+  for (const id of likes) if (!pool.has(id)) pool.set(id, stored(id, likeTerms));
+  const weigh = lexicalWeighting([...pool.values()].filter(terms => terms !== null));
   const weighed = new Map<number, LexicalVector | null>();
   const vectorOf = (id: number, terms: ReadonlyMap<number, Uint32Array | null>) => {
     if (!weighed.has(id)) {
