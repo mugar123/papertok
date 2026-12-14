@@ -113,7 +113,7 @@ test('the Beginner prompt explains terms from the document and labels any outsid
   assert.match(beginner, /using only what the document says/);
   assert.match(beginner, /Do not add conversions, dates, names, or background facts the document does not state/);
   assert.match(beginner, /keep the paper's own unit and describe what it measures/);
-  assert.match(beginner, /not this paper's own method, finding, or quantity/);
+  assert.match(beginner, /\(a word from the wider field, not this paper's own method, finding, or quantity\)/);
   assert.match(beginner, /you may add one short gloss in words/);
   assert.match(beginner, /with no numbers, dates, or names/);
   assert.match(beginner, /Use that label for every such gloss and for nothing from the paper/);
