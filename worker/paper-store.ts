@@ -1103,8 +1103,8 @@ async function embedRows(env: StoreEnv, rows: Array<{ id: number; paper: string 
 
 /**
  * Stores the terms (`lexicalTerms`) of up to `limit` vectors stored without
- * them, in work id order after `after`, from the title and abstract their
- * vector was made from. Returns the last work id it read, from which the next
+ * them, in work id order after `after` (migration 0017's partial index holds
+ * only those), from the title and abstract their vector was made from. Returns the last work id it read, from which the next
  * call goes on, or null when none was left. Only while `LEXICAL_RANKING` is
  * set: migration 0017 must be applied.
  */

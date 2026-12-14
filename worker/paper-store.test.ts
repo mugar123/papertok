@@ -1407,7 +1407,7 @@ test('a paper without an abstract is embedded by its title alone, not by the wor
 async function lexicalCorpus({ withoutTermsColumn = false } = {}) {
   const { binding, db } = testD1();
   // A store before migration 0017.
-  if (withoutTermsColumn) db.exec('ALTER TABLE work_vectors DROP COLUMN terms');
+  if (withoutTermsColumn) db.exec('DROP INDEX work_vectors_without_terms; ALTER TABLE work_vectors DROP COLUMN terms');
   const env = { PAPER_STORE: binding } as Parameters<typeof readFeedPage>[0];
   const paper = (id: string, title: string, abstract: string, published: string) => ({ ...arxivRecord, id, arxivId: id, title, abstract, published });
   await ingestPapers(env, [
@@ -1524,8 +1524,12 @@ test("a hybrid ranking's word match cannot lift a paper past a rejection: its te
 });
 
 test('in a hybrid ranking, a paper whose terms are not stored yet counts as sharing no word with the likes', async () => {
-  const { hybrid, ids, dropTerms } = await fillerCorpus(5);
+  const { env, hybrid, ids, dropTerms } = await fillerCorpus(5);
   const blended = await ids(hybrid);
+  // The fillers that share a word with the like rise: the lowest one, last of
+  // the fillers by its cosine, comes before some that share none.
+  const unset = await ids(env);
+  assert.ok(blended.indexOf('2610.00200') < unset.indexOf('2610.00200'), `${blended.indexOf('2610.00200')} < ${unset.indexOf('2610.00200')}`);
   // 2610.00206 shares no word with the like: without its terms, it keeps its place.
   dropTerms('2610.00206');
   assert.deepEqual(await ids(hybrid), blended);
