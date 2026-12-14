@@ -23,6 +23,12 @@
   outline-offset: -2px;
 }
 
+.search-input-wrapper:has(.search-input:focus-visible),
+.search-section .list-row:has(.list-row-title-btn:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .search-input-wrapper {
   flex: 1;
   display: flex;
