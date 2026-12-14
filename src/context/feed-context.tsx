@@ -175,7 +175,7 @@ import { mergeICiteEnrichment } from '../services/i-cite-records.ts';
 import { enrichPubmedIds } from '../services/europe-pmc-service.ts';
 import { recoverFeedAbstracts } from '../services/feed-abstract-service.ts';
 import { abstractWaitIds, openAbstractWait, type AbstractWaits } from '../utils/feed-abstract-wait.ts';
-import { feedSeedsStale, isOwnWork } from '../utils/publication-seeds.ts';
+import { feedSeedsNeedReading, isOwnWork } from '../utils/publication-seeds.ts';
 import { refreshFeedSeeds } from '../services/orcid-feed-seeds-service.ts';
 import { readFeedSeeds, type FeedSeeds } from '../services/orcid-feed-seeds-store.ts';
 // topicRetrievalService carries a ~32 KB gzip topic table and only matters
@@ -429,7 +429,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     keepFeedSeedsRef.current = keep;
     readFeedSeeds(uid, orcidConnectedAt).then((kept) => {
       keep(kept, connection);
-      if (live && feedSeedsStale(kept.keptAt)) setSeedsStaleFor(connection);
+      if (live && feedSeedsNeedReading(kept)) setSeedsStaleFor(connection);
     }, (error) => {
       console.warn('The publications the feed ranks by could not be read', error);
     });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Paper } from '../models/paper.ts';
 import { formatOpenAlexWorkAsPaper } from './open-alex-work.ts';
 import {
-  feedSeedsFrom, feedSeedsStale, isOwnWork, OWN_WORK_KEYS_MAX, paperMatchKeys, PUBLICATION_SEEDS_MAX,
+  feedSeedsFrom, feedSeedsNeedReading, feedSeedsStale, isOwnWork, OWN_WORK_KEYS_MAX, paperMatchKeys, PUBLICATION_SEEDS_MAX,
   PUBLICATION_SEEDS_STALE_MS, publicationCategory, publicationSeedAllowance, sameFeedSeeds, workerCanLookUp,
 } from './publication-seeds.ts';
 
@@ -80,6 +80,18 @@ test('kept publications are read again when missing, a month old or dated in the
   assert.equal(feedSeedsStale(now - 1000, now), false);
   assert.equal(feedSeedsStale(now - PUBLICATION_SEEDS_STALE_MS - 1, now), true);
   assert.equal(feedSeedsStale(now + 3_600_000, now), true);
+});
+
+test('publications kept with none ranking though OpenAlex has a paper are read again', () => {
+  const now = Date.UTC(2026, 11, 13);
+  const fresh = now - 1000;
+  // What every account kept while OpenAlex's W ids could not rank.
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/xyz', 'openalex:W2741809807'], keptAt: fresh }, now), true);
+  assert.equal(feedSeedsNeedReading({ seeds: [{ id: 'openalex:W1', category: '' }], keys: ['openalex:W1'], keptAt: fresh }, now), false);
+  // Works OpenAlex has no paper for, or no works at all, rank nothing and wait the month.
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/orcid-only'], keptAt: fresh }, now), false);
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: fresh }, now), false);
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: null }, now), true);
 });
 
 test('the same publications and names need no write', () => {

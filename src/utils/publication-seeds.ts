@@ -128,3 +128,15 @@ export function sameFeedSeeds(
 export function feedSeedsStale(keptAt: number | null, now = Date.now()) {
   return keptAt === null || !Number.isFinite(keptAt) || now - keptAt > PUBLICATION_SEEDS_STALE_MS || keptAt > now + 60_000;
 }
+
+/**
+ * Whether the feed should read the kept publications again: when they are
+ * stale, or when they hold no publication although a name they keep is an
+ * OpenAlex work. A work OpenAlex has a paper for always ranks, so that is a
+ * list kept before feedSeedsFrom read OpenAlex's `W123` ids, when every
+ * account kept none. A work the reader added that OpenAlex no longer has
+ * matches too, and is read again once a session.
+ */
+export function feedSeedsNeedReading(kept: { seeds: readonly unknown[]; keys: readonly string[]; keptAt: number | null }, now = Date.now()) {
+  return feedSeedsStale(kept.keptAt, now) || (kept.seeds.length === 0 && kept.keys.some(key => key.startsWith('openalex:')));
+}
