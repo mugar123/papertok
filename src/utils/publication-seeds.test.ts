@@ -54,6 +54,18 @@ test('the newest publications with an id the Worker can look up are kept, with t
   assert.equal(feedSeedsFrom(lots).keys.length, OWN_WORK_KEYS_MAX);
 });
 
+test('a publication My profile reads from OpenAlex ranks under its OpenAlex id', () => {
+  // formatOpenAlexWorkAsPaper ids the paper `W…`; the Worker and the likes of
+  // the feed spell the same work `openalex:W…`.
+  const own = work(2741809807, { doi: 'https://doi.org/10.1000/xyz', primary_topic: topic('T10036', 17) });
+  assert.equal(own.id, 'W2741809807');
+  assert.deepEqual(feedSeedsFrom([own]).seeds, [{ id: 'openalex:W2741809807', category: 'cs.CV' }]);
+  // A work without a DOI or an arXiv id ranks too.
+  assert.deepEqual(feedSeedsFrom([work(5)]).seeds.map(seed => seed.id), ['openalex:W5']);
+  // The same work spelled both ways is one publication.
+  assert.equal(feedSeedsFrom([work(5), { id: 'openalex:W5' }]).seeds.length, 1);
+});
+
 test('publications rank fewer as the reader shows the app more, and none once their examples fill the room', () => {
   assert.equal(publicationSeedAllowance(0), 10);
   assert.equal(publicationSeedAllowance(6), 8);

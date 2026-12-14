@@ -82,7 +82,9 @@ export function publicationCategory(paper: Pick<Partial<Paper>, 'primaryTopic' |
  * out, from the reader's papers newest first (readerPapers in
  * orcid-service.ts) and the names of their works OpenAlex has no paper for
  * (`unmatchedKeys`), which ORCID still lists. A publication needs an id the
- * Worker can look up.
+ * Worker can look up. The papers come from OpenAlex as `W123`
+ * (formatOpenAlexWorkAsPaper), and rank as `openalex:W123`, the id a paper
+ * liked from the feed has, so a liked publication counts once.
  */
 export function feedSeedsFrom(papers: ReadonlyArray<Partial<Paper>>, unmatchedKeys: ReadonlyArray<string> = []) {
   const seeds: PositiveExample[] = [];
@@ -92,7 +94,7 @@ export function feedSeedsFrom(papers: ReadonlyArray<Partial<Paper>>, unmatchedKe
     if (keys.size + fresh.length <= OWN_WORK_KEYS_MAX) fresh.forEach(key => keys.add(key));
   };
   for (const paper of papers) {
-    const id = typeof paper.id === 'string' ? paper.id.trim() : '';
+    const id = openAlexWorkKey(paper.id) ?? (typeof paper.id === 'string' ? paper.id.trim() : '');
     addKeys(paperMatchKeys(paper));
     if (seeds.length < PUBLICATION_SEEDS_MAX && workerCanLookUp(id) && !seeds.some(seed => seed.id === id)) {
       seeds.push({ id, category: publicationCategory(paper) });

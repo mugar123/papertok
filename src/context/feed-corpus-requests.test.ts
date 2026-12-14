@@ -10,6 +10,8 @@ import { getFollowedTopicCategoryIds } from '../services/topic-retrieval-service
 import { createEmptyInteractionProfile, readProfileSignals, recordInteractionEvent } from '../utils/interaction-profile.ts';
 import { feedReason } from '../utils/feed-reason.ts';
 import { scorePaperForRecommendation } from '../utils/recommendation-engine.ts';
+import { feedSeedsFrom } from '../utils/publication-seeds.ts';
+import { formatOpenAlexWorkAsPaper } from '../utils/open-alex-work.ts';
 
 const memory = (input: Partial<InterestMemoryInput>): InterestMemoryInput => ({
   selected: [], deselected: [], added: [], examples: [], exposure: {}, affinities: {}, ...input,
@@ -516,6 +518,23 @@ test('a page ranked by the reader’s publications alone names no reason on its 
   assert.deepEqual(seeds, ['openalex:W1']);
   const reasonOf = (card: (typeof marked)[number]) => feedReason({ ...card, _debugScore: scorePaperForRecommendation(card) }, null, 'feed', 'Research Paper')?.text ?? null;
   assert.deepEqual(marked.map(reasonOf), ['Similar to papers you liked', null]);
+});
+
+test('a reader with no likes, only the areas of sign-up, sends their ORCID publications as seeds (ENG-251)', async () => {
+  // A publication as My profile and the feed's refresh read it from OpenAlex (synthetic work).
+  const publication = formatOpenAlexWorkAsPaper({ id: 'https://openalex.org/W7', doi: 'https://doi.org/10.1000/own' }, true);
+  const { seeds } = feedSeedsFrom([publication]);
+  const plan = feedPlanFor(null, 0, { ...memory({ selected: ['cs.LG'] }), publications: seeds }, createEmptyInteractionProfile());
+  let body: { positiveIds?: string[]; seedIds?: string[] } = {};
+  await fetchCorpusPage(mainCorpusRequest(plan, shared), {
+    apiBase: 'https://store.example',
+    fetchWorker: async (_url, init) => {
+      body = JSON.parse(String(init.body)) as typeof body;
+      return Response.json({ papers: [] });
+    },
+  });
+  assert.deepEqual(body.positiveIds, ['openalex:W7']);
+  assert.deepEqual(body.seedIds, ['openalex:W7']);
 });
 
 test('the reader’s examples come before their publications in the request, across groups and when it is trimmed (ENG-251)', async () => {
