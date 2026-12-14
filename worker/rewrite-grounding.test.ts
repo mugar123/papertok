@@ -153,3 +153,17 @@ test('tuples, spaced counts and flattened exponents are read as the paper prints
   assert.deepEqual(check(['Inputs are $(224,224)$ crops. They trained 3 100-layer networks.', 'The peak power was $3.6 \\times 10^{56}$ erg/s.'], source), { outcome: 'passed', unsupported: [] });
   assert.deepEqual(check(['There were (12,500 participants).'], source), { outcome: 'flagged', unsupported: ['12,500'] });
 });
+
+test('counts in parentheses and lists of grouped numbers are read whole', () => {
+  assert.deepEqual(check(['The sample (1,250) was large.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['1,250'] });
+  assert.deepEqual(check(['Cohorts of 1,250, 2,350 and 4,750 patients.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['1,250', '2,350', '4,750'] });
+  assert.deepEqual(check(['Figures 2 and 450 stars.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['450'] });
+});
+
+test('a number repeated in paragraphs without an anchor does not use up the search', () => {
+  const sections = [
+    ...Array.from({ length: 70 }, () => ({ heading: 'Note', paragraphs: ['It is 6.93 there.'] })),
+    { heading: 'Distance', paragraphs: ['The source is about 410 megaparsecs away. The range is 230 to 570.'] },
+  ];
+  assert.deepEqual(checkRewriteGrounding(sections, LIGO_SOURCE), { outcome: 'flagged', unsupported: ['6.93'] });
+});
