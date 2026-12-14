@@ -461,6 +461,8 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['http://dx.doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
     ['https://doi.org/10.48550/arXiv.2307.09288/.', '2307.09288'],
     ['https://arxiv.org/abs/2307.09288/.', '2307.09288'],
+    // A BibTeX url field's link, with arXiv: inside it.
+    ['https://arxiv.org/abs/arXiv:2307.09288', '2307.09288'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -552,7 +554,7 @@ test('a link, arXiv: or DOI whose id arXiv could not have issued says it is not 
 test('a search that names no arXiv paper keeps the ordinary empty state', () => {
   for (const text of [
     'llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '',
-    // An arXiv: or link with no id after it, only punctuation or a subject class.
+    // An arXiv: or link with no id after it: punctuation, a subject class, an archive, no digit.
     'arXiv:.', 'arXiv:)', 'https://arxiv.org/abs/.', 'arXiv: [cs.CL]',
     'arXiv:a', 'arXiv:cs.CL]', 'https://arxiv.org/abs/cs.CL', 'arXiv:hep-th/',
     // Or with characters no arXiv id has.

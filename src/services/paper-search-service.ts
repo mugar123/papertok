@@ -81,14 +81,11 @@ const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/a
  * The id part of a search that says it names an arXiv paper (a link, `arXiv:`
  * or arXiv's DOI), valid or not, without the punctuation or slash that ends it
  * in a copied reference (`arXiv:2307.09288.`, `…/arXiv.2307.09288/`): no arXiv
- * id ends in one. Null unless what is left starts with a letter or digit, holds
- * only letters, digits, dots, hyphens and slashes, and has a digit, as every
- * arXiv id does: `arXiv:.`, `arXiv: [cs.CL]` or `arXiv:hep-th/` names no id,
- * so no message can name it.
+ * id ends in one.
  */
 function arxivReference(text: string) {
-  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1]?.replace(/[.,;:)\]/]+$/, '');
-  return id && /^[a-z0-9][a-z0-9./-]*$/i.test(id) && /\d/.test(id) ? id : null;
+  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1];
+  return id === undefined ? null : id.replace(/[.,;:)\]/]+$/, '');
 }
 
 const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
@@ -169,9 +166,13 @@ export function arxivIdFromSearchText(value: unknown) {
  * or null for any other search. The answer is empty only when arXiv was asked
  * and holds no such paper: a refused or timed-out lookup rejects instead
  * (`searchPapersAcrossSources`), and the empty state is not shown under an
- * outage. A link, `arXiv:` or DOI whose id arXiv could not have issued is
- * searched as text, and this says why that found nothing. `scope` is the
- * search's open section, or 'all'.
+ * outage. A link, `arXiv:` or DOI whose id looks like one but arXiv could
+ * not have issued is searched as text, and this says why that found nothing.
+ * It looks like one when it starts with a letter or digit, holds only letters,
+ * digits, dots, hyphens and slashes, and has a digit, as every arXiv id does;
+ * after `arXiv:.`, `arXiv: [cs.CL]` or `arXiv:hep-th/` no message could name
+ * an id, so the ordinary empty state shows. `scope` is the search's open
+ * section, or 'all'.
  */
 export function arxivSearchMiss(value: unknown, scope = 'all') {
   // Only papers come from arXiv: another scope keeps its own empty state.
@@ -180,7 +181,8 @@ export function arxivSearchMiss(value: unknown, scope = 'all') {
   const search = parseArxivSearch(text);
   if (search) return `arXiv has no paper with the id ${search.arxivId}.`;
   const referenced = arxivReference(text);
-  return referenced === null ? null : `${referenced} is not an arXiv id. arXiv ids look like 2307.09288 or hep-th/9901001.`;
+  const idLike = referenced !== null && /^[a-z0-9][a-z0-9./-]*$/i.test(referenced) && /\d/.test(referenced);
+  return idLike ? `${referenced} is not an arXiv id. arXiv ids look like 2307.09288 or hep-th/9901001.` : null;
 }
 
 /**
