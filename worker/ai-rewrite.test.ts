@@ -15,6 +15,7 @@ type LedgerState = { reserve: number; release: number; periodKeys: string[] };
 type RewriteLog = Record<string, unknown>;
 import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { normalizePaperForExplanation } from './ai-explanation.ts';
 import {
@@ -2260,6 +2261,42 @@ test('a rewrite records the prompt version of the level that wrote it', async ()
     const [[key, entry]] = [...store.entries];
     assert.ok(key.startsWith(`${version}:claude-opus-5-5:en:${level}:`), key);
     assert.equal(JSON.parse(entry.value).meta.promptVersion, version);
+  }
+});
+
+test('University and Researcher send byte for byte the request they sent under v3, so their v3 cache stays valid', async () => {
+  // These levels kept paper-rewrite-v3 when Beginner moved to v4, so the request
+  // each one sends must not change. Each hash is the SHA-256 of the body the
+  // provider received on main before v4. If one fails, that level's request
+  // changed: bump its version in REWRITE_PROMPT_VERSIONS, then update the hash.
+  const expected: Record<string, Record<string, string>> = {
+    anthropic: {
+      university: '3718a091411649dd646a10ef23bb6c7fbb4abbaa63c9674ac75f08d7485fb7bf',
+      researcher: 'c42b9c1f33f371171699e45c843b75fa51ab8133a8556e32b573ac1add74221c',
+    },
+    gemini: {
+      university: '7cca8acaec6c12e73a5e9142e8c7a9b73eee7acd4739bc6ce00cf95706e12051',
+      researcher: '89eb37a9f73a9b7af104d1fb65b973f5fa27fa44a0c776d63d89e94e01feda4a',
+    },
+  };
+  for (const level of ['university', 'researcher']) {
+    for (const provider of ['anthropic', 'gemini']) {
+      const sent: string[] = [];
+      await runRewrite({
+        provider: async (_url, options) => {
+          sent.push(options!.body as string);
+          return provider === 'anthropic' ? anthropicRewrite() : sseResponse([
+            sseFrame(sectionLine('intro', 'It began.')),
+            sseFrame('', { finishReason: 'STOP' }),
+          ]);
+        },
+      }, provider === 'anthropic'
+        ? anthropicEnv()
+        : { ...REWRITE_ENV, REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()) }, { level });
+
+      assert.equal(sent.length, 1, `${provider} ${level}`);
+      assert.equal(createHash('sha256').update(sent[0]).digest('hex'), expected[provider][level], `${provider} ${level}`);
+    }
   }
 });
 

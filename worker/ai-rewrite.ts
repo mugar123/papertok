@@ -90,10 +90,13 @@ import { DEGRADED_CACHE_SECONDS } from './provider-runtime.ts';
 /**
  * Each level's prompt version: the first segment of its shared cache key, and
  * the version a reader's saved copy records (at most 40 characters, see
- * firestore.rules). When a level's instruction or output budget changes, bump
- * that level; when the shared prompt changes, bump every level. Use a number
+ * firestore.rules). When anything one level sends changes (its instruction,
+ * word or token budget, or thinking level), bump that level; when the shared
+ * prompt or the system instruction changes, bump every level. Use a number
  * above every level's current one. A level whose request did not change keeps
  * its version, so its cached rewrites stay valid and are not paid for again.
+ * A test pins the exact University and Researcher requests to catch a change
+ * made without a bump.
  */
 const REWRITE_PROMPT_VERSIONS: Record<RewriteLevel, string> = {
   beginner: 'paper-rewrite-v4',
