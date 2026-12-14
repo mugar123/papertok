@@ -167,3 +167,37 @@ test('a number repeated in paragraphs without an anchor does not use up the sear
   ];
   assert.deepEqual(checkRewriteGrounding(sections, LIGO_SOURCE), { outcome: 'flagged', unsupported: ['6.93'] });
 });
+
+test('a heading that opens with a claim is checked; a section number is not', () => {
+  assert.deepEqual(checkRewriteGrounding([{ heading: '175 billion parameters', paragraphs: [] }], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['175 billion'] });
+  assert.deepEqual(checkRewriteGrounding([{ heading: '3.4 Embeddings', paragraphs: [] }], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('LaTeX in the rewrite is read as the number it typesets', () => {
+  assert.deepEqual(check(['The value is $\\approx3.26$ units.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['3.26'] });
+  const source = 'We ran 12 trials of 500 steps. The accuracy was 0.93.';
+  assert.deepEqual(check(['There were $12\\,500$ steps, or $12{,}500$.'], source), { outcome: 'flagged', unsupported: ['12,500'] });
+  assert.deepEqual(check(['The accuracy was $93\\%$.'], source), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['There were $12\\,500$ participants.'], 'We recruited 12,500 participants.'), { outcome: 'passed', unsupported: [] });
+});
+
+test('magnitude words in the source match in either case', () => {
+  const source = 'A model with 1.5 Billion parameters, trained for about 3 Million users.';
+  assert.deepEqual(check(['It has 1.5 billion parameters and 3 million users.'], source), { outcome: 'passed', unsupported: [] });
+});
+
+test('a reference word does not hide a longer number or a percentage after it', () => {
+  assert.deepEqual(check(['By definition 777 of them failed.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['777'] });
+  assert.deepEqual(check(['Tables 1 to 77.7% of cases.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['77.7%'] });
+});
+
+test('past the search limit, the numbers left count as unsupported', () => {
+  const run = (fillers: number) => checkRewriteGrounding([
+    ...Array.from({ length: fillers }, (_, at) => ({ heading: 'Note', paragraphs: [`The source is about 410 megaparsecs away and gave ${at + 1}.0123.`] })),
+    { heading: 'Distance', paragraphs: ['The source is about 410 megaparsecs away. The range is 230 to 570.'] },
+  ], LIGO_SOURCE).unsupported;
+  // Each filler spends one search; 230 and 570 need the last two of 64.
+  assert.deepEqual(run(62).filter(number => number === '230' || number === '570'), []);
+  assert.equal(run(62).length, 62);
+  assert.deepEqual(run(64).slice(-2), ['230', '570']);
+});

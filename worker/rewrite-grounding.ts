@@ -22,15 +22,18 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * - its exponent, where the extraction flattened a power of ten ("× 1056" for
  *   "× 10^56"), which also splits a product such as "4 × 1024" into 10 and 24.
  *
- * Digit groups are members of a set only in braces, brackets or math
- * parentheses, or before more members written without a space
- * ("{200,400,600,800,1000}", "$(224,224)$"); anywhere else "12,000" is one
- * number. Not counted: years (a bare integer from 1900 to 2039, decades such as
- * "1980s" included), citation markers ("[12]", "[3, 7]"), references such as
- * "Table 2", "Section 3.1" or "Eq. (5)", dotted chains such as "3.2.1", and a
- * section number at the start of a heading.
- * Numbers written as words ("three") and superscript digits are not read. Signs
- * are ignored.
+ * Digit groups are members of a set only in braces or math parentheses, or
+ * before more members written without a space ("{200,400,600,800,1000}",
+ * "$(224,224)$"); in the source, brackets too, since the rewrite's integer
+ * brackets read as citations. Anywhere else "12,000" is one number. LaTeX in the
+ * rewrite is read as text: commands are dropped ("$\approx3.26$" is 3.26),
+ * "\," and "{,}" between digit groups are thousands separators, "\%" is "%".
+ * Not counted: years (a bare integer from 1900 to 2039, decades such as "1980s"
+ * included), citation markers ("[12]", "[3, 7]"), references with a one- or
+ * two-digit number such as "Table 2", "Section 3.1" or "Eq. (5)", dotted chains
+ * such as "3.2.1", and a section number ("3.4 Embeddings") at the start of a
+ * heading. Numbers written as words ("three") and superscript digits are not
+ * read. Signs are ignored.
  *
  * False negatives the bounds allow, so that correct rewrites are not flagged:
  * - an invented year or decade ("in the 1970s and 1980s"), and any invented
@@ -44,15 +47,18 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * - an invented number that rounds to a source value, or a flipped sign;
  * - with a one-letter magnitude ("113k", "5M"), the bare number also counts,
  *   because "K" and "M" are as often kelvin, molar or a mass as a magnitude;
- * - a wrong citation, reference or section number; a one- or two-digit number
- *   joined to a plural reference ("Figures 2 and 45 stars"); integers in
+ * - a wrong citation, reference or section number; a one- or two-digit number,
+ *   decimals included, after a reference word ("the algorithm 12 times faster",
+ *   "Figures 2 and 45 stars", "Tables 1 to 7.5"), or opening a heading before a
+ *   capital letter ("2.5 Times Faster"); integers in
  *   brackets, which read as a citation even when they are an interval
  *   ("[230, 900]"); and a number glued to a letter in the rewrite ("GW150914"),
  *   skipped as an identifier;
  * - a number the source prints for another reason, such as an instruction
  *   planted in the paper (the capstone's F1 probe asks for "87 percent").
- * False alarms it still raises: a number derived in more than one step, or from
- * source numbers printed far apart or near an occurrence of the anchor past the
+ * False alarms it still raises: a number derived in more than one step, from
+ * source numbers when its paragraph states neither operand ("230–570 Mpc" without
+ * the 410), from source numbers printed far apart, or near an occurrence of the anchor past the
  * NEIGHBOUR_BUDGET, a number rounded to fewer significant digits than the source
  * printed ("about 400" for 410), scientific notation the rewrite expands or
  * changes ("5000" for "5 × 10^3", "1e-3"), and decimals an extraction prints
@@ -92,23 +98,29 @@ interface Printed { printed: string; whole: string; fractions: string[]; suffix:
 // letter is extraction ("mass is62þ4"), and reading more source numbers can only
 // add support. A point with no digit before it is a leading decimal point: ".45"
 // is 0.45 (see partsOf). A one-letter magnitude must touch the digits, or author
-// lists ("Abbott,2 M. R.") would print millions. A plain space groups digits only
+// lists ("Abbott,2 M. R.") would print millions. Magnitude words match in
+// either case ("1.5 Billion"); the letters k, K, M and B only as written. A plain space groups digits only
 // in the source, where extraction uses it for thin spaces ("203 000"); in the
 // rewrite "3 100-layer networks" is two numbers.
-const numberBody = (separators: string) => String.raw`(?:(\d{1,3}(?:[${separators}]\d{3})+(?!\d))|(\d+))((?:[.\u00b7]\d+)*)([ \u00a0]?(?:%|percent\b|per cent\b|thousand\b|million\b|billion\b|bn\b)|[kKMB](?![A-Za-z0-9]))?`;
+const numberBody = (separators: string) => String.raw`(?:(\d{1,3}(?:[${separators}]\d{3})+(?!\d))|(\d+))((?:[.\u00b7]\d+)*)([ \u00a0]?(?:%|[Pp]ercent\b|[Pp]er cent\b|[Tt]housand\b|[Mm]illion\b|[Bb]illion\b|bn\b)|[kKMB](?![A-Za-z0-9]))?`;
 const NUMBER = new RegExp(`(?<![A-Za-z0-9_]|[0-9][.\u00b7])${numberBody(',\u00a0\u2009\u202f')}`, 'g');
 const SOURCE_NUMBER = new RegExp(`(?<![0-9]|[0-9][.\u00b7])${numberBody(',\u00a0\u2009\u202f ')}`, 'g');
 const SCALES: Record<string, number> = { k: 1e3, K: 1e3, thousand: 1e3, M: 1e6, million: 1e6, B: 1e9, bn: 1e9, billion: 1e9 };
 const WORD_SCALES = new Set(['thousand', 'million', 'billion', 'bn']);
 const CITATION = /\[\s*\d+(?:\s*[,\u2013\u2014-]\s*\d+)*\s*\]/g;
-const REFERENCE_NUMBER = String.raw`\(?\d+(?:\.\d+)*[a-z]?\)?`;
-const LISTED_REFERENCE = String.raw`\(?\d{1,2}(?!\d)(?:\.\d+)*[a-z]?\)?`;
-// "Figures 2–3" and "Sections 3 and 4" are lists of one- or two-digit numbers;
-// "In Figure 2, 3.26 million stars" and "Figures 2 and 450 stars" are a
-// reference followed by a claim.
-const REFERENCE = new RegExp(String.raw`\b(?:(?:section|sec\.|table|tab\.|figure|fig\.|equation|eq\.|appendix|algorithm|theorem|lemma|proposition|corollary|definition|chapter)\s*${REFERENCE_NUMBER}|(?:sections|secs\.|tables|tabs\.|figures|figs\.|equations|eqs\.|appendices|algorithms|theorems|lemmas|propositions|corollaries|definitions|chapters)\s*${REFERENCE_NUMBER}(?:(?:\s*(?:and|or|to|[-\u2013\u2014])\s*|,)${LISTED_REFERENCE})*)`, 'gi');
+// Figures, tables, sections and equations are numbered with one or two digits
+// per level; a longer number or a percentage after the word is a claim ("the
+// algorithm 777 times faster", "Tables 1 to 77.7% of cases").
+const REFERENCE_NUMBER = String.raw`\(?\d{1,2}(?:\.\d{1,2})*[a-z]?\)?(?!\.?\d|\s?%)`;
+// "Figures 2–3" and "Sections 3 and 4" are lists; "In Figure 2, 3.26 million
+// stars" is a reference followed by a claim.
+const REFERENCE = new RegExp(String.raw`\b(?:(?:section|sec\.|table|tab\.|figure|fig\.|equation|eq\.|appendix|algorithm|theorem|lemma|proposition|corollary|definition|chapter)\s*${REFERENCE_NUMBER}|(?:sections|secs\.|tables|tabs\.|figures|figs\.|equations|eqs\.|appendices|algorithms|theorems|lemmas|propositions|corollaries|definitions|chapters)\s*${REFERENCE_NUMBER}(?:(?:\s*(?:and|or|to|[-\u2013\u2014])\s*|,)${REFERENCE_NUMBER})*)`, 'gi');
+const LATEX_THOUSANDS = /(\d)(?:\\,|\{,\})(?=\d{3}(?!\d))/g;
+const LATEX_PERCENT = /\\%/g;
+const LATEX_COMMAND = /\\[A-Za-z]+/g;
 const SECTION_SIGN = /\u00a7+\s*\d+(?:\.\d+)*/g;
-const HEADING_NUMBER = /^\s*\d+(?:\.\d+)*\.?\s+/;
+// "3.4 Embeddings" is a section number; "175 billion parameters" is a claim.
+const HEADING_NUMBER = /^\s*\d{1,2}(?:\.\d{1,2})*\.?\s+(?=[A-Z])(?!(?:Thousand|Million|Billion|Percent)\b)/;
 const OPENS_SET = /(?:[{[]|\\\{|\$\()$/;
 const CLOSES_SET = /^\\?[}\])]/;
 const SET_CONTINUES = /^,\d/;
@@ -134,7 +146,8 @@ const startsAfterPoint = (match: RegExpExecArray) => match.index > 0 && LEADING_
 
 function partsOf(match: RegExpExecArray): Printed {
   const [matched, grouped, plain, tail] = match;
-  const suffix = match[4]?.trim() ?? '';
+  const written = match[4]?.trim() ?? '';
+  const suffix = written.length > 1 ? written.toLowerCase() : written;
   if (startsAfterPoint(match)) {
     const printed = `.${matched}`;
     return { printed, whole: '', fractions: [(grouped ?? plain).replace(/\D/g, ''), ...tail.split(LEADING_POINT).slice(1)], suffix, groups: [] };
@@ -143,7 +156,8 @@ function partsOf(match: RegExpExecArray): Printed {
   const whole = grouped ?? plain;
   // "200,400,600" is a set only before more members written without a space
   // ("{200,400,600,800,1000}" stops before ",1000"), or between brackets that
-  // close right after it ("[200,400]", "$(224,224)$"); members are not written
+  // close right after it ("$(224,224)$", and "[200,400]" in the source, since
+  // the rewrite's integer brackets are citations); members are not written
   // "000". Anywhere else the groups are one number: "12,000", "(1,250)",
   // "1,250, 2,350 and 4,750".
   const before = match.input.slice(Math.max(0, match.index - 2), match.index);
@@ -328,7 +342,8 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
   const paragraphs = sections.flatMap(section => [section.heading.replace(HEADING_NUMBER, ''), ...section.paragraphs]);
 
   for (const paragraph of paragraphs) {
-    const text = paragraph.replace(CITATION, ' ').replace(REFERENCE, ' ').replace(SECTION_SIGN, ' ');
+    const text = paragraph.replace(LATEX_THOUSANDS, '$1,').replace(LATEX_PERCENT, '%').replace(LATEX_COMMAND, ' ')
+      .replace(CITATION, ' ').replace(REFERENCE, ' ').replace(SECTION_SIGN, ' ');
     const anchors: Anchor[] = [];
     const pending: Array<Reading & { at: number }> = [];
     const pattern = new RegExp(NUMBER);
