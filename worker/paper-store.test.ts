@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 
 import {
-  FEED_CANDIDATE_LIMIT, arxivIdOf, daysFromNow, embedPending, embedWorks, evictExpired, inKeywordTurns, ingestPapers, interleaveByWeight, keysForPaperId, parseFeedRequest, quantize, rankBySimilarity,
+  FEED_CANDIDATE_LIMIT, arxivIdOf, daysFromNow, embedPending, embedWorks, evictExpired, fillLexicalTerms, inKeywordTurns, ingestPapers, interleaveByWeight, keysForPaperId, parseFeedRequest, quantize, rankBySimilarity,
   notableSince, readFeedPage, readNotableCandidates, readVector, reserveFeedRequest, rewriteWorks, thinLeaves, thinLeavesReport, unitVector, writeLaneRanks,
 } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
@@ -1398,6 +1398,88 @@ test('a paper without an abstract is embedded by its title alone, not by the wor
   assert.equal((await embedPending(env, 10)).embedded, 2);
   // Newest first: the article is from 2026-10-21, the preprint from 2026-10-10.
   assert.deepEqual(embedded, ['High-harmonic Generation Spectroscopy in van der Waals Materials', 'Sparse attention for long documents\n\nWe make attention sparse.']);
+});
+
+// ─── The hybrid ranker prototype (LEXICAL_RANKING, worker/lexical-terms.ts) ───
+
+// A like about twisted graphene; a newer paper about proteins and an older one
+// about graphene with the same vector, as close to the like; two far papers.
+async function lexicalCorpus({ withoutTermsColumn = false } = {}) {
+  const { binding, db } = testD1();
+  // A store before migration 0017.
+  if (withoutTermsColumn) db.exec('DROP INDEX work_vectors_without_terms; ALTER TABLE work_vectors DROP COLUMN terms');
+  const env = { PAPER_STORE: binding } as Parameters<typeof readFeedPage>[0];
+  const paper = (id: string, title: string, abstract: string, published: string) => ({ ...arxivRecord, id, arxivId: id, title, abstract, published });
+  await ingestPapers(env, [
+    { paper: paper('2610.00001', 'Superconductivity in twisted bilayer graphene', 'Twisted bilayer graphene becomes a superconductor near the magic angle.', '2026-07-30T00:00:00.000Z'), lanes: [] },
+    { paper: paper('2610.00002', 'Protein folding with diffusion models', 'Diffusion models predict how a protein folds from its sequence.', '2026-10-20T00:00:00.000Z'), lanes: [] },
+    { paper: paper('2610.00003', 'Transport in magic angle graphene', 'We measure transport in twisted bilayer graphene near the magic angle.', '2026-10-19T00:00:00.000Z'), lanes: [] },
+    { paper: paper('2610.00004', 'Soil carbon in grasslands', 'Grassland soils store carbon for decades.', '2026-10-18T00:00:00.000Z'), lanes: [] },
+    { paper: paper('2610.00005', 'Ocean heat content since 1950', 'The upper ocean has warmed since 1950.', '2026-10-17T00:00:00.000Z'), lanes: [] },
+  ], { now: NOW });
+  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
+  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
+  const vectors: Array<[string, number[]]> = [['2610.00001', [1, 0, 0]], ['2610.00002', [0.8, 0.6, 0]], ['2610.00003', [0.8, 0.6, 0]], ['2610.00004', [0, 1, 0]], ['2610.00005', [0, 0, 1]]];
+  for (const [id, values] of vectors) insert.run(idOf(id), Buffer.from(quantize(values).buffer));
+  return { env, db };
+}
+const lexicalQuery = () => parseFeedRequest({ categories: ['cs.CL'], positiveIds: ['2610.00001'], negativeIds: ['2610.00005'], pageSize: 10 });
+
+test('without LEXICAL_RANKING the store never names the terms column, and a page is the same with or without terms stored', async () => {
+  const before = await lexicalCorpus({ withoutTermsColumn: true });
+  const page = JSON.stringify(await readFeedPage(before.env, lexicalQuery(), { now: NOW }));
+  assert.deepEqual(JSON.parse(page).map((item: Paper) => item.id), ['2610.00002', '2610.00003', '2610.00004'], 'ranked by the embedding');
+  // Embedding and the harvest's terms phase run on a store that has no column for them.
+  const embedded = { ...before.env, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, AI: { run: async (_model: string, { text }: { text: string[] }) => ({ data: text.map(() => Array.from({ length: 1024 }, (_, index) => (index === 0 ? 1 : 0))) }) } } as unknown as Parameters<typeof embedPending>[0];
+  before.db.exec('DELETE FROM work_vectors WHERE work_id = (SELECT MIN(work_id) FROM work_vectors)');
+  assert.equal((await embedPending(embedded, 10)).embedded, 1);
+  assert.equal(await fillLexicalTerms(embedded, 10), null);
+
+  const after = await lexicalCorpus();
+  const indexing = { ...after.env, LEXICAL_RANKING: 'index' };
+  assert.notEqual(await fillLexicalTerms(indexing, 10), null);
+  assert.equal(rows(after.db, 'SELECT work_id FROM work_vectors WHERE terms IS NULL').length, 0, 'every vector has its terms');
+  for (const env of [after.env, indexing, { ...after.env, LEXICAL_RANKING: 'true' }]) {
+    // Another binding drops this one's feed caches, so the request starts cold.
+    feedCaches({} as D1Database);
+    assert.equal(JSON.stringify(await readFeedPage(env, lexicalQuery(), { now: NOW })), page, env.LEXICAL_RANKING ?? 'unset');
+  }
+});
+
+test("a hybrid ranking puts first the paper whose words match the like's when the embedding cannot tell two apart, and keeps the embedding's semantic score", async () => {
+  const { env } = await lexicalCorpus();
+  const hybrid = { ...env, LEXICAL_RANKING: 'hybrid' };
+  await fillLexicalTerms(hybrid, 10);
+  const off = await readFeedPage(env, lexicalQuery(), { now: NOW });
+  // Another binding drops this one's feed caches, so the request starts cold.
+  feedCaches({} as D1Database);
+  const blended = await readFeedPage(hybrid, lexicalQuery(), { now: NOW });
+  assert.equal(off[0].id, '2610.00002', 'the newer of two papers as close to the like');
+  assert.equal(blended[0].id, '2610.00003', 'the one about twisted bilayer graphene');
+  const scores = (page: Paper[]) => Object.fromEntries(page.map(item => [item.id, item._semanticScore]));
+  assert.deepEqual(scores(blended), scores(off));
+});
+
+test('with LEXICAL_RANKING set, embedding stores the terms with the vector, and the harvest fills in the vectors stored without them', async () => {
+  const { binding, db } = testD1();
+  const env = {
+    PAPER_STORE: binding,
+    LEXICAL_RANKING: 'index',
+    REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding,
+    AI: { run: async (_model: string, { text }: { text: string[] }) => ({ data: text.map(() => Array.from({ length: 1024 }, (_, index) => (index === 0 ? 1 : 0))) }) },
+  } as unknown as Parameters<typeof embedPending>[0];
+  await ingestPapers(env, [{ paper: arxivRecord, lanes: [] }], { now: NOW });
+  assert.equal((await embedPending(env, 10)).embedded, 1);
+  const stored = () => rows(db, 'SELECT hex(terms) AS terms FROM work_vectors')[0].terms;
+  const terms = stored();
+  assert.ok(terms, 'stored with the vector');
+  // A vector stored without terms (one an earlier Worker or the arXiv carry wrote).
+  db.exec('UPDATE work_vectors SET terms = NULL');
+  const id = Number(rows(db, 'SELECT work_id FROM work_vectors')[0].work_id);
+  assert.equal(await fillLexicalTerms(env, 10), id);
+  assert.equal(stored(), terms, 'the same terms, from the same text');
+  assert.equal(await fillLexicalTerms(env, 10, id), null, 'none left after it');
+  assert.equal(await fillLexicalTerms(env, 10), null, 'none left at all');
 });
 
 test('two writers filing one paper at once meet on one row, and a short title joins nothing', async () => {

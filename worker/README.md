@@ -521,6 +521,21 @@ npx wrangler d1 execute PAPER_STORE --remote --command "UPDATE works SET enrich_
 
 The older version then refreshes each of those rows once its `enriched_at` is more than 14 days old. As with the mark above, a harvest that was running at the rollback can still write -1: if one is running, run the update again when it ends. Once current code is deployed again, those rows read as counted: their retries no longer ask Crossref, and their refresh does.
 
+### Hybrid ranker prototype
+
+`LEXICAL_RANKING` turns on a prototype that ranks For you by a paper's words as well as its vector (`worker/lexical-terms.ts`). It is unset in `wrangler.toml`, and any value other than `index` or `hybrid` leaves it off. While it is off, the store neither reads nor writes `work_vectors.terms` and ranks as before (`paper-store.test.ts` compares the pages with and without the column).
+
+- `index`: each embedding stores the paper's 48 most frequent words and word pairs, stop words left out, in the row of its vector: about 190 bytes as little-endian 32-bit entries `id << 8 | count`. After the `embed` phase, the harvest's `lexical terms` phase fills in the vectors stored without terms, up to 50,000 a run (about ten runs for the 459,000 vectors of December 2026).
+- `hybrid`: as `index`, and a page with likes blends the embedding's cosine to the closest like with the terms' mean cosine with the likes, TF-IDF over the candidates and likes the ranking reads. Each half weighs 0.5 (`LEXICAL_SHARE`, not tuned), with the terms' cosine rescaled to the embedding cosines' mean and spread over the same candidates. The terms come in the same row as the vectors, so a ranking reads no more rows. A page without likes, the notable papers and `_semanticScore` stay the embedding's.
+
+Both values need migration 0017, which adds the column and a partial index of the vectors without terms. Apply it before setting either. Set `index` first, and `hybrid` only once this count of the vectors still without terms is 0 or near it:
+
+```bash
+npx wrangler d1 execute PAPER_STORE --remote --command "SELECT COUNT(*) FROM work_vectors WHERE terms IS NULL"
+```
+
+Turning on `hybrid` changes how For you ranks for every reader, so it needs authorization (`AGENTS.md`). To turn the prototype off, unset the variable. The column can stay: a Worker without the variable ignores it.
+
 ### Nightly paper quality
 
 The 02:30 UTC harvest runs [paper-quality.ts](paper-quality.ts) after filing area papers under leaves. Migration [0014](migrations/0014_work_quality.sql) creates two tables. [Migration 0015](migrations/0015-work-quality-citations.sql) removes any existing scores for papers with at least five citations and removes their score when a paper update reaches that threshold. The nightly job maintains both tables. For You reads the stored score from `work_quality` when ranking eligible pages.
