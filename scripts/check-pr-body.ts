@@ -9,18 +9,65 @@ import { fileURLToPath } from 'node:url';
 
 const REQUIRED_SECTIONS = ['Documentation', 'Verification', 'Review'];
 
-function sectionText(body: string, heading: string) {
-  const lines = body.replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t\r]*$|$(?![\s\S]))/gm, '')
-    .split(/\r?\n/);
-  const start = lines.findIndex(line => !/^ {4}|^\t/.test(line) && line.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
+type Line = { text: string; code: boolean };
+
+const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])( {1,4})(?=\S)/;
+const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}|>)/;
+
+// Marks the lines of fenced code blocks, so that the headings and deploy
+// statements of an example are not read as the description's own. A list item
+// can open a fence on its marker line (`- ```md`). The fence's lines, closing
+// fence included, are then indented to the item's text, and a line indented
+// less ends the item and the fence, as GitHub renders it.
+function markFencedCode(lines: string[]): Line[] {
+  const items: number[] = []; // Text columns of the open list items, innermost last.
+  let fence: { marker: string; column: number } | null = null;
+  let blank = true;
+  return lines.map((text) => {
+    const indent = text.search(/\S|$/);
+    const empty = indent === text.length;
+    let fenceEnded = false;
+    if (fence && !empty && indent < fence.column) {
+      fence = null;
+      fenceEnded = true;
+    }
+    if (fence) {
+      const run = /^ {0,3}(`+|~+)[ \t]*$/.exec(text.slice(fence.column))?.[1];
+      if (run?.[0] === fence.marker[0] && run.length >= fence.marker.length) fence = null;
+      blank = empty;
+      return { text, code: true };
+    }
+    // A lazy paragraph line continues the item it is indented less than.
+    if (!empty && (blank || fenceEnded || BLOCK_START.test(text))) {
+      while (items.length && (items.at(-1) ?? 0) > indent) items.pop();
+    }
+    let column = items.at(-1) ?? 0;
+    let rest = indent >= column ? text.slice(column) : '';
+    for (let marker = LIST_MARKER.exec(rest); marker; marker = LIST_MARKER.exec(rest)) {
+      column += marker[0].length;
+      items.push(column);
+      rest = rest.slice(marker[0].length);
+    }
+    const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
+    if (opener) fence = { marker: opener, column };
+    blank = empty;
+    return { text, code: Boolean(opener) };
+  });
+}
+
+function sectionLines(body: string, heading: string) {
+  const lines = markFencedCode(body.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/));
+  const start = lines.findIndex(({ text, code }) =>
+    !code && !/^ {4}|^\t/.test(text) && text.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
   if (start === -1) return null;
-  const end = lines.findIndex((line, index) => index > start && /^ {0,3}#{1,2}\s/.test(line));
+  const end = lines.findIndex(({ text, code }, index) => index > start && !code && /^ {0,3}#{1,2}\s/.test(text));
   return lines.slice(start + 1, end === -1 ? undefined : end)
     // An empty table row or the table's header and separator say nothing.
-    .filter(line => !/^\s*\|[\s|:-]*\|\s*$/.test(line) && !/^\s*\|\s*Check or interaction\s*\|/.test(line))
-    .join('\n')
-    .trimEnd();
+    .filter(({ text }) => !/^\s*\|[\s|:-]*\|\s*$/.test(text) && !/^\s*\|\s*Check or interaction\s*\|/.test(text));
+}
+
+function sectionText(body: string, heading: string) {
+  return sectionLines(body, heading)?.map(({ text }) => text).join('\n').trimEnd() ?? null;
 }
 
 export function prBodyProblems(body: string, changedFiles: string[] = []) {
@@ -34,10 +81,11 @@ export function prBodyProblems(body: string, changedFiles: string[] = []) {
     } else if (!text) return [`"## ${heading}" is empty. State what was actually run or done, not what was planned.`];
     return [];
   });
-  const production = sectionText(body, 'Production') ?? '';
+  // A statement in a code example is not one.
+  const production = (sectionLines(body, 'Production') ?? []).filter(({ code }) => !code).map(({ text }) => text);
   for (const [file, change] of [['firestore.rules', 'rules'], ['firestore.indexes.json', 'indexes']]) {
     const instruction = `Deploy Firestore ${change} before the web merge.`;
-    if (changedFiles.includes(file) && !production.split('\n').some(line =>
+    if (changedFiles.includes(file) && !production.some(line =>
       !/^(?: {4}|\t)/.test(line) && line.trim().replace(/^-\s+/, '').toLowerCase() === instruction.toLowerCase())) {
       problems.push(`Changes to ${file} require this line in "## Production": ${instruction}`);
     }

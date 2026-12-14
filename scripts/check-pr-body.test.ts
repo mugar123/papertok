@@ -105,3 +105,30 @@ test('the workflow entry point detects a rename away from firestore.rules', () =
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('a fenced example opened on a list item line does not hide the sections after it', () => {
+  const example = '- Example of a Firestore PR:\n- ```markdown\n  ## Production\n  Deploy Firestore rules before the web merge.\n  ```';
+  assert.deepEqual(prBodyProblems(`## Change\n${example}\n${completeBody}`), []);
+  assert.deepEqual(prBodyProblems(`## Change\n${example}\n${completeBody}`, ['firestore.rules']), [
+    'Changes to firestore.rules require this line in "## Production": Deploy Firestore rules before the web merge.',
+  ]);
+  const ordered = '1. Run:\n2. ```sh\n   ## Production\n   ```';
+  assert.deepEqual(prBodyProblems(`## Change\n${ordered}\n${completeBody}`), []);
+});
+
+test('a list item fence ends with its item, as GitHub renders it', () => {
+  // The unindented heading ends the list item, and the fence with it.
+  const body = `## Change\n- \`\`\`markdown\n  Example.\n${completeBody}`;
+  assert.deepEqual(prBodyProblems(body), []);
+  const nested = '- Steps:\n  - ```sh\n    ## Review\n    ```\n  - Done.';
+  assert.deepEqual(prBodyProblems(`## Change\n${nested}\n${completeBody}`), []);
+});
+
+test('a fenced block is section content, but not a deploy statement', () => {
+  const verification = '## Verification\n```\nnode --test scripts/check-pr-body.test.ts: 14 passed\n```';
+  assert.deepEqual(prBodyProblems(`## Documentation\nNot needed: example.\n${verification}\n## Review\nDone.`), []);
+  const production = '## Production\n- Example:\n  ```\n  Deploy Firestore rules before the web merge.\n  ```';
+  assert.equal(prBodyProblems(`${completeBody}\n${production}`, ['firestore.rules']).length, 1);
+  const listFence = '## Production\n- ```\n  Deploy Firestore rules before the web merge.\n  ```';
+  assert.equal(prBodyProblems(`${completeBody}\n${listFence}`, ['firestore.rules']).length, 1);
+});
