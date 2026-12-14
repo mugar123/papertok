@@ -2476,6 +2476,7 @@ test('the log line says whether the rewrite\'s numbers are in the source, and ho
   assert.equal(flagged.lines[0].grounding, 'flagged');
   assert.equal(flagged.lines[0].ungroundedNumbers, 1);
   assert.equal(JSON.stringify(flagged.lines[0]).includes('3.26'), false);
+  assert.equal(flagged.lines[0].refunded, false);
   // Measured only: the reader's stream and the shared cache are as before.
   const done = flagged.events.at(-1)!;
   assert.deepEqual(Object.keys(done).sort(), ['model', 'sectionCount', 'type']);

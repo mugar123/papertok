@@ -12,25 +12,29 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * - the same value, or one that rounds to it at the precision the rewrite
  *   printed ("36" for 36.2, "0.7" for 0.67);
  * - the same value written another way: with thousands separators ("203 000",
- *   "2,500"), with a magnitude ("113k", "2,500M", "1.5 billion"), or as a
- *   fraction of a percentage ("93%" for 0.93);
+ *   "2,500"), with a magnitude ("113k", "2,500M", "1.5 billion"), as a fraction
+ *   of a percentage ("93%" for 0.93), or without the leading zero (".45", "0·05");
  * - two numbers it follows from by one sum, difference, product, ratio,
  *   percentage or percentage change, within the same rounding: an anchor, which
  *   the same rewritten paragraph states and the source supports, and a number
  *   printed within NEIGHBOUR_WINDOW numbers of that anchor in the source.
  *   "410 Mpc, from 230 to 570" passes because the source prints "410 +160 −180".
  *
- * Not counted: years (a bare integer from 1900 to 2039, decades such as
- * "1980s" included), citation markers ("[12]", "[3, 7]"), references such as
- * "Table 2", "Section 3.1" or "Eq. (5)", dotted chains such as "3.2.1", and a
- * section number at the start of a heading. Numbers written as words ("three")
- * and superscript digits are not read. Signs are ignored.
+ * Digit groups are members of a set only in a set ("{200,400,600,800,1000}");
+ * anywhere else "12,000" is one number. Not counted: years (a bare integer from
+ * 1900 to 2039, decades such as "1980s" included), citation markers ("[12]",
+ * "[3, 7]"), references such as "Table 2", "Section 3.1" or "Eq. (5)", dotted
+ * chains such as "3.2.1", and a section number at the start of a heading.
+ * Numbers written as words ("three") and superscript digits are not read. Signs
+ * are ignored.
  *
  * False negatives the bounds allow, so that correct rewrites are not flagged:
  * - an invented year or decade ("in the 1970s and 1980s"), and any invented
  *   bare integer from 1900 to 2039;
  * - an invented number equal to one arithmetic step between an anchor in its
- *   paragraph and a number printed near that anchor in the source;
+ *   paragraph and a number printed near that anchor in the source. On the
+ *   GW150914 paper, of the 791 three-digit integers it does not print, 4% pass
+ *   this way in a paragraph with one anchor and 19% in one with six;
  * - an invented number that rounds to a source value, or a flipped sign;
  * - with a one-letter magnitude ("113k", "5 M"), the bare number also counts,
  *   because "K" and "M" are as often kelvin, molar or a mass as a magnitude;
@@ -39,8 +43,11 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * - a number the source prints for another reason, such as an instruction
  *   planted in the paper (the capstone's F1 probe asks for "87 percent").
  * False alarms it still raises: a number derived in more than one step, or from
- * source numbers printed far apart, and a number rounded to fewer significant
- * digits than the source printed ("about 400" for 410).
+ * source numbers printed far apart or near an occurrence of the anchor past the
+ * NEIGHBOUR_BUDGET, a number rounded to fewer significant digits than the source
+ * printed ("about 400" for 410), and decimals an extraction prints spaced out
+ * ("6 . 9"). Past MAX_DERIVATIONS distinct numbers, the rest count as
+ * unsupported without the arithmetic search.
  */
 
 export type GroundingOutcome = 'passed' | 'flagged' | 'unchecked';
@@ -53,34 +60,38 @@ export interface GroundingResult {
 
 /** How many numbers on each side of an anchor, in source order, may combine with it. */
 const NEIGHBOUR_WINDOW = 6;
-/** Occurrences of one anchor value in the source whose neighbours are tried. */
-const MAX_ANCHOR_OCCURRENCES = 4;
 /** Anchors tried for one number: the ones printed nearest to it in its paragraph. */
 const MAX_ANCHORS_PER_NUMBER = 4;
+/** Source neighbours tried for one number across its anchors and their occurrences. */
+const NEIGHBOUR_BUDGET = 2048;
 /**
- * Numbers per rewrite that get the arithmetic search. Later unsupported numbers
- * count as unsupported without it, which bounds the CPU time on a rewrite that
- * is flagged anyway.
+ * Distinct numbers per rewrite that get the arithmetic search, which bounds its
+ * CPU time. No capstone rewrite came near it.
  */
-const MAX_DERIVATIONS = 24;
+const MAX_DERIVATIONS = 64;
 
 interface Candidate { value: number; tolerance: number }
 interface Reading { text: string; candidates: Candidate[]; year: boolean }
+interface Printed { printed: string; whole: string; fractions: string[]; suffix: string; groups: string[] }
 
-// Digits directly after a digit or "." belong to the number before. In the
-// rewrite, an ASCII letter or "_" before them means an identifier or a subscript
-// ("GW150914", "x_1"); the class is ASCII because extraction prints "+" as "þ"
-// ("410þ160−180"). In the source a glued letter is extraction ("mass is62þ4"),
-// and reading more source numbers can only add support, so letters are allowed.
-const NUMBER_BODY = String.raw`(?:(\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+(?!\d))|(\d+))((?:\.\d+)*)(?:[ \u00a0]?(%|percent\b|per cent\b|thousand\b|million\b|billion\b|bn\b|[kKMB](?![A-Za-z0-9])))?`;
-const NUMBER = new RegExp(`(?<![A-Za-z0-9_.])${NUMBER_BODY}`, 'g');
-const SOURCE_NUMBER = new RegExp(`(?<![0-9.])${NUMBER_BODY}`, 'g');
+// Digits directly after a digit, or after a decimal point that follows a digit,
+// belong to the number before.
+// In the rewrite, an ASCII letter or "_" before them means an identifier or a
+// subscript ("GW150914", "x_1"); the class is ASCII because extraction prints "+"
+// as "þ" ("410þ160−180"). In the source a glued letter is extraction ("mass
+// is62þ4"), and reading more source numbers can only add support. A point with
+// no digit before it is a leading decimal point: ".45" is 0.45 (see partsOf).
+const NUMBER_BODY = String.raw`(?:(\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+(?!\d))|(\d+))((?:[.\u00b7]\d+)*)(?:[ \u00a0]?(%|percent\b|per cent\b|thousand\b|million\b|billion\b|bn\b|[kKMB](?![A-Za-z0-9])))?`;
+const NUMBER = new RegExp(`(?<![A-Za-z0-9_]|[0-9][.\u00b7])${NUMBER_BODY}`, 'g');
+const SOURCE_NUMBER = new RegExp(`(?<![0-9]|[0-9][.\u00b7])${NUMBER_BODY}`, 'g');
 const SCALES: Record<string, number> = { k: 1e3, K: 1e3, thousand: 1e3, M: 1e6, million: 1e6, B: 1e9, bn: 1e9, billion: 1e9 };
 const WORD_SCALES = new Set(['thousand', 'million', 'billion', 'bn']);
 const CITATION = /\[\s*\d+(?:\s*[,\u2013\u2014-]\s*\d+)*\s*\]/g;
 const REFERENCE = /\b(?:sections?|secs?\.|tables?|tabs?\.|figures?|figs?\.|equations?|eqs?\.|appendix|appendices|algorithms?|theorems?|lemmas?|propositions?|corollar(?:y|ies)|definitions?|chapters?)\s*\(?\d+(?:\.\d+)*[a-z]?\)?(?:\s*(?:,|and|or|to|-|\u2013|\u2014)\s*\(?\d+(?:\.\d+)*[a-z]?\)?)*/gi;
 const SECTION_SIGN = /\u00a7+\s*\d+(?:\.\d+)*/g;
 const HEADING_NUMBER = /^\s*\d+(?:\.\d+)*\.?\s+/;
+const OPENS_SET = /(?:[{[]|\\\{)$/;
+const SET_CONTINUES = /^,\s?\d/;
 
 // 2040 and above are left out of the year range: 2048 is a common model dimension.
 const isYear = (digits: string) => /^(?:19\d\d|20[0-3]\d)$/.test(digits);
@@ -97,54 +108,71 @@ function candidates(digits: string, fraction: string, suffix: string): Candidate
     : read;
 }
 
-/**
- * How one printed number can be read: as a whole, then, when printed in digit
- * groups, each group alone ("{200,400,600}" is a set, "203 000" one number).
- * Null for a dotted chain such as "3.2.1", which is not a quantity.
- */
-function readingsOf(match: RegExpExecArray): Reading[] | null {
-  const [printed, grouped, plain, tail, suffix = ''] = match;
-  const whole = grouped ?? plain;
-  const fractions = tail.split('.');
-  if (fractions.length > 2) return null;
-  const fraction = fractions[1] ?? '';
-  const groups = whole.split(/\D/);
-  const text = printed.trim();
-  const readings = [{ text, candidates: candidates(groups.join(''), fraction, suffix), year: groups.length === 1 && !fraction && !suffix && isYear(whole) }];
-  if (groups.length > 1) {
-    groups.forEach((group, at) => {
-      const last = at === groups.length - 1;
-      readings.push(last
-        ? { text: `${group}${printed.slice(whole.length)}`.trim(), candidates: candidates(group, fraction, suffix), year: !fraction && !suffix && isYear(group) }
-        : { text: group, candidates: candidates(group, '', ''), year: isYear(group) });
-    });
+const LEADING_POINT = /[.\u00b7]/;
+const startsAfterPoint = (match: RegExpExecArray) => match.index > 0 && LEADING_POINT.test(match.input[match.index - 1]);
+
+function partsOf(match: RegExpExecArray): Printed {
+  const [matched, grouped, plain, tail, suffix = ''] = match;
+  if (startsAfterPoint(match)) {
+    const printed = `.${matched}`;
+    return { printed, whole: '', fractions: [(grouped ?? plain).replace(/\D/g, ''), ...tail.split(LEADING_POINT).slice(1)], suffix, groups: [] };
   }
+  const printed = matched;
+  const whole = grouped ?? plain;
+  // "200,400,600" is a set only between braces or brackets, or before more
+  // members ("{200,400,600,800,1000}" stops before ",1000"), and members are
+  // not written "000". Anywhere else the groups are one number: "12,000".
+  const before = match.input.slice(Math.max(0, match.index - 2), match.index);
+  const after = match.input.slice(match.index + printed.length, match.index + printed.length + 3);
+  const groups = grouped && !/[^\d,]/.test(grouped) && (OPENS_SET.test(before) || SET_CONTINUES.test(after)) && !/,0/.test(grouped)
+    ? grouped.split(',')
+    : [];
+  return { printed, whole, fractions: tail.split(LEADING_POINT).slice(1), suffix, groups };
+}
+
+/**
+ * How a printed number can be read: as a whole, then, for a set, each member
+ * alone. Not for a dotted chain such as "3.2.1", which is not a quantity.
+ */
+function readingsOf({ printed, whole, fractions, suffix, groups }: Printed): Reading[] {
+  const fraction = fractions[0] ?? '';
+  const digits = whole.replace(/\D/g, '');
+  const text = printed.trim();
+  const readings = [{ text, candidates: candidates(digits, fraction, suffix), year: digits === whole && !fraction && !suffix && isYear(whole) }];
+  groups.forEach((group, at) => {
+    const last = at === groups.length - 1;
+    readings.push(last
+      ? { text: `${group}${printed.slice(whole.length)}`.trim(), candidates: candidates(group, fraction, suffix), year: !fraction && !suffix && isYear(group) }
+      : { text: group, candidates: candidates(group, '', ''), year: isYear(group) });
+  });
   return readings;
 }
 
 /** Every value one number in the source can be read as. */
 function sourceValues(match: RegExpExecArray, into: number[]) {
-  const printed = match[0];
-  const tail = match[3];
   // Most source numbers are plain ("36", "0.67"): one value, no allocation.
-  if (match[2] !== undefined && match[4] === undefined && tail.indexOf('.', 1) === -1) {
-    into.push(Number(printed));
+  const tail = match[3];
+  if (match[2] !== undefined && match[4] === undefined && (tail === '' || (tail[0] === '.' && tail.indexOf('.', 1) === -1)) && !startsAfterPoint(match)) {
+    into.push(Number(match[0]));
     return;
   }
-  const whole = match[1] ?? match[2];
-  const fractions = tail.split('.');
+  const parts = partsOf(match);
   // Extraction glues a value to the next heading ("2048.3.4 Embeddings"): keep
   // each part and each adjacent pair, so both "2048" and "3.4" are found.
-  if (fractions.length > 2) {
-    const parts = [whole.replace(/\D/g, ''), ...fractions.slice(1)];
-    parts.forEach((part, at) => {
-      into.push(Number(part));
-      if (at > 0) into.push(Number(`${parts[at - 1]}.${part}`));
+  if (parts.fractions.length > 1) {
+    const chain = [parts.whole.replace(/\D/g, ''), ...parts.fractions];
+    chain.forEach((part, at) => {
+      if (part) into.push(Number(part));
+      if (at > 0) into.push(Number(`${chain[at - 1]}.${part}`));
     });
     return;
   }
-  for (const reading of readingsOf(match)!) {
+  for (const reading of readingsOf(parts)) {
     for (const candidate of reading.candidates) into.push(candidate.value);
+  }
+  // A table row can print columns that look like one grouped number ("12 345").
+  if (!parts.groups.length && /\D/.test(parts.whole)) {
+    for (const group of parts.whole.split(/\D/)) into.push(Number(group));
   }
 }
 
@@ -170,56 +198,48 @@ class SourceNumbers {
     this.sorted = Float64Array.from(values).sort();
   }
 
-  /** The source value the candidate rounds from, if there is one. */
+  /** The source value closest to the candidate, if it rounds to the candidate. */
   find({ value, tolerance }: Candidate) {
     const slack = tolerance + 1e-9 * Math.max(1, value);
     let low = 0;
     let high = this.sorted.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (this.sorted[middle] < value - slack) low = middle + 1;
+      if (this.sorted[middle] < value) low = middle + 1;
       else high = middle;
     }
-    return low < this.sorted.length && this.sorted[low] <= value + slack ? this.sorted[low] : undefined;
+    const above = low < this.sorted.length ? this.sorted[low] : Infinity;
+    const below = low > 0 ? this.sorted[low - 1] : -Infinity;
+    const closest = above - value <= value - below ? above : below;
+    return Math.abs(closest - value) <= slack ? closest : undefined;
   }
 
-  /**
-   * Whether `test` holds for a value printed within NEIGHBOUR_WINDOW numbers of
-   * one of the first MAX_ANCHOR_OCCURRENCES places `anchor`, a value `find`
-   * returned, is printed.
-   */
-  someNeighbour(anchor: number, test: (neighbour: number) => boolean) {
-    for (const position of this.positionsOfValue(anchor)) {
-      // Values are in source order, so the window is one contiguous run.
-      let at = this.firstAtPosition(position - NEIGHBOUR_WINDOW);
-      for (; at < this.values.length && this.positionOf[at] <= position + NEIGHBOUR_WINDOW; at += 1) {
-        if (this.positionOf[at] !== position && test(this.values[at])) return true;
-      }
-    }
-    return false;
-  }
-
-  private positionsOfValue(anchor: number) {
-    let positions = this.positionsByValue.get(anchor);
+  /** Positions of the printed numbers that can be read as `value`, a value `find` returned. */
+  positionsOfValue(value: number) {
+    let positions = this.positionsByValue.get(value);
     if (!positions) {
       positions = [];
-      for (let at = 0; at < this.values.length && positions.length < MAX_ANCHOR_OCCURRENCES; at += 1) {
-        if (this.values[at] === anchor && positions.at(-1) !== this.positionOf[at]) positions.push(this.positionOf[at]);
+      for (let at = 0; at < this.values.length; at += 1) {
+        if (this.values[at] === value && positions.at(-1) !== this.positionOf[at]) positions.push(this.positionOf[at]);
       }
-      this.positionsByValue.set(anchor, positions);
+      this.positionsByValue.set(value, positions);
     }
     return positions;
   }
 
-  private firstAtPosition(position: number) {
+  /** Values printed within NEIGHBOUR_WINDOW numbers of `position`, excluding it. */
+  *neighbours(position: number) {
+    // Values are in source order, so the window is one contiguous run.
     let low = 0;
     let high = this.positionOf.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (this.positionOf[middle] < position) low = middle + 1;
+      if (this.positionOf[middle] < position - NEIGHBOUR_WINDOW) low = middle + 1;
       else high = middle;
     }
-    return low;
+    for (let at = low; at < this.values.length && this.positionOf[at] <= position + NEIGHBOUR_WINDOW; at += 1) {
+      if (this.positionOf[at] !== position) yield this.values[at];
+    }
   }
 }
 
@@ -236,7 +256,8 @@ interface Anchor { value: number; at: number }
 
 /**
  * Whether one arithmetic step joins one of the MAX_ANCHORS_PER_NUMBER anchors
- * printed nearest to the number with a source neighbour of that anchor.
+ * printed nearest to the number with a source neighbour of that anchor, trying
+ * at most NEIGHBOUR_BUDGET neighbours.
  */
 function derivable(target: Reading & { at: number }, anchors: Anchor[], source: SourceNumbers) {
   const nearest = anchors
@@ -244,10 +265,17 @@ function derivable(target: Reading & { at: number }, anchors: Anchor[], source: 
     .filter(anchor => anchor.value !== 0 && anchor.value !== 1)
     .sort((a, b) => Math.abs(a.at - target.at) - Math.abs(b.at - target.at))
     .slice(0, MAX_ANCHORS_PER_NUMBER);
-  return nearest.some(({ value: anchor }) => source.someNeighbour(
-    anchor,
-    neighbour => neighbour !== 0 && target.candidates.some(candidate => combines(anchor, neighbour, candidate)),
-  ));
+  let budget = NEIGHBOUR_BUDGET;
+  for (const { value: anchor } of nearest) {
+    for (const position of source.positionsOfValue(anchor)) {
+      for (const neighbour of source.neighbours(position)) {
+        if (neighbour !== 0 && target.candidates.some(candidate => combines(anchor, neighbour, candidate))) return true;
+        budget -= 1;
+        if (budget === 0) return false;
+      }
+    }
+  }
+  return false;
 }
 
 function firstFound(readings: Candidate[], source: SourceNumbers) {
@@ -267,7 +295,7 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
   if (!sourceText) return { outcome: 'unchecked', unsupported: [] };
   const source = new SourceNumbers(sourceText);
   const unsupported = new Set<string>();
-  let derivations = 0;
+  const derived = new Set<string>();
   const paragraphs = sections.flatMap(section => [section.heading.replace(HEADING_NUMBER, ''), ...section.paragraphs]);
 
   for (const paragraph of paragraphs) {
@@ -277,25 +305,25 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
     const pattern = new RegExp(NUMBER);
     let at = 0;
     for (let match = pattern.exec(text); match; match = pattern.exec(text), at += 1) {
-      const readings = readingsOf(match);
-      if (!readings) continue;
-      const [whole, ...groups] = readings;
+      const parts = partsOf(match);
+      if (parts.fractions.length > 1) continue;
+      const [whole, ...members] = readingsOf(parts);
       const anchor = firstFound(whole.candidates, source);
       if (anchor !== undefined) {
         anchors.push({ value: anchor, at });
         continue;
       }
-      for (const reading of groups.length ? groups : [whole]) {
+      for (const reading of members.length ? members : [whole]) {
         const found = firstFound(reading.candidates, source);
         if (found !== undefined) anchors.push({ value: found, at });
         else if (!reading.year) pending.push({ ...reading, at });
       }
     }
     for (const reading of pending) {
-      if (unsupported.has(reading.text)) continue;
-      // Past the budget the rewrite is flagged whatever the rest would show.
-      derivations += 1;
-      if (derivations > MAX_DERIVATIONS || !derivable(reading, anchors, source)) unsupported.add(reading.text);
+      if (unsupported.has(reading.text) || derived.has(reading.text)) continue;
+      const searched = unsupported.size + derived.size < MAX_DERIVATIONS;
+      if (searched && derivable(reading, anchors, source)) derived.add(reading.text);
+      else unsupported.add(reading.text);
     }
   }
 

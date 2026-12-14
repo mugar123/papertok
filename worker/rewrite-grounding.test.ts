@@ -106,3 +106,27 @@ test('magnitude words and suffixes are compared by value', () => {
 test('without extracted text there is nothing to check against', () => {
   assert.deepEqual(check(['A megaparsec is about 3.26 million light-years.'], ''), { outcome: 'unchecked', unsupported: [] });
 });
+
+test('a number with thousands separators is one number outside a set, flagged whole and counted once', () => {
+  // "12" and a value under 0.5 are in almost any paper; "12,000" must still be checked.
+  const source = 'We enrolled 12 sites and 0.3 of patients dropped out.';
+  assert.deepEqual(check(['About 12,000 people took part.'], source), { outcome: 'flagged', unsupported: ['12,000'] });
+  assert.deepEqual(check(['It cost $4,750,000 and used 1,234,567 images.'], source), { outcome: 'flagged', unsupported: ['4,750,000', '1,234,567'] });
+  assert.deepEqual(check(['About 12,000 people took part.'], 'In total 12 000 people took part.'), { outcome: 'passed', unsupported: [] });
+});
+
+test('a derived number repeated across many sections is still supported', () => {
+  const sections = Array.from({ length: 14 }, () => ({ heading: 'Distance', paragraphs: ['The source is about 410 megaparsecs away. The range is 230 to 570.'] }));
+  assert.deepEqual(checkRewriteGrounding(sections, LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('the anchor is the closest source value, wherever its first occurrences are', () => {
+  const crowded = `The laser delivers 409.7 W. ${'Run 410 done. '.repeat(4)}${LIGO_SOURCE}`;
+  assert.deepEqual(check(['The source is about 410 megaparsecs away. The range is 230 to 570.'], crowded), { outcome: 'passed', unsupported: [] });
+});
+
+test('decimals printed without the leading zero or with a middle dot are read', () => {
+  const source = 'The correlation was r = .45, p < .001, and the effect held at p = 0·05.';
+  assert.deepEqual(check(['The correlation was 0.45 (p < 0.001), and the effect held at p = 0.05.'], source), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['The correlation was .62.'], source), { outcome: 'flagged', unsupported: ['.62'] });
+});

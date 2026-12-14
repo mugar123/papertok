@@ -1536,7 +1536,8 @@ client-disconnect behavior remains owned by `handlePaperRewrite`.
 The `AI rewrite` log line of a generated rewrite holds `grounding`. It is `passed` when
 the text the model was given (the paper's metadata and extracted text) supports every
 number in the rewritten headings and paragraphs, and `flagged` when it does not; both add
-the count of unsupported numbers as `ungroundedNumbers`. It is `unchecked` when the model
+the count of unsupported numbers as `ungroundedNumbers`. Past 64 distinct numbers absent
+from the text, the rest count as unsupported without the arithmetic search. It is `unchecked` when the model
 read the PDF itself (Gemini, or a failed conversion) or wrote no section.
 `worker/rewrite-grounding.ts` states what supports a number and which invented numbers it
 lets through. The check runs after the `done` event and changes neither the cache nor the
