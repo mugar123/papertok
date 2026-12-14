@@ -459,6 +459,8 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['doi:10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
     ['https://doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
     ['http://dx.doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
+    ['https://doi.org/10.48550/arXiv.2307.09288/.', '2307.09288'],
+    ['https://arxiv.org/abs/2307.09288/.', '2307.09288'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -551,6 +553,8 @@ test('a search that names no arXiv paper keeps the ordinary empty state', () => 
     'llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '',
     // An arXiv: or link with no id after it, only punctuation or a subject class.
     'arXiv:.', 'arXiv:)', 'https://arxiv.org/abs/.', 'arXiv: [cs.CL]',
+    // Or with characters no arXiv id has, which a message would show cut off.
+    'arXiv:2307.09288[cs.CL]', 'arXiv:2307.09288?', 'arXiv:(2307.09288)',
   ]) {
     assert.equal(arxivSearchMiss(text), null, text);
   }
