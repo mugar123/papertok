@@ -1485,12 +1485,18 @@ From 2026-10-06 to 2026-11-19 rewrite and annotation answered through NaN Builde
 
 With `AI_PROVIDER = "gemini"`, `/ai/rewrite` streams from `AI_REWRITE_MODEL` (or `AI_MODEL` when that is unset) and retries the call that opens the stream once on `AI_FALLBACK_MODEL` when Gemini answers `AI_BUSY`, `AI_UNAVAILABLE` or `AI_QUOTA_EXHAUSTED`. A rewrite the fallback model wrote is stored in the shared cache under the primary model's key for two minutes (`DEGRADED_CACHE_SECONDS`) instead of 30 days, and its `meta.model` names the fallback model, so readers in the next two minutes share it, and after that the primary model is asked again. A regenerate the fallback answers is not stored, so it does not replace the entry already there. The response parser preserves LaTeX commands even when a provider returns raw JSON backslashes.
 
-Rewrite prompt v3 allocates the word budget across the whole document, including
+Since prompt v3 the rewrite allocates the word budget across the whole document, including
 discussion and conclusion. University requests up to 24,000 output tokens; its
 previous 16,000-token ceiling cut JWST off before those final sections. The prompt
 version is part of the shared cache key, so older shared rewrites are regenerated on
 the next open. A summary saved in a reader's account is reopened whatever the prompt
 version, until that reader chooses Write it again; it records the version that wrote it.
+
+Prompt v4 keeps Beginner rewrites to the document: terms and units are explained only
+with what the paper says, with no added conversions, dates, names or background facts.
+When the paper leaves a general term of the field unexplained, the rewrite may add one
+short gloss in words, written inside the paragraph as `(General term, not from the paper: …)`
+and never highlighted. University and Researcher prompts did not change in v4.
 
 The reader considers a rewrite complete only after a `done` event whose `sectionCount`
 matches the received sections, with no error and no `truncated` flag. EOF alone is not

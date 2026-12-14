@@ -114,12 +114,14 @@ test('the Beginner prompt explains terms from the document and labels any outsid
   assert.match(beginner, /Do not add conversions, dates, names, or background facts the document does not state/);
   assert.match(beginner, /keep the paper's own unit and describe what it measures/);
   assert.match(beginner, /with no numbers, dates, or names/);
-  assert.match(beginner, /"\(General term, not from the paper: …\)"/);
+  assert.match(beginner, /in the form \(General term, not from the paper: …\)/);
+  assert.match(beginner, /Never highlight a gloss/);
 });
 
 test('the outside-gloss allowance stays out of the University and Researcher prompts', () => {
-  for (const level of ['university', 'researcher']) {
+  for (const [level, label] of [['university', 'University'], ['researcher', 'Researcher']]) {
     const prompt = buildRewritePrompt(paper, level, 'en');
+    assert.match(prompt, new RegExp(`^Level: ${label}$`, 'm'));
     assert.doesNotMatch(prompt, /General term, not from the paper/);
     assert.doesNotMatch(prompt, /using only what the document says/);
   }
