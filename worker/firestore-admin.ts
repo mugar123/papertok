@@ -39,12 +39,14 @@ export type FirestoreAdmin = ReturnType<typeof createFirestoreAdmin>;
 export class FirestoreAdminError extends Error {
   declare code: string;
   declare status: number;
+  declare detail: string;
 
   constructor(code: string, status = 502, detail = '') {
     super(detail ? `${code}: ${detail}` : code);
     this.name = 'FirestoreAdminError';
     this.code = code;
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -295,7 +297,8 @@ export function createFirestoreAdmin(env: WorkerEnv, { fetchImpl = fetch, now = 
           ? rest.split('/').map(segment => decodeURIComponent(segment))
           : [name.slice(name.lastIndexOf('/') + 1)];
         const id = path[path.length - 1];
-        return [{ id, data: decodeFields<T>(row.document!.fields), path }];
+        const updateTime = row.document?.updateTime;
+        return [{ id, data: decodeFields<T>(row.document!.fields), path, ...(updateTime && { updateTime }) }];
       });
     },
 

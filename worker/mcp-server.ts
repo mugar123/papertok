@@ -35,6 +35,7 @@ import { arxivRecordPaper, parseArxivAtom } from './paper-sources.ts';
 import { MAX_LIST_PAPER_IDS } from './public-list-api.ts';
 import { releaseRequestQuota } from './request-quota-ledger.ts';
 import { handleRelated } from './semantic-scholar.ts';
+import { upstreamRetryAfter } from './provider-runtime.ts';
 
 /**
  * PaperTok as a remote MCP server (ENG-91). Streamable HTTP without sessions
@@ -317,6 +318,7 @@ type Account = Pick<AgentIdentity, 'uid'>;
 type Arguments = Record<string, unknown>;
 type RpcId = string | number;
 type RouteHandler = (request: Request, env: WorkerEnv) => Promise<Response>;
+type RequestContext = Pick<ExecutionContext, 'waitUntil'>;
 
 class InvalidArguments extends Error {}
 
@@ -438,7 +440,7 @@ function retryAfterSeconds(header: string | null | undefined) {
   return Math.min(Math.max(seconds, 1), MAX_RETRY_AFTER_SECONDS);
 }
 
-async function ask(handler: RouteHandler, path: string, params: Record<string, string | number>, caller: Request, env: WorkerEnv) {
+async function ask(handler: RouteHandler, path: string, params: Record<string, string | number>, caller: Request, env: WorkerEnv, signal?: AbortSignal) {
   const url = new URL(`https://papertok.internal${path}`);
   for (const [name, value] of Object.entries(params)) {
     if (value !== '') url.searchParams.set(name, String(value));
@@ -447,15 +449,25 @@ async function ask(handler: RouteHandler, path: string, params: Record<string, s
   const address = caller.headers.get('cf-connecting-ip');
   if (address) headers.set('cf-connecting-ip', address);
   let response: Response;
+  let onAbort: (() => void) | undefined;
   try {
-    response = await handler(new Request(url, { headers }), env);
+    const pending = handler(new Request(url, { headers, signal }), env);
+    // The handler may still be waiting for its cache or quota ledger.
+    const aborted = signal && new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    response = await (aborted ? Promise.race([pending, aborted]) : pending);
   } catch (error) {
     // A route throws when its provider failed; the router turns that into a
     // 429, 502 or 504 and reports it, and so does this, as a tool error.
     captureWorkerException(error);
     const { name, status, retryAfter } = error as UpstreamError;
-    if (status === 429) throw new ToolFailure({ code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: retryAfterSeconds(retryAfter) });
+    if (status === 429) throw new ToolFailure({ code: 'UPSTREAM_RATE_LIMITED', retryAfterSeconds: retryAfterSeconds(upstreamRetryAfter(path, { retryAfter })) });
     throw new ToolFailure({ code: name === 'TimeoutError' ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNAVAILABLE', ...(status ? { upstreamStatus: status } : {}) });
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
   if (response.ok) return response;
   if (response.status === 404) throw new ToolFailure({ code: 'NOT_FOUND' });
@@ -888,7 +900,7 @@ async function findOpenAccess({ doi }: ReturnType<typeof openAccessArguments>, c
 
 // ─── Account tools ───
 
-interface AccountCall { account: Account; caller: Request; env: WorkerEnv }
+interface AccountCall { account: Account; caller: Request; env: WorkerEnv; context?: RequestContext }
 
 // A recommendation, a graph neighbour and a list's paper are returned by
 // name: identifiers, title, first authors and a date. Their records establish
@@ -959,11 +971,34 @@ function recommendation(record: Recommendation) {
 // lowercased and the app sends it as its record holds it, so a DOI with
 // capitals has an entry for each. A miss is charged to the account, as a
 // signed-in reader's is.
-async function findSimilarPapers({ identity, limit }: ReturnType<typeof similarArguments>, { account, caller, env }: AccountCall) {
+async function findSimilarPapers({ identity, limit }: ReturnType<typeof similarArguments>, { account, caller, env, context }: AccountCall) {
   const { doi, arxivId } = await doiAndArxivId(identity, caller, env);
   const paperId = publisherDoi(doi) ? `DOI:${doi}` : arxivId ? `ARXIV:${arxivId}` : '';
   if (!paperId) throw new ToolFailure({ code: 'INVALID_ARGUMENTS', message: 'This paper has no DOI or arXiv id, and Semantic Scholar is asked by one of them' });
-  const response = await ask((request, bindings) => handleRelated(request, bindings, account), '/related', { paper_id: paperId }, caller, env);
+  // Match the reader's bounded retry of the provider's one-second window.
+  // Longer waits and exhausted allowances remain errors for the agent to handle.
+  const deadline = Date.now() + 11_000;
+  const signal = AbortSignal.timeout(11_000);
+  let response: Response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      signal.throwIfAborted();
+      response = await ask((request, bindings) => {
+        const pending = handleRelated(request, bindings, account);
+        // A timeout can answer before the ledger returns. Keep its abort and
+        // refund cleanup alive; ask owns the attempt's error response.
+        context?.waitUntil(pending.then(() => undefined, () => undefined));
+        return pending;
+      }, '/related', { paper_id: paperId }, caller, env, signal);
+      break;
+    } catch (error) {
+      if (signal.aborted) throw new ToolFailure({ code: 'UPSTREAM_TIMEOUT' });
+      const wait = error instanceof ToolFailure ? Number(error.details.retryAfterSeconds) * 1000 : NaN;
+      if (!(error instanceof ToolFailure) || !['UPSTREAM_RATE_LIMITED', 'PROVIDER_RATE_LIMITED'].includes(String(error.details.code))
+        || attempt >= 2 || !(wait > 0 && wait <= 3000) || Date.now() + wait >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  }
   const answer = await response.json<{ recommendedPapers?: Array<Recommendation | null>; code?: string }>();
   // No recommendations is an answer; a paper Semantic Scholar does not hold has none to give.
   if (answer.code === 'PAPER_NOT_INDEXED') throw new ToolFailure({ code: 'PAPER_NOT_INDEXED' });
@@ -1635,15 +1670,15 @@ async function createFeed(parsed: FeedArguments, call: AccountCall) {
 }
 
 // Each tool's arguments are read once, then the call runs on what was read.
-function tool<T>(parse: (args: Arguments) => T, run: (parsed: T, caller: Request, env: WorkerEnv) => Promise<Record<string, unknown>>) {
+function tool<T>(parse: (args: Arguments) => T, run: (parsed: T, caller: Request, env: WorkerEnv, context?: RequestContext) => Promise<Record<string, unknown>>) {
   return (args: Arguments) => {
     const parsed = parse(args);
-    return (caller: Request, env: WorkerEnv) => run(parsed, caller, env);
+    return (caller: Request, env: WorkerEnv, context?: RequestContext) => run(parsed, caller, env, context);
   };
 }
 
 function accountTool<T>(scope: AgentScope, parse: (args: Arguments) => T, run: (parsed: T, call: AccountCall) => Promise<Record<string, unknown>>) {
-  return { scope, forAccount: (account: Account) => tool(parse, (parsed, caller, env) => run(parsed, { account, caller, env })) };
+  return { scope, forAccount: (account: Account) => tool(parse, (parsed, caller, env, context) => run(parsed, { account, caller, env, context })) };
 }
 
 const RUN: Record<ToolName, ReturnType<typeof tool>> = {
@@ -1695,7 +1730,7 @@ function recordFailure(tool: string, details: Record<string, unknown>) {
 // nothing; the reservation comes before any route, so a refused call asks nothing.
 // A call with an agent token is counted against its account, whatever address
 // it comes from, and one without against the address.
-async function callTool(called: NonNullable<ReturnType<typeof toolFor>>, params: Record<string, unknown>, request: Request, env: WorkerEnv, agent: AgentIdentity | null) {
+async function callTool(called: NonNullable<ReturnType<typeof toolFor>>, params: Record<string, unknown>, request: Request, env: WorkerEnv, agent: AgentIdentity | null, context?: RequestContext) {
   const name = String(params.name);
   const failed = (details: Record<string, unknown>) => {
     recordFailure(name, details);
@@ -1719,7 +1754,7 @@ async function callTool(called: NonNullable<ReturnType<typeof toolFor>>, params:
     if (!caller.reading.accepted) {
       return failed({ code: 'PROVIDER_RATE_LIMITED', retryAfterSeconds: Number(caller.retryAfter) });
     }
-    return toolResult(await run(request, env));
+    return toolResult(await run(request, env, context));
   } catch (error) {
     if (error instanceof InvalidArguments) return failed({ code: 'INVALID_ARGUMENTS', message: error.message });
     if (error instanceof ToolFailure) return failed(error.details);
@@ -1737,7 +1772,7 @@ async function agentOf(request: Request, env: WorkerEnv) {
 }
 
 /** POST `/mcp`: one JSON-RPC message per request, answered as JSON. */
-export async function handleMcpRequest(request: Request, env: WorkerEnv) {
+export async function handleMcpRequest(request: Request, env: WorkerEnv, context?: RequestContext) {
   // The transport requires the Origin check against DNS rebinding. Remote
   // clients such as claude.ai send none; a browser page must be ours.
   const origin = request.headers.get('origin');
@@ -1798,7 +1833,7 @@ export async function handleMcpRequest(request: Request, env: WorkerEnv) {
     const called = params && typeof params === 'object' ? toolFor(String(params.name), agent) : null;
     if (!called) return rpcError(id, -32602, 'Unknown tool');
     try {
-      return rpcResult(id, await callTool(called, params, request, env, agent));
+      return rpcResult(id, await callTool(called, params, request, env, agent, context));
     } catch (error) {
       // The ledger or a provider answered with something the tool cannot read.
       // The client matches this reply to its request by `id`.

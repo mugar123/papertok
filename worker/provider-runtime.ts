@@ -8,6 +8,24 @@ export interface UpstreamError extends Error {
   code?: string;
 }
 
+// What the router tells a client to wait when the upstream refused without
+// saying for how long. Semantic Scholar's 429 carries no `retry-after` (measured
+// 2026-09-03) and its window is one second: the introductory key admits one
+// request per second and refuses the rest of that second at once, so a minute
+// is fifty-nine seconds of a reader waiting for a slot that opened long ago. A
+// minute stays the answer everywhere else, where the window really is a minute.
+const UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS = Object.freeze<Record<string, string>>({
+  '/sources/s2': '2',
+  '/related': '2',
+});
+const DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = '60';
+
+export function upstreamRetryAfter(pathname: string, error: Pick<UpstreamError, 'retryAfter'>) {
+  return error?.retryAfter
+    || UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS[pathname]
+    || DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS;
+}
+
 export interface MinuteCeiling {
   namespace: string;
   variable: keyof WorkerEnv;
@@ -426,7 +444,8 @@ async function reserveCallerGate(request: Request, quota: CacheOptions['callerMi
 // would leak this seat, with nothing left downstream to catch it.
 async function awaitSharedPace(ceiling: MinuteCeiling | undefined, env: WorkerEnv, origin: string) {
   if (!ceiling?.paced) return null;
-  const slot = await awaitUpstreamSlot(env.REQUEST_QUOTA_LEDGER, { namespace: ceiling.namespace });
+  // Adjacent clock seconds can be milliseconds apart; keep send windows a second apart too.
+  const slot = await awaitUpstreamSlot(env.REQUEST_QUOTA_LEDGER, { namespace: ceiling.namespace, spacingMs: 1000 });
   if (slot.accepted) return null;
   if (slot.code) {
     return json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {
@@ -470,21 +489,27 @@ export async function releaseHeld(env: WorkerEnv, held: QuotaRequest[]) {
 // provider calls, not answers.
 async function reserveGates(request: Request, origin: string, env: WorkerEnv, options: CacheOptions, ceiling: MinuteCeiling | undefined, held: QuotaRequest[]) {
   try {
+    request.signal.throwIfAborted();
     const caller = await reserveCallerGate(request, options.callerMinute, env, origin);
     if (caller.error) return caller.error;
     if (caller.reservation) held.push(caller.reservation);
+    request.signal.throwIfAborted();
     const minute = ceiling ? await reserveSharedMinuteQuota(ceiling, env, origin) : {};
     if (minute.error) return minute.error;
     if (minute.reservation) held.push(minute.reservation);
+    request.signal.throwIfAborted();
     const identity = await reserveProtectedProviderQuota(options.identity || null, options.identityQuota || PROVIDER_IDENTITY_QUOTA, env, origin);
     if (identity.error) return identity.error;
     if (identity.reservation) held.push(identity.reservation);
+    request.signal.throwIfAborted();
     const paceError = await awaitSharedPace(ceiling, env, origin);
     if (paceError) return paceError;
+    request.signal.throwIfAborted();
     if (options.openAlexBudget) {
       const budget = await reserveOpenAlexBudget(env, origin, options.openAlexBudget);
       if (budget.error) return budget.error;
       held.push(...budget.reservations);
+      request.signal.throwIfAborted();
     }
     return null;
   } catch (error) {
@@ -636,8 +661,9 @@ export function sourceCacheParams(context: { page: number; limit: number }, extr
 // upstream measured is OpenReview at 5.2 s cold, and letting it finish still
 // pays off because the answer lands in the edge cache for the next reader,
 // even though the reader who triggered it has moved on.
-export function fetchJsonUpstream<T = unknown>(url: RequestInfo | URL, headers: Record<string, string> = {}, timeoutMs = SOURCE_UPSTREAM_TIMEOUT_MS) {
+export function fetchJsonUpstream<T = unknown>(url: RequestInfo | URL, headers: Record<string, string> = {}, timeoutMs = SOURCE_UPSTREAM_TIMEOUT_MS, signal?: AbortSignal) {
   return fetchJsonWithTimeout<T>(url, {
+    signal,
     headers: {
       accept: 'application/json',
       'user-agent': 'PaperTok/1.0 (mailto:app@papertok.io)',

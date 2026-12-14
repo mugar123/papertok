@@ -9,9 +9,9 @@ import type { WorkerEnv } from './env.ts';
 //
 // This is the beat the ceiling lacks. A second is a *subject* in one long-lived
 // ledger object (`<namespace>:pace`) with a limit of one, so the reservation is
-// the slot: the first caller to take second N sends in second N, the next one
-// takes N+1 and waits for it, and a caller that finds nothing free within
-// `maxWaitMs` is refused here rather than upstream -- same 429, no provider
+// the slot. Callers wait for their slot and, when spacing is enabled, its
+// send window. A caller that finds nothing free within `maxWaitMs` is refused
+// here rather than upstream -- same 429, no provider
 // call spent. The minute reservation is a different story: this gate still
 // runs after it on purpose, so that unit is already spent by the time a
 // caller reaches here -- but refusing the second gives it back now, the same
@@ -133,17 +133,11 @@ export async function awaitUpstreamSlot(ledger: WorkerEnv['REQUEST_QUOTA_LEDGER'
       : anchor + time - reservation.present);
     const sendAt = fromLedger(reservation.sendAt, arrived);
     const sendBy = fromLedger(reservation.sendBy, asked);
-    // The reservation round trip just spent is exactly what can burn the
-    // clock, so whether `slot` is still current has to be read fresh here,
-    // after the await -- not assumed from the value the loop already held
-    // going in. A slot confirmed once the period it names has already ended
-    // is no more usable than one the ledger refused outright: honoring it
-    // anyway is how a caller used to send inside a period somebody else holds,
-    // because the wait below clamps to zero for any `now()` at or past
-    // `slot`, past its own end included. (A check on `slot` before the
-    // reservation call would not catch this -- it is the call's own latency
-    // that does the damage, and it hasn't happened yet at that point.)
-    if (reservation.accepted && Math.floor(now() / periodMs) <= slot) {
+    // An explicit send window stays reserved across a clock-period boundary.
+    // Without one, a late reply cannot authorize a send in somebody else's
+    // slot. Background callers still stay in their slot so they give way to
+    // readers even when their window extends beyond it.
+    if (reservation.accepted && ((!givesWay && sendBy !== undefined) || Math.floor(now() / periodMs) <= slot)) {
       const waitMs = Math.max(0, (sendAt ?? slot * periodMs) - now());
       if (waitMs > 0) await sleep(waitMs);
       // Past the window the ledger kept clear for it, from a slow answer or a

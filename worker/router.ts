@@ -1,8 +1,10 @@
+import { handleAuthorPortrait } from './author-portrait.ts';
+import { AUTHOR_PORTRAIT_UPLOAD_PATHS, handleAuthorPortraitUpload } from './author-portrait-upload.ts';
 import { readBoundedBytes } from './bounded-body.ts';
 import { MAX_REQUEST_BYTES as MAX_REWRITE_REQUEST_BYTES } from './ai-rewrite.ts';
 import { INSTITUTION_VERIFICATION_PATH, handleInstitutionVerificationRequest } from './institution-verification.ts';
 import { captureWorkerException, captureWorkerTranslationFailure } from './error-tracking.ts';
-import type { UpstreamError } from './provider-runtime.ts';
+import { upstreamRetryAfter, type UpstreamError } from './provider-runtime.ts';
 import type { VerifiedIdentity } from './firebase-auth.ts';
 
 type ProviderError = UpstreamError & { resetAt?: string };
@@ -20,6 +22,7 @@ import { READ_ALOUD_PATH, VOICE_PAPERS_PATH, handleReadAloud, handleVoicePapers 
 import {
   EmailNotificationError,
   handleEmailNotificationRequest,
+  handleEmailReactivationRequest,
   handleEmailUnsubscribe,
 } from './email-notifications.ts';
 import { verifyFirebaseIdentity, WorkerAuthError } from './firebase-auth.ts';
@@ -72,24 +75,6 @@ const PROTECTED_PROVIDER_PATHS = new Set([
   '/sources/physics',
   '/sources/scopus',
 ]);
-
-// What the router tells a client to wait when the upstream refused without
-// saying for how long. Semantic Scholar's 429 carries no `retry-after` (measured
-// 2026-09-03) and its window is one second: the introductory key admits one
-// request per second and refuses the rest of that second at once, so a minute
-// is fifty-nine seconds of a reader waiting for a slot that opened long ago. A
-// minute stays the answer everywhere else, where the window really is a minute.
-const UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS = Object.freeze<Record<string, string>>({
-  '/sources/s2': '2',
-  '/related': '2',
-});
-const DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = '60';
-
-function upstreamRetryAfter(pathname: string, error: ProviderError) {
-  return error?.retryAfter
-    || UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS[pathname]
-    || DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS;
-}
 
 // One mapping for every route that spends a provider. `/sources/*` had it and
 // `/related` did not, so the same Semantic Scholar 429 reached the browser from
@@ -211,12 +196,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       status: 204,
       headers: {
         ...corsHeaders(origin, env),
-        'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'authorization, content-type',
         'access-control-max-age': '86400',
       },
     });
   }
+  if (url.pathname === '/author-portrait') return handleAuthorPortrait(request, env);
+  if (AUTHOR_PORTRAIT_UPLOAD_PATHS.has(url.pathname)) return handleAuthorPortraitUpload(request, env);
   if (url.pathname === AUTHOR_METRIC_SAVE_PATH) {
     const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
     if (!allowedOrigins(env).has(origin)) return new Response(null, { status: 403, headers });
@@ -268,7 +255,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   // GET-only provider routes whose handlers its tools call in-process.
   if (url.pathname === MCP_PATH) {
     try {
-      return await handleMcpRequest(request, env);
+      return await handleMcpRequest(request, env, context);
     } catch (error) {
       captureWorkerException(error);
       console.error('MCP request failed', error);
@@ -301,7 +288,10 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   if (url.pathname.startsWith('/notifications/')) {
     if (origin && !allowedOrigins(env).has(origin)) return json({ code: 'EMAIL_ORIGIN_NOT_ALLOWED' }, 403);
     try {
-      const payload = await handleEmailNotificationRequest(request, env, url.pathname);
+      const handler = url.pathname === '/notifications/reactivation' || url.pathname === '/notifications/visit'
+        ? handleEmailReactivationRequest
+        : handleEmailNotificationRequest;
+      const payload = await handler(request, env, url.pathname);
       return json(payload, 200, {
         ...corsHeaders(origin, env),
         'cache-control': 'private, no-store',
@@ -504,13 +494,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       if (url.pathname === VOICE_PAPERS_PATH) {
         return json(await handleVoicePapers(request, env), 200, { ...corsHeaders(origin, env), 'cache-control': 'private, no-store' });
       }
-      const { body, type, key } = await handleReadAloud(request, env, context ? work => context.waitUntil(work) : undefined);
+      const { body, type, key, size } = await handleReadAloud(request, env, context ? work => context.waitUntil(work) : undefined);
       // The audio's name, which the viewer hands back to mark a paper whose every paragraph has audio.
       return new Response(body, {
         headers: {
           ...corsHeaders(origin, env),
           ...(key ? { 'x-tts-audio': key, 'access-control-expose-headers': 'retry-after, x-tts-audio' } : {}),
           'content-type': type,
+          ...(size === undefined ? {} : { 'content-length': String(size) }),
           'cache-control': 'private, no-store',
         },
       });

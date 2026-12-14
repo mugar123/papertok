@@ -343,6 +343,158 @@ test('applies phrase and workshop exceptions, exact case, strict archives and un
   assert.deepEqual(mark('Accepted at NeurIPS'), { id: 'S4363606243', label: 'NeurIPS', evidence: 'arxiv-comment' });
 });
 
+// Wordings measured in five weeks of arXiv comments (August to November 2026).
+test('accepts further wordings of a main-track acceptance and refuses their nearest side events', () => {
+  const accepted: Array<[string, string, string, number | undefined]> = [
+    ['Accepted by EMNLP 2026 main', 'cs.CL', 'EMNLP', 2026],
+    ['Accepted to EMNLP Main 2026', 'cs.CL', 'EMNLP', 2026],
+    ['To appear in Proceedings of EACL 2027 (Main conference paper)', 'cs.CL', 'EACL', 2027],
+    ['Accepted to EACL 2027 (Long Paper)', 'cs.CL', 'EACL', 2027],
+    ['Accepted to SIGGRAPH Asia 2026 Conference Papers', 'cs.GR', 'SIGGRAPH Asia', 2026],
+    ['Accepted to ICML 2026 as a Spotlight', 'cs.LG', 'ICML', 2026],
+    ['Published as a main conference paper at ACL 2026', 'cs.CL', 'ACL', 2026],
+    ['To be published at FOCS 2026', 'cs.DS', 'FOCS', 2026],
+    ['Appearing in ECCV 2026. Project page: https://example.org/fix', 'cs.CV', 'ECCV', 2026],
+    ['Presented in EMNLP 2026', 'cs.CL', 'EMNLP', 2026],
+    ['Accept by ECCV 2026', 'cs.CV', 'ECCV', 2026],
+    ['22 Pages, Accepted into ACM CCS 2026', 'cs.CR', 'CCS', 2026],
+    ['Accepted NeurIPS 2026', 'cs.LG', 'NeurIPS', 2026],
+    ['Proceedings of Interspeech 2026', 'eess.AS', 'INTERSPEECH', 2026],
+    ['ECCV 2026 accepted paper', 'cs.CV', 'ECCV', 2026],
+    ['NeurIPS 2026 Camera-Ready', 'cs.LG', 'NeurIPS', 2026],
+    ['Accepted at BMVC 2026. 32 pages, 4 figures, 15 tables, including supplementary material', 'cs.CV', 'BMVC', 2026],
+    ['Accepted to NeurIPS 2026. 61 pages (9 main), 17 figures', 'cs.LG', 'NeurIPS', 2026],
+    ['Accepted at ISMIR 2026. Code, weights, and data available at https://example.org/caps', 'cs.SD', 'ISMIR', 2026],
+    ['Accepted to EMNLP 2026 Main conference. https://openreview.net/forum?id=RMiOTIub1j', 'cs.CL', 'EMNLP', 2026],
+    ['Accepted at NeurIPS 2026 Code: https://example.org/kan', 'cs.LG', 'NeurIPS', 2026],
+    ['Accepted to ECCV 2026. Yulin Wang and Mengting Hu contributed equally. Corresponding author: Chen Luo', 'cs.CV', 'ECCV', 2026],
+    ['Accepted at WACV 2027. Copyright 2027 IEEE. Personal use of this material is permitted', 'cs.CV', 'WACV', 2027],
+    ['To appear in the Proceedings of the Eleventh Conference on Machine Translation (WMT 2026)', 'cs.CL', 'WMT', 2026],
+    ['Accepted to the 59th IEEE/ACM International Symposium on Microarchitecture (MICRO), 2026', 'cs.AR', 'MICRO', 2026],
+    ['Accepted at WACV, 2027', 'cs.CV', 'WACV', 2027],
+    ['Accepted to 2026 ACM CCS', 'cs.CR', 'CCS', 2026],
+    ['Published at The Fortieth Annual Conference on Neural Information Processing Systems', 'cs.LG', 'NeurIPS', undefined],
+    ['Accepted at CIKM 2026 (35th ACM International Conference on Information and Knowledge Management)', 'cs.IR', 'CIKM', 2026],
+    ['Accepted by Neurips 2026', 'cs.LG', 'NeurIPS', 2026],
+    ['Accepted at DATE 2027 (Design, Automation and Test in Europe); initial author version', 'cs.AR', 'DATE', 2027],
+    ['Accepted at NeurIPS 2026 (camera-ready version)', 'cs.LG', 'NeurIPS', 2026],
+    ['Accepted as a Full Paper at MM 2026', 'cs.MM', 'MM', 2026],
+    ['Peer-reviewed and accepted to JCDL 2026', 'cs.DL', 'JCDL', 2026],
+    ['Accepted at the 26th IEEE International Conference on Data Mining (ICDM)', 'cs.LG', 'ICDM', undefined],
+    ['Accepted to IEEE Global Communications Conference (Globecom) 2026', 'cs.NI', 'GLOBECOM', 2026],
+    ['Accepted in The 25th IEEE International Symposium on Mixed and Augmented Reality (ISMAR)', 'cs.HC', 'ISMAR', undefined],
+    ['Paper accepted to ACM SIGCSE TS 2027', 'cs.CY', 'SIGCSE', 2027],
+    ['Accepted at IJCAI-ECAI 2026', 'cs.AI', 'IJCAI', 2026],
+    ['Accepted for presentation at IEEE VTC2026-Spring', 'cs.NI', 'VTC', 2026],
+  ];
+  for (const [comment, category, label, year] of accepted) {
+    const mark = conferenceInText(comment, category, 'arxiv-comment');
+    assert.equal(mark?.label, label, comment);
+    assert.equal(mark.year, year, comment);
+  }
+  for (const [comment, category] of [
+    ['Accepted at EMNLP 2026 main workshop track', 'cs.CL'],
+    ['Accepted to CHI 2026 as a Spotlight', 'cs.HC'],
+    ['To be accepted at ICML 2026', 'cs.LG'],
+    ['Will be accepted at ICML 2026', 'cs.LG'],
+    ['Accepted NeurIPS 2026 Expo', 'cs.LG'],
+    ['Our ECCV 2026 accepted paper', 'cs.CV'],
+    ['Accepted at ICML 2026. https://example.org/forum', 'cs.LG'],
+    ['Accepted at ICML 2026. reviewers and chairs contributed equally', 'cs.LG'],
+    ['Accepted at ICML 2026. Copyright 2026 Elsevier', 'cs.LG'],
+    ['Accepted by ICCAD 26', 'cs.AR'],
+    ['Published in Artificial Intelligence and Law', 'cs.AI'],
+    ['Accepted at the 2023 International Conference on Machine Learning (ICML 2024)', 'cs.LG'],
+    ['Accepted at ICML, 2025 best paper at UAI', 'cs.LG'],
+    ['Accepted at ICML, Vienna, 2025', 'cs.LG'],
+    ['Accepted at the 2026 CCS workshop', 'cs.CR'],
+    ['Accepted with minor revisions to ICML 2025', 'cs.LG'],
+    ['Accepted (conditional) at NeurIPS 2025', 'cs.LG'],
+    ['Under peer-review at ICML 2025', 'cs.LG'],
+  ]) assert.equal(conferenceInText(comment, category, 'arxiv-comment'), undefined, comment);
+  // A spaced two-digit number can be an edition, so it never gives the year.
+  assert.deepEqual(conferenceInText('Accepted to EACL 27', 'cs.CL', 'arxiv-comment'), { id: 'S4306418011', label: 'EACL', evidence: 'arxiv-comment' });
+});
+
+test('recognises the conferences added after the 2026-12-06 audit, with category limits on colliding acronyms', () => {
+  const mark = (comment: string, category: string) => conferenceInText(comment, category, 'arxiv-comment');
+  assert.deepEqual(mark('Accepted to ACCV 2026', 'cs.CV'), { id: 'S4306417736', label: 'ACCV', year: 2026, evidence: 'arxiv-comment' });
+  assert.deepEqual(mark('Appears in the Proceedings of the 52nd International Conference on Current Trends in Theory and Practice of Computer Science (Sofsem 2027)', 'cs.DS'),
+    { id: 'ref:sofsem', label: 'SOFSEM', year: 2027, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted at the COLM 2026 Workshop on AI Interpretability', 'cs.CL'), undefined);
+
+  // AIM is an ordinary word outside robotics and control.
+  assert.equal(mark('Accepted at AIM 2026', 'cs.RO')?.label, 'AIM');
+  assert.equal(mark('Accepted at AIM 2026', 'eess.SY')?.label, 'AIM');
+  assert.equal(mark('Accepted at AIM 2026', 'cs.LG'), undefined);
+  assert.equal(mark('Presented at the 2026 IEEE/ASME International Conference on Advanced Intelligent Mechatronics (AIM 2026)', 'cs.LG')?.label, 'AIM');
+  assert.equal(mark('Accepted at CSR 2026', 'cs.CR')?.label, 'IEEE CSR');
+  assert.equal(mark('Accepted at CSR 2026', 'cs.LG'), undefined);
+  assert.equal(mark('Accepted at CSR 2026 in Russia', 'cs.CR'), undefined);
+  assert.equal(mark('Accepted at IEEE CSR 2026', 'cs.LG')?.label, 'IEEE CSR');
+  assert.equal(mark('Accepted to IEEE SEC 2026', 'cs.DC')?.label, 'ACM/IEEE SEC');
+  assert.equal(mark('Accepted at SEC 2026', 'cs.DC'), undefined);
+  assert.equal(mark('Accepted to IFAC World Congress 2026', 'eess.SY')?.label, 'IFAC World Congress');
+  assert.equal(mark('Accepted at IFAC 2026', 'eess.SY'), undefined);
+  // Its Findings track is not archival, and a bare acceptance does not name the track.
+  assert.equal(mark('Accepted by ML4H 2026', 'cs.LG'), undefined);
+
+  // Power electronics and plasma physics hold meetings with these acronyms.
+  assert.equal(mark('Accepted at IPEC 2026', 'cs.DS')?.label, 'IPEC');
+  assert.equal(mark('Accepted at IPEC 2026', 'eess.SY'), undefined);
+  assert.equal(mark('Accepted at ICPP 2026', 'cs.DC')?.label, 'ICPP');
+  assert.equal(mark('Accepted at ICPP 2026', 'physics.plasm-ph'), undefined);
+  assert.equal(mark('Accepted at SMC 2026, Sound and Music Computing', 'cs.RO'), undefined);
+  assert.equal(mark('Accepted at ICICS 2026 (Signal Processing)', 'cs.CR'), undefined);
+  assert.equal(mark('Accepted at ISAC 2026', 'eess.SP'), undefined);
+});
+
+test('a full title names its venue only when no other meeting shares it', () => {
+  const mark = (comment: string, category: string) => conferenceInText(comment, category, 'arxiv-comment');
+  assert.equal(mark('Accepted at the 64th IEEE Conference on Decision and Control', 'eess.SY')?.label, 'CDC');
+  assert.deepEqual(mark('Proceedings of the 22nd Conference on Natural Language Processing (KONVENS 2026)', 'cs.IR'),
+    { id: 'ref:konvens', label: 'KONVENS', year: 2026, evidence: 'arxiv-comment' });
+  // ICON and ICNLP are International Conferences on Natural Language Processing; KONVENS is not.
+  for (const comment of [
+    'Accepted at the International Conference on Natural Language Processing 2025',
+    'Accepted to the 2026 International Conference on Natural Language Processing',
+    'Published in the Proceedings of the International Conference on Natural Language Processing',
+  ]) assert.equal(mark(comment, 'cs.CL'), undefined, comment);
+  // A destination longer than any title is refused without comparing it with every entry.
+  assert.equal(mark(`Accepted at ${'the 1st '.repeat(248)}IEEE Conference on Decision and Control`, 'eess.SY'), undefined);
+});
+
+test('labels a Findings paper with its Findings volume whatever the order of year and Findings', () => {
+  const emnlpFindings = { id: 'S7407096085', label: 'EMNLP Findings', year: 2026, evidence: 'arxiv-comment' };
+  for (const comment of ['Accepted to EMNLP 2026 Findings', 'Accepted to EMNLP 2026 (Findings)', 'Accepted at EMNLP-2026 (Findings)',
+    "Accepted to EMNLP'26 Findings", 'Accepted by EMNLP2026 Findings', 'Accepted at EMNLP 2026 - Findings',
+    'Accepted to Findings of the Association for Computational Linguistics: EMNLP 2026']) {
+    assert.deepEqual(conferenceInText(comment, 'cs.CL', 'arxiv-comment'), emnlpFindings, comment);
+  }
+  const mark = (comment: string) => conferenceInText(comment, 'cs.CL', 'arxiv-comment');
+  assert.deepEqual(mark('Accepted to Findings of EACL 2027'), { id: 'S7407087051', label: 'EACL Findings', year: 2027, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted in EACL 2027, Findings')?.label, 'EACL Findings');
+  assert.equal(mark('Published in Findings of the EACL 2027')?.label, 'EACL Findings');
+  assert.deepEqual(mark('Accepted to AACL-IJCNLP 2026 Findings'),
+    { id: 'ref:aacl-ijcnlp-findings', label: 'AACL-IJCNLP Findings', year: 2026, evidence: 'arxiv-comment' });
+  assert.equal(mark('Accepted to AACL 2026 (Findings)')?.label, 'AACL-IJCNLP Findings');
+  assert.equal(mark('Accepted to ACL 2026 Findings')?.label, 'ACL Findings');
+  assert.equal(mark('Accepted to EACL 2027 (Main)')?.label, 'EACL');
+  // A Findings track without a catalogued Findings volume never becomes the main conference.
+  assert.equal(conferenceInText('Accepted at WSDM 2027 findings', 'cs.IR', 'arxiv-comment'), undefined);
+  assert.equal(mark('Accepted to EMNLP 2026 main and Findings'), undefined);
+});
+
+test("admits NeurIPS's Evaluations and Datasets track as it admits Datasets and Benchmarks", () => {
+  for (const comment of ['Accepted at NeurIPS 2026 E&D Track', 'Accepted to NeurIPS 2026 (E&D)', 'Accepted to NeurIPS 2026 ED Track',
+    'Accepted to NeurIPS 2026 (Evaluations & Datasets Track)', 'Accepted at NeurIPS 2026, Track on Evaluations and Datasets',
+    'Accepted at NeurIPS 2026 Evaluation and Datasets Track', 'Accepted by NeurIPS 2026 (Track on Evaluations and Datasets, Spotlight)']) {
+    assert.deepEqual(conferenceInText(comment, 'cs.LG', 'arxiv-comment'), { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' }, comment);
+  }
+  assert.equal(conferenceInText('Accepted at NeurIPS 2026 ED', 'cs.LG', 'arxiv-comment'), undefined);
+  assert.equal(conferenceInText('Accepted to WACV 2027 (Evaluations and Datasets Track)', 'cs.CV', 'arxiv-comment'), undefined);
+});
+
 test('OpenReview requires matching main proceedings or the listed archival track', () => {
   const mark = (text: string, venueId?: string) => conferenceInText(text, 'cs.LG', 'openreview', venueId);
   for (const [text, venueId] of [

@@ -11,7 +11,16 @@ workers_dev = false
 
 # A harvest invocation can execute many persisted steps before it yields.
 # Its accumulated CPU exceeded the default 30 seconds in both ingestion and
-# embedding. This script-wide ceiling also applies to HTTP invocations.
+# embedding, and then 120 seconds: from 2026-11-29 to 2026-12-05 the nightly
+# run's first invocation was stopped at 120 s on five of seven nights and
+# yielded at 109-118 s on the other two, and its second invocation used 6-45 s.
+# At 300 s, Cloudflare's maximum, no invocation is expected to reach the
+# ceiling: a night's two invocations together used at most about 165 s (the
+# first stopped at 120), so no step is cut short and retried.
+# Waits, not CPU, decide where a run moves to a new invocation. This
+# script-wide ceiling also applies to HTTP invocations, the Durable Objects and
+# the crons; CPU past the plan's monthly 30 million ms is billed
+# (worker/README.md, Paper store).
 #
 # Its subrequests accumulate the same way: fetches, D1 calls (a batch is one),
 # Workers AI calls, the quota ledger and the cache, until a wait longer than the
@@ -25,7 +34,7 @@ workers_dev = false
 # Paper store). The harvest test checks that enrichment and its embedding steps
 # with typical DOIs fit within half the configured limit of 100,000.
 [limits]
-cpu_ms = 120_000
+cpu_ms = 300_000
 subrequests = 100_000
 
 # The paper store's D1 primary runs in Western Europe (WEUR) without read
@@ -64,6 +73,10 @@ pattern = "api.papertok.app"
 custom_domain = true
 
 [vars]
+# Public ORCID access: Nicolas confirmed PaperTok has no revenue on 2026-12-01.
+AUTHOR_PORTRAIT_ORCID_MODE = "public-noncommercial"
+# Exact institutional and author-declared hosts audited before activation.
+AUTHOR_PORTRAIT_ALLOWED_HOSTS = "strdb.s.isct.ac.jp,cris.maastrichtuniversity.nl,egonw.github.io,chem-bla-ics.linkedchemistry.info"
 # 5174/5175 are here because Vite increments the port when 5173 is taken, and a
 # missing origin only shows up as a blocked POST after a successful preflight.
 ALLOWED_ORIGINS = "https://papertok.app,https://www.papertok.app,https://papertok-ten.vercel.app,https://mugar123.github.io,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175,http://localhost:4175,http://127.0.0.1:4175,tauri://localhost"
@@ -227,6 +240,12 @@ id = "a6b32a20ed4748139e828f1cbeff5b93"
 [[r2_buckets]]
 binding = "TTS_AUDIO"
 bucket_name = "papertok-tts-audio"
+
+# Author-provided thumbnails. Provision before deployment; this bucket has no audio expiry policy.
+# `npx wrangler r2 bucket create papertok-author-portraits`
+[[r2_buckets]]
+binding = "AUTHOR_PORTRAITS"
+bucket_name = "papertok-author-portraits"
 
 # Workers AI: toMarkdown turns a paper's PDF into the text NaN reads in
 # /ai/rewrite (worker/paper-text.ts), and the paper store embeds papers with

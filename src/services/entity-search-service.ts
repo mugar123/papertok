@@ -65,7 +65,7 @@ export interface EntitySearch {
 export function searchEntities(query: string, {
   signal, onUpdate, knownPapers = [], sources = providers, timeouts = SECTION_TIMEOUTS,
 }: { signal: AbortSignal; knownPapers?: Paper[]; onUpdate: (snapshot: SearchSnapshot) => void; sources?: SearchProviders; timeouts?: typeof SECTION_TIMEOUTS }): EntitySearch {
-  // A pasted arXiv link or `arXiv:` id names one paper: the search's answer is
+  // A pasted arXiv link, `arXiv:` id or arXiv DOI names one paper: the search's answer is
   // the whole answer, a confirmed miss included, so no loaded paper that only
   // cites it is suggested.
   const arxivSearch = parseArxivSearch(query);

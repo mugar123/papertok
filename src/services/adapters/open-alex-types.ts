@@ -21,6 +21,7 @@ export interface OpenAlexWork {
   locations?: OpenAlexLocation[];
   open_access?: { is_oa?: boolean; oa_url?: string | null; oa_status?: string };
   cited_by_count?: number | null;
+  referenced_works_count?: number | null;
   referenced_works?: string[];
   related_works?: string[];
   fwci?: number | null;

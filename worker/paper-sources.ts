@@ -476,7 +476,7 @@ interface SourceSpec {
   // end the lane.
   separateListings?: boolean;
   // Lanes whose listing is OpenAlex's current record of each paper it returns
-  // (OpenAlex's notable listing, weekly): it brings their counts, so the
+  // (OpenAlex's notable listing, weekly): it brings their citation counts, so the
   // enrichment's refresh (paper-enrichment.ts REFRESH_DAYS) passes over the
   // papers a run filed, which a notable lane's rows record (`listed_until`).
   renewsEnrichment?: boolean;

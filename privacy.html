@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 6 December 2026 (revision 17).</p>
+      <p class="lp-updated">Last updated 12 December 2026 (revision 20).</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -62,7 +62,7 @@
           <li>You can use PaperTok without an account. The feed, search and the public pages work signed out. Usage analytics uses a persistent browser identifier unless you turn it off.</li>
           <li>Usage analytics is on by default. It uses cookies and local storage to connect visits across days and links product activity to your account when you sign in. You can turn it off in Settings or, without an account, with the Privacy button at the top of the screen. Sessions are not recorded.</li>
           <li>Nothing is sold and nothing is shared for advertising. Only the providers that make the app work handle your data.</li>
-          <li>You can delete your account, and everything in it, from Settings → Account → Delete account. The feed order the server keeps for you is not deleted with it; it expires on its own, at most 2 hours after your last page.</li>
+          <li>You can delete your account, and everything in it, from Settings → Account → Delete account. The feed order the server keeps for you is not deleted with it; it expires on its own, at most 2 hours after your last page. A count of the changes made to your email subscription, without your address, stays for 30 more days, or at most 60 if deleting your other email records keeps failing, and a deleted email subscription can remain in Cloudflare's storage history for up to 30 days (see Email updates).</li>
           <li>For anything else, write to <a href="mailto:nicomg60@gmail.com">nicomg60@gmail.com</a>.</li>
         </ul>
       </section>
@@ -255,8 +255,14 @@
         PaperTok recognizes the paper's identifier. To limit abuse, the server briefly
         keeps a request count under a hashed account identifier that changes each minute.
         PaperTok keeps contributions in Firestore. A temporary receipt records the paper
-        and server time after a save succeeds. PaperTok removes the receipt after sending
-        it for counting and schedules automatic deletion if the browser closes first.
+        and server time after a save succeeds. It is stored under your account, which can hold
+        up to 50 receipts, and the app does not show it to you. Your browser gives each receipt
+        a five-minute expiry when it writes it, but a receipt stays until a daily cleanup
+        deletes it, usually within a day. That
+        includes receipts already counted and receipts left behind when a browser closes. If
+        the cleanup reaches its daily limit or fails, the remaining receipts wait for a later
+        run. Turning contributions off stops new receipts; receipts already written wait for
+        the cleanup. Deleting your account deletes them.
         PaperTok may look up the public paper identifier in OpenAlex. PostHog receives no contributions
         or counters for author statistics. PaperTok is collecting contributions before
         making any counts available to authors. When weekly totals become available,
@@ -265,8 +271,8 @@
 
       <h2>What is public and what is not</h2>
       <p>
-        By default your activity is private. The only thing you can make public now is a
-        list, by publishing it. A published list can be reached by anyone with the link,
+        By default your activity is private. You can make a list public by publishing it,
+        and you can publish an author photo as described in Author photos. A published list can be reached by anyone with the link,
         search engines included. You can stop sharing it at any time from My lists; from
         then on it is no longer served, although a search engine may take a while to update
         its copy.
@@ -305,10 +311,18 @@
 
       <h2>ORCID</h2>
       <p>
+        To limit requests to connect ORCID, Cloudflare counts them under a hashed account
+        identifier that changes by action and hour. It also counts requests to disconnect made
+        when no iD is connected. Disconnecting a connected iD is not counted. The counters are
+        scheduled for deletion one hour after the UTC day ends.
+      </p>
+      <p>
         Connecting ORCID from <strong>My profile</strong> takes you to orcid.org, where you sign
         in and allow PaperTok to read your ORCID iD. ORCID then gives PaperTok your iD and the
         name on your ORCID record, and PaperTok keeps the two with your account; only your
-        account can read them. ORCID also gives an access token, which PaperTok does not store.
+        account can read them. Publishing an author photo associates the photo with your
+        public ORCID iD, as described in Author photos. ORCID also gives an access token,
+        which PaperTok does not store.
         While you are on orcid.org, PaperTok keeps a hash of a one-time value that works for 15
         minutes; connecting, disconnecting or deleting your account deletes it.
         My profile lists the public works of your ORCID record and is shown only to you. Your
@@ -343,6 +357,44 @@
         organizations in your ORCID account settings until you remove it there.
       </p>
 
+      <h2>Author photos</h2>
+      <p>
+        In the Mac app, author profiles and paper bylines may show a photo of the author,
+        whether or not that author uses PaperTok. To find one, PaperTok's server reads the
+        public links of the author's ORCID record, the GitHub account linked there, and
+        pages on a short list of approved institutional and personal sites. It shows a photo
+        only when the page identifies that author and publishes the photo with a credit
+        under a Creative Commons license or public-domain dedication. A matching name alone or a default avatar is not
+        enough. PaperTok keeps the photo's address, source, credit, license, size, the kind
+        of identity evidence and the date it was checked for up to a day, and the answer that
+        no photo was found for up to an hour. Those photos are loaded from the site that
+        hosts them, which receives your IP address.
+      </p>
+      <p>
+        If you connected ORCID, you can publish a photo of yourself on the
+        author profile of that iD. The photo and its credit become public: anyone who knows
+        the iD can load it, and it can appear in paper bylines. PaperTok removes the file's
+        optional metadata, such as its location and camera details, and stores the photo in
+        Cloudflare R2. It keeps your account identifier, your iD, the time you connected
+        ORCID, the permission you gave and the upload date in records that only the server
+        can read. The public photo is associated with the ORCID iD; it does not show your
+        PaperTok account identifier. Other accounts cannot replace or remove it.
+      </p>
+      <p>
+        You can replace or remove your photo. Disconnecting ORCID, connecting it again or
+        deleting your account stops PaperTok serving it and deletes it. If deleting the
+        file fails, a server record keeps its random storage key so the deletion can be
+        tried again; before a retry, that record loses your account identifier, your iD
+        and the time you connected ORCID. Copies someone already downloaded cannot be recalled. A photo found on a
+        public page, as described above, may still appear after you remove yours.
+      </p>
+      <p>
+        To limit these requests, Cloudflare counts photo lookups, uploads and removals under
+        a keyed hash of the IP address, and uploads also under a hashed account identifier,
+        10 a day at most. The daily counters are scheduled for deletion one minute after the
+        UTC day ends.
+      </p>
+
       <h2>Email updates</h2>
       <p>
         If you turn them on, PaperTok emails you what is new from the authors, topics,
@@ -352,9 +404,10 @@
         follow nothing. PaperTok sends your iD and the OpenAlex work identifiers it
         checks to OpenAlex. It uses the works OpenAlex links to your iD and your current
         “This is mine” and “Not mine” decisions. PaperTok
-        stores your email address, your sending preferences, what you follow, the
+        stores your email address, the name your sign-in gives (the email greets you with
+        it), your sending preferences, what you follow, the
         identifiers of the subjects you chose and an unsubscribe
-        identifier in <strong>Cloudflare Workers KV</strong> or, as it moves, in a
+        identifier in <strong>Cloudflare Workers KV</strong> or in a
         <strong>Cloudflare Durable Object</strong> of your account, and
         your account identifier and that unsubscribe identifier in
         <strong>Cloudflare Workers KV</strong>. If a sending limit delays
@@ -365,15 +418,72 @@
         expires after 120 days. That record also keeps the last publication date a
         citation lookup covered and the week of the latest lookup, so a late email or a
         retry does not skip papers. <strong>Resend</strong> sends
-        the emails. To limit test emails, Cloudflare counts them under a hashed account
-        identifier that it keeps for up to three days. To limit citation lookups, Cloudflare
+        the emails. To limit test emails, and to allow at most ten requests an hour to start
+        the email from the welcome, Cloudflare counts them under a hashed account identifier
+        that it keeps for up to three days. To limit citation lookups, Cloudflare
         counts one lookup per week under a hashed account identifier that expires at the
         end of that UTC week.
       </p>
       <p>
+        If you say yes to the weekly email on the welcome screen, it starts as soon as you
+        finish creating your account. Your browser sends that yes to PaperTok's server with
+        the subjects you chose and the version of the welcome's wording you saw. If it
+        cannot reach the server, it tries again up to three times over the next few
+        minutes. The email goes to the address your sign-in confirms, on Mondays when there
+        are new papers in those subjects. While the subscription lasts, PaperTok keeps with
+        it which version of the welcome's wording you said yes to. If you said yes while
+        the welcome said the email would start with your first follow, PaperTok keeps that
+        yes in your account profile in <strong>Google Firestore</strong>. When you first
+        follow an author, topic, institution or project, your browser asks PaperTok's server
+        to start the email, which it does unless you have already turned email updates on or
+        off yourself. The saved yes is deleted once the email starts, PaperTok finds it
+        cannot start, or you save your email settings yourself.
+      </p>
+      <p>
         The legal basis is your consent, and you can withdraw it whenever you like: every
         email carries a one-click unsubscribe link, and you can also turn updates off in
-        Settings. Unsubscribing deletes the subscription.
+        Settings. Unsubscribing deletes the subscription. So that a yes you gave earlier, or
+        a request still on its way, can never turn the email back on, the Durable Object of
+        your account then keeps, under your account identifier and without your address or
+        preferences, a count of the changes made to your email subscription and the number
+        of the change that last ended it. If the email was started from the welcome screen,
+        the object also keeps a mark that it was. Until PaperTok confirms it has deleted the
+        subscription's other email records, the object also keeps their identifiers. After
+        you delete your account, the count stays for 30 days and is then deleted, with
+        everything else the object holds; deleting an account that never had the email
+        leaves one for those 30 days too. If deleting the subscription's other email records
+        is still failing then, the object waits for it, for at most 30 more days. The mark
+        is kept and deleted with the count. In the rare case that Cloudflare's storage
+        answers late while the email is being started, its settings saved or an email sent,
+        an entry with
+        your account identifier and the unsubscribe identifier, without your address, can be
+        written to <strong>Cloudflare Workers KV</strong> after you have unsubscribed or
+        deleted your account. It starts no email. If the email was started from the welcome
+        screen, the entry the schedule reads is removed at its next run. The entry of the unsubscribe link expires 120 days after it was
+        written. Cloudflare keeps a 30-day point-in-time history of the
+        Durable Object's storage. A subscription deleted from it, with its address, name,
+        subjects and follows, and reminder consent with its address, can therefore remain
+        in that history for up to 30 more days after you unsubscribe, withdraw the consent
+        or delete your account; PaperTok never reads or restores that history. The same
+        history covers the request counts Cloudflare keeps in Durable Objects under hashed
+        identifiers.
+      </p>
+      <p>
+        If you subscribe to the weekly digest and verify your email, you can opt in to
+        digest reminders in Settings. With your consent, PaperTok keeps only the hour
+        of your last signed-in visit when the app is visible, in your account's
+        Cloudflare Durable Object. PaperTok keeps it to tell when you have been away
+        for seven days and prepare a future digest with papers published since your
+        last visit. PaperTok uses the visit for 30 days from the hour it records, then
+        deletes it, and deletes it sooner if you turn reminders off, unsubscribe from the
+        digest or delete your account. A deletion is scheduled for the end of those 30
+        days. If it fails, PaperTok stops using the visit and usually deletes it by the
+        next day, when the morning digest run reaches your subscription; if the run does
+        not reach it, the visit stays stored, unused, until PaperTok next reads your
+        subscription, for example when you open PaperTok while signed in. Cloudflare keeps a 30-day
+        point-in-time history of that storage, so a deleted visit can remain in it for up
+        to 30 more days; PaperTok never reads or restores that history. PaperTok keeps
+        this visit separate from usage analytics.
       </p>
 
       <h2>Analytics</h2>
@@ -666,13 +776,14 @@
         <li><strong>Google</strong> (Firebase Authentication, Firestore) — accounts and app data.</li>
         <li><strong>Vercel</strong> — hosting, page-view analytics, and relaying analytics requests to PostHog.</li>
         <li><strong>PostHog</strong> — product-use analytics and error reports, on servers in the European Union.</li>
-        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage and read-aloud audio.</li>
+        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage, read-aloud audio and the photos authors upload.</li>
         <li><strong>Cartesia</strong> and <strong>ElevenLabs</strong> — the paragraph text they turn into speech when you listen to a paper in the reader.</li>
         <li><strong>Resend</strong> — sending the emails.</li>
         <li><strong>Anthropic</strong> — writing the AI summaries and passage explanations, from the paper's text.</li>
         <li><strong>Anthropic, OpenAI or Google</strong> — only if you chat with your own agent in the Mac app: your messages, the paper's text, the project's name and notes and the titles of other chats, which the agent you chose sends to its provider under your own account with them.</li>
         <li><strong>Zotero</strong> — only if you connect it: the papers and highlights you send to your library.</li>
-        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly.</li>
+        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly. Separately, to find author photos, PaperTok's server asks ORCID for the public links and affiliations of the author's record.</li>
+        <li><strong>GitHub</strong> — the name of the GitHub account an author's ORCID record links to, which PaperTok's server asks about to find author photos.</li>
         <li><strong>arXiv, PubMed Central, Europe PMC and Wikimedia</strong> — figures, PDFs, and Wikipedia summaries and pictures that your browser loads from them directly.</li>
       </ul>
 
@@ -684,13 +795,25 @@
         papers and the lists of papers you viewed, your preferences, the record of the latest
         policy announcement you were shown, the record of the latest app version the survey
         was shown for, the record of the latest Mac app agent announcement you were shown,
-        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, and the sign-in account, along
+        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, the author photo you published, and the sign-in account, along
         with what earlier versions of PaperTok kept for you: your
         public profile, the photo you uploaded, the people you followed, your comments, the
         content reports you filed and those filed about your comments. The feed order the
         server keeps for you (see Scientific sources and AI features) is not deleted with
         the account: that cache cannot be searched by account, so the order expires on its
-        own, at most 2 hours after your last page.
+        own, at most 2 hours after your last page. The count of the changes made to your
+        email subscription, which holds neither your address nor your preferences, stays for
+        30 more days, or at most 60 if deleting your other email records keeps failing, and
+        an email subscription or reminder consent deleted from your account's Durable Object
+        can remain in Cloudflare's 30-day storage history (see Email updates). The mark that
+        the email was started from the welcome screen is kept and deleted with the count. An
+        entry that links an unsubscribe identifier to your account identifier, which a late
+        write can leave in Cloudflare Workers KV, expires 120 days after it was written. The
+        request
+        counts Cloudflare keeps under hashed account identifiers, to limit test emails,
+        requests to start the email and citation lookups, are not deleted with the account
+        either: they expire on their own within three days, or at the end of their week for
+        citation lookups (see Email updates).
         The folder the Mac app keeps for your chats with your own agent (see Scientific
         sources and AI features) is on your Mac, not in your account: deleting the account on
         the web or on another device does not reach it. Deleting the account from Settings in
@@ -770,8 +893,12 @@
         removed when you delete the account from Settings in the Mac app.
       </p>
       <p>
-        This browser saves your welcome interests until they are saved to a new account, an account with existing interests loads, or you
-        sign out or switch accounts.
+        This browser saves your welcome interests and your answer about the weekly email with
+        the version of the welcome's wording you saw, until they are saved to a new account,
+        an account with existing interests loads, or you sign out or switch accounts.
+        A yes to the weekly email is used only for 24 hours after you give it. In a browser
+        that never signs in, these answers stay until you clear this site's data; a yes older
+        than 24 hours stays with them but is not used.
         It also keeps a copy of your signed-in interest preferences under your account
         identifier so they are ready when you return. Signing out clears that copy.
       </p>

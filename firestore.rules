@@ -372,13 +372,15 @@ service cloud.firestore {
       }
 
       match /authorMetricReceipts/{receipt} {
-        allow delete: if ownsUserTree(userId);
+        // Only the daily cleanup releases slots. Client deletion would allow unlimited re-creation.
+        allow delete: if ownsUserTree(userId)
+          && receipt.matches('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}');
         allow create: if ownsUserTree(userId)
           && request.auth.token.email_verified == true
           && authorMetricAccountActive(userId)
           && authorMetricConsentAllowsSave(userId)
           && authorMetricCollectionActive()
-          && receipt.matches('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+          && receipt.matches('slot-[0-4][0-9]')
           && request.resource.data.keys().hasOnly(['paperId', 'savedAt', 'expiresAt'])
           && validNonEmptyString(request.resource.data.paperId, 300)
           && request.resource.data.savedAt == request.time

@@ -1,6 +1,7 @@
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import type { AuthorProgress, QualityCursor } from './paper-quality.ts';
 import type { AbstractRetries } from './paper-enrichment.ts';
+import type { EmbeddingCursor } from './paper-store.ts';
 import type { WorkerEnv } from './env.ts';
 import type { LaneJob } from './paper-sources.ts';
 import type { UpstreamError } from './provider-runtime.ts';
@@ -178,10 +179,15 @@ async function followedJobs(db: D1Database, now: number) {
   return results.map(row => followedLaneJob(row.lane)).filter(Boolean) as LaneJob[];
 }
 
+// Each step claims after the last one's cursor. A step a Worker before the
+// cursor stored returns a number: it has no `embedded`, so the phase ends
+// there and the next run embeds the rest.
 async function embedAll(env: WorkerEnv, step: WorkflowStep, lanes?: string[], phaseName = 'embed') {
+  let after: EmbeddingCursor | undefined;
   for (let batch = 0; ; batch += 1) {
-    const embedded = await step.do(`${phaseName} ${batch}`, PAGE_STEP, () => embedPending(env, EMBED_STEP_PAPERS, { lanes }));
-    if (embedded === 0) break;
+    const page = await step.do(`${phaseName} ${batch}`, PAGE_STEP, () => embedPending(env, EMBED_STEP_PAPERS, { lanes, after }));
+    if (!page.embedded) break;
+    after = page.after;
   }
 }
 
@@ -215,7 +221,33 @@ async function forgetFollowedLanes(db: D1Database, now: number) {
   ]);
 }
 
-export interface HarvestParams { lanes?: string[]; arxivConferenceBackfill?: boolean }
+export interface HarvestParams { lanes?: string[]; arxivConferenceBackfill?: boolean; backfillFrom?: string; backfillUntil?: string }
+
+// A conference reload reads at most this many UTC dates of arXiv OAI updates, so
+// one run's pages and CPU stay small; a longer range takes several runs.
+const CONFERENCE_BACKFILL_MAX_DAYS = 60;
+
+/**
+ * The UTC dates a conference reload reads, `YYYY-MM-DD` inclusive: the payload's
+ * `backfillFrom` and `backfillUntil`, by default the 30 dates ending on the run date.
+ * A malformed date, a reversed range, an end after the run date or a range of more
+ * than CONFERENCE_BACKFILL_MAX_DAYS dates fails the run before it asks arXiv.
+ */
+function conferenceBackfillRange(payload: HarvestParams | undefined, started: number) {
+  const today = new Date(started).toISOString().slice(0, 10);
+  const from = payload?.backfillFrom ?? daysFromNow(-29, started).slice(0, 10);
+  const until = payload?.backfillUntil ?? today;
+  for (const day of [from, until]) {
+    const time = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
+    // Date.parse rolls 2026-02-30 over to March, so the date must read back unchanged.
+    if (Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== day) throw new Error(`Invalid conference backfill date: ${String(day)}`);
+  }
+  if (from > until) throw new Error(`Conference backfill starts after it ends: ${from} to ${until}`);
+  if (until > today) throw new Error(`Conference backfill ends after the run date ${today}: ${until}`);
+  const days = (Date.parse(until) - Date.parse(from)) / 86_400_000 + 1;
+  if (days > CONFERENCE_BACKFILL_MAX_DAYS) throw new Error(`Conference backfill covers ${days} days, more than ${CONFERENCE_BACKFILL_MAX_DAYS}`);
+  return { from, until };
+}
 
 /**
  * One run a day, as `PaperHarvestWorkflow` (instrumentation.ts): every arXiv
@@ -247,15 +279,20 @@ export async function runPaperHarvest(env: WorkerEnv, event: Readonly<WorkflowEv
   // The day the run started, so a run that crosses midnight records the day it covered.
   const today = event.timestamp.toISOString();
   const backfill = event.payload?.arxivConferenceBackfill === true;
+  // Without the flag, a range would start the full nightly harvest and spend its provider budgets.
+  if (!backfill && (event.payload?.backfillFrom !== undefined || event.payload?.backfillUntil !== undefined)) {
+    throw new Error('backfillFrom and backfillUntil need arxivConferenceBackfill: true');
+  }
+  const range = backfill ? conferenceBackfillRange(event.payload, started) : undefined;
   for (const set of ARXIV_HARVEST_SETS) {
     // A set that fails is harvested from the same day on the next run, and so
     // are the ones after it: arXiv is down, and each would wait out its retries.
     const harvestSet = async () => {
-      const from = backfill ? daysFromNow(-29, started).slice(0, 10) : await step.do(`${set}: start`, () => harvestStart(db, set));
+      const from = range ? range.from : await step.do(`${set}: start`, () => harvestStart(db, set));
       let resumptionToken = '';
       // Step names are the replay keys, so each request gets its own number.
       for (let request = 0, waits = 0, done = false; !done; request += 1) {
-        const page = await step.do(`${set}: request ${request}`, OAI_STEP, () => harvestArxivPage(env, { set, from, resumptionToken, conferenceBackfillUntil: backfill ? today.slice(0, 10) : undefined }));
+        const page = await step.do(`${set}: request ${request}`, OAI_STEP, () => harvestArxivPage(env, { set, from, resumptionToken, conferenceBackfillUntil: range?.until }));
         if (page.retryAfterSeconds) {
           waits += 1;
           if (waits > OAI_MAX_WAITS || page.retryAfterSeconds > OAI_MAX_WAIT_SECONDS) {

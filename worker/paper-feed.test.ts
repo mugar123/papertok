@@ -1,4 +1,4 @@
-import type { PaperFollowMatch } from '../src/models/paper.ts';
+import type { Paper, PaperFollowMatch } from '../src/models/paper.ts';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -10,7 +10,7 @@ import type { FollowEntity } from '../src/utils/following.ts';
 import type { FeedPlan } from '../src/context/feed-corpus-requests.ts';
 import type { PaperStoreError } from './paper-store.ts';
 import { handleCorpusFeed, lookupOrder } from './paper-feed.ts';
-import { CORPUS_DAYS, database, evictExpired, ingestPapers, parseFeedRequest, quantize } from './paper-store.ts';
+import { CORPUS_DAYS, database, evictExpired, ingestPapers, parseFeedRequest, quantize, rewriteWorks } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { fetchFollowedEntityCandidates } from '../src/context/feed-follows.ts';
@@ -2143,7 +2143,7 @@ test('a page is served when the quota ledger throws, and the line it logs names 
   assert.doesNotMatch(warned.mock.calls.flatMap(call => call.arguments).join(' '), /reader-1/);
 });
 
-test('a successful feed response exposes the version of the Worker that served it', async t => {
+test('ranked pages and ID lookups expose the Worker version and omit the reference count the stored row keeps', async t => {
   const previousFetch = globalThis.fetch;
   const previousCaches = (globalThis as TestGlobals).caches;
   globalThis.fetch = async input => {
@@ -2157,20 +2157,30 @@ test('a successful feed response exposes the version of the Worker that served i
     if (previousCaches === undefined) delete (globalThis as TestGlobals).caches;
     else (globalThis as TestGlobals).caches = previousCaches;
   });
-  const { env, db } = store();
+  const { env, db, ask } = store();
   t.after(() => db.close());
   env.FIREBASE_WEB_API_KEY = 'test';
   env.CF_VERSION_METADATA = { id: 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57', tag: '', timestamp: '2026-10-31T14:31:34Z' };
   await ingestPapers(env, [{ paper: stored, lanes: [] }]);
-  const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
-    method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ ids: ['2610.11111'] }),
-  }), env);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
-  assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
-  const body = await response.json<{ papers: Array<{ id: string }> }>();
-  assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+  // The count reaches the row as the nightly enrichment writes it.
+  const row = () => db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+  const before = JSON.parse(row().paper) as Paper;
+  await rewriteWorks(env, [{ id: row().id, before, after: { ...before, openAlexReferenceCount: 12 } }]);
+  for (const query of [{ ids: [stored.id] }, { categories: ['cs.CL'] }]) {
+    const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
+      method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
+      body: JSON.stringify(query),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
+    assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
+    const body = await response.json<{ papers: Array<{ id: string }> }>();
+    assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+    assert.equal(Object.hasOwn(body.papers[0], 'openAlexReferenceCount'), false);
+    const { papers } = await ask(query, 'feed-version-test');
+    assert.deepEqual(papers.map(paper => [paper.id, Object.hasOwn(paper, 'openAlexReferenceCount')]), [['2610.11111', false]]);
+  }
+  assert.equal((JSON.parse(row().paper) as Paper).openAlexReferenceCount, 12);
 });
 
 // --- ENG-224: what one account may add to the store in a day -----------------
