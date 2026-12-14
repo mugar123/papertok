@@ -385,7 +385,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
   // The reader's publications For you ranks by, and the names of their works
   // it leaves out (ENG-251, src/utils/publication-seeds.ts), as the account
   // keeps them for its ORCID connection. Read once per account and
-  // connection; when they are missing or stale they are read again from ORCID
+  // connection; when they are missing, stale or empty though they name an
+  // OpenAlex work (feedSeedsNeedReading) they are read again from ORCID
   // after the feed has settled, at most once a session, and a failure keeps
   // what was there.
   const publicationSeeds = useRef<FeedSeeds['seeds']>([]);

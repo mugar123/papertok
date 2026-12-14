@@ -129,14 +129,19 @@ export function feedSeedsStale(keptAt: number | null, now = Date.now()) {
   return keptAt === null || !Number.isFinite(keptAt) || now - keptAt > PUBLICATION_SEEDS_STALE_MS || keptAt > now + 60_000;
 }
 
+/** How old a list that keeps no publication but names an OpenAlex work must be before the feed reads it again. */
+const EMPTY_SEEDS_RECHECK_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Whether the feed should read the kept publications again: when they are
- * stale, or when they hold no publication although a name they keep is an
- * OpenAlex work. A work OpenAlex has a paper for always ranks, so that is a
- * list kept before feedSeedsFrom read OpenAlex's `W123` ids, when every
- * account kept none. A work the reader added that OpenAlex no longer has
- * matches too, and is read again once a session.
+ * stale, or when, kept over a day ago, they hold no publication although a
+ * name they keep is an OpenAlex work. A work OpenAlex has a paper for always
+ * ranks, so that is a list kept before feedSeedsFrom read OpenAlex's `W123`
+ * ids, when every account kept none. A work ORCID or the reader names by an
+ * OpenAlex id OpenAlex no longer has matches too; each reading keeps a new
+ * date, so such a list is read again at most once a day.
  */
 export function feedSeedsNeedReading(kept: { seeds: readonly unknown[]; keys: readonly string[]; keptAt: number | null }, now = Date.now()) {
-  return feedSeedsStale(kept.keptAt, now) || (kept.seeds.length === 0 && kept.keys.some(key => key.startsWith('openalex:')));
+  if (feedSeedsStale(kept.keptAt, now)) return true;
+  return now - kept.keptAt! > EMPTY_SEEDS_RECHECK_MS && kept.seeds.length === 0 && kept.keys.some(key => key.startsWith('openalex:'));
 }

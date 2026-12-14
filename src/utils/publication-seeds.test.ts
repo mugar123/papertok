@@ -82,15 +82,19 @@ test('kept publications are read again when missing, a month old or dated in the
   assert.equal(feedSeedsStale(now + 3_600_000, now), true);
 });
 
-test('publications kept with none ranking though OpenAlex has a paper are read again', () => {
+test('publications kept a day ago with none ranking though OpenAlex has a paper are read again', () => {
   const now = Date.UTC(2026, 11, 13);
-  const fresh = now - 1000;
+  const dayAgo = now - 25 * 60 * 60 * 1000;
+  const hourAgo = now - 60 * 60 * 1000;
   // What every account kept while OpenAlex's W ids could not rank.
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/xyz', 'openalex:W2741809807'], keptAt: fresh }, now), true);
-  assert.equal(feedSeedsNeedReading({ seeds: [{ id: 'openalex:W1', category: '' }], keys: ['openalex:W1'], keptAt: fresh }, now), false);
+  const empty = { seeds: [], keys: ['doi:10.1000/xyz', 'openalex:W2741809807'] };
+  assert.equal(feedSeedsNeedReading({ ...empty, keptAt: dayAgo }, now), true);
+  // Read within the day: an OpenAlex id OpenAlex no longer has waits until tomorrow.
+  assert.equal(feedSeedsNeedReading({ ...empty, keptAt: hourAgo }, now), false);
+  assert.equal(feedSeedsNeedReading({ seeds: [{ id: 'openalex:W1', category: '' }], keys: ['openalex:W1'], keptAt: dayAgo }, now), false);
   // Works OpenAlex has no paper for, or no works at all, rank nothing and wait the month.
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/orcid-only'], keptAt: fresh }, now), false);
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: fresh }, now), false);
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/orcid-only'], keptAt: dayAgo }, now), false);
+  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: dayAgo }, now), false);
   assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: null }, now), true);
 });
 
