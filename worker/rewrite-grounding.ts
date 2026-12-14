@@ -26,7 +26,8 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * before more members written without a space ("{200,400,600,800,1000}",
  * "$(224,224)$"); in the source, brackets too, since the rewrite's integer
  * brackets read as citations. Anywhere else "12,000" is one number. LaTeX in the
- * rewrite is read as text: commands are dropped ("$\approx3.26$" is 3.26),
+ * rewrite is read as text: commands are dropped ("$\approx3.26$" is 3.26) and
+ * their braces hold an argument, not a set ("\textbf{12,700}" is one number);
  * "\," and "{,}" between digit groups are thousands separators, "\%" is "%".
  * Not counted: years (a bare integer from 1900 to 2039, decades such as "1980s"
  * included), citation markers ("[12]", "[3, 7]"), references with a one- or
@@ -121,8 +122,11 @@ const LATEX_COMMAND = /\\[A-Za-z]+/g;
 const SECTION_SIGN = /\u00a7+\s*\d+(?:\.\d+)*/g;
 // "3.4 Embeddings" is a section number; "175 billion parameters" is a claim.
 const HEADING_NUMBER = /^\s*\d{1,2}(?:\.\d{1,2})*\.?\s+(?=[A-Z])(?!(?:Thousand|Million|Billion|Percent)\b)/;
-const OPENS_SET = /(?:[{[]|\\\{|\$\()$/;
-const CLOSES_SET = /^\\?[}\])]/;
+// A LaTeX command in the rewrite becomes COMMAND: the brace after it holds an
+// argument ("\textbf{12,700}"), not a set, and "\right\}" still closes one.
+const COMMAND = '\ue000';
+const OPENS_SET = /(?:(?<!\ue000)[{[]|\\\{|\$\()$/;
+const CLOSES_SET = /^\ue000?\\?[}\])]/;
 const SET_CONTINUES = /^,\d/;
 const TIMES_BEFORE = /[\u00d7\u00b7]\s?$/;
 
@@ -342,7 +346,7 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
   const paragraphs = sections.flatMap(section => [section.heading.replace(HEADING_NUMBER, ''), ...section.paragraphs]);
 
   for (const paragraph of paragraphs) {
-    const text = paragraph.replace(LATEX_THOUSANDS, '$1,').replace(LATEX_PERCENT, '%').replace(LATEX_COMMAND, ' ')
+    const text = paragraph.replace(LATEX_THOUSANDS, '$1,').replace(LATEX_PERCENT, '%').replace(LATEX_COMMAND, COMMAND)
       .replace(CITATION, ' ').replace(REFERENCE, ' ').replace(SECTION_SIGN, ' ');
     const anchors: Anchor[] = [];
     const pending: Array<Reading & { at: number }> = [];

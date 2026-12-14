@@ -179,6 +179,9 @@ test('LaTeX in the rewrite is read as the number it typesets', () => {
   assert.deepEqual(check(['There were $12\\,500$ steps, or $12{,}500$.'], source), { outcome: 'flagged', unsupported: ['12,500'] });
   assert.deepEqual(check(['The accuracy was $93\\%$.'], source), { outcome: 'passed', unsupported: [] });
   assert.deepEqual(check(['There were $12\\,500$ participants.'], 'We recruited 12,500 participants.'), { outcome: 'passed', unsupported: [] });
+  // A command's braces hold an argument, not a set; \left\{ ... \right\} is a set.
+  assert.deepEqual(check(['We had $\\textbf{12,700}$ participants.'], source), { outcome: 'flagged', unsupported: ['12,700'] });
+  assert.deepEqual(check(['Sizes $\\left\\{200,400,600\\right\\}$ were tried.'], 'Sizes of 200, 400 and 600 were tried.'), { outcome: 'passed', unsupported: [] });
 });
 
 test('magnitude words in the source match in either case', () => {
