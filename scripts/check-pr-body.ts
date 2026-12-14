@@ -27,6 +27,7 @@ function markFencedCode(lines: string[]): Line[] {
   const items: number[] = []; // Text columns of the open list items, innermost last.
   let fence: { marker: string; column: number } | null = null;
   let blank = true;
+  let paragraph = false; // The previous line is paragraph text.
   return lines.map((text) => {
     const indent = text.search(/\S|$/);
     const empty = indent === text.length;
@@ -39,6 +40,7 @@ function markFencedCode(lines: string[]): Line[] {
       const run = /^ {0,3}(`+|~+)[ \t]*$/.exec(text.slice(fence.column))?.[1];
       if (run?.[0] === fence.marker[0] && run.length >= fence.marker.length) fence = null;
       blank = empty;
+      paragraph = false;
       return { text, code: true };
     }
     // A lazy paragraph line continues the item it is indented less than.
@@ -46,16 +48,21 @@ function markFencedCode(lines: string[]): Line[] {
       while (items.length && (items.at(-1) ?? 0) > indent) items.pop();
     }
     let column = items.at(-1) ?? 0;
-    let rest = indent >= column ? text.slice(column) : '';
+    const lazy = indent < column;
+    let rest = lazy ? '' : text.slice(column);
     for (let marker = LIST_MARKER.exec(rest); marker && !THEMATIC_BREAK.test(rest); marker = LIST_MARKER.exec(rest)) {
-      const width = marker[0].length === rest.length ? marker[0].trimEnd().length + 1 : marker[0].length;
-      column += width;
+      const bare = marker[0].length === rest.length;
+      // A bare marker under paragraph text underlines a heading instead.
+      if (bare && paragraph) break;
+      column += bare ? marker[0].trimEnd().length + 1 : marker[0].length;
       items.push(column);
       rest = rest.slice(marker[0].length);
     }
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
     if (opener) fence = { marker: opener, column };
     blank = empty;
+    paragraph = !empty && (lazy || (!opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest)
+      && !/^ {0,3}(?:#{1,6}(?:\s|$)|>)/.test(rest)));
     return { text, code: Boolean(opener) };
   });
 }

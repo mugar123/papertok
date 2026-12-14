@@ -151,3 +151,11 @@ test('a deploy statement counts under any list marker', () => {
     assert.deepEqual(prBodyProblems(`${completeBody}\n${production}`, ['firestore.rules']), [], marker);
   }
 });
+
+test('a bare marker under paragraph text underlines a heading, so the fence after it starts at the margin', () => {
+  const example = 'Example\n-\n  ```markdown\n## Production\nDeploy Firestore rules before the web merge.\n  ```';
+  assert.equal(prBodyProblems(`${completeBody}\n${example}`, ['firestore.rules']).length, 1);
+  // After a blank line, the bare marker opens an empty item.
+  assert.deepEqual(prBodyProblems(`## Change\nText.\n\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`), []);
+  assert.deepEqual(prBodyProblems(`## Change\n- First.\n\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`), []);
+});
