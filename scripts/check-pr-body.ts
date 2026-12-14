@@ -27,7 +27,9 @@ function markFencedCode(lines: string[]): Line[] {
   const items: number[] = []; // Text columns of the open list items, innermost last.
   let fence: { marker: string; column: number } | null = null;
   let blank = true;
-  let paragraph = false; // The previous line is paragraph text.
+  // Whether the previous line is paragraph text, and how many items held it.
+  let paragraph = false;
+  let paragraphDepth = 0;
   return lines.map((text) => {
     const indent = text.search(/\S|$/);
     const empty = indent === text.length;
@@ -50,10 +52,12 @@ function markFencedCode(lines: string[]): Line[] {
     let column = items.at(-1) ?? 0;
     const lazy = indent < column;
     let rest = lazy ? '' : text.slice(column);
+    const depth = items.length;
     for (let marker = LIST_MARKER.exec(rest); marker && !THEMATIC_BREAK.test(rest); marker = LIST_MARKER.exec(rest)) {
       const bare = marker[0].length === rest.length;
-      // A bare marker under paragraph text underlines a heading instead.
-      if (bare && paragraph) break;
+      // A bare marker under paragraph text in the same item underlines a heading
+      // instead. One that closed the paragraph's item starts a new item.
+      if (bare && paragraph && items.length === depth && depth >= paragraphDepth) break;
       column += bare ? marker[0].trimEnd().length + 1 : marker[0].length;
       items.push(column);
       rest = rest.slice(marker[0].length);
@@ -63,6 +67,7 @@ function markFencedCode(lines: string[]): Line[] {
     blank = empty;
     paragraph = !empty && (lazy || (!opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest)
       && !/^ {0,3}(?:#{1,6}(?:\s|$)|>)/.test(rest)));
+    paragraphDepth = items.length;
     return { text, code: Boolean(opener) };
   });
 }

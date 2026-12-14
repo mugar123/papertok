@@ -158,4 +158,10 @@ test('a bare marker under paragraph text underlines a heading, so the fence afte
   // After a blank line, the bare marker opens an empty item.
   assert.deepEqual(prBodyProblems(`## Change\nText.\n\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`), []);
   assert.deepEqual(prBodyProblems(`## Change\n- First.\n\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`), []);
+  // A bare marker at the margin closes the item above and starts its sibling.
+  assert.deepEqual(prBodyProblems(`## Change\n- First.\n-\n  \`\`\`markdown\n  Example.\n${completeBody}`), []);
+  assert.deepEqual(prBodyProblems(`## Change\n1. First.\n2.\n   \`\`\`md\n   Example.\n${completeBody}`), []);
+  // Under paragraph text in the same item, it underlines a heading.
+  const nested = '- Item\n  Example\n  -\n    ```markdown\n  ## Production\n  Deploy Firestore rules before the web merge.\n    ```';
+  assert.equal(prBodyProblems(`${completeBody}\n${nested}`, ['firestore.rules']).length, 1);
 });
