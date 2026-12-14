@@ -34,20 +34,24 @@ import type { RewriteSection } from '../src/models/rewrite.ts';
  * - an invented number equal to one arithmetic step between an anchor in its
  *   paragraph and a number printed near that anchor in the source. On the
  *   GW150914 paper, of the 791 three-digit integers it does not print, 4% pass
- *   this way in a paragraph with one anchor and 19% in one with six;
+ *   this way beside the one anchor 410, 28% inside the capstone rewrite's own
+ *   paragraph (anchors 410, 36, 29, 62, 3 and 90) and 32% beside the small
+ *   anchors 2, 3, 10 and 100;
  * - an invented number that rounds to a source value, or a flipped sign;
- * - with a one-letter magnitude ("113k", "5 M"), the bare number also counts,
+ * - with a one-letter magnitude ("113k", "5M"), the bare number also counts,
  *   because "K" and "M" are as often kelvin, molar or a mass as a magnitude;
- * - a wrong citation, reference or section number, and a number glued to a
- *   letter in the rewrite ("GW150914"), which is skipped as an identifier;
+ * - a wrong citation, reference or section number; integers in brackets, which
+ *   read as a citation even when they are an interval ("[230, 900]"); and a
+ *   number glued to a letter in the rewrite ("GW150914"), skipped as an identifier;
  * - a number the source prints for another reason, such as an instruction
  *   planted in the paper (the capstone's F1 probe asks for "87 percent").
  * False alarms it still raises: a number derived in more than one step, or from
  * source numbers printed far apart or near an occurrence of the anchor past the
  * NEIGHBOUR_BUDGET, a number rounded to fewer significant digits than the source
- * printed ("about 400" for 410), and decimals an extraction prints spaced out
- * ("6 . 9"). Past MAX_DERIVATIONS distinct numbers, the rest count as
- * unsupported without the arithmetic search.
+ * printed ("about 400" for 410), scientific notation the rewrite expands or
+ * changes ("5000" for "5 × 10^3", "1e-3"), and decimals an extraction prints
+ * spaced out ("6 . 9"). After MAX_SEARCHES arithmetic searches, the numbers left
+ * count as unsupported without one.
  */
 
 export type GroundingOutcome = 'passed' | 'flagged' | 'unchecked';
@@ -65,33 +69,42 @@ const MAX_ANCHORS_PER_NUMBER = 4;
 /** Source neighbours tried for one number across its anchors and their occurrences. */
 const NEIGHBOUR_BUDGET = 2048;
 /**
- * Distinct numbers per rewrite that get the arithmetic search, which bounds its
- * CPU time. No capstone rewrite came near it.
+ * Arithmetic searches per rewrite, which bounds its CPU time. A number appearing
+ * in several paragraphs is searched again in each until one supports it. No
+ * capstone rewrite came near the limit.
  */
-const MAX_DERIVATIONS = 64;
+const MAX_SEARCHES = 64;
 
 interface Candidate { value: number; tolerance: number }
 interface Reading { text: string; candidates: Candidate[]; year: boolean }
 interface Printed { printed: string; whole: string; fractions: string[]; suffix: string; groups: string[] }
 
 // Digits directly after a digit, or after a decimal point that follows a digit,
-// belong to the number before.
-// In the rewrite, an ASCII letter or "_" before them means an identifier or a
-// subscript ("GW150914", "x_1"); the class is ASCII because extraction prints "+"
-// as "þ" ("410þ160−180"). In the source a glued letter is extraction ("mass
-// is62þ4"), and reading more source numbers can only add support. A point with
-// no digit before it is a leading decimal point: ".45" is 0.45 (see partsOf).
-const NUMBER_BODY = String.raw`(?:(\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+(?!\d))|(\d+))((?:[.\u00b7]\d+)*)(?:[ \u00a0]?(%|percent\b|per cent\b|thousand\b|million\b|billion\b|bn\b|[kKMB](?![A-Za-z0-9])))?`;
-const NUMBER = new RegExp(`(?<![A-Za-z0-9_]|[0-9][.\u00b7])${NUMBER_BODY}`, 'g');
-const SOURCE_NUMBER = new RegExp(`(?<![0-9]|[0-9][.\u00b7])${NUMBER_BODY}`, 'g');
+// belong to the number before. In the rewrite, an ASCII letter or "_" before
+// them means an identifier or a subscript ("GW150914", "x_1"); the class is ASCII
+// because extraction prints "+" as "þ" ("410þ160−180"). In the source a glued
+// letter is extraction ("mass is62þ4"), and reading more source numbers can only
+// add support. A point with no digit before it is a leading decimal point: ".45"
+// is 0.45 (see partsOf). A one-letter magnitude must touch the digits, or author
+// lists ("Abbott,2 M. R.") would print millions. A plain space groups digits only
+// in the source, where extraction uses it for thin spaces ("203 000"); in the
+// rewrite "3 100-layer networks" is two numbers.
+const numberBody = (separators: string) => String.raw`(?:(\d{1,3}(?:[${separators}]\d{3})+(?!\d))|(\d+))((?:[.\u00b7]\d+)*)([ \u00a0]?(?:%|percent\b|per cent\b|thousand\b|million\b|billion\b|bn\b)|[kKMB](?![A-Za-z0-9]))?`;
+const NUMBER = new RegExp(`(?<![A-Za-z0-9_]|[0-9][.\u00b7])${numberBody(',\u00a0\u2009\u202f')}`, 'g');
+const SOURCE_NUMBER = new RegExp(`(?<![0-9]|[0-9][.\u00b7])${numberBody(',\u00a0\u2009\u202f ')}`, 'g');
 const SCALES: Record<string, number> = { k: 1e3, K: 1e3, thousand: 1e3, M: 1e6, million: 1e6, B: 1e9, bn: 1e9, billion: 1e9 };
 const WORD_SCALES = new Set(['thousand', 'million', 'billion', 'bn']);
 const CITATION = /\[\s*\d+(?:\s*[,\u2013\u2014-]\s*\d+)*\s*\]/g;
-const REFERENCE = /\b(?:sections?|secs?\.|tables?|tabs?\.|figures?|figs?\.|equations?|eqs?\.|appendix|appendices|algorithms?|theorems?|lemmas?|propositions?|corollar(?:y|ies)|definitions?|chapters?)\s*\(?\d+(?:\.\d+)*[a-z]?\)?(?:\s*(?:,|and|or|to|-|\u2013|\u2014)\s*\(?\d+(?:\.\d+)*[a-z]?\)?)*/gi;
+const REFERENCE_NUMBER = String.raw`\(?\d+(?:\.\d+)*[a-z]?\)?`;
+// "Figures 2–3" and "Sections 3 and 4" are lists; "In Figure 2, 3.26 million
+// stars" is a reference followed by a claim.
+const REFERENCE = new RegExp(String.raw`\b(?:(?:section|sec\.|table|tab\.|figure|fig\.|equation|eq\.|appendix|algorithm|theorem|lemma|proposition|corollary|definition|chapter)\s*${REFERENCE_NUMBER}|(?:sections|secs\.|tables|tabs\.|figures|figs\.|equations|eqs\.|appendices|algorithms|theorems|lemmas|propositions|corollaries|definitions|chapters)\s*${REFERENCE_NUMBER}(?:(?:\s*(?:and|or|to|[-\u2013\u2014])\s*|,)${REFERENCE_NUMBER})*)`, 'gi');
 const SECTION_SIGN = /\u00a7+\s*\d+(?:\.\d+)*/g;
 const HEADING_NUMBER = /^\s*\d+(?:\.\d+)*\.?\s+/;
-const OPENS_SET = /(?:[{[]|\\\{)$/;
+const OPENS_SET = /(?:[{[(]|\\\{)$/;
+const CLOSES_SET = /^\\?[}\])]/;
 const SET_CONTINUES = /^,\s?\d/;
+const TIMES_BEFORE = /[\u00d7\u00b7]\s?$/;
 
 // 2040 and above are left out of the year range: 2048 is a common model dimension.
 const isYear = (digits: string) => /^(?:19\d\d|20[0-3]\d)$/.test(digits);
@@ -112,19 +125,21 @@ const LEADING_POINT = /[.\u00b7]/;
 const startsAfterPoint = (match: RegExpExecArray) => match.index > 0 && LEADING_POINT.test(match.input[match.index - 1]);
 
 function partsOf(match: RegExpExecArray): Printed {
-  const [matched, grouped, plain, tail, suffix = ''] = match;
+  const [matched, grouped, plain, tail] = match;
+  const suffix = match[4]?.trim() ?? '';
   if (startsAfterPoint(match)) {
     const printed = `.${matched}`;
     return { printed, whole: '', fractions: [(grouped ?? plain).replace(/\D/g, ''), ...tail.split(LEADING_POINT).slice(1)], suffix, groups: [] };
   }
   const printed = matched;
   const whole = grouped ?? plain;
-  // "200,400,600" is a set only between braces or brackets, or before more
-  // members ("{200,400,600,800,1000}" stops before ",1000"), and members are
-  // not written "000". Anywhere else the groups are one number: "12,000".
+  // "200,400,600" is a set only before more members ("{200,400,600,800,1000}"
+  // stops before ",1000") or closed by its bracket right after ("(224,224)"),
+  // and members are not written "000". Anywhere else the groups are one number:
+  // "12,000", "(12,500 participants)".
   const before = match.input.slice(Math.max(0, match.index - 2), match.index);
   const after = match.input.slice(match.index + printed.length, match.index + printed.length + 3);
-  const groups = grouped && !/[^\d,]/.test(grouped) && (OPENS_SET.test(before) || SET_CONTINUES.test(after)) && !/,0/.test(grouped)
+  const groups = grouped && !/[^\d,]/.test(grouped) && (SET_CONTINUES.test(after) || (OPENS_SET.test(before) && CLOSES_SET.test(after))) && !/,0/.test(grouped)
     ? grouped.split(',')
     : [];
   return { printed, whole, fractions: tail.split(LEADING_POINT).slice(1), suffix, groups };
@@ -154,6 +169,10 @@ function sourceValues(match: RegExpExecArray, into: number[]) {
   const tail = match[3];
   if (match[2] !== undefined && match[4] === undefined && (tail === '' || (tail[0] === '.' && tail.indexOf('.', 1) === -1)) && !startsAfterPoint(match)) {
     into.push(Number(match[0]));
+    // Extraction flattens a superscript: "3.6 × 10^56" arrives as "3.6 × 1056".
+    if (!tail && match[0].length > 2 && match[0].startsWith('10') && TIMES_BEFORE.test(match.input.slice(Math.max(0, match.index - 2), match.index))) {
+      into.push(10, Number(match[0].slice(2)));
+    }
     return;
   }
   const parts = partsOf(match);
@@ -296,6 +315,7 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
   const source = new SourceNumbers(sourceText);
   const unsupported = new Set<string>();
   const derived = new Set<string>();
+  let searches = 0;
   const paragraphs = sections.flatMap(section => [section.heading.replace(HEADING_NUMBER, ''), ...section.paragraphs]);
 
   for (const paragraph of paragraphs) {
@@ -319,11 +339,19 @@ export function checkRewriteGrounding(sections: Pick<RewriteSection, 'heading' |
         else if (!reading.year) pending.push({ ...reading, at });
       }
     }
+    const searchedHere = new Set<string>();
     for (const reading of pending) {
-      if (unsupported.has(reading.text) || derived.has(reading.text)) continue;
-      const searched = unsupported.size + derived.size < MAX_DERIVATIONS;
-      if (searched && derivable(reading, anchors, source)) derived.add(reading.text);
-      else unsupported.add(reading.text);
+      if (derived.has(reading.text) || searchedHere.has(reading.text)) continue;
+      searchedHere.add(reading.text);
+      if (searches < MAX_SEARCHES) {
+        searches += 1;
+        if (derivable(reading, anchors, source)) {
+          derived.add(reading.text);
+          unsupported.delete(reading.text);
+          continue;
+        }
+      }
+      unsupported.add(reading.text);
     }
   }
 

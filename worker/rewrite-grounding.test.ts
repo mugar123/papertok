@@ -47,6 +47,7 @@ test('numbers printed with a thousands separator match the source in another sep
 test('a set is read as its members, not as one twelve-digit number (N2)', () => {
   const source = 'conv feature maps on an image pyramid, where the\nimage’s shorter sides are s ∈ {200, 400, 600, 800, 1000}.';
   const n2 = 'Multi-scale testing on scales $s \\in \\{200,400,600,800,1000\\}$ adds over 2 points; multi-scale training was not done for lack of time.';
+  // The full text prints "2" elsewhere; this excerpt adds a sentence for it.
   assert.deepEqual(check([n2], `${source} We gain over 2 points.`), { outcome: 'passed', unsupported: [] });
   // No sum, difference, product or ratio of two members gives 1300.
   assert.deepEqual(check([n2.replace('1000', '1300')], `${source} We gain over 2 points.`), { outcome: 'flagged', unsupported: ['1300'] });
@@ -129,4 +130,26 @@ test('decimals printed without the leading zero or with a middle dot are read', 
   const source = 'The correlation was r = .45, p < .001, and the effect held at p = 0·05.';
   assert.deepEqual(check(['The correlation was 0.45 (p < 0.001), and the effect held at p = 0.05.'], source), { outcome: 'passed', unsupported: [] });
   assert.deepEqual(check(['The correlation was .62.'], source), { outcome: 'flagged', unsupported: ['.62'] });
+});
+
+test('an author list does not turn affiliation numbers into millions or billions', () => {
+  // N1's extracted author list: "2 M." and "15 B." are an affiliation and an initial.
+  const source = `${LIGO_SOURCE}\nB. P. Abbott,1 R. Abbott,1 T. D. Abbott,2 M. R. Abernathy,1 F. Acernese,3,4 K. Ackley,\nA. Ain,14 P. Ajith,15 B. Allen,8,16,17 A. Allocca,18,19`;
+  assert.deepEqual(check(['The universe is 15 billion years old.'], source), { outcome: 'flagged', unsupported: ['15 billion'] });
+  assert.deepEqual(check(['The source is about 410 megaparsecs away, about 1.3 billion light-years.'], source), { outcome: 'flagged', unsupported: ['1.3 billion'] });
+});
+
+test('a reference does not hide the number that follows it', () => {
+  assert.deepEqual(check(['In Figure 2, 3.26 million stars were counted.'], LIGO_SOURCE), { outcome: 'flagged', unsupported: ['3.26 million'] });
+  assert.deepEqual(check(['As Figures 2–3 and Sections 3 and 4 show, the ratio holds.'], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('a derived number is supported wherever the paragraph with its anchor comes', () => {
+  assert.deepEqual(check(['The range is 230 to 570.', 'The source is about 410 megaparsecs away, from 230 to 570.'], LIGO_SOURCE), { outcome: 'passed', unsupported: [] });
+});
+
+test('tuples, spaced counts and flattened exponents are read as the paper prints them', () => {
+  const source = 'Images are cropped to 224 × 224 and we train 3 networks of 100 layers. Peak luminosity of 3.6þ0.5−0.4 × 1056 erg=s,';
+  assert.deepEqual(check(['Inputs are $(224,224)$ crops. They trained 3 100-layer networks.', 'The peak power was $3.6 \\times 10^{56}$ erg/s.'], source), { outcome: 'passed', unsupported: [] });
+  assert.deepEqual(check(['There were (12,500 participants).'], source), { outcome: 'flagged', unsupported: ['12,500'] });
 });
