@@ -442,6 +442,13 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['https://doi.org/10.48550/arXiv.2307.09288', '2307.09288'],
     ['http://dx.doi.org/10.48550/ARXIV.1412.6980', '1412.6980'],
     ['doi.org/10.48550/arXiv.hep-th/9901001', 'hep-th/9901001'],
+    ['https://doi.org/10.48550/arXiv.2307.09288?via=scholar', '2307.09288'],
+    // arXiv's "Cite as" line, and an id copied with the end of its reference.
+    ['arXiv:2307.09288 [cs.CL]', '2307.09288'],
+    ['arXiv:hep-th/9901001 [hep-th]', 'hep-th/9901001'],
+    ['arXiv:2307.09288.', '2307.09288'],
+    ['https://arxiv.org/abs/2307.09288v2),', '2307.09288v2'],
+    ['10.48550/arXiv.2307.09288.', '2307.09288'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -470,6 +477,7 @@ test('text that only looks like an arXiv id is searched as text', () => {
     '10.48550/arXiv.2399.12345', // arXiv's DOI for an id it could not have issued
     '10.1000/arXiv.2307.09288', // another registrant's DOI
     'https://doi.org/10.48550/arXiv.2307.09288 llama',
+    'arXiv:2307.09288 [cs.CL] llama',
   ]) assert.equal(arxivIdFromSearchText(text), '', text);
 });
 
@@ -530,6 +538,12 @@ test('a search that names no arXiv paper keeps the ordinary empty state', () => 
   for (const text of ['llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '']) {
     assert.equal(arxivSearchMiss(text), null, text);
   }
+});
+
+test('the arXiv explanation is for the papers and all scopes only', () => {
+  assert.equal(arxivSearchMiss('arXiv:2401.99999', 'papers'), 'arXiv has no paper with the id 2401.99999.');
+  assert.equal(arxivSearchMiss('arXiv:2401.99999', 'all'), 'arXiv has no paper with the id 2401.99999.');
+  for (const scope of ['authors', 'topics', 'institutions', 'projects']) assert.equal(arxivSearchMiss('arXiv:2401.99999', scope), null, scope);
 });
 
 test('a bare arXiv id is looked up beside the text search, and its paper leads once', async () => {

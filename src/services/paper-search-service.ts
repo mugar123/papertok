@@ -71,14 +71,20 @@ export const OPENREVIEW_SEARCH_TIMEOUT_MS = 5_000;
 const openAlexAdapter = new OpenAlexAdapter();
 
 const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|format)\/([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
-const ARXIV_PREFIXED = /^arxiv:\s*(\S+)$/i;
+// Also arXiv's own "Cite as" line, `arXiv:2307.09288 [cs.CL]`.
+const ARXIV_PREFIXED = /^arxiv:\s*(\S+?)(?:\s+\[[^\]\s]+\])?$/i;
 // The DOI arXiv registers for every paper, `10.48550/arXiv.<id>`, bare, as
-// `doi:` or as a doi.org link.
-const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/arxiv\.(\S+)$/i;
+// `doi:` or as a doi.org link, query and fragment dropped.
+const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/arxiv\.([^?#\s]+?)(?:[?#]\S*)?$/i;
 
-/** The id part of a search that says it names an arXiv paper (a link, `arXiv:` or arXiv's DOI), valid or not. */
+/**
+ * The id part of a search that says it names an arXiv paper (a link, `arXiv:`
+ * or arXiv's DOI), valid or not, without the punctuation that ends it in a
+ * copied reference (`arXiv:2307.09288.`): no arXiv id ends in one.
+ */
 function arxivReference(text: string) {
-  return (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1] ?? null;
+  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1];
+  return id === undefined ? null : id.replace(/[.,;:)\]]+$/, '');
 }
 
 const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
@@ -160,9 +166,12 @@ export function arxivIdFromSearchText(value: unknown) {
  * and holds no such paper: a refused or timed-out lookup rejects instead
  * (`searchPapersAcrossSources`), and the empty state is not shown under an
  * outage. A link, `arXiv:` or DOI whose id arXiv could not have issued is
- * searched as text, and this says why that found nothing.
+ * searched as text, and this says why that found nothing. `scope` is the
+ * search's open section, or 'all'.
  */
-export function arxivSearchMiss(value: unknown) {
+export function arxivSearchMiss(value: unknown, scope = 'all') {
+  // Only papers come from arXiv: another scope keeps its own empty state.
+  if (scope !== 'all' && scope !== 'papers') return null;
   const text = String(value || '').trim();
   const search = parseArxivSearch(text);
   if (search) return `arXiv has no paper with the id ${search.arxivId}.`;
@@ -239,7 +248,7 @@ export async function searchPapersAcrossSources(query: unknown, {
     return paper ? [paper] : [];
   }
 
-  // A link or an `arXiv:` id says what it is: its paper is the whole answer.
+  // A link, an `arXiv:` id or arXiv's DOI says what it is: its paper is the whole answer.
   // A bare id may have been meant as text, so it is looked up beside the text
   // search, inside the same deadline, and its paper leads when there is one.
   const arxivSearch = parseArxivSearch(term);

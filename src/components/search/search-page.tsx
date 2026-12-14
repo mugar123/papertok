@@ -484,7 +484,7 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   // The exact copy the visible empty state renders below, shared with the
   // hidden live region so the two can never say different things.
   // A pasted arXiv link, id or DOI that found no paper says why.
-  const arxivMiss = activeSearchFilter === 'all' || activeSearchFilter === 'papers' ? arxivSearchMiss(query) : null;
+  const arxivMiss = arxivSearchMiss(query, activeSearchFilter);
   const emptyResultsMessage = arxivMiss
     ?? (hasResults && activeSearchFilter !== 'all'
       ? (`No ${activeFilterOption.label.toLowerCase()} found for "${query}"`)

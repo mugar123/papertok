@@ -420,7 +420,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   const showEmpty = hasQuery && hasSearched && visibleCount === 0 && visibleIssues.length === 0;
   // A pasted arXiv link, id or DOI that found nothing says why, here and in
   // the status region.
-  const arxivMiss = showEmpty && (activeSection === 'all' || activeSection === 'papers') ? arxivSearchMiss(resultsTerm) : null;
+  const arxivMiss = showEmpty ? arxivSearchMiss(resultsTerm, activeSection) : null;
   const loadingMessage = activeSection === 'all' ? 'Searching all categories…' : `Searching ${copy[activeSection].toLowerCase()}…`;
 
   return (
