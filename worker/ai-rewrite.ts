@@ -26,14 +26,53 @@ interface SsePayload extends AIProviderPayload {
   type?: string;
   delta?: { type?: string; text?: unknown; stop_reason?: unknown };
   content_block?: { type?: string; to?: { model?: unknown } };
-  message?: { model?: unknown };
-  usage?: { iterations?: Array<{ type?: unknown }> };
+  message?: { model?: unknown; usage?: ProviderUsage };
+  usage?: ProviderUsage;
+  usageMetadata?: {
+    promptTokenCount?: unknown;
+    candidatesTokenCount?: unknown;
+    cachedContentTokenCount?: unknown;
+    thoughtsTokenCount?: unknown;
+  };
 }
+/** Anthropic's `usage` and the OpenAI chunk's `usage`, which NaN sends. */
+interface ProviderUsage {
+  input_tokens?: unknown;
+  output_tokens?: unknown;
+  cache_read_input_tokens?: unknown;
+  cache_creation_input_tokens?: unknown;
+  iterations?: Array<{
+    type?: unknown;
+    model?: unknown;
+    input_tokens?: unknown;
+    output_tokens?: unknown;
+    cache_read_input_tokens?: unknown;
+    cache_creation_input_tokens?: unknown;
+  }>;
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  prompt_tokens_details?: { cached_tokens?: unknown };
+}
+type TokenCounts = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
+/**
+ * The token counts one provider stream reported, under one set of names. Each
+ * number is the provider's own, copied as it came; a count the provider did not
+ * report is absent, never estimated. The providers do not count alike, and the
+ * names do not hide it: Anthropic's `inputTokens` excludes the cache reads,
+ * Gemini's and NaN's include them, and only Gemini reports its thinking apart
+ * from `outputTokens`, as `thoughtTokens`. `tokenAttempts` is Anthropic's per-attempt
+ * record, kept only when its server-side fallback made more than one attempt:
+ * the top-level counts then cover only the attempt that wrote the text.
+ */
+export type TokenUsage = TokenCounts & {
+  thoughtTokens?: number;
+  tokenAttempts?: Array<TokenCounts & { type: string; model?: string }>;
+};
 /**
  * `model` is the model an Anthropic event names: the one that opened the stream,
  * or, with `fallback`, the one that took over.
  */
-type SseEvent = { text: string; finishReason: string; model?: string; fallback?: boolean };
+type SseEvent = { text: string; finishReason: string; model?: string; fallback?: boolean; usage?: TokenUsage };
 
 
 /**
@@ -427,6 +466,66 @@ const ANTHROPIC_FINISH_REASONS: Readonly<Partial<Record<string, string>>> = Obje
   refusal: 'SAFETY',
 });
 
+/** A token count as a provider reported it, or nothing when it is not one. */
+function tokenCount(value: unknown) {
+  return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
+}
+
+/** Drops the counts that were not reported, so a merge never overwrites a count with nothing. */
+function reportedCounts<Counts extends Record<string, number | undefined>>(counts: Counts) {
+  return Object.fromEntries(Object.entries(counts).filter(([, value]) => value !== undefined)) as Partial<Counts>;
+}
+
+function anthropicCounts(usage: ProviderUsage | NonNullable<ProviderUsage['iterations']>[number]): TokenCounts {
+  return reportedCounts({
+    inputTokens: tokenCount(usage.input_tokens),
+    outputTokens: tokenCount(usage.output_tokens),
+    cacheReadTokens: tokenCount(usage.cache_read_input_tokens),
+    cacheWriteTokens: tokenCount(usage.cache_creation_input_tokens),
+  });
+}
+
+/**
+ * Anthropic sends `usage` twice: in `message_start`, with the input counts, and
+ * in the final `message_delta`, with the output count so far. Both are running
+ * totals, so the later count of the same name replaces the earlier one.
+ */
+function anthropicUsage(usage: ProviderUsage | undefined): TokenUsage | undefined {
+  if (!usage || typeof usage !== 'object') return undefined;
+  const attempts = Array.isArray(usage.iterations) && usage.iterations.length > 1
+    ? usage.iterations.map(entry => {
+      const model = cleanText(entry?.model, 100);
+      return { type: cleanText(entry?.type, 40), ...(model ? { model } : {}), ...anthropicCounts(entry || {}) };
+    })
+    : [];
+  const counts: TokenUsage = { ...anthropicCounts(usage), ...(attempts.length ? { tokenAttempts: attempts } : {}) };
+  return Object.keys(counts).length ? counts : undefined;
+}
+
+/**
+ * Gemini's `usageMetadata` and the OpenAI chunk's `usage`. Gemini repeats its
+ * running totals on every chunk; NaN sends one `usage` chunk at the end, if any.
+ */
+function otherUsage(parsed: SsePayload): TokenUsage | undefined {
+  const gemini = parsed.usageMetadata;
+  const counts: TokenUsage = gemini && typeof gemini === 'object'
+    ? reportedCounts({
+      inputTokens: tokenCount(gemini.promptTokenCount),
+      outputTokens: tokenCount(gemini.candidatesTokenCount),
+      cacheReadTokens: tokenCount(gemini.cachedContentTokenCount),
+      thoughtTokens: tokenCount(gemini.thoughtsTokenCount),
+    })
+    : reportedCounts({
+      inputTokens: tokenCount(parsed.usage?.prompt_tokens),
+      outputTokens: tokenCount(parsed.usage?.completion_tokens),
+      cacheReadTokens: tokenCount(parsed.usage?.prompt_tokens_details?.cached_tokens),
+    });
+  return Object.keys(counts).length ? counts : undefined;
+}
+
+/** Adds `usage` to an event only when the line reported some. */
+const withUsage = (event: SseEvent, usage: TokenUsage | undefined): SseEvent => (usage ? { ...event, usage } : event);
+
 /**
  * Extracts the text delta from one SSE line.
  *
@@ -437,7 +536,8 @@ const ANTHROPIC_FINISH_REASONS: Readonly<Partial<Record<string, string>>> = Obje
  * line, so a line is a sufficient unit. NaN's is the OpenAI chunk, where a
  * reasoning delta travels apart from the answer and is not part of the rewrite.
  * Anthropic's text is in `content_block_delta` events and its stop reason in
- * `message_delta`; a thinking delta and the other events carry neither.
+ * `message_delta`; a thinking delta and the other events carry neither. Any
+ * token counts the line reports come back as `usage`.
  */
 export function parseSseEvent(line: unknown): SseEvent | null {
   const trimmed = String(line || '').trim();
@@ -455,10 +555,13 @@ export function parseSseEvent(line: unknown): SseEvent | null {
       // the fallback model, which has no `fallback` block.
       const fallback = Array.isArray(parsed.usage?.iterations)
         && parsed.usage.iterations.some(entry => entry?.type === 'fallback_message');
-      return { text: '', finishReason: ANTHROPIC_FINISH_REASONS[reason] || reason.toUpperCase(), ...(fallback ? { fallback } : {}) };
+      return withUsage(
+        { text: '', finishReason: ANTHROPIC_FINISH_REASONS[reason] || reason.toUpperCase(), ...(fallback ? { fallback } : {}) },
+        anthropicUsage(parsed.usage),
+      );
     }
     if (parsed?.type === 'message_start') {
-      return { text: '', finishReason: '', model: cleanText(parsed.message?.model, 100) };
+      return withUsage({ text: '', finishReason: '', model: cleanText(parsed.message?.model, 100) }, anthropicUsage(parsed.message?.usage));
     }
     // A fallback model takes over from the one that declined. It continues the
     // text that model had written, so this changes who is writing, not the text.
@@ -471,16 +574,16 @@ export function parseSseEvent(line: unknown): SseEvent | null {
       const choice = parsed.choices[0];
       const content = choice?.delta?.content;
       const reason = cleanText(choice?.finish_reason, 40);
-      return {
+      return withUsage({
         text: typeof content === 'string' ? content : '',
         finishReason: OPENAI_FINISH_REASONS[reason] || reason.toUpperCase(),
-      };
+      }, otherUsage(parsed));
     }
     const candidate = parsed?.candidates?.[0];
-    return {
+    return withUsage({
       text: (candidate?.content?.parts || []).map(part => part?.text || '').join(''),
       finishReason: cleanText(candidate?.finishReason, 40),
-    };
+    }, otherUsage(parsed));
   } catch {
     return null;
   }
@@ -514,10 +617,17 @@ export function createSseLineSplitter() {
  * then one final `end` event carrying what the model actually produced —
  * including how many of its sections fell past the cap.
  *
+ * The token counts go into `usage` as they arrive rather than on the `end`
+ * event, because a stream that fails part-way never reaches `end`, and the
+ * counts it did report are still what the provider will bill.
+ *
  * Separated from the response plumbing so the whole SSE-to-sections path can be
  * exercised against a synthetic body, line endings included.
  */
-export async function* streamModelSections(upstreamBody: { getReader(): Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'read' | 'releaseLock'> & Partial<Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'cancel'>> }): AsyncGenerator<ModelSectionEvent> {
+export async function* streamModelSections(
+  upstreamBody: { getReader(): Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'read' | 'releaseLock'> & Partial<Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'cancel'>> },
+  usage: TokenUsage = {},
+): AsyncGenerator<ModelSectionEvent> {
   const decoder = new TextDecoder();
   const splitLines = createSseLineSplitter();
   const assembler = createSectionAssembler();
@@ -541,6 +651,7 @@ export async function* streamModelSections(upstreamBody: { getReader(): Pick<Rea
       for (const line of splitLines(chunk)) {
         const event = parseSseEvent(line);
         if (!event) continue;
+        if (event.usage) Object.assign(usage, event.usage);
         if (event.fallback) {
           fellBack = true;
           tookOver = event.model || tookOver;
@@ -936,12 +1047,21 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
     // What the model was handed, unless it is Gemini: how much extracted text, or
     // why it got the PDF instead — the one fact that explains a slow first section.
     let source: RewriteSource | null = null;
-    const sourceFields = () => (provider !== 'gemini'
-      ? {
-        textChars: source?.text ? source.text.length : 0,
-        ...(source?.textReason ? { textReason: source.textReason } : {}),
-      }
-      : {});
+    // `source` says which of the two the model got, and `textTruncated` whether
+    // the text stopped at the extraction cap: the model then rewrote only the
+    // part of the paper before the cut.
+    const sourceFields = () => ({
+      ...(source ? { source: source.text ? 'text' : 'pdf' } : {}),
+      ...(source?.text ? { textTruncated: source.truncated } : {}),
+      ...(provider !== 'gemini'
+        ? {
+          textChars: source?.text ? source.text.length : 0,
+          ...(source?.textReason ? { textReason: source.textReason } : {}),
+        }
+        : {}),
+    });
+    // The provider's own token counts, filled in as its stream reports them.
+    const usage: TokenUsage = {};
     // What the heartbeat is currently waiting on. The reader shows it, because
     // "downloading the paper" and "the model is reading it" are a minute of
     // waiting either way and only one of them is worth staying for.
@@ -1064,7 +1184,7 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
       upstreamStatus = upstream.status;
 
       stage = 'writing';
-      for await (const event of streamModelSections(upstream.body!)) {
+      for await (const event of streamModelSections(upstream.body!, usage)) {
         if (event.type === 'section') {
           await send({ type: 'section', index: sections.length, ...event.section });
           sections.push(event.section);
@@ -1162,6 +1282,7 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
         pdfMs,
         pdfBytes,
         ...sourceFields(),
+        ...usage,
         kvHit: false,
         upstreamStatus,
         refunded,
@@ -1221,6 +1342,7 @@ function streamRewrite({ env, paper, level, language, meta, cacheKey, regenerate
         pdfMs,
         pdfBytes,
         ...sourceFields(),
+        ...usage,
         kvHit: false,
         upstreamStatus,
         // Read straight off the latch, so the line says what the ledger did
