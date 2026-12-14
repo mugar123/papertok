@@ -547,7 +547,11 @@ test('a link, arXiv: or DOI whose id arXiv could not have issued says it is not 
 });
 
 test('a search that names no arXiv paper keeps the ordinary empty state', () => {
-  for (const text of ['llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '']) {
+  for (const text of [
+    'llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '',
+    // An arXiv: or link with no id after it, only punctuation or a subject class.
+    'arXiv:.', 'arXiv:)', 'https://arxiv.org/abs/.', 'arXiv: [cs.CL]',
+  ]) {
     assert.equal(arxivSearchMiss(text), null, text);
   }
 });

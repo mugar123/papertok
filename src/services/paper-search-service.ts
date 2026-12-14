@@ -80,11 +80,13 @@ const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/a
 /**
  * The id part of a search that says it names an arXiv paper (a link, `arXiv:`
  * or arXiv's DOI), valid or not, without the punctuation that ends it in a
- * copied reference (`arXiv:2307.09288.`): no arXiv id ends in one.
+ * copied reference (`arXiv:2307.09288.`): no arXiv id ends in one. Null when
+ * what is left does not start with a letter or digit, as after `arXiv:.` or
+ * `arXiv: [cs.CL]`: that names no id, so no message can name it.
  */
 function arxivReference(text: string) {
-  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1];
-  return id === undefined ? null : id.replace(/[.,;:)\]]+$/, '');
+  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1]?.replace(/[.,;:)\]]+$/, '');
+  return id && /^[a-z0-9]/i.test(id) ? id : null;
 }
 
 const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
