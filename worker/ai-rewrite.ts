@@ -88,8 +88,22 @@ import { extractPaperText, formatPaperTextForPrompt } from './paper-text.ts';
 import { DEGRADED_CACHE_SECONDS } from './provider-runtime.ts';
 import { checkRewriteGrounding, type GroundingResult } from './rewrite-grounding.ts';
 
-// Bump when the prompt or output budget changes so cached rewrites use that policy.
-export const REWRITE_PROMPT_VERSION = 'paper-rewrite-v3';
+/**
+ * Each level's prompt version: the first segment of its shared cache key, and
+ * the version a reader's saved copy records (at most 40 characters, see
+ * firestore.rules). When anything one level sends changes (its instruction,
+ * word or token budget, or thinking level), bump that level; when the shared
+ * prompt or the system instruction changes, bump every level. Use a number
+ * above every level's current one. A level whose request did not change keeps
+ * its version, so its cached rewrites stay valid and are not paid for again.
+ * A test pins the exact University and Researcher requests to catch a change
+ * made without a bump.
+ */
+const REWRITE_PROMPT_VERSIONS: Record<RewriteLevel, string> = {
+  beginner: 'paper-rewrite-v4',
+  university: 'paper-rewrite-v3',
+  researcher: 'paper-rewrite-v3',
+};
 const DEFAULT_REWRITE_MODEL = 'gemini-3.5-flash';
 export const MAX_REQUEST_BYTES = 100_000;
 const MAX_SECTIONS = 14;
@@ -125,6 +139,8 @@ const REWRITE_LEVELS = {
     maxOutputTokens: 12_000,
     instruction: `Register: plain-language writing for a curious reader with no training in the field.
 - Replace jargon with ordinary language. When a technical term is unavoidable, define it in the same sentence.
+- Explain terms and units in words, using only what the document says. Do not add conversions, dates, names, or background facts the document does not state; when it gives none, keep the paper's own unit and describe what it measures.
+- One exception: when the document does not explain a general term a beginner would need (a word from the wider field, not this paper's own method, finding, or quantity), you may add one short gloss in words, with no numbers, dates, or names. Put it inside the paragraph that uses the term, in the form (General term, not from the paper: …). Use that label for every such gloss and for nothing from the paper. Never highlight a gloss.
 - Turn equations into prose: state the relationship they express and what changes when each factor changes, without reproducing the formula.
 - Keep every figure and magnitude from the results: they are the content, not decoration.
 - Short sentences. One idea per sentence.`,
@@ -159,6 +175,11 @@ export function isRewriteLevel(level: string): level is RewriteLevel;
 export function isRewriteLevel(level: unknown): boolean;
 export function isRewriteLevel(level: unknown) {
   return Object.hasOwn(REWRITE_LEVELS, String(level));
+}
+
+export function rewritePromptVersion(level: string) {
+  if (!isRewriteLevel(level)) throw new AIExplanationError('AI_INVALID_LEVEL', 400);
+  return REWRITE_PROMPT_VERSIONS[level];
 }
 
 /* ============================================================
@@ -624,7 +645,7 @@ export async function rewriteCacheKey(paper: Partial<Pick<Paper, 'title' | 'doi'
     arxivId: paper.arxivId,
     pdfUrl: canonicalPdfUrl(paper.pdfUrl),
   }));
-  return `${REWRITE_PROMPT_VERSION}:${model}:${language}:${level}:${fingerprint}`;
+  return `${rewritePromptVersion(level)}:${model}:${language}:${level}:${fingerprint}`;
 }
 
 async function readCachedRewrite(env: WorkerEnv, key: string) {
@@ -1295,7 +1316,7 @@ export async function handlePaperRewrite(request: Request, env: WorkerEnv, extra
       language,
       model,
       provider,
-      promptVersion: REWRITE_PROMPT_VERSION,
+      promptVersion: rewritePromptVersion(level),
       sourceBasis: 'full_text',
       title: paper.title,
       doi: paper.doi,

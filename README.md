@@ -90,7 +90,7 @@ the paper opens in PaperTok’s viewer. Sign in to choose one of three levels:
 
 | Level | What to expect |
 | --- | --- |
-| **Beginner** | Clear language and context from first principles. |
+| **Beginner** | Clear language, with terms explained from the paper itself. |
 | **University** | Academic rigor without assuming specialization. |
 | **Researcher** | Methods, limitations and technical detail. |
 
