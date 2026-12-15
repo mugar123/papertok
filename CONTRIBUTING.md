@@ -234,11 +234,19 @@ Nico or Pablo sets this up once for `mugar123/papertok`.
    `datastore.indexes.get`. These allow `projects:test` and read access to index
    and TTL configuration. See the [Firebase Rules permission table](https://firebase.google.com/docs/projects/iam/permissions/)
    and [Firestore IAM permission table](https://docs.cloud.google.com/firestore/docs/security/iam#required_permissions_for_api_methods).
-3. Create a JSON key for that service account. In the upstream GitHub repo,
-   open **Settings → Secrets and variables → Actions → New repository secret**.
+   Grant the account no other role. In particular, it must have no
+   `datastore.entities.*`, `firebaserules.releases.update` or
+   `firebaserules.rulesets.create` permission: the check requests the broad
+   `datastore` OAuth scope, so only IAM limits what the key can do.
+3. Create a JSON key for that service account. If an organization policy blocks
+   key creation, the alternative is Workload Identity Federation for GitHub
+   Actions, which the workflow and the check do not support yet. In the upstream
+   GitHub repo, open **Settings → Secrets and variables → Actions → New repository secret**.
    Save the entire JSON as `FIREBASE_RULES_READER_KEY` and remove the downloaded
-   key from disk after saving it. An absent secret fails the Firestore step with
-   `not configured` and contributes to the same production monitoring issue.
+   key from disk after saving it. Never print this variable or run the step with
+   `set -x`: GitHub cannot reliably mask a JSON secret in logs. An absent secret
+   fails the Firestore step with `not configured` and contributes to the same
+   production monitoring issue.
 4. After merge, run **Production smoke** from GitHub Actions and confirm both
    the production probe and the Firestore step pass.
 
