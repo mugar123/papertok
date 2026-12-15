@@ -1897,12 +1897,9 @@ export async function fetchPaperByArxivIdViaOpenAlex(arxivId: unknown, { timeout
  * the shared OpenAlex queue. It is not part of the cache key, so a request
  * already queued for the same URL is joined and keeps its place.
  *
- * `signal` cancels the request, for every caller that joined it in flight.
- * Search passes one, and nothing else joins a search's request in practice:
- * the paper page for that DOI opens only after the search has answered, and
- * then reads the cache. Another search for the same DOI could join, so the
- * search cancels its lookup at its own deadline: a retry then sends a new
- * request instead of joining one about to be cancelled.
+ * `signal` cancels the request, and with it every caller that joined it in
+ * flight; only search passes one. A paper page load that joined it fails with
+ * it and offers its retry.
  *
  * `openAlexJson` is injectable for the test: the shared client binds
  * `globalThis.fetch` when the module loads, so swapping the global would not
