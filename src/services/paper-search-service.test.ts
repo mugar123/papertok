@@ -678,8 +678,8 @@ test('a bare id whose lookup arXiv refused, with no text match either, rejects a
   );
 });
 
-// As text, OpenAlex answered 10.1038/nature14539 with 22,398 unrelated works,
-// and `works/doi:10.1038/nature14539` with the paper (2026-12-14).
+// As text, OpenAlex matched 10.1038/nature14539 against titles and abstracts,
+// 22,398 works; `works/doi:10.1038/nature14539` is the paper (2026-12-14).
 const deepLearning = () => openAlexPaper('W1931339843', 'Deep learning', { doi: '10.1038/nature14539', year: 2015 });
 
 test('a DOI is read from the forms it is pasted in, without the punctuation a reference leaves around it', () => {
@@ -719,6 +719,11 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     ['https://doi.org/10.1038/nature14539#abstract', '10.1038/nature14539'],
     ['https://doi.org/10.1016%2FS0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
     ['https://doi.org/10.1016/S0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
+    // What a link encodes is the DOI's own, kept as it is.
+    ['https://doi.org/10.1000/x%3A', '10.1000/x:'],
+    ['https://doi.org/10.1000/x%29.', '10.1000/x)'],
+    // A SICI DOI may end in `#`; only a link has a fragment.
+    ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-#', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-#'],
   ];
   for (const [text, doi] of cases) assert.equal(doiFromSearchText(text), doi, text);
 });
@@ -838,6 +843,7 @@ test('with the default providers, a pasted DOI is one request: the work by its D
   t.after(() => {
     openAlexClient.fetchImpl = realFetch;
     openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
     globalThis.fetch = realGlobalFetch;
   });
   const sent: string[] = [];

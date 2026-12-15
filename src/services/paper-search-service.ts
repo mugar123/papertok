@@ -61,7 +61,7 @@ import { settleWithin } from '../utils/async-timing.ts';
  *
  * Any other DOI (`10.1038/nature14539`, `doi:…`, a doi.org link) is the same
  * case again: as text, OpenAlex matched `10.1038/nature14539` against titles
- * and abstracts and answered 22,398 unrelated works (2026-12-14), while
+ * and abstracts, 22,398 works on 2026-12-14, while
  * `works/doi:10.1038/nature14539` is the paper. It is looked up the way
  * the paper page opens a DOI (`findDoiPaper`), from OpenAlex alone, its paper
  * is the whole answer, and its failure names OpenAlex. A DOI inside longer
@@ -137,15 +137,18 @@ function withoutClosingPunctuation(doi: string) {
  */
 export function doiFromSearchText(value: unknown) {
   let text = String(value || '').trim().replace(OPENING_MARKS, '');
-  if (DOI_LINK.test(text)) {
-    text = text.replace(DOI_LINK, '').replace(/[?#].*$/, '');
+  const link = DOI_LINK.test(text);
+  if (link) text = text.replace(DOI_LINK, '').replace(/[?#].*$/, '');
+  // Trimmed before decoding: a link's encoded `%3A` or `%29` is the DOI's own.
+  text = withoutClosingPunctuation(text);
+  if (link) {
     try {
       text = decodeURIComponent(text);
     } catch {
       // A `%` that encodes nothing: the DOI grammar below decides.
     }
   }
-  const doi = normalizeDoi(withoutClosingPunctuation(text));
+  const doi = normalizeDoi(text);
   return doi.startsWith('10.48550/') ? '' : doi;
 }
 
