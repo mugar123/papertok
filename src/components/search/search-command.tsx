@@ -28,7 +28,7 @@ import {
 import { DialogClose } from '../ui/dialog.tsx';
 import { Button } from '../ui/button.tsx';
 import { useEntitySearch } from '../../hooks/use-entity-search.ts';
-import { arxivSearchMiss } from '../../services/paper-search-service.ts';
+import { arxivSearchMiss, doiSearchMiss } from '../../services/paper-search-service.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
 import type { FollowRefusal, RefusalLine } from '../following/follow-refused-toast.ts';
@@ -420,7 +420,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   const showEmpty = hasQuery && hasSearched && visibleCount === 0 && visibleIssues.length === 0;
   // A pasted arXiv link, id or DOI that found nothing says why, here and in
   // the status region.
-  const arxivMiss = showEmpty ? arxivSearchMiss(resultsTerm, activeSection) : null;
+  const identifierMiss = showEmpty ? arxivSearchMiss(resultsTerm, activeSection) ?? doiSearchMiss(resultsTerm, activeSection) : null;
   const loadingMessage = activeSection === 'all' ? 'Searching all categories…' : `Searching ${copy[activeSection].toLowerCase()}…`;
 
   return (
@@ -518,9 +518,9 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
               <Button variant="ghost" size="sm" onClick={() => { retry(); inputRef.current?.focus(); }}
                 onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}>Try again</Button>
             </div>}
-            {showEmpty && <CommandEmpty>{arxivMiss ?? copy.empty}</CommandEmpty>}
+            {showEmpty && <CommandEmpty>{identifierMiss ?? copy.empty}</CommandEmpty>}
             {!isPending && hasQuery && renderedSections}
-            <span className="visually-hidden" role="status">{hasQuery ? (isPending ? loadingMessage : arxivMiss ?? `${resultLabel} available.${visibleIssues.length ? ` ${visibleIssues.map(issue => copy[issue.section]).join(', ')} unavailable.` : ''}`) : ''}</span>
+            <span className="visually-hidden" role="status">{hasQuery ? (isPending ? loadingMessage : identifierMiss ?? `${resultLabel} available.${visibleIssues.length ? ` ${visibleIssues.map(issue => copy[issue.section]).join(', ')} unavailable.` : ''}`) : ''}</span>
           </CommandList>
         </TabsContent>
         <div className="sc-footer" aria-hidden="true">

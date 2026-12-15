@@ -6,7 +6,7 @@ import test from 'node:test';
 import { arxivPaper } from './arxiv-records.ts';
 import { encodePaperKey, parsePaperKey } from '../utils/public-navigation.ts';
 import { openAlexClient } from './open-alex-client.ts';
-import { fetchOpenReviewPaper, findArxivPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
+import { fetchOpenReviewPaper, findArxivPaper, findDoiPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
 
 // PAP-88: the public paper page opens a DOI as one OpenAlex work, which is
 // free and never refused by the Worker's budget. It used to ask for a works
@@ -284,4 +284,149 @@ test('a search cancelled right after it started sends neither request', async ()
   controller.abort();
   await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
   assert.equal(asked, 0);
+});
+
+test('a searched DOI is the request the paper page makes for it, and a cancelled search sends none', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  t.after(() => {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  const urls: string[] = [];
+  const answering = (response: () => Response | Promise<Response>) => {
+    urls.length = 0;
+    openAlexClient.clearMemoryCache();
+    openAlexClient.fetchImpl = async input => {
+      const url = new URL(String(input));
+      urls.push(`${url.origin}${url.pathname}`);
+      return response();
+    };
+  };
+
+  answering(() => Response.json(WORK));
+  const paper = await findDoiPaper('10.7717/peerj.4375');
+  assert.deepEqual(urls, ['https://api.papertok.app/openalex/works/doi:10.7717/peerj.4375']);
+  assert.equal(paper?.title, 'The state of OA');
+  // The page then opens it from the cache, asking nothing more.
+  assert.equal((await loadPaperByIdentity(doiKey('10.7717/peerj.4375')))?.title, 'The state of OA');
+  assert.equal(urls.length, 1);
+
+  answering(() => Response.json({ error: 'Not found' }, { status: 404 }));
+  assert.equal(await findDoiPaper('10.1000/missing'), null);
+
+  answering(() => Response.json({ error: 'Service unavailable' }, { status: 503 }));
+  await assert.rejects(findDoiPaper('10.1000/down'), (error: { status?: number }) => error.status === 503);
+
+  answering(() => Response.json(WORK));
+  await assert.rejects(findDoiPaper('10.7717/peerj.4375', { signal: AbortSignal.abort() }), (error: Error) => error.name === 'AbortError');
+  const controller = new AbortController();
+  const cancelledAtOnce = findDoiPaper('10.7717/peerj.4375', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelledAtOnce, (error: Error) => error.name === 'AbortError');
+  assert.deepEqual(urls, [], 'nothing sent');
+
+  let release = () => {};
+  answering(() => new Promise<Response>(resolve => { release = () => resolve(Response.json(WORK)); }));
+  const waiting = new AbortController();
+  const searching = findDoiPaper('10.7717/peerj.4375', { signal: waiting.signal });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(urls.length, 1, 'in flight before the cancellation');
+  waiting.abort();
+  await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
+  release();
+});
+
+test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex queue', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  const sent: string[] = [];
+  const held: Array<() => void> = [];
+  const pending: Array<Promise<unknown>> = [];
+  t.after(async () => {
+    // A failed assertion must not leave the shared queue full, nor let what
+    // still waits in it reach the real fetch once that is restored.
+    openAlexClient.fetchImpl = async () => Response.json({ results: [] });
+    held.splice(0).forEach(release => release());
+    await Promise.allSettled(pending);
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  openAlexClient.fetchImpl = async input => {
+    const url = new URL(String(input));
+    sent.push(url.pathname);
+    if (url.pathname.includes('/works/doi:')) return Response.json(WORK);
+    return new Promise<Response>(resolve => { held.push(() => resolve(Response.json({ results: [] }))); });
+  };
+
+  // Two lookups in flight fill the queue's width; a third waits behind them.
+  const lookups = ['A1', 'A2', 'A3'].map(id => openAlexClient.fetch(`https://api.openalex.org/authors/${id}`, { retries: 0 }));
+  pending.push(...lookups);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2']);
+
+  const searching = findDoiPaper('10.7717/peerj.4375');
+  pending.push(searching);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2', '/openalex/works/doi:10.7717/peerj.4375']);
+  assert.equal((await searching)?.title, 'The state of OA');
+
+  // Each answered lookup lets the next one out; answer all three.
+  for (let answered = 0; answered < 3; answered += 1) {
+    held.shift()?.();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  await Promise.all(lookups);
+});
+
+test('a cancelled DOI search cancels its request, so the next DOI goes out while the feed\'s lookups hold the queue', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  const sent: string[] = [];
+  const held: Array<() => void> = [];
+  const pending: Array<Promise<unknown>> = [];
+  t.after(async () => {
+    // A failed assertion must not leave the shared queue full, nor let what
+    // still waits in it reach the real fetch once that is restored.
+    openAlexClient.fetchImpl = async () => Response.json({ results: [] });
+    held.splice(0).forEach(release => release());
+    await Promise.allSettled(pending);
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  // OpenAlex answers the finished DOI at once and holds everything else until
+  // it is released or its request is cancelled.
+  openAlexClient.fetchImpl = async (input, init) => {
+    const url = new URL(String(input));
+    sent.push(url.pathname);
+    if (url.pathname.endsWith('/works/doi:10.7717/peerj.4375')) return Response.json(WORK);
+    return new Promise<Response>((resolve, reject) => {
+      held.push(() => resolve(Response.json({ results: [] })));
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+  };
+
+  const lookups = ['A1', 'A2'].map(id => openAlexClient.fetch(`https://api.openalex.org/authors/${id}`, { retries: 0 }));
+  pending.push(...lookups);
+  // A pause while typing searched the DOI's first half.
+  const typing = new AbortController();
+  const superseded = findDoiPaper('10.7717/peer', { signal: typing.signal });
+  pending.push(superseded);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2', '/openalex/works/doi:10.7717/peer']);
+
+  typing.abort();
+  await assert.rejects(superseded, (error: Error) => error.name === 'AbortError');
+  const finished = findDoiPaper('10.7717/peerj.4375');
+  pending.push(finished);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent.slice(3), ['/openalex/works/doi:10.7717/peerj.4375'], 'sent before the feed\'s lookups answer');
+  assert.equal((await finished)?.title, 'The state of OA');
 });
