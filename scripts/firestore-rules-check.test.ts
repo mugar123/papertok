@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { compareFieldOverrides, compareIndexes, compareRules, firestoreWriteCases, reportContract } from './firestore-rules-check.ts';
@@ -178,4 +179,27 @@ test('the settings contract writes the versions the web writes today', () => {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   assert.deepEqual(cases.get('privacy notice setting')?.request.resource?.data, { shownVersion: PRIVACY_POLICY_VERSION });
   assert.deepEqual(cases.get('fit survey setting')?.request.resource?.data, { askedVersion: version });
+});
+
+test('the web modules that load beside the CI credential import nothing', () => {
+  // Load the check in a fresh process and record every import it resolves.
+  const script = new URL('./firestore-rules-check.ts', import.meta.url).href;
+  const probe = `
+    import { registerHooks } from 'node:module';
+    const imports = [];
+    registerHooks({ resolve(specifier, context, next) {
+      const result = next(specifier, context);
+      imports.push({ parent: context.parentURL, url: result.url });
+      return result;
+    } });
+    await import(${JSON.stringify(script)});
+    console.log(JSON.stringify(imports));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', probe], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const imports = JSON.parse(result.stdout) as { parent?: string; url: string }[];
+  const webModules = ['../src/legal/privacy-policy.ts', '../src/utils/author-metrics.ts', '../src/utils/profile-writes.ts',
+    '../src/utils/user-settings.ts'].map(path => new URL(path, import.meta.url).href);
+  const fromScript = imports.filter(({ parent, url }) => parent === script && !url.startsWith('node:')).map(({ url }) => url);
+  assert.deepEqual(fromScript.sort(), webModules);
+  assert.deepEqual(imports.filter(({ parent }) => parent && webModules.includes(parent)), []);
 });

@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// These web modules load in the CI step that holds FIREBASE_RULES_READER_KEY.
+// Keep them free of imports (`import type` is erased), so that no other code
+// runs beside the key. firestore-rules-check.test.ts checks this.
 import { PRIVACY_POLICY_VERSION } from '../src/legal/privacy-policy.ts';
 import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPT_SLOTS, AUTHOR_METRIC_RECEIPTS } from '../src/utils/author-metrics.ts';
 import { interestPreferencesWrite, onboardingProfileWrite } from '../src/utils/profile-writes.ts';
