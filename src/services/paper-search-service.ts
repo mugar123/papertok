@@ -100,10 +100,12 @@ function arxivReference(text: string) {
 // path may be percent-encoded (`10.1016%2FS0140-6736%2820%2930183-5`).
 const DOI_LINK = /^(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\//i;
 // What a copied reference leaves around a DOI: quotes or brackets before it,
-// and after it their closing half, the sentence's `.`, `,`, `;` or `:`, or a
-// link's closing slash.
+// and after it their closing half, the sentence's `.`, `,`, `;`, `:` or `…`,
+// or a link's closing slash. Some PDFs and pages also copy a zero-width space
+// or byte-order mark at either end.
+const EDGE_SPACE = /^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g;
 const OPENING_MARKS = /^["'\u201C\u2018\u00AB([<]+/;
-const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
+const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '\u2026', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
 const BRACKETS: Record<string, string> = { ')': '(', ']': '[', '>': '<' };
 
 /**
@@ -136,7 +138,7 @@ function withoutClosingPunctuation(doi: string) {
  * arXiv id, and one it cannot read is searched as text.
  */
 export function doiFromSearchText(value: unknown) {
-  let text = String(value || '').trim().replace(OPENING_MARKS, '');
+  let text = String(value || '').replace(EDGE_SPACE, '').replace(OPENING_MARKS, '');
   const link = DOI_LINK.test(text);
   if (link) text = text.replace(DOI_LINK, '').replace(/[?#].*$/, '');
   // Trimmed before decoding: a link's encoded `%3A` or `%29` is the DOI's own.

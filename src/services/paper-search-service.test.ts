@@ -722,6 +722,13 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     // What a link encodes is the DOI's own, kept as it is.
     ['https://doi.org/10.1000/x%3A', '10.1000/x:'],
     ['https://doi.org/10.1000/x%29.', '10.1000/x)'],
+    // Copied from a PDF or a page: a zero-width space or byte-order mark at
+    // either end, or the reference trailing off.
+    ['10.1038/nature14539\u200B', '10.1038/nature14539'],
+    ['\uFEFF10.1038/nature14539 \u200B', '10.1038/nature14539'],
+    ['https://doi.org/10.1038/nature14539\u200D', '10.1038/nature14539'],
+    ['10.1038/nature14539\u2026', '10.1038/nature14539'],
+    ['(10.1038/nature14539)\u2026', '10.1038/nature14539'],
     // A SICI DOI may end in `#`; only a link has a fragment.
     ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-#', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-#'],
   ];
