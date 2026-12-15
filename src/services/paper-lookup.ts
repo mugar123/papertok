@@ -165,10 +165,12 @@ export async function findArxivPaper(arxivId: string, {
 }
 
 /**
- * The paper a DOI names, for a search result: the record the paper page opens
- * for that DOI (`loadPaperByIdentity`), so a DOI the page can open is one the
- * search finds. Null when OpenAlex holds no work with that DOI; a failure
- * rejects. As for `findArxivPaper`, a search cancelled before the request
+ * The paper a DOI names, for a search result: the request the paper page
+ * sends for that DOI (`fetchPaperByWorkId`), so a DOI the page can open is one
+ * the search finds, and the page then reads it from the cache. Unlike the
+ * page's, it goes ahead of the feed's lookups in the OpenAlex queue, as the
+ * text search it replaces did: the search waits 5 s for it. Null when
+ * OpenAlex holds no work with that DOI; a failure rejects. As for `findArxivPaper`, a search cancelled before the request
  * sends nothing, and one cancelled while waiting stops waiting, but the
  * request itself runs on and lands in the cache the paper page reads.
  */
@@ -177,7 +179,7 @@ export async function findDoiPaper(doi: string, { signal }: { signal?: AbortSign
   // A microtask later, like each of `findArxivPaper`'s requests.
   const found = Promise.resolve().then(() => {
     signal?.throwIfAborted();
-    return loadPaperByIdentity({ type: 'doi', value: doi });
+    return fetchPaperByWorkId('doi', doi, { priority: true });
   });
   return signal ? Promise.race([found, rejectOnAbort(signal)]) : found;
 }

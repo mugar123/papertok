@@ -337,3 +337,40 @@ test('a searched DOI is the request the paper page makes for it, and a cancelled
   await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
   release();
 });
+
+test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex queue', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  t.after(() => {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  const sent: string[] = [];
+  const held: Array<() => void> = [];
+  openAlexClient.fetchImpl = async input => {
+    const url = new URL(String(input));
+    sent.push(url.pathname);
+    if (url.pathname.includes('/works/doi:')) return Response.json(WORK);
+    return new Promise<Response>(resolve => { held.push(() => resolve(Response.json({ results: [] }))); });
+  };
+
+  // Two lookups in flight fill the queue's width; a third waits behind them.
+  const lookups = ['A1', 'A2', 'A3'].map(id => openAlexClient.fetch(`https://api.openalex.org/authors/${id}`, { retries: 0 }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2']);
+
+  const searching = findDoiPaper('10.7717/peerj.4375');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2', '/openalex/works/doi:10.7717/peerj.4375']);
+  assert.equal((await searching)?.title, 'The state of OA');
+
+  // Each answered lookup lets the next one out; answer all three.
+  for (let answered = 0; answered < 3; answered += 1) {
+    held.shift()?.();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  await Promise.all(lookups);
+});

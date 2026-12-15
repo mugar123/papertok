@@ -1892,11 +1892,15 @@ export async function fetchPaperByArxivIdViaOpenAlex(arxivId: unknown, { timeout
  * interaction document as one made on the card. A paper opened by DOI keeps
  * the id the DOI list gave it.
  *
+ * `priority` is for a reader waiting on the answer, as in search: the
+ * request goes ahead of the feed's enrichment and followed-entity lookups in
+ * the shared OpenAlex queue. It is not part of the cache key.
+ *
  * `openAlexJson` is injectable for the test: the shared client binds
  * `globalThis.fetch` when the module loads, so swapping the global would not
  * reach it.
  */
-export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
+export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; priority?: boolean; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
   const kind = String(type || '').toLowerCase();
   const clean = String(value || '').trim();
   const doi = kind === 'doi' ? normalizePublicDoi(clean) : '';
@@ -1917,6 +1921,7 @@ export async function fetchPaperByWorkId(type: unknown, value: unknown, options:
       timeoutMs: options.timeoutMs ?? 8000,
       retries: 0,
       cacheTtlMs: 5 * 60 * 1000,
+      priority: options.priority,
     });
     const work = answer && 'results' in answer ? answer.results?.[0] : answer as OpenAlexWork | null;
     if (!work?.id) return null;
