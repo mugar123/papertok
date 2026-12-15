@@ -44,6 +44,10 @@ function createCaches(db: D1Database) {
     db,
     // About 16,000 current 256-byte vectors at 512 charged bytes each.
     vectors: new FeedCache<number, Int8Array>(8 * 1024 * 1024),
+    // The candidates' terms beside their vectors while `LEXICAL_RANKING` is
+    // `hybrid` (paper-store.ts), null for a vector stored without them: about
+    // 16,000 of about 190 bytes at 446 charged bytes each. Empty otherwise.
+    lexicalTerms: new FeedCache<number, Uint32Array | null>(7 * 1024 * 1024),
     notable: new FeedCache<string, Set<number>>(2 * 1024 * 1024),
   };
 }

@@ -207,6 +207,30 @@ test('a failed D1 author write reuses the relay answer and the nightly run refre
   assert.deepEqual(db.prepare('SELECT author_id, h_index FROM openalex_author_impact ORDER BY author_id').all().map(Object.values), [['A8', 7], ['A9', 7]]);
 });
 
+test("with LEXICAL_RANKING set, the run fills in the terms of vectors stored without them after embedding; without it the run has no such step", async t => {
+  providers(t);
+  for (const ranking of [undefined, 'index']) {
+    const { env, db } = corpus();
+    if (ranking) Object.assign(env, { LEXICAL_RANKING: ranking });
+    await ingestPapers(env, [{ paper: paper('2610.30011', 'Terms for an older vector'), lanes: ['cs.CL'] }, { paper: paper('2610.30012', 'Terms for a new vector'), lanes: ['cs.CL'] }]);
+    // A vector an earlier Worker stored without terms.
+    const older = db.prepare("SELECT work_id FROM work_keys WHERE key = 'arxiv:2610.30011'").get()!.work_id;
+    db.prepare("INSERT INTO work_vectors (work_id, embedding) VALUES (?, x'01')").run(older);
+    const { step, steps } = workflowStep({ skipLanes: true });
+    await runPaperHarvest(env, dailyRun(), step);
+    const lexicalSteps = steps.filter(name => name.startsWith('lexical terms '));
+    const withoutTerms = db.prepare('SELECT count(*) AS n FROM work_vectors WHERE terms IS NULL').get()!.n;
+    if (ranking) {
+      assert.deepEqual(lexicalSteps, ['lexical terms 0', 'lexical terms 1']);
+      assert.equal(steps[steps.indexOf('lexical terms 0') - 1], 'embed 0', 'right after the embed phase');
+      assert.equal(withoutTerms, 0);
+    } else {
+      assert.deepEqual(lexicalSteps, []);
+      assert.equal(withoutTerms, 2, 'the column stays NULL');
+    }
+  }
+});
+
 test('open and closed articles are embedded before backfill and maintenance without repeating unchanged text', async t => {
   providers(t);
   const { env, db, texts } = corpus();

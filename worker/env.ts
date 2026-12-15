@@ -21,6 +21,7 @@ export type WorkerEnv = {
   | 'GEMINI_API_KEY'
   | 'GETFTR_API_KEY'
   | 'GETFTR_API_URL'
+  | 'LEXICAL_RANKING'
   | 'MCP_AGENT_TOKEN_SECRET'
   | 'NAN_API_KEY'
   | 'NASA_ADS_API_TOKEN'

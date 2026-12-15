@@ -6,7 +6,7 @@ import type { WorkerEnv } from './env.ts';
 import type { LaneJob } from './paper-sources.ts';
 import type { UpstreamError } from './provider-runtime.ts';
 
-import { CORPUS_DAYS, daysFromNow, embedPending, embedWorks, evictExpired, thinLeaves, thinLeavesReport } from './paper-store.ts';
+import { CORPUS_DAYS, daysFromNow, embedPending, embedWorks, evictExpired, fillLexicalTerms, lexicalRanking, thinLeaves, thinLeavesReport } from './paper-store.ts';
 import { ARXIV_HARVEST_SETS, FOLLOWED_SOURCES, SOURCES, SourceRefused, backfillLane, categoryLaneJobs, followedLaneJob, harvestArxivPage, harvestLane, notableLaneJobs } from './paper-sources.ts';
 import { AuthorRateLimit, computePaperQuality, loadPaperAuthorImpact, prunePaperQuality } from './paper-quality.ts';
 import { enrichPending } from './paper-enrichment.ts';
@@ -17,6 +17,13 @@ export const PAPER_HARVEST_CRON = '30 2 * * *';
 // arXiv asks harvesters to pause between requests; a 503 carries its own wait.
 const PAGE_GAP = '5 seconds';
 const EMBED_STEP_PAPERS = 256;
+// While `LEXICAL_RANKING` is set (paper-store.ts), a run fills in the terms of
+// up to 50,000 vectors stored without them, at about 0.3 ms of CPU each
+// measured in Node: some 15 s of a run whose first invocation passed 120 s on
+// five of seven nights (`cpu_ms`, wrangler.toml). The about 459,000 vectors of
+// December 2026 take about ten runs, two D1 calls a step.
+const LEXICAL_STEP_PAPERS = 2_000;
+const LEXICAL_STEPS = 25;
 // 25 to 50 papers per OpenAlex call: a step of 500 is about 20 calls, and a
 // run's ENRICH_STEPS about 3,000 units of the nightly run's 3,700 of the
 // harvest's share of the day (provider-runtime.ts). A larger backlog drains
@@ -191,6 +198,15 @@ async function embedAll(env: WorkerEnv, step: WorkflowStep, lanes?: string[], ph
   }
 }
 
+async function fillAllLexicalTerms(env: WorkerEnv, step: WorkflowStep) {
+  let after = 0;
+  for (let batch = 0; batch < LEXICAL_STEPS; batch += 1) {
+    const last = await step.do(`lexical terms ${batch}`, PAGE_STEP, () => fillLexicalTerms(env, LEXICAL_STEP_PAPERS, after));
+    if (last === null) break;
+    after = last;
+  }
+}
+
 /**
  * A phase that failed past its step's retries is logged and passed over: the
  * corpus is the feed's only source, so one provider's outage must not cost the
@@ -339,6 +355,7 @@ export async function runPaperHarvest(env: WorkerEnv, event: Readonly<WorkflowEv
     }
   });
   await phase('embed', () => embedAll(env, step));
+  if (lexicalRanking(env) !== 'off') await phase('lexical terms', () => fillAllLexicalTerms(env, step));
   // Each retry replays at most the lane's backfillPages allowance.
   for (const job of categoryLaneJobs().filter(job => SOURCES[job.source].backfillPages)) {
     for (let round = 0; round < BACKFILL_STEPS; round += 1) {

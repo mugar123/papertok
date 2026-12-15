@@ -487,7 +487,7 @@ Records of one paper from several sources merge with `PaperBuilder.merge` into t
 When the source a row was built from lists the paper again, as arXiv does with a new version, its title and abstract replace the stored ones; other sources only fill a missing abstract. A listing without an abstract keeps the stored one, unless that opens as a funding note, thanks or a disclaimer (`opensAsFrontMatter`): a row filed with one before `isPlausibleAbstract` refused it loses it when its source lists the paper again, which also drops its vector; the paper then awaits an abstract, which a young paper's retries and the 14-day refresh look for in the other sources (steps 3 and 5). Hugging Face copies arXiv's title and abstract, so a row it started takes arXiv's new versions and not its own copy. That change drops the vector too. After the arXiv sets, each run copies the vectors of the arXiv-only store (migration 0001) to rows that have none, but only while a row keeps the title and abstract that vector was computed from.
 
 ```bash
-npx wrangler d1 migrations apply PAPER_STORE --local        # or --remote before deploying (0012 before the Worker that writes `arrived`, above; 0014 before the nightly paper-quality step, 0015 before enabling quality in For You, and 0016, an index the retry of OpenAlex's misses reads (step 5), before or after its Worker, but outside the 02:30 UTC harvest and the readers' busiest hours: building it reads every row of `works` once (several seconds, during which D1 answers nothing else), and without it that query reads nearly every work; 0011 came after its deploy: step 3)
+npx wrangler d1 migrations apply PAPER_STORE --local        # or --remote before deploying (0012 before the Worker that writes `arrived`, above; 0014 before the nightly paper-quality step, 0015 before enabling quality in For You, and 0016, an index the retry of OpenAlex's misses reads (step 5), before or after its Worker, but outside the 02:30 UTC harvest and the readers' busiest hours: building it reads every row of `works` once (several seconds, during which D1 answers nothing else), and without it that query reads nearly every work; 0017, the hybrid ranker prototype's column and an index of the vectors without terms (below), before setting `LEXICAL_RANKING`, outside the 02:30 UTC harvest and the readers' busiest hours: building the index reads every row of `work_vectors` once, during which D1 answers nothing else. A Worker without the variable ignores both, so the next `migrations apply` may take 0017 along, and then the same hours apply; 0011 came after its deploy: step 3)
 npx wrangler dev --port 8787 --test-scheduled
 curl "http://localhost:8787/__scheduled?cron=30+2+*+*+*"    # starts a harvest on local D1; embeddings use the remote AI binding; also runs the receipt cleanup against the Firestore project in .dev.vars
 curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"     # one ping of local D1
@@ -520,6 +520,27 @@ npx wrangler d1 execute PAPER_STORE --remote --command "UPDATE works SET enrich_
 ```
 
 The older version then refreshes each of those rows once its `enriched_at` is more than 14 days old. As with the mark above, a harvest that was running at the rollback can still write -1: if one is running, run the update again when it ends. Once current code is deployed again, those rows read as counted: their retries no longer ask Crossref, and their refresh does.
+
+### Hybrid ranker prototype
+
+`LEXICAL_RANKING` turns on a prototype that ranks For you by a paper's words as well as its vector (`worker/lexical-terms.ts`). It is unset in `wrangler.toml`, and any value other than `index` or `hybrid` leaves it off. While it is off, the store neither reads nor writes `work_vectors.terms` and ranks as before (`paper-store.test.ts` compares the pages with and without the column).
+
+- `index`: each embedding stores the paper's 48 most frequent words and word pairs, stop words left out, in the row of its vector: about 190 bytes as little-endian 32-bit entries `id << 8 | count`. After the `embed` phase, the harvest's `lexical terms` phase fills in the vectors stored without terms, up to 50,000 a run (about ten runs for the 459,000 vectors of December 2026). It reads the vectors without terms through migration 0017's partial index, in work id order, so once every vector has terms it reads nothing more.
+- `hybrid`: as `index`, and a page with likes blends the embedding's cosine to the closest like with the terms' mean cosine with the likes, TF-IDF over the candidates and likes the ranking reads. Each half weighs 0.5 (`LEXICAL_SHARE`, not tuned), with the terms' cosine replaced by its rank among the candidates, mapped onto the embedding's cosines: the closest terms take the highest cosine any candidate has, so the blend stays within the embedding's range and a word match cannot outweigh a rejection more than the best embedding match could. A candidate whose terms are not stored yet counts as sharing no word with the likes. The terms come in the same row as the vectors, so a ranking reads no more rows. A page without likes, the notable papers and `_semanticScore` stay the embedding's.
+
+Both values need migration [0017](migrations/0017-work-vectors-lexical-terms.sql), which adds the nullable column and a partial index of the vectors without terms. Adding the column rewrites no rows, but building the index reads every row of `work_vectors` once, so apply it outside the 02:30 UTC harvest and the readers' busiest hours. Apply it before setting either value, and check that the column exists (`terms` is in the list) before setting the variable: no code checks for it. Without the column, either value makes every embedding fail after it has reserved its tokens and called Workers AI, and each step's retries claim more papers, so one night can spend the day's embedding budget and leave new papers without vectors until 00:00 UTC. `hybrid` also makes every For you request with a like or rejection fail.
+
+```bash
+npx wrangler d1 execute PAPER_STORE --remote --command "PRAGMA table_info(work_vectors)"
+```
+
+Set the variable under `[vars]` in `wrangler.toml`, through a pull request, which records the authorization below. A value set in the Cloudflare dashboard is dropped by the next deploy, because `wrangler.toml` has a `[vars]` table and no `keep_vars`. Set `index` first, and `hybrid` only once fewer than 1% of the vectors (about 4,600) are still without terms. This count reads the partial index, not the table:
+
+```bash
+npx wrangler d1 execute PAPER_STORE --remote --command "SELECT COUNT(*) FROM work_vectors WHERE terms IS NULL"
+```
+
+Turning on `hybrid` changes how For you ranks for every reader, so it needs authorization (`AGENTS.md`). Turning it on or off changes the ranking digest, so each reader's kept order is ranked again once. To turn the prototype off, remove the variable. Leave the column and the index in place: a Worker without the variable ignores both, and `ALTER TABLE work_vectors DROP COLUMN terms` (after `DROP INDEX work_vectors_without_terms`) rewrites the whole table (about 233 MB), which blocks D1 while it runs.
 
 ### Nightly paper quality
 

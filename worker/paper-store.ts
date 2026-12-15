@@ -21,6 +21,8 @@ import { ARXIV_FEED_AREAS, givesArxivCategories, isArxivCategory } from '../src/
 import { MAX_LIMIT as LEDGER_MAX_LIMIT, reserveRequestQuota } from './request-quota-ledger.ts';
 import { isKeywordLane } from './keyword-lanes.ts';
 import { feedCaches } from './feed-cache.ts';
+import { lexicalProfile, lexicalSimilarity, lexicalTerms, lexicalWeighting, unpackLexicalTerms } from './lexical-terms.ts';
+import type { LexicalVector } from './lexical-terms.ts';
 
 // The paper corpus: every source the feed reads, harvested once a day
 // (paper-harvest.ts), merged into one row per paper, enriched and embedded
@@ -133,7 +135,19 @@ export class PaperStoreError extends Error {
   }
 }
 
-export type StoreEnv = Pick<WorkerEnv, 'PAPER_STORE' | 'REQUEST_QUOTA_LEDGER' | 'EMBEDDING_DAILY_TOKEN_LIMIT'> & EmbeddingEnv;
+export type StoreEnv = Pick<WorkerEnv, 'PAPER_STORE' | 'REQUEST_QUOTA_LEDGER' | 'EMBEDDING_DAILY_TOKEN_LIMIT' | 'LEXICAL_RANKING'> & EmbeddingEnv;
+
+/**
+ * The hybrid ranker prototype (worker/lexical-terms.ts), off unless set.
+ * `index` stores each paper's terms with its vector and fills them in for the
+ * vectors stored without them; `hybrid` does that and also ranks a page that
+ * has likes by the embedding and the terms together. Both need migration 0017.
+ * Any other value is off: the store then neither reads nor writes
+ * `work_vectors.terms`, and ranks as it did before the prototype.
+ */
+export function lexicalRanking(env: Pick<StoreEnv, 'LEXICAL_RANKING'>) {
+  return env.LEXICAL_RANKING === 'index' || env.LEXICAL_RANKING === 'hybrid' ? env.LEXICAL_RANKING : 'off';
+}
 
 /** A paper a source returned, and the lanes that source listed it under. */
 export interface Harvested { paper: Partial<Paper>; lanes: string[] }
@@ -173,6 +187,10 @@ export function readVector(value: unknown) {
   // -128 to -1, as a callback per byte would, at a twentieth of the CPU.
   return new Int8Array(value as number[]);
 }
+
+// A vector's terms read as `hex(terms)` (`LEXICAL_RANKING`): `hex(NULL)` is
+// the empty string, a vector stored before its terms.
+const termsOf = (value: string | undefined) => (value ? unpackLexicalTerms(readVector(value)) : null);
 
 // Normalize once per ranking: MMR compares each candidate many times, and a
 // vector cut by migration 0004 is no longer a unit vector. A loop gives the
@@ -1062,16 +1080,52 @@ async function embedRows(env: StoreEnv, rows: Array<{ id: number; paper: string 
     return 0;
   }
   const vectors = await embedTexts(env, texts);
-  const embedded = rows.flatMap((row, index) => (vectors[index] ? [{ id: row.id, vector: vectors[index] }] : []));
-  // Two parameters a row, under D1's hundred per statement.
+  const embedded = rows.flatMap((row, index) => (vectors[index] ? [{ id: row.id, vector: vectors[index], text: texts[index] }] : []));
   const statements = [];
-  for (let start = 0; start < embedded.length; start += 50) {
-    const chunk = embedded.slice(start, start + 50);
-    statements.push(db.prepare(`INSERT OR REPLACE INTO work_vectors (work_id, embedding) VALUES ${chunk.map(() => '(?, ?)').join(',')}`)
-      .bind(...chunk.flatMap(row => [row.id, row.vector.buffer])));
+  if (lexicalRanking(env) === 'off') {
+    // Two parameters a row, under D1's hundred per statement.
+    for (let start = 0; start < embedded.length; start += 50) {
+      const chunk = embedded.slice(start, start + 50);
+      statements.push(db.prepare(`INSERT OR REPLACE INTO work_vectors (work_id, embedding) VALUES ${chunk.map(() => '(?, ?)').join(',')}`)
+        .bind(...chunk.flatMap(row => [row.id, row.vector.buffer])));
+    }
+  } else {
+    // The terms of the text embedded, in the same row: three parameters a row.
+    for (let start = 0; start < embedded.length; start += 33) {
+      const chunk = embedded.slice(start, start + 33);
+      statements.push(db.prepare(`INSERT OR REPLACE INTO work_vectors (work_id, embedding, terms) VALUES ${chunk.map(() => '(?, ?, ?)').join(',')}`)
+        .bind(...chunk.flatMap(row => [row.id, row.vector.buffer, lexicalTerms(row.text).buffer])));
+    }
   }
   if (statements.length) await db.batch(statements);
   return embedded.length;
+}
+
+/**
+ * Stores the terms (`lexicalTerms`) of up to `limit` vectors stored without
+ * them, in work id order after `after` (migration 0017's partial index holds
+ * only those), from the title and abstract their vector was made from. Returns the last work id it read, from which the next
+ * call goes on, or null when none was left. Only while `LEXICAL_RANKING` is
+ * set: migration 0017 must be applied.
+ */
+export async function fillLexicalTerms(env: StoreEnv, limit: number, after = 0) {
+  if (lexicalRanking(env) === 'off') return null;
+  const db = database(env);
+  const { results } = await db.prepare(`SELECT v.work_id AS id, w.paper ->> 'title' AS title, w.paper ->> 'abstract' AS abstract
+      FROM work_vectors v JOIN works w ON w.id = v.work_id
+      WHERE v.terms IS NULL AND v.work_id > ? ORDER BY v.work_id LIMIT ?`)
+    .bind(after, limit).all<{ id: number; title: string | null; abstract: string | null }>();
+  if (results.length === 0) return null;
+  const statements = [];
+  // Two parameters a row, within D1's 100 a statement.
+  for (let start = 0; start < results.length; start += 50) {
+    const chunk = results.slice(start, start + 50);
+    statements.push(db.prepare(`UPDATE work_vectors SET terms = t.column2 FROM (VALUES ${chunk.map(() => '(?, ?)').join(',')}) AS t
+        WHERE work_vectors.work_id = t.column1 AND work_vectors.terms IS NULL`)
+      .bind(...chunk.flatMap(row => [row.id, lexicalTerms(embeddingText({ title: row.title ?? undefined, abstract: row.abstract ?? undefined })).buffer])));
+  }
+  await db.batch(statements);
+  return results.at(-1)!.id;
 }
 
 // How long a pass holds the papers it embeds: longer than the harvest step that
@@ -1177,15 +1231,18 @@ export function rankBySimilarity<T extends { embedding: Int8Array | null; publis
  * request normalizes each candidate and like once, however many interest
  * groups rank it.
  */
-function rankByUnitVectors<T extends Pick<Candidate, 'published' | 'quality'>>(rows: T[], unitOf: (row: T) => Float64Array | null, likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order, seedVectors }: { now: number; order: keyof typeof RECENCY_WEIGHT; seedVectors?: ReadonlySet<Float64Array> }) {
+function rankByUnitVectors<T extends Pick<Candidate, 'published' | 'quality'>>(rows: T[], unitOf: (row: T) => Float64Array | null, likedVectors: Float64Array[], rejectedVectors: Float64Array[], { now, order, seedVectors, lexical }: { now: number; order: keyof typeof RECENCY_WEIGHT; seedVectors?: ReadonlySet<Float64Array>; lexical?: LexicalBlend<T> }) {
   const scoreOf = scorer(likedVectors, rejectedVectors, { now, order, seedVectors });
+  const similarities: number[] = [];
   const ranked = rows
     .map(row => {
       const embedding = unitOf(row);
-      const { score, semanticScore, fromSeed } = scoreOf(embedding, row);
+      const { score, semanticScore, fromSeed, similarity } = scoreOf(embedding, row);
+      if (lexical) similarities.push(similarity);
       return { row, embedding, score, semanticScore, fromSeed };
-    })
-    .sort((a, b) => scoreOrder(a.score, a.row.published, b.score, b.row.published));
+    });
+  if (lexical && likedVectors.length) blendLexical(ranked, similarities, lexical);
+  ranked.sort((a, b) => scoreOrder(a.score, a.row.published, b.score, b.row.published));
   if (!likedVectors.length && !rejectedVectors.length) return ranked;
   // Limit both the pool and selected prefix: a full 4,000 x 4,000 MMR pass
   // would dominate Worker CPU. The untouched tail remains available.
@@ -1224,8 +1281,54 @@ function scorer(likedVectors: Float64Array[], rejectedVectors: Float64Array[], {
     // A fixed scale keeps an uninformative page from stretching its best
     // match to 100%. The client's contribution is bounded independently.
     const semanticScore = Math.max(0, Math.min(1, (similarity - 0.4) / 0.4)) - negative;
-    return { score: similarity - NEGATIVE_WEIGHT * negative + recency + bonus, semanticScore, fromSeed };
+    return { score: similarity - NEGATIVE_WEIGHT * negative + recency + bonus, semanticScore, fromSeed, similarity };
   };
+}
+
+/** The share of a candidate's similarity that its terms decide in a hybrid ranking: not tuned. */
+const LEXICAL_SHARE = 0.5;
+
+/** A ranking's terms: each row's TF-IDF vector over the pool, and the mean of the examples'. */
+interface LexicalBlend<T> { vectorOf: (row: T) => LexicalVector | null; profile: ReadonlyMap<number, number> }
+
+/**
+ * Blends each candidate's similarity to the likes with its terms' similarity
+ * to them: (1 - LEXICAL_SHARE) of the embedding's cosine to the closest like,
+ * and LEXICAL_SHARE of the terms' rank mapped onto the embedding's cosines.
+ * The candidate whose terms are closest to the likes takes the highest cosine
+ * any candidate has, the next one the next, and so on (tied terms share the
+ * mean of their places), so the blended similarity stays within the range the
+ * embedding gives and a word match cannot outweigh a rejection more than the
+ * embedding's best match could. A candidate with a vector but no terms yet
+ * counts as sharing no word with the likes; one without a vector keeps its
+ * score. Nothing changes when fewer than two candidates have terms or all
+ * score the same. The semantic score the app reads stays the embedding's.
+ */
+function blendLexical<T>(ranked: Array<{ row: T; embedding: Float64Array | null; score: number }>, similarities: number[], { vectorOf, profile }: LexicalBlend<T>) {
+  const entries: Array<{ index: number; lexical: number }> = [];
+  let withTerms = 0;
+  ranked.forEach(({ row, embedding }, index) => {
+    if (!embedding) return;
+    const vector = vectorOf(row);
+    if (vector) withTerms += 1;
+    entries.push({ index, lexical: vector ? lexicalSimilarity(profile, vector) : 0 });
+  });
+  if (withTerms < 2) return;
+  entries.sort((a, b) => a.lexical - b.lexical);
+  if (entries[0].lexical === entries.at(-1)!.lexical) return;
+  const cosines = Float64Array.from(entries, ({ index }) => similarities[index]).sort();
+  for (let first = 0; first < entries.length;) {
+    let last = first;
+    while (last + 1 < entries.length && entries[last + 1].lexical === entries[first].lexical) last += 1;
+    let sum = 0;
+    for (let place = first; place <= last; place += 1) sum += cosines[place];
+    const rescaled = sum / (last - first + 1);
+    for (let place = first; place <= last; place += 1) {
+      const { index } = entries[place];
+      ranked[index].score += LEXICAL_SHARE * (rescaled - similarities[index]);
+    }
+    first = last + 1;
+  }
 }
 
 interface DiversityCandidate { embedding: Float64Array | null; score: number }
@@ -1369,13 +1472,15 @@ function worksOf(keysById: Map<string, string[]>, found: Map<string, number>) {
  * rows the two reads it replaces did, its JSON value, its row and its work's
  * vector, and an id with two keys brings its vector twice.
  */
-async function findWorksWithVectors(db: D1Database, paperIds: string[], withVectors: string[]) {
+async function findWorksWithVectors(db: D1Database, paperIds: string[], withVectors: string[], withTerms = false) {
   const keysById = new Map(paperIds.map(id => [id, keysForPaperId(id)]));
   const vectorKeys = new Set(withVectors.flatMap(keysForPaperId));
   const otherKeys = [...new Set([...keysById.values()].flat())].filter(key => !vectorKeys.has(key));
   const statements: D1PreparedStatement[] = [];
   for (let start = 0; start < vectorKeys.size; start += 500) {
-    statements.push(db.prepare('SELECT k.key, k.work_id, hex(v.embedding) AS embedding FROM json_each(?) j JOIN work_keys k ON k.key = j.value LEFT JOIN work_vectors v ON v.work_id = k.work_id')
+    statements.push(db.prepare(withTerms
+      ? 'SELECT k.key, k.work_id, hex(v.embedding) AS embedding, hex(v.terms) AS terms FROM json_each(?) j JOIN work_keys k ON k.key = j.value LEFT JOIN work_vectors v ON v.work_id = k.work_id'
+      : 'SELECT k.key, k.work_id, hex(v.embedding) AS embedding FROM json_each(?) j JOIN work_keys k ON k.key = j.value LEFT JOIN work_vectors v ON v.work_id = k.work_id')
       .bind(JSON.stringify([...vectorKeys].slice(start, start + 500))));
   }
   for (let start = 0; start < otherKeys.length; start += 500) {
@@ -1384,15 +1489,19 @@ async function findWorksWithVectors(db: D1Database, paperIds: string[], withVect
   }
   const found = new Map<string, number>();
   const vectors = new Map<number, Int8Array>();
+  const terms = new Map<number, Uint32Array | null>();
   if (statements.length) {
-    for (const { results } of await db.batch<{ key: string; work_id: number; embedding?: string | null }>(statements)) {
+    for (const { results } of await db.batch<{ key: string; work_id: number; embedding?: string | null; terms?: string }>(statements)) {
       for (const row of results) {
         found.set(row.key, row.work_id);
-        if (row.embedding && !vectors.has(row.work_id)) vectors.set(row.work_id, readVector(row.embedding));
+        if (row.embedding && !vectors.has(row.work_id)) {
+          vectors.set(row.work_id, readVector(row.embedding));
+          if (withTerms) terms.set(row.work_id, termsOf(row.terms));
+        }
       }
     }
   }
-  return { works: worksOf(keysById, found), vectors };
+  return { works: worksOf(keysById, found), vectors, terms };
 }
 
 /** Keeps these liked works for KEEP_LIKED_DAYS, past their keeping date and outside every lane (`evictExpired`). */
@@ -1610,17 +1719,25 @@ function mergeLaneRows(lanes: string[], perLane: Array<{ results: LaneRow[] }>):
 // As hex text: D1 answers a BLOB as a JSON array of its bytes, about 840
 // bytes and 256 numbers to parse for a vector of 256, where its hex is one
 // string of 512 characters.
-async function readVectors(db: D1Database, workIds: number[]) {
+// With `withTerms` (`LEXICAL_RANKING` = `hybrid`), each vector's terms too,
+// from the same row: no more rows read. A vector stored without terms gives null.
+async function readVectors(db: D1Database, workIds: number[], withTerms = false) {
   const chunks: D1PreparedStatement[] = [];
   for (let start = 0; start < workIds.length; start += 2_000) {
-    chunks.push(db.prepare('SELECT v.work_id, hex(v.embedding) AS embedding FROM json_each(?) j JOIN work_vectors v ON v.work_id = j.value')
+    chunks.push(db.prepare(withTerms
+      ? 'SELECT v.work_id, hex(v.embedding) AS embedding, hex(v.terms) AS terms FROM json_each(?) j JOIN work_vectors v ON v.work_id = j.value'
+      : 'SELECT v.work_id, hex(v.embedding) AS embedding FROM json_each(?) j JOIN work_vectors v ON v.work_id = j.value')
       .bind(JSON.stringify(workIds.slice(start, start + 2_000))));
   }
   const vectors = new Map<number, Int8Array>();
-  for (const { results } of await db.batch<{ work_id: number; embedding: string }>(chunks)) {
-    results.forEach(row => vectors.set(row.work_id, readVector(row.embedding)));
+  const terms = new Map<number, Uint32Array | null>();
+  for (const { results } of await db.batch<{ work_id: number; embedding: string; terms?: string }>(chunks)) {
+    results.forEach(row => {
+      vectors.set(row.work_id, readVector(row.embedding));
+      if (withTerms) terms.set(row.work_id, termsOf(row.terms));
+    });
   }
-  return vectors;
+  return { vectors, terms };
 }
 
 export interface FeedFollow { type: PaperFollowMatch['type']; canonicalId: string; displayName?: string; lane: string }
@@ -1802,7 +1919,7 @@ const GROUPS_RANKING_WITHOUT_QUALITY = '2026-11-13';
  * other than a daily one without notable papers, the version of their
  * ranking, as a digest (`rankedBy`).
  */
-async function rankingInputs(lanes: string[], query: FeedQuery) {
+async function rankingInputs(lanes: string[], query: FeedQuery, hybrid: boolean) {
   // The groups in their order, which decides the group an area's article goes to.
   const groups = query.groups.map(group => ({
     categories: [...group.categories].sort(),
@@ -1821,6 +1938,8 @@ async function rankingInputs(lanes: string[], query: FeedQuery) {
     ...(query.sendsGroups && (query.order !== 'daily' || query.notable > 0) ? {
       groupsRanking: ranksWithQuality(query) ? GROUPS_RANKING : GROUPS_RANKING_WITHOUT_QUALITY,
     } : {}),
+    // A hybrid ranking (`LEXICAL_RANKING`) and the embedding's own keep their orders apart.
+    ...(hybrid ? { lexical: LEXICAL_SHARE } : {}),
   });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(inputs));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -1900,7 +2019,8 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
     ...(query.exact && query.skipsSeen ? { categories: [...query.categories].sort() } : {}),
     ...(query.walk ? { walk: query.walk } : {}),
   });
-  const rankedBy = await rankingInputs(lanes, query);
+  const hybrid = lexicalRanking(env) === 'hybrid';
+  const rankedBy = await rankingInputs(lanes, query, hybrid);
   const goesOn = query.page > 0 || query.continues;
   let step = Date.now();
   const kept = goesOn && cache ? await cache.get(cacheKey).catch(() => null) : null;
@@ -1924,7 +2044,7 @@ export async function readFeedPage(env: StoreEnv, query: FeedQuery, { now = Date
   let notableWalked = kept?.notableWalked ?? 0;
   let decided: number | undefined;
   if (rankedAgain) {
-    const ranked = await rankCandidates(db, lanes, query, now, timings);
+    const ranked = await rankCandidates(db, lanes, query, now, timings, hybrid);
     ({ decided } = ranked);
     const passed = kept ? Math.max(Math.min(kept.served, query.page * query.pageSize), walked) : 0;
     // A page asked by number needs every rank served, empty ones included, at
@@ -2279,13 +2399,13 @@ async function readAreaLanes(db: D1Database, workIds: number[]) {
 // reads only the vectors that decide its ranks when it offers no notable paper
 // (`readDecidingVectors`). `decided`: how many first ranks are the ones a read
 // of every vector gives, when the others may not be.
-async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery, now: number, timings?: FeedTimings): Promise<{ ranks: RankedCandidate[]; notable: RankedCandidate[]; excluded: Set<number>; decided?: number }> {
+async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery, now: number, timings?: FeedTimings, hybrid = false): Promise<{ ranks: RankedCandidate[]; notable: RankedCandidate[]; excluded: Set<number>; decided?: number }> {
   const started = Date.now();
   const notableLanes = query.notable > 0 ? query.categories.map(category => `${NOTABLE_LANE_PREFIX}${category}`) : [];
   // "Best match" of a custom feed follows its keywords' ranks (`inKeywordTurns`).
   const keywordLanes = query.exact && query.order === 'relevance' ? lanes.filter(isKeywordLane) : [];
-  const [{ works, vectors: signals }, dated, notableRead, placed] = await Promise.all([
-    findWorksWithVectors(db, [...query.positiveIds, ...query.negativeIds, ...query.excludedIds], [...query.positiveIds, ...query.negativeIds])
+  const [{ works, vectors: signals, terms: signalTerms }, dated, notableRead, placed] = await Promise.all([
+    findWorksWithVectors(db, [...query.positiveIds, ...query.negativeIds, ...query.excludedIds], [...query.positiveIds, ...query.negativeIds], hybrid)
       .finally(() => timings?.since('keys', started)),
     // Each lane contributes its newest share of the candidates through its own
     // index range, which stops at the share: one query over the whole window
@@ -2348,22 +2468,35 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   // several, one after the other.
   let vectorRounds = 0;
   let vectorCacheHits = 0;
-  const vectorCache = feedCaches(db).vectors;
+  const { vectors: vectorCache, lexicalTerms: termsCache } = feedCaches(db);
+  // The candidates' terms, read with their vectors when a hybrid ranking has likes to compare them with.
+  const withTerms = hybrid && likes.length > 0;
+  const candidateTerms = new Map<number, Uint32Array | null>();
   const readRound = async (workIds: number[]) => {
     const started = Date.now();
     const missing = workIds.filter(id => {
       const vector = vectorCache.get(id, started);
       if (!vector) return true;
+      if (withTerms) {
+        const terms = termsCache.get(id, started);
+        if (terms === undefined) return true;
+        candidateTerms.set(id, terms);
+      }
       vectors.set(id, vector);
       vectorCacheHits += 1;
       return false;
     });
     if (missing.length === 0) return;
     vectorRounds += 1;
-    for (const [id, vector] of await readVectors(db, missing)) {
+    const read = await readVectors(db, missing, withTerms);
+    for (const [id, vector] of read.vectors) {
       vectors.set(id, vector);
       // A rewrite or fold can remove a vector and the next embedding pass can replace it.
       vectorCache.set(id, vector, 256 + vector.byteLength, started + 60_000);
+    }
+    for (const [id, terms] of read.terms) {
+      candidateTerms.set(id, terms);
+      termsCache.set(id, terms, 256 + (terms?.byteLength ?? 0), started + 60_000);
     }
   };
   const readEvery = (notableIds: number[]) => readRound([...offered.map(candidate => candidate.workId), ...notableIds]).then(() => true);
@@ -2417,9 +2550,10 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
   }
   const groupLikes = groupedLikes.map(vectorsOf);
   step = Date.now();
+  const lexicalOf = withTerms ? lexicalBlends(offered, positiveIds, candidateTerms, signalTerms) : undefined;
   // Each group ranked by its own likes, then the page shared by weight.
   const scored = interleaveByWeight(members.map((rows, index) => {
-    const ranked = rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: query.order, seedVectors });
+    const ranked = rankByUnitVectors(rows, unitOf, groupLikes[index], negatives, { now, order: query.order, seedVectors, ...(lexicalOf ? { lexical: lexicalOf(groupedLikes[index]) } : {}) });
     return (turnsWithoutLikes && !groupLikes[index].length ? categoriesInTurns(ranked, query.groups[index].categories) : ranked)
       .map(({ row, semanticScore, fromSeed }) => ({ workId: row.workId, lanes: row.lanes, semanticScore, ...(fromSeed ? { fromSeed } : {}) }));
   }), query.groups.map(group => group.weight));
@@ -2533,6 +2667,35 @@ async function rankCandidates(db: D1Database, lanes: string[], query: FeedQuery,
     notable,
     excluded: unranked,
     ...(everyRank ? {} : { decided: decidedRanks }),
+  };
+}
+
+/**
+ * The terms of a hybrid ranking (`LEXICAL_RANKING`): TF-IDF over the pool of
+ * the offered candidates and the likes that have terms, and for a group's
+ * likes, the blend `rankByUnitVectors` ranks it with. A group whose likes have
+ * no terms ranks by the embedding alone.
+ */
+function lexicalBlends(offered: Candidate[], likes: number[], candidateTerms: ReadonlyMap<number, Uint32Array | null>, likeTerms: ReadonlyMap<number, Uint32Array | null>) {
+  const stored = (id: number, terms: ReadonlyMap<number, Uint32Array | null>) => terms.get(id) ?? null;
+  // Each paper once, whether it is offered, liked or both.
+  const pool = new Map(offered.map(candidate => [candidate.workId, stored(candidate.workId, candidateTerms)]));
+  for (const id of likes) if (!pool.has(id)) pool.set(id, stored(id, likeTerms));
+  const weigh = lexicalWeighting([...pool.values()].filter(terms => terms !== null));
+  const weighed = new Map<number, LexicalVector | null>();
+  const vectorOf = (id: number, terms: ReadonlyMap<number, Uint32Array | null>) => {
+    if (!weighed.has(id)) {
+      const entries = stored(id, terms);
+      weighed.set(id, entries ? weigh(entries) : null);
+    }
+    return weighed.get(id)!;
+  };
+  return (groupLikes: number[]): LexicalBlend<Candidate> | undefined => {
+    const examples = groupLikes.flatMap(id => {
+      const vector = vectorOf(id, likeTerms);
+      return vector ? [vector] : [];
+    });
+    return examples.length ? { vectorOf: candidate => vectorOf(candidate.workId, candidateTerms), profile: lexicalProfile(examples) } : undefined;
   };
 }
 
