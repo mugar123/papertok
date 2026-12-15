@@ -732,6 +732,7 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     ['10.1038/\u200Bnature14539', '10.1038/nature14539'],
     // One closing `.` is the sentence's; two are a link's own when encoded.
     ['(10.1038/nature14539).', '10.1038/nature14539'],
+    ['10.1038/nature14539./', '10.1038/nature14539'],
     ['https://doi.org/10.1000/x%2E%2E', '10.1000/x..'],
     // A SICI DOI may end in `#`; only a link has a fragment.
     ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-#', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-#'],
@@ -752,6 +753,9 @@ test('text that only looks like a DOI, or holds one among other words, is not on
     '10.1038/nature14539\u2026', '(10.1038/nature14539)\u2026', '(10.1038/nature14539\u2026)',
     '10.5281/zenodo.12...', '10.5281/zenodo.12..', '"10.5281/zenodo.12..."', '10.5281/zenodo.12...,',
     'https://doi.org/10.5281/zenodo.12\u2026', 'https://doi.org/10.5281/zenodo.12...',
+    // Whatever closes it, a sentence's `.` or a link's `/` included.
+    '10.5281/zenodo.12.../', '"10.5281/zenodo.12\u2026".', '(10.1038/nature14539\u2026).', '10.1038/nature14539\u2026.',
+    'https://doi.org/10.5281/zenodo.12.../', 'https://doi.org/10.5281/zenodo.12\u2026/',
   ]) {
     assert.equal(doiFromSearchText(text), '', text);
   }

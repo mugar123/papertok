@@ -108,7 +108,7 @@ const OPENING_MARKS = /^["'\u201C\u2018\u00AB([<]+/;
 const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
 // Text that trails off (`…`, `..`, `...`), whatever closes it, was cut short:
 // what is left can be another work's DOI.
-const TRAILS_OFF = /(?:\u2026|\.{2,})["'\u201D\u2019\u00BB)\]>,;:]*$/;
+const TRAILS_OFF = /(?:\u2026|\.{2,})["'\u201D\u2019\u00BB)\]>,;:./]*$/;
 const BRACKETS: Record<string, string> = { ')': '(', ']': '[', '>': '<' };
 
 /**
