@@ -61,8 +61,8 @@ import { settleWithin } from '../utils/async-timing.ts';
  *
  * Any other DOI (`10.1038/nature14539`, `doi:…`, a doi.org link) is the same
  * case again: as text, OpenAlex matched `10.1038/nature14539` against titles
- * and abstracts, 22,398 works on 2026-12-14 and the paper not among the first,
- * while `works/doi:10.1038/nature14539` is the paper. It is looked up the way
+ * and abstracts and answered 22,398 unrelated works (2026-12-14), while
+ * `works/doi:10.1038/nature14539` is the paper. It is looked up the way
  * the paper page opens a DOI (`findDoiPaper`), from OpenAlex alone, its paper
  * is the whole answer, and its failure names OpenAlex. A DOI inside longer
  * text is text.
@@ -98,24 +98,29 @@ function arxivReference(text: string) {
 
 // A doi.org link, whose query and fragment are not part of the DOI and whose
 // path may be percent-encoded (`10.1016%2FS0140-6736%2820%2930183-5`).
-const DOI_LINK = /^(?:https?:\/\/)?(?:dx\.)?doi\.org\//i;
-// What a copied reference leaves around a DOI: quotes, and the sentence's
-// `.`, `,` or `;`, or a link's closing slash, after it.
-const OPENING_QUOTES = /^["'\u201C\u2018\u00AB]+/;
-const CLOSING_PUNCTUATION = new Set(['.', ',', ';', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
+const DOI_LINK = /^(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\//i;
+// What a copied reference leaves around a DOI: quotes or brackets before it,
+// and after it their closing half, the sentence's `.`, `,`, `;` or `:`, or a
+// link's closing slash.
+const OPENING_MARKS = /^["'\u201C\u2018\u00AB([<]+/;
+const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
+const BRACKETS: Record<string, string> = { ')': '(', ']': '[', '>': '<' };
 
 /**
- * `doi` without the punctuation a copied reference ends it with. A `)` goes
- * only when the DOI opened no `(` for it: `10.1016/S0140-6736(20)30183-5` and
- * SICI DOIs (`…(199009)41:6<391::AID-ASI1>3.0.CO;2-9`) hold parentheses of
- * their own.
+ * `doi` without the punctuation a copied reference ends it with. A closing
+ * bracket goes only when the DOI opened none for it:
+ * `10.1016/S0140-6736(20)30183-5` and SICI DOIs
+ * (`…(199009)41:6<391::AID-ASI1>3.0.CO;2-9`) hold brackets of their own.
  */
 function withoutClosingPunctuation(doi: string) {
+  const count = (mark: string) => doi.split(mark).length - 1;
+  const unopened: Record<string, number> = Object.fromEntries(
+    Object.entries(BRACKETS).map(([closing, opening]) => [closing, count(closing) - count(opening)]),
+  );
   let end = doi.length;
-  let unopened = doi.split(')').length - doi.split('(').length;
   while (end > 0) {
     const last = doi[end - 1];
-    if (last === ')' && unopened > 0) unopened -= 1;
+    if (unopened[last] > 0) unopened[last] -= 1;
     else if (!CLOSING_PUNCTUATION.has(last)) break;
     end -= 1;
   }
@@ -124,15 +129,16 @@ function withoutClosingPunctuation(doi: string) {
 
 /**
  * The DOI a search names when that is all it is, lowercased (`normalizeDoi`),
- * or ''. Accepted: a bare DOI, `doi:` and doi.org or dx.doi.org links, with or
- * without their scheme, copied with quotes or closing punctuation. arXiv's own
+ * or ''. Accepted: a bare DOI, `doi:` and doi.org links (dx. or www. too),
+ * with or without their scheme, copied with quotes, brackets or closing
+ * punctuation. arXiv's own
  * DOIs (`10.48550/arXiv.<id>`) are not: `parseArxivSearch` reads them as an
  * arXiv id, and one it cannot read is searched as text.
  */
 export function doiFromSearchText(value: unknown) {
-  let text = String(value || '').trim().replace(OPENING_QUOTES, '');
+  let text = String(value || '').trim().replace(OPENING_MARKS, '');
   if (DOI_LINK.test(text)) {
-    text = text.replace(/[?#].*$/, '');
+    text = text.replace(DOI_LINK, '').replace(/[?#].*$/, '');
     try {
       text = decodeURIComponent(text);
     } catch {

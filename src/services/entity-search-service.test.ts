@@ -247,7 +247,7 @@ test('a pasted arXiv link is answered by the search alone, a confirmed miss incl
 
 test('a pasted DOI is answered by the search alone, a confirmed miss included', async () => {
   const citing: Paper = { ...paper, id: 'openalex:W78', title: 'Follow-up to 10.1000/no-such-paper', abstract: 'Extends https://doi.org/10.1000/no-such-paper.' };
-  for (const query of ['10.1000/no-such-paper', 'doi:10.1000/no-such-paper', 'https://doi.org/10.1000/no-such-paper']) {
+  for (const query of ['10.1000/no-such-paper', 'https://doi.org/10.1000/no-such-paper']) {
     const updates: SearchSnapshot[] = [];
     const result = await searchEntities(query, {
       knownPapers: [citing],

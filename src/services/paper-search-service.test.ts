@@ -21,6 +21,7 @@ import {
   searchPapersAcrossSources,
 } from './paper-search-service.ts';
 import { OPENALEX_SEARCH_TYPES } from '../utils/open-alex-work.ts';
+import { openAlexClient } from './open-alex-client.ts';
 import type { OpenReviewNote } from './open-review-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 
@@ -677,8 +678,8 @@ test('a bare id whose lookup arXiv refused, with no text match either, rejects a
   );
 });
 
-// OpenAlex answered `search=10.1038/nature14539` with 22,398 works, the paper
-// not among them, and `works/doi:10.1038/nature14539` with the paper (2026-12-14).
+// As text, OpenAlex answered 10.1038/nature14539 with 22,398 unrelated works,
+// and `works/doi:10.1038/nature14539` with the paper (2026-12-14).
 const deepLearning = () => openAlexPaper('W1931339843', 'Deep learning', { doi: '10.1038/nature14539', year: 2015 });
 
 test('a DOI is read from the forms it is pasted in, without the punctuation a reference leaves around it', () => {
@@ -691,6 +692,7 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     ['http://dx.doi.org/10.1038/nature14539', '10.1038/nature14539'],
     ['doi.org/10.1038/nature14539', '10.1038/nature14539'],
     ['HTTPS://DOI.ORG/10.1038/nature14539/', '10.1038/nature14539'],
+    ['https://www.doi.org/10.1038/nature14539', '10.1038/nature14539'],
     // Closing punctuation and quotes.
     ['10.1038/nature14539.', '10.1038/nature14539'],
     ['10.1038/nature14539,', '10.1038/nature14539'],
@@ -700,11 +702,18 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     ['"10.1038/nature14539"', '10.1038/nature14539'],
     ['“https://doi.org/10.1038/nature14539”', '10.1038/nature14539'],
     ["'doi:10.1038/nature14539'", '10.1038/nature14539'],
+    // Brackets around it, and a colon after it.
+    ['(10.1038/nature14539)', '10.1038/nature14539'],
+    ['[10.1038/nature14539]', '10.1038/nature14539'],
+    ['<https://doi.org/10.1038/nature14539>', '10.1038/nature14539'],
+    ['10.1038/nature14539:', '10.1038/nature14539'],
     // DOIs that hold punctuation of their own keep it.
     ['10.1016/S0140-6736(20)30183-5', '10.1016/s0140-6736(20)30183-5'],
     ['10.1016/S0140-6736(20)30183-5).', '10.1016/s0140-6736(20)30183-5'],
+    ['(10.1016/S0140-6736(20)30183-5)', '10.1016/s0140-6736(20)30183-5'],
     ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
     ['https://doi.org/10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9;', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
+    ['<10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9>', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
     // A link's query and fragment are not the DOI, and its path may be encoded.
     ['https://doi.org/10.1038/nature14539?via=ihub', '10.1038/nature14539'],
     ['https://doi.org/10.1038/nature14539#abstract', '10.1038/nature14539'],
@@ -822,6 +831,30 @@ test('a cancelled search for a pasted DOI rejects with the cancellation, not an 
   assert.ok(Date.now() - startedAt < 1_000, 'the cancellation ends the wait, not the search deadline');
 });
 
-test('the default providers look a pasted DOI up', () => {
-  assert.equal(typeof DEFAULT_PAPER_SEARCH_PROVIDERS.findDoiPaper, 'function');
+test('with the default providers, a pasted DOI is one request: the work by its DOI', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  const realGlobalFetch = globalThis.fetch;
+  t.after(() => {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    globalThis.fetch = realGlobalFetch;
+  });
+  const sent: string[] = [];
+  const answer = async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    sent.push(`${url.origin}${url.pathname}`);
+    return url.pathname.endsWith('/works/doi:10.1038/nature14539')
+      ? Response.json({ id: 'https://openalex.org/W1931339843', doi: 'https://doi.org/10.1038/nature14539', title: 'Deep learning', publication_date: '2015-05-27', authorships: [], concepts: [] })
+      : Response.json({ error: 'Not found' }, { status: 404 });
+  };
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  openAlexClient.fetchImpl = answer;
+  // arXiv and OpenReview would be asked through the global fetch.
+  globalThis.fetch = answer;
+
+  const found = await searchPapersAcrossSources('https://doi.org/10.1038/nature14539');
+  assert.deepEqual(found.map(paper => paper.title), ['Deep learning']);
+  assert.deepEqual(sent, ['https://api.papertok.app/openalex/works/doi:10.1038/nature14539']);
 });
