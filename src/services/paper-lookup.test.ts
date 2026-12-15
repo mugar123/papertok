@@ -343,9 +343,13 @@ test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex
   const realBase = openAlexClient.apiBase;
   const sent: string[] = [];
   const held: Array<() => void> = [];
-  t.after(() => {
-    // A failed assertion must not leave the shared queue full.
+  const pending: Array<Promise<unknown>> = [];
+  t.after(async () => {
+    // A failed assertion must not leave the shared queue full, nor let what
+    // still waits in it reach the real fetch once that is restored.
+    openAlexClient.fetchImpl = async () => Response.json({ results: [] });
     held.splice(0).forEach(release => release());
+    await Promise.allSettled(pending);
     openAlexClient.fetchImpl = realFetch;
     openAlexClient.apiBase = realBase;
     openAlexClient.clearMemoryCache();
@@ -361,10 +365,12 @@ test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex
 
   // Two lookups in flight fill the queue's width; a third waits behind them.
   const lookups = ['A1', 'A2', 'A3'].map(id => openAlexClient.fetch(`https://api.openalex.org/authors/${id}`, { retries: 0 }));
+  pending.push(...lookups);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2']);
 
   const searching = findDoiPaper('10.7717/peerj.4375');
+  pending.push(searching);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2', '/openalex/works/doi:10.7717/peerj.4375']);
   assert.equal((await searching)?.title, 'The state of OA');
