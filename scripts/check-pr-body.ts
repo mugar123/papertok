@@ -29,6 +29,8 @@ function markFencedCode(lines: string[]): Line[] {
   // Whether the previous line is paragraph text, and how many items held it.
   let paragraph = false;
   let paragraphDepth = 0;
+  // Whether the previous line is in a block quote, or continues one lazily.
+  let quoted = false;
   // Whether the innermost item was opened by a bare marker on the previous line.
   let emptyItem = false;
   return lines.map((text) => {
@@ -42,6 +44,7 @@ function markFencedCode(lines: string[]): Line[] {
       const run = /^ {0,3}(`+|~+)[ \t]*$/.exec(text.slice(fence.column))?.[1];
       if (run?.[0] === fence.marker[0] && run.length >= fence.marker.length) fence = null;
       paragraph = false;
+      quoted = false;
       return { text, code: true };
     }
     // Only paragraph text continues lazily in an item it is indented less than.
@@ -53,14 +56,16 @@ function markFencedCode(lines: string[]): Line[] {
     const lazy = paragraph && indent < column;
     let rest = lazy ? '' : text.slice(column);
     const depth = items.length;
-    let underline = false;
+    // Under paragraph text in the same item, a line can interrupt the paragraph.
+    // A `===` line underlines a heading instead.
+    const interrupts = paragraph && depth >= paragraphDepth;
+    let underline = interrupts && /^ {0,3}=+[ \t]*$/.test(rest);
     for (let marker = LIST_MARKER.exec(rest); marker && !THEMATIC_BREAK.test(rest); marker = LIST_MARKER.exec(rest)) {
       const bare = marker[0].length === rest.length;
-      // Under paragraph text in the same item, a marker interrupts the paragraph.
-      // An empty item cannot (a bare `-` underlines a heading instead), and an
-      // ordered list must start at 1. A marker that closed the paragraph's item
-      // starts a new item.
-      if (paragraph && items.length === depth && depth >= paragraphDepth) {
+      // An empty item cannot interrupt the paragraph (a bare `-` underlines a
+      // heading instead), and an ordered list must start at 1. A marker that
+      // closed the paragraph's item starts a new item.
+      if (interrupts && items.length === depth) {
         if (bare) {
           underline = rest.trimStart().startsWith('-');
           break;
@@ -75,9 +80,13 @@ function markFencedCode(lines: string[]): Line[] {
     }
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
     if (opener) fence = { marker: opener, column };
+    const plain = !empty && !opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest) && !/^ {0,3}#{1,6}(?:\s|$)/.test(rest);
+    // Block quotes are not modelled, so their lines, and the text that continues
+    // them lazily, are not paragraph text: the next line closes the items it is
+    // indented less than, and no marker or underline interrupts them.
+    quoted = /^ {0,3}>/.test(rest) || (quoted && plain && items.length === depth && depth === paragraphDepth);
     // A line indented 4 spaces continues a paragraph, but cannot start one.
-    paragraph = !empty && !underline && (lazy || (!opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest)
-      && !/^ {0,3}(?:#{1,6}(?:\s|$)|>)/.test(rest) && (paragraph || !/^ {4}/.test(rest))));
+    paragraph = !empty && !quoted && !underline && (lazy || (plain && (paragraph || !/^ {4}/.test(rest))));
     paragraphDepth = items.length;
     return { text, code: Boolean(opener) };
   });

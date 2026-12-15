@@ -204,3 +204,24 @@ test('an empty list item ends at a blank line, so the fence after it starts at t
   const example = (marker: string) => `${completeBody}\n## Change\nText\n${marker}\n   \`\`\`md\n## Production\nDeploy Firestore rules before the web merge.\n   \`\`\``;
   for (const marker of ['*', '1.']) assert.equal(prBodyProblems(example(marker), ['firestore.rules']).length, 1, marker);
 });
+
+test('a heading underline in a list item ends the paragraph, so the next line closes the item', () => {
+  for (const underline of ['===', '-']) {
+    const example = `## Production\n- Item\n  Example\n  ${underline}\nlazy\n  \`\`\`md\nDeploy Firestore rules before the web merge.\n  \`\`\``;
+    assert.equal(prBodyProblems(`${completeBody}\n${example}`, ['firestore.rules']).length, 1, underline);
+  }
+});
+
+test('block quote text is not paragraph text, so a deploy line after a quote cannot leave a fence', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const quote of ['> ```\n  > code', '> quote\n  > ===', '> quote\n  > -', '>\n  >     code']) {
+    const example = `## Production\n- Item\n  ${quote}\nlazy\n  \`\`\`md\n${deploy}\n  \`\`\``;
+    assert.equal(prBodyProblems(`${completeBody}\n${example}`, ['firestore.rules']).length, 1, quote);
+  }
+  // A list marker after a quote's lazy line opens an item: the quote's paragraph is not in its container.
+  const ordered = `## Production\n> quote\nlazy\n2) \`\`\`md\n   ${deploy}\n   \`\`\``;
+  assert.equal(prBodyProblems(`${completeBody}\n${ordered}`, ['firestore.rules']).length, 1);
+  for (const marker of ['2) ```md\n   x\n   ```', '-\n  ```md\n  x']) {
+    assert.deepEqual(prBodyProblems(`## Change\n> quote\n${marker}\n${completeBody}`), [], marker);
+  }
+});
