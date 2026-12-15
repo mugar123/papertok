@@ -722,13 +722,17 @@ test('a DOI is read from the forms it is pasted in, without the punctuation a re
     // What a link encodes is the DOI's own, kept as it is.
     ['https://doi.org/10.1000/x%3A', '10.1000/x:'],
     ['https://doi.org/10.1000/x%29.', '10.1000/x)'],
-    // Copied from a PDF or a page: a zero-width space or byte-order mark at
-    // either end, or the reference trailing off.
+    // Copied from a PDF or a page with zero-width characters, wherever they
+    // fall, before closing punctuation too.
     ['10.1038/nature14539\u200B', '10.1038/nature14539'],
     ['\uFEFF10.1038/nature14539 \u200B', '10.1038/nature14539'],
     ['https://doi.org/10.1038/nature14539\u200D', '10.1038/nature14539'],
-    ['10.1038/nature14539\u2026', '10.1038/nature14539'],
-    ['(10.1038/nature14539)\u2026', '10.1038/nature14539'],
+    ['\u200B10.1038/nature14539\u200B.', '10.1038/nature14539'],
+    ['10.1038/nature14539\u2060', '10.1038/nature14539'],
+    ['10.1038/\u200Bnature14539', '10.1038/nature14539'],
+    // One closing `.` is the sentence's; two are a link's own when encoded.
+    ['(10.1038/nature14539).', '10.1038/nature14539'],
+    ['https://doi.org/10.1000/x%2E%2E', '10.1000/x..'],
     // A SICI DOI may end in `#`; only a link has a fragment.
     ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-#', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-#'],
   ];
@@ -743,6 +747,11 @@ test('text that only looks like a DOI, or holds one among other words, is not on
     '10.1038%2Fnature14539', 'https://doi.org/10.1038%2', 'https://example.org/10.1038/nature14539',
     // arXiv's DOIs are arXiv's to look up (`parseArxivSearch`).
     '10.48550/arXiv.2307.09288', 'https://doi.org/10.48550/arXiv.2401.99999', '10.48550/arXiv.2399.12345',
+    // A DOI that trails off was cut short, and what is left can name another
+    // work (`10.5281/zenodo.12` is a real record).
+    '10.1038/nature14539\u2026', '(10.1038/nature14539)\u2026', '(10.1038/nature14539\u2026)',
+    '10.5281/zenodo.12...', '10.5281/zenodo.12..', '"10.5281/zenodo.12..."', '10.5281/zenodo.12...,',
+    'https://doi.org/10.5281/zenodo.12\u2026', 'https://doi.org/10.5281/zenodo.12...',
   ]) {
     assert.equal(doiFromSearchText(text), '', text);
   }

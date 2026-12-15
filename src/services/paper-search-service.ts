@@ -100,12 +100,15 @@ function arxivReference(text: string) {
 // path may be percent-encoded (`10.1016%2FS0140-6736%2820%2930183-5`).
 const DOI_LINK = /^(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\//i;
 // What a copied reference leaves around a DOI: quotes or brackets before it,
-// and after it their closing half, the sentence's `.`, `,`, `;`, `:` or `…`,
-// or a link's closing slash. Some PDFs and pages also copy a zero-width space
-// or byte-order mark at either end.
-const EDGE_SPACE = /^[\s\u200B-\u200D\uFEFF]+|[\s\u200B-\u200D\uFEFF]+$/g;
+// and after it their closing half, the sentence's `.`, `,`, `;` or `:`, or a
+// link's closing slash. Some PDFs and pages also copy zero-width characters,
+// which are never part of a DOI.
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
 const OPENING_MARKS = /^["'\u201C\u2018\u00AB([<]+/;
-const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '\u2026', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
+const CLOSING_PUNCTUATION = new Set(['.', ',', ';', ':', '/', '"', "'", '\u201D', '\u2019', '\u00BB']);
+// Text that trails off (`…`, `..`, `...`), whatever closes it, was cut short:
+// what is left can be another work's DOI.
+const TRAILS_OFF = /(?:\u2026|\.{2,})["'\u201D\u2019\u00BB)\]>,;:]*$/;
 const BRACKETS: Record<string, string> = { ')': '(', ']': '[', '>': '<' };
 
 /**
@@ -133,14 +136,17 @@ function withoutClosingPunctuation(doi: string) {
  * The DOI a search names when that is all it is, lowercased (`normalizeDoi`),
  * or ''. Accepted: a bare DOI, `doi:` and doi.org links (dx. or www. too),
  * with or without their scheme, copied with quotes, brackets or closing
- * punctuation. arXiv's own
+ * punctuation. A DOI that trails off is not one: it is searched as text, as
+ * before DOIs were looked up. arXiv's own
  * DOIs (`10.48550/arXiv.<id>`) are not: `parseArxivSearch` reads them as an
  * arXiv id, and one it cannot read is searched as text.
  */
 export function doiFromSearchText(value: unknown) {
-  let text = String(value || '').replace(EDGE_SPACE, '').replace(OPENING_MARKS, '');
+  let text = String(value || '').replace(ZERO_WIDTH, '').trim().replace(OPENING_MARKS, '');
   const link = DOI_LINK.test(text);
   if (link) text = text.replace(DOI_LINK, '').replace(/[?#].*$/, '');
+  // Read before decoding, so a link's encoded `%2E%2E` stays the DOI's own.
+  if (TRAILS_OFF.test(text)) return '';
   // Trimmed before decoding: a link's encoded `%3A` or `%29` is the DOI's own.
   text = withoutClosingPunctuation(text);
   if (link) {
