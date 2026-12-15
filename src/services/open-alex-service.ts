@@ -1897,11 +1897,18 @@ export async function fetchPaperByArxivIdViaOpenAlex(arxivId: unknown, { timeout
  * the shared OpenAlex queue. It is not part of the cache key, so a request
  * already queued for the same URL is joined and keeps its place.
  *
+ * `signal` cancels the request, for every caller that joined it in flight.
+ * Search passes one, and nothing else joins a search's request in practice:
+ * the paper page for that DOI opens only after the search has answered, and
+ * then reads the cache. Another search for the same DOI could join, so the
+ * search cancels its lookup at its own deadline: a retry then sends a new
+ * request instead of joining one about to be cancelled.
+ *
  * `openAlexJson` is injectable for the test: the shared client binds
  * `globalThis.fetch` when the module loads, so swapping the global would not
  * reach it.
  */
-export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; priority?: boolean; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
+export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; priority?: boolean; signal?: AbortSignal; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
   const kind = String(type || '').toLowerCase();
   const clean = String(value || '').trim();
   const doi = kind === 'doi' ? normalizePublicDoi(clean) : '';
@@ -1923,6 +1930,7 @@ export async function fetchPaperByWorkId(type: unknown, value: unknown, options:
       retries: 0,
       cacheTtlMs: 5 * 60 * 1000,
       priority: options.priority,
+      signal: options.signal,
     });
     const work = answer && 'results' in answer ? answer.results?.[0] : answer as OpenAlexWork | null;
     if (!work?.id) return null;

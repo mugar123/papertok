@@ -382,3 +382,51 @@ test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex
   }
   await Promise.all(lookups);
 });
+
+test('a cancelled DOI search cancels its request, so the next DOI goes out while the feed\'s lookups hold the queue', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  const sent: string[] = [];
+  const held: Array<() => void> = [];
+  const pending: Array<Promise<unknown>> = [];
+  t.after(async () => {
+    // A failed assertion must not leave the shared queue full, nor let what
+    // still waits in it reach the real fetch once that is restored.
+    openAlexClient.fetchImpl = async () => Response.json({ results: [] });
+    held.splice(0).forEach(release => release());
+    await Promise.allSettled(pending);
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  // OpenAlex answers the finished DOI at once and holds everything else until
+  // it is released or its request is cancelled.
+  openAlexClient.fetchImpl = async (input, init) => {
+    const url = new URL(String(input));
+    sent.push(url.pathname);
+    if (url.pathname.endsWith('/works/doi:10.7717/peerj.4375')) return Response.json(WORK);
+    return new Promise<Response>((resolve, reject) => {
+      held.push(() => resolve(Response.json({ results: [] })));
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+  };
+
+  const lookups = ['A1', 'A2'].map(id => openAlexClient.fetch(`https://api.openalex.org/authors/${id}`, { retries: 0 }));
+  pending.push(...lookups);
+  // A pause while typing searched the DOI's first half.
+  const typing = new AbortController();
+  const superseded = findDoiPaper('10.7717/peer', { signal: typing.signal });
+  pending.push(superseded);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent, ['/openalex/authors/A1', '/openalex/authors/A2', '/openalex/works/doi:10.7717/peer']);
+
+  typing.abort();
+  await assert.rejects(superseded, (error: Error) => error.name === 'AbortError');
+  const finished = findDoiPaper('10.7717/peerj.4375');
+  pending.push(finished);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(sent.slice(3), ['/openalex/works/doi:10.7717/peerj.4375'], 'sent before the feed\'s lookups answer');
+  assert.equal((await finished)?.title, 'The state of OA');
+});

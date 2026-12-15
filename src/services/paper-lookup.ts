@@ -170,17 +170,18 @@ export async function findArxivPaper(arxivId: string, {
  * the search finds, and the page then reads it from the cache. Unlike the
  * page's, it goes ahead of the feed's lookups in the OpenAlex queue, as the
  * text search it replaces did: the search waits 5 s for it. Null when
- * OpenAlex holds no work with that DOI; a failure rejects. As for
- * `findArxivPaper`, a search cancelled before the request sends nothing, and
- * one cancelled while waiting stops waiting, but the request itself runs on
- * and lands in the cache the paper page reads.
+ * OpenAlex holds no work with that DOI; a failure rejects. A search cancelled
+ * before the request sends nothing, and one cancelled while waiting stops
+ * waiting and cancels the request. Unlike `findArxivPaper`'s, it does not run
+ * on to fill the cache: every pause while a DOI is typed is a well-formed DOI,
+ * and each held a place in the OpenAlex queue until it answered.
  */
 export async function findDoiPaper(doi: string, { signal }: { signal?: AbortSignal } = {}): Promise<Paper | null> {
   signal?.throwIfAborted();
   // A microtask later, like each of `findArxivPaper`'s requests.
   const found = Promise.resolve().then(() => {
     signal?.throwIfAborted();
-    return fetchPaperByWorkId('doi', doi, { priority: true });
+    return fetchPaperByWorkId('doi', doi, { priority: true, signal });
   });
   return signal ? Promise.race([found, rejectOnAbort(signal)]) : found;
 }

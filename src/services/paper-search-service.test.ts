@@ -806,13 +806,18 @@ test('an OpenAlex that cannot be reached for a pasted DOI rejects and names itse
     }),
     (error: Error & { searchSource?: string; status?: number }) => error === refused && error.searchSource === 'openalex' && error.status === 429,
   );
+  let lookupSignal: AbortSignal | undefined;
   await assert.rejects(
     searchPapersAcrossSources('10.1038/nature14539', {
       openAlexTimeoutMs: 5,
-      providers: { ...providersWith({ openAlex: [deepLearning()] }), findDoiPaper: () => new Promise<null>(() => {}) },
+      providers: {
+        ...providersWith({ openAlex: [deepLearning()] }),
+        findDoiPaper: (_doi: string, { signal }: { signal?: AbortSignal } = {}) => { lookupSignal = signal; return new Promise<null>(() => {}); },
+      },
     }),
     (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'openalex',
   );
+  assert.equal(lookupSignal?.aborted, true, 'the late lookup is cancelled');
 });
 
 test('a cancelled search for a pasted DOI rejects with the cancellation, not an OpenAlex outage', async () => {
@@ -836,6 +841,9 @@ test('a cancelled search for a pasted DOI rejects with the cancellation, not an 
   assert.ok(Date.now() - startedAt < 1_000, 'the cancellation ends the wait, not the search deadline');
 });
 
+// Synthetic, shaped like the OpenAlex work for `10.1038/nature14539`.
+const deepLearningWork = { id: 'https://openalex.org/W1931339843', doi: 'https://doi.org/10.1038/nature14539', title: 'Deep learning', publication_date: '2015-05-27', authorships: [], concepts: [] };
+
 test('with the default providers, a pasted DOI is one request: the work by its DOI', async t => {
   const realFetch = openAlexClient.fetchImpl;
   const realBase = openAlexClient.apiBase;
@@ -851,7 +859,7 @@ test('with the default providers, a pasted DOI is one request: the work by its D
     const url = new URL(String(input));
     sent.push(`${url.origin}${url.pathname}`);
     return url.pathname.endsWith('/works/doi:10.1038/nature14539')
-      ? Response.json({ id: 'https://openalex.org/W1931339843', doi: 'https://doi.org/10.1038/nature14539', title: 'Deep learning', publication_date: '2015-05-27', authorships: [], concepts: [] })
+      ? Response.json(deepLearningWork)
       : Response.json({ error: 'Not found' }, { status: 404 });
   };
   openAlexClient.apiBase = 'https://api.papertok.app';
@@ -863,4 +871,46 @@ test('with the default providers, a pasted DOI is one request: the work by its D
   const found = await searchPapersAcrossSources('https://doi.org/10.1038/nature14539');
   assert.deepEqual(found.map(paper => paper.title), ['Deep learning']);
   assert.deepEqual(sent, ['https://api.papertok.app/openalex/works/doi:10.1038/nature14539']);
+});
+
+test('a retry after a DOI lookup timed out sends a new request instead of joining the one it cancels', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  const held: Array<() => void> = [];
+  const pending: Array<Promise<unknown>> = [];
+  t.after(async () => {
+    // Nothing left waiting may reach the real fetch once that is restored.
+    openAlexClient.fetchImpl = async () => Response.json({ error: 'Not found' }, { status: 404 });
+    held.splice(0).forEach(release => release());
+    await Promise.allSettled(pending);
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+    openAlexClient.clearMemoryCache();
+  });
+  const sent: string[] = [];
+  let slow = true;
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  openAlexClient.clearMemoryCache();
+  openAlexClient.fetchImpl = async (input, init) => {
+    sent.push(new URL(String(input)).pathname);
+    if (!slow) return Response.json(deepLearningWork);
+    return new Promise<Response>((resolve, reject) => {
+      held.push(() => resolve(Response.json(deepLearningWork)));
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+  };
+
+  const first = new AbortController();
+  const timedOut = searchPapersAcrossSources('10.1038/nature14539', { signal: first.signal, openAlexTimeoutMs: 20 });
+  pending.push(timedOut);
+  await assert.rejects(timedOut, (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'openalex');
+  slow = false;
+  // The reader presses Retry, a later task. It cancels the search it
+  // replaces, then starts the next in the same task.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  first.abort();
+  const retried = searchPapersAcrossSources('10.1038/nature14539', { signal: new AbortController().signal });
+  pending.push(retried);
+  assert.deepEqual((await retried).map(paper => paper.title), ['Deep learning']);
+  assert.deepEqual(sent, ['/openalex/works/doi:10.1038/nature14539', '/openalex/works/doi:10.1038/nature14539']);
 });

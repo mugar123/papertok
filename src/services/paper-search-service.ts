@@ -352,11 +352,18 @@ export async function searchPapersAcrossSources(query: unknown, {
   }
 
   // Any other DOI says what it is too, and only OpenAlex is asked for it,
-  // under the deadline its text search would have had.
+  // under the deadline its text search would have had. Its request is
+  // cancelled at that deadline, as the text search's is: otherwise it holds
+  // its place in the OpenAlex queue for its own 8 s, and a retry, which
+  // cancels the search before it starts the next, joins the request just as
+  // it is cancelled and fails with it.
   const doi = doiFromSearchText(term);
   const findDoiPaper = providers.findDoiPaper;
   if (doi && findDoiPaper) {
-    const lookup = await settleWithin(Promise.resolve().then(() => findDoiPaper(doi, { signal })), openAlexTimeoutMs);
+    const lookupController = new AbortController();
+    const lookupSignal = signal ? AbortSignal.any([signal, lookupController.signal]) : lookupController.signal;
+    const lookup = await settleWithin(Promise.resolve().then(() => findDoiPaper(doi, { signal: lookupSignal })), openAlexTimeoutMs);
+    if (lookup.status === 'timed_out') lookupController.abort(new DOMException('Paper search timed out', 'TimeoutError'));
     if (signal?.aborted) throw signal.reason;
     if (lookup.status === 'fulfilled') return lookup.value ? [lookup.value] : [];
     throw lookupError(lookup, 'openalex');
