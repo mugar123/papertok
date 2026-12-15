@@ -26,47 +26,58 @@ const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}
 function markFencedCode(lines: string[]): Line[] {
   const items: number[] = []; // Text columns of the open list items, innermost last.
   let fence: { marker: string; column: number } | null = null;
-  let blank = true;
   // Whether the previous line is paragraph text, and how many items held it.
   let paragraph = false;
   let paragraphDepth = 0;
+  // Whether the innermost item was opened by a bare marker on the previous line.
+  let emptyItem = false;
   return lines.map((text) => {
     const indent = text.search(/\S|$/);
     const empty = indent === text.length;
-    let fenceEnded = false;
-    if (fence && !empty && indent < fence.column) {
-      fence = null;
-      fenceEnded = true;
-    }
+    // An item can start with at most one blank line.
+    if (emptyItem && empty) items.pop();
+    emptyItem = false;
+    if (fence && !empty && indent < fence.column) fence = null;
     if (fence) {
       const run = /^ {0,3}(`+|~+)[ \t]*$/.exec(text.slice(fence.column))?.[1];
       if (run?.[0] === fence.marker[0] && run.length >= fence.marker.length) fence = null;
-      blank = empty;
       paragraph = false;
       return { text, code: true };
     }
-    // A lazy paragraph line continues the item it is indented less than.
-    if (!empty && (blank || fenceEnded || BLOCK_START.test(text))) {
+    // Only paragraph text continues lazily in an item it is indented less than.
+    // Any other line closes that item.
+    if (!empty && (!paragraph || BLOCK_START.test(text) || THEMATIC_BREAK.test(text.trimStart()))) {
       while (items.length && (items.at(-1) ?? 0) > indent) items.pop();
     }
     let column = items.at(-1) ?? 0;
-    const lazy = indent < column;
+    const lazy = paragraph && indent < column;
     let rest = lazy ? '' : text.slice(column);
     const depth = items.length;
+    let underline = false;
     for (let marker = LIST_MARKER.exec(rest); marker && !THEMATIC_BREAK.test(rest); marker = LIST_MARKER.exec(rest)) {
       const bare = marker[0].length === rest.length;
-      // A bare marker under paragraph text in the same item underlines a heading
-      // instead. One that closed the paragraph's item starts a new item.
-      if (bare && paragraph && items.length === depth && depth >= paragraphDepth) break;
+      // Under paragraph text in the same item, a marker interrupts the paragraph.
+      // An empty item cannot (a bare `-` underlines a heading instead), and an
+      // ordered list must start at 1. A marker that closed the paragraph's item
+      // starts a new item.
+      if (paragraph && items.length === depth && depth >= paragraphDepth) {
+        if (bare) {
+          underline = rest.trimStart().startsWith('-');
+          break;
+        }
+        const start = /^ *(\d+)/.exec(rest)?.[1];
+        if (start && Number(start) !== 1) break;
+      }
       column += bare ? marker[0].trimEnd().length + 1 : marker[0].length;
       items.push(column);
+      emptyItem = bare;
       rest = rest.slice(marker[0].length);
     }
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
     if (opener) fence = { marker: opener, column };
-    blank = empty;
-    paragraph = !empty && (lazy || (!opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest)
-      && !/^ {0,3}(?:#{1,6}(?:\s|$)|>)/.test(rest)));
+    // A line indented 4 spaces continues a paragraph, but cannot start one.
+    paragraph = !empty && !underline && (lazy || (!opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest)
+      && !/^ {0,3}(?:#{1,6}(?:\s|$)|>)/.test(rest) && (paragraph || !/^ {4}/.test(rest))));
     paragraphDepth = items.length;
     return { text, code: Boolean(opener) };
   });
@@ -84,7 +95,7 @@ function sectionLines(body: string, heading: string) {
 }
 
 function sectionText(body: string, heading: string) {
-  return sectionLines(body, heading)?.map(({ text }) => text).join('\n').trimEnd() ?? null;
+  return sectionLines(body, heading)?.map(({ text }) => text).join('\n').trim() ?? null;
 }
 
 export function prBodyProblems(body: string, changedFiles: string[] = []) {

@@ -165,3 +165,42 @@ test('a bare marker under paragraph text underlines a heading, so the fence afte
   const nested = '- Item\n  Example\n  -\n    ```markdown\n  ## Production\n  Deploy Firestore rules before the web merge.\n    ```';
   assert.equal(prBodyProblems(`${completeBody}\n${nested}`, ['firestore.rules']).length, 1);
 });
+
+test('a Documentation line indented up to 3 spaces is paragraph text, as on main', () => {
+  for (const indent of [' ', '  ', '   ']) {
+    const body = `## Documentation\n${indent}Updated: README.\n## Verification\nRan tests.\n## Review\nReviewed.`;
+    assert.deepEqual(prBodyProblems(body), [], JSON.stringify(indent));
+  }
+});
+
+test('only paragraph text continues a list item lazily, so a fence after other blocks starts at the margin', () => {
+  // A thematic break, a heading or a fence closes the item it is indented less than.
+  for (const before of ['- Adds X.\n---', '- # Title\ntext', '- ```md\n  x\n  ```\ntext']) {
+    const body = `## Change\n${before}\n  \`\`\`md\n  Example.\n\`\`\`\n${completeBody}`;
+    assert.deepEqual(prBodyProblems(body), [], before);
+  }
+  assert.deepEqual(prBodyProblems(`## Change\n- Item\ncontinued\n  \`\`\`md\n  ## Review\n  \`\`\`\n${completeBody}`), []);
+});
+
+test('under paragraph text, only an ordered list that starts at 1 opens a list item', () => {
+  // `2)` continues the paragraph, so the next fence starts at the margin and holds the deploy line.
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  const example = (marker: string) => `## Production\nExample:\n${marker} \`\`\`md\n   \`\`\`\n   ${deploy}\n   \`\`\``;
+  assert.equal(prBodyProblems(`${completeBody}\n${example('2)')}`, ['firestore.rules']).length, 1);
+  assert.deepEqual(prBodyProblems(`${completeBody}\n${example('1)')}`, ['firestore.rules']), []);
+  assert.deepEqual(prBodyProblems(`${completeBody}\n## Production\nExample:\n\n2) \`\`\`md\n   \`\`\`\n   ${deploy}`, ['firestore.rules']), []);
+  // An indented code line is not paragraph text, so `2)` after it opens an item and its fence.
+  const afterCode = `## Production\n    npm run check\n2) \`\`\`md\n   ${deploy}\n   \`\`\``;
+  assert.equal(prBodyProblems(`${completeBody}\n${afterCode}`, ['firestore.rules']).length, 1);
+});
+
+test('an empty list item ends at a blank line, so the fence after it starts at the margin', () => {
+  for (const marker of ['1.', '-']) {
+    const indent = ' '.repeat(marker.length + 1);
+    const body = `## Change\n${marker}\n\n${indent}\`\`\`md\n${indent}Example.\n\`\`\`\n${completeBody}`;
+    assert.deepEqual(prBodyProblems(body), [], marker);
+  }
+  // Under paragraph text, an empty item cannot start, so the line continues the paragraph.
+  const example = (marker: string) => `${completeBody}\n## Change\nText\n${marker}\n   \`\`\`md\n## Production\nDeploy Firestore rules before the web merge.\n   \`\`\``;
+  for (const marker of ['*', '1.']) assert.equal(prBodyProblems(example(marker), ['firestore.rules']).length, 1, marker);
+});
