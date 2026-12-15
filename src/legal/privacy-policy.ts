@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-12-12.20';
+export const PRIVACY_POLICY_VERSION = '2026-12-13.21';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -262,6 +262,16 @@ export const PRIVACY_POLICY_VERSION = '2026-12-12.20';
  * ORCID for an author's works to find a photo: it no longer does, since a
  * page counts only when it names the author's iD. The sentence says less
  * than before, so it joined this text without a version.
+ *
+ * Version 2026-12-13.21 expands external author-photo discovery in the Worker
+ * (used by the Mac app; nothing in the web app calls `/author-portrait`) to
+ * check ORCID-linked public institutional and personal homepages (and a linked
+ * GitHub profile's website), custom GitHub avatars, and Gravatar via SHA-256
+ * hashes of public verified ORCID email addresses without storing or returning
+ * the email. Nicolas authorized these external portrait providers on
+ * 2026-12-13. Nothing in the web app calls these routes and the three bullets
+ * are at the dialog's limit, so the summary and this instant stay as
+ * 2026-11-26.15 left them.
  */
 export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
 

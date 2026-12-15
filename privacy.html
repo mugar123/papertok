@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 12 December 2026 (revision 20).</p>
+      <p class="lp-updated">Last updated 13 December 2026 (revision 21).</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -361,14 +361,17 @@
       <p>
         In the Mac app, author profiles and paper bylines may show a photo of the author,
         whether or not that author uses PaperTok. To find one, PaperTok's server reads the
-        public links of the author's ORCID record, the GitHub account linked there, and
-        pages on a short list of approved institutional and personal sites. It shows a photo
-        only when the page identifies that author and publishes the photo with a credit
-        under a Creative Commons license or public-domain dedication. A matching name alone or a default avatar is not
-        enough. PaperTok keeps the photo's address, source, credit, license, size, the kind
-        of identity evidence and the date it was checked for up to a day, and the answer that
-        no photo was found for up to an hour. Those photos are loaded from the site that
-        hosts them, which receives your IP address.
+        public links of the author's ORCID record, public institutional and personal homepages
+        linked there or from their linked GitHub profile (skipping social networks and directories),
+        custom avatars on a linked GitHub account, and Gravatar images checked by SHA-256 hash of
+        public verified ORCID email addresses without storing or returning the email. It prefers portraits with an
+        explicit Creative Commons license or public-domain dedication, and otherwise uses a
+        portrait confirmed on an ORCID-linked homepage, GitHub account or Gravatar while
+        rejecting default avatars, logos, banners and images with restrictive licenses.
+        PaperTok keeps the photo's address, source, credit, license or publication basis, size,
+        the kind of identity evidence and the date it was checked for up to a day, and the
+        answer that no photo was found for up to an hour. Those photos are loaded from the
+        site that hosts them, which receives your IP address.
       </p>
       <p>
         If you connected ORCID, you can publish a photo of yourself on the
@@ -782,8 +785,8 @@
         <li><strong>Anthropic</strong> — writing the AI summaries and passage explanations, from the paper's text.</li>
         <li><strong>Anthropic, OpenAI or Google</strong> — only if you chat with your own agent in the Mac app: your messages, the paper's text, the project's name and notes and the titles of other chats, which the agent you chose sends to its provider under your own account with them.</li>
         <li><strong>Zotero</strong> — only if you connect it: the papers and highlights you send to your library.</li>
-        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly. Separately, to find author photos, PaperTok's server asks ORCID for the public links and affiliations of the author's record.</li>
-        <li><strong>GitHub</strong> — the name of the GitHub account an author's ORCID record links to, which PaperTok's server asks about to find author photos.</li>
+        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly. Separately, to find author photos, PaperTok's server asks ORCID for the public links, affiliations and public verified email addresses of the author's record (hashed with SHA-256 to check Gravatar without storing or returning the email).</li>
+        <li><strong>GitHub and Gravatar</strong> — the GitHub account linked from an author's ORCID record and SHA-256 hashes of public verified ORCID email addresses, which PaperTok's server checks to find author photos.</li>
         <li><strong>arXiv, PubMed Central, Europe PMC and Wikimedia</strong> — figures, PDFs, and Wikipedia summaries and pictures that your browser loads from them directly.</li>
       </ul>
 

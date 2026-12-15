@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gunzipSync } from 'node:zlib';
+import { deflateSync, gunzipSync } from 'node:zlib';
 import { dribblingFetch, settleWithin, withStubbedFetch } from '../src/test-support/deadline-harness.ts';
 import { handleAuthorPortrait } from './author-portrait.ts';
 import type { AuthorPortrait } from './author-portrait.ts';
@@ -24,12 +24,44 @@ function request(query = `orcid=${ORCID}`, method = 'GET') {
 function environment(overrides: WorkerEnv = {}): WorkerEnv {
   return { AUTHOR_PORTRAIT_ORCID_MODE: 'public-noncommercial', AUTHOR_PORTRAIT_ALLOWED_HOSTS: 'people.university.edu', PDF_RATE_LIMIT_SECRET: 'portrait-test-caller-key-with-32-characters', REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, ...overrides };
 }
-function orcidRecord(urls = [PROFILE]) {
+function solidPng(width: number, height: number): Buffer {
+  const crc32 = (data: Buffer) => {
+    let crc = 0xffffffff;
+    for (const byte of data) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, body: Buffer) => {
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(body.length, 0);
+    const payload = Buffer.concat([Buffer.from(type, 'ascii'), body]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(payload), 0);
+    return Buffer.concat([header, payload, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function orcidRecord(urls = [PROFILE], emails: Array<{ email: string; visibility?: string; verified?: boolean }> = []) {
   return {
     'orcid-identifier': { path: ORCID },
     person: {
       name: { visibility: 'public', 'given-names': { value: 'Jane' }, 'family-name': { value: 'Doe' } },
       'researcher-urls': { 'researcher-url': urls.map(url => ({ visibility: 'public', url: { value: url } })) },
+      ...(emails.length ? { emails: { email: emails.map(item => ({ visibility: 'public', verified: true, ...item })) } } : {}),
     },
     'activities-summary': { employments: { 'affiliation-group': [{ summaries: [{ 'employment-summary': {
       visibility: 'public', organization: { 'disambiguated-organization': { 'disambiguation-source': 'ROR', 'disambiguated-organization-identifier': 'https://ror.org/012345678' } },
@@ -153,20 +185,25 @@ test('does not use private researcher links or a different record returned for t
   assert.equal((await fixture(mismatch.fetcher, () => handleAuthorPortrait(request(), environment()))).status, 502);
 });
 
-test('accepts a profile only when it names the exact ORCID iD, whatever else it shares with the record', async () => {
+test('requires exact ORCID for explicit licenses, falls back to declared-profile on matching ORCID-linked pages, and rejects conflicting ORCIDs', async () => {
   const affiliation = { '@type': 'Organization', sameAs: 'https://ror.org/012345678', url: 'https://people.university.edu/' };
   const dois = ['10.1234/first', '10.1234/second'];
   const data = orcidRecord();
   const record = { ...data, 'activities-summary': { ...data['activities-summary'], works: { group: dois.map(value => ({
     'work-summary': [{ visibility: 'public', 'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-relationship': 'self', 'external-id-value': value }] } }],
   })) } } };
-  // The page has the record's name, links itself and shares an affiliation and two works with the record.
-  for (const sameAs of [[], ['https://orcid.org/0000-0001-5109-3700']]) {
-    const { fetcher, calls } = upstream({ record, person: person({ sameAs, affiliation, subjectOf: dois.map(identifier => ({ identifier })) }) });
-    const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
-    assert.deepEqual(await response.json(), { portrait: null, status: 'not-found', reason: 'identity-unverified' });
-    assert.deepEqual(calls.map(call => call.url), [`https://pub.orcid.org/v3.0/${ORCID}/person`, PROFILE]);
-  }
+  // Conflicting ORCID must be rejected even when name/affiliation/works match.
+  const conflict = upstream({ record, person: person({ sameAs: ['https://orcid.org/0000-0001-5109-3700'], affiliation, subjectOf: dois.map(identifier => ({ identifier })) }) });
+  const conflictResponse = await fixture(conflict.fetcher, () => handleAuthorPortrait(request(), environment()));
+  assert.deepEqual(await conflictResponse.json(), { portrait: null, status: 'not-found', reason: 'identity-unverified' });
+  assert.deepEqual(conflict.calls.map(call => call.url), [`https://pub.orcid.org/v3.0/${ORCID}/person`, PROFILE]);
+
+  // ORCID-linked page matching the author's name without an ORCID in JSON-LD falls back to declared-profile (not explicit-license).
+  const declared = upstream({ record, person: person({ sameAs: [], affiliation, subjectOf: dois.map(identifier => ({ identifier })) }) });
+  const declaredAnswer = await (await fixture(declared.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(declaredAnswer.status, 'found');
+  assert.equal(declaredAnswer.portrait?.usageBasis, 'declared-profile');
+  assert.equal(declaredAnswer.portrait?.licenseUrl, null);
 });
 
 test('preserves institutional attribution for exact ORCID matches and reads education only after employment has no match', async () => {
@@ -202,22 +239,31 @@ test('reads a later person on the page and does not accept an affiliation sectio
 });
 
 test('does not inherit a page license, accept a noncommercial license, or mistake a logo for a portrait', async () => {
-  const cases = [
-    { ...person().image, license: undefined },
+  const rejectedCases = [
     { ...person().image, license: 'https://creativecommons.org/licenses/by-nc/4.0/' },
     { ...person().image, caption: 'University logo' },
-    { ...person().image, creditText: undefined },
   ];
-  for (const image of cases) {
+  for (const image of rejectedCases) {
     const { fetcher, calls } = upstream({ person: { '@graph': [person({ image }), { '@type': 'WebPage', license: 'https://creativecommons.org/licenses/by/4.0/' }] } });
     const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
     assert.equal((await response.json<Answer>()).portrait, null);
     assert.ok(!calls.some(call => call.url === PHOTO));
   }
+  const declaredCases = [
+    { ...person().image, license: undefined },
+    { ...person().image, creditText: undefined },
+  ];
+  for (const image of declaredCases) {
+    const { fetcher } = upstream({ person: { '@graph': [person({ image }), { '@type': 'WebPage', license: 'https://creativecommons.org/licenses/by/4.0/' }] } });
+    const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
+    const answer = await response.json<Answer>();
+    assert.equal(answer.portrait?.usageBasis, 'declared-profile');
+    assert.equal(answer.portrait?.licenseUrl, null);
+  }
 });
 
-test('rejects user-controlled hosts, IPs, credentials, ports and cross-host redirects before fetching their targets', async () => {
-  for (const url of ['https://127.0.0.1/a', 'https://[::1]/a', 'https://2130706433/a', 'https://localhost/a', 'http://people.university.edu/a', 'https://user:pass@people.university.edu/a', 'https://people.university.edu:8443/a', 'https://attacker.org/a', 'https://people.university.edu./a']) {
+test('rejects invalid URLs, IPs, credentials, ports, blocked social hosts and cross-host redirects before fetching their targets', async () => {
+  for (const url of ['https://127.0.0.1/a', 'https://[::1]/a', 'https://2130706433/a', 'https://localhost/a', 'http://people.university.edu/a', 'https://user:pass@people.university.edu/a', 'https://people.university.edu:8443/a', 'https://people.university.edu./a', 'https://x.com/jane', 'https://www.linkedin.com/in/jane', 'https://scholar.google.com/citations?user=abc']) {
     const { fetcher, calls } = upstream({ record: orcidRecord([url]) });
     const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
     assert.equal((await response.json<Answer>()).portrait, null);
@@ -236,19 +282,229 @@ test('allows bounded same-host redirects and rejects an image whose content type
   assert.equal((await response.json<Answer>()).portrait, null);
 });
 
-test('looks up GitHub only from a declared account and keeps an avatar unconfirmed without photo rights', async () => {
-  const { fetcher, calls } = upstream({ record: orcidRecord(['https://github.com/jane-doe']), responses: { 'https://api.github.com/users/jane-doe': () => Response.json({ type: 'User', html_url: 'https://github.com/jane-doe', avatar_url: AVATAR, blog: '' }) } });
-  const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
-  assert.deepEqual(await response.json(), { portrait: null, status: 'not-found', reason: 'avatar-unconfirmed' });
-  assert.equal(calls.length, 2);
-  assert.ok(!calls.some(call => call.url === AVATAR));
+test('accepts a custom GitHub avatar linked from ORCID as a declared-profile portrait and rejects default identicons', async () => {
+  const custom = upstream({ record: orcidRecord(['https://github.com/jane-doe']), responses: { 'https://api.github.com/users/jane-doe': () => Response.json({ type: 'User', html_url: 'https://github.com/jane-doe', avatar_url: AVATAR, blog: '' }) } });
+  const response = await fixture(custom.fetcher, () => handleAuthorPortrait(request(), environment()));
+  const answer = await response.json<Answer>();
+  assert.equal(answer.status, 'found');
+  assert.deepEqual({ ...answer.portrait, checkedAt: 'checked' }, {
+    imageUrl: AVATAR, source: 'github', sourceUrl: 'https://github.com/jane-doe', credit: '@jane-doe on GitHub',
+    licenseUrl: null, usageBasis: 'declared-profile', checkedAt: 'checked', width: 64, height: 80, identityEvidence: 'orcid',
+  });
+  assert.equal(custom.calls.length, 3);
+
+  const identicon = upstream({
+    record: orcidRecord(['https://github.com/jane-doe']),
+    responses: {
+      'https://api.github.com/users/jane-doe': () => Response.json({ type: 'User', html_url: 'https://github.com/jane-doe', avatar_url: AVATAR, blog: '' }),
+      [AVATAR]: () => new Response(solidPng(420, 420), { headers: { 'content-type': 'image/png' } }),
+    },
+  });
+  const rejected = await fixture(identicon.fetcher, () => handleAuthorPortrait(request(), environment()));
+  assert.deepEqual(await rejected.json(), { portrait: null, status: 'not-found', reason: 'default-avatar' });
 });
 
-test('accepts a GitHub avatar only when the verified linked profile explicitly licenses that same portrait', async () => {
+test('discovers declared-profile portraits from ORCID-linked personal homepages while rejecting banners, logos, restrictive licenses and mismatched pages', async () => {
+  const homepage = 'https://researcher.dev/';
+  const portraitUrl = 'https://researcher.dev/assets/jane.png';
+  const html = (title: string, image: string, extra = '') => new Response(
+    `<html><head><title>${title}</title><meta property="og:image" content="${image}">${extra}</head><body><h1>${title}</h1></body></html>`,
+    { headers: { 'content-type': 'text/html; charset=utf-8' } },
+  );
+
+  const ok = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => html('Jane Doe', portraitUrl),
+      [portraitUrl]: () => new Response(PNG, { headers: { 'content-type': 'image/png' } }),
+    },
+  });
+  const found = await (await fixture(ok.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(found.status, 'found');
+  assert.equal(found.portrait?.source, 'personal');
+  assert.equal(found.portrait?.usageBasis, 'declared-profile');
+  assert.equal(found.portrait?.licenseUrl, null);
+  assert.equal(found.portrait?.identityEvidence, 'declared-profile');
+  assert.equal(found.portrait?.imageUrl, portraitUrl);
+
+  const wideBanner = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => html('Jane Doe', portraitUrl),
+      [portraitUrl]: () => new Response(solidPng(160, 80), { headers: { 'content-type': 'image/png' } }),
+    },
+  });
+  assert.equal((await (await fixture(wideBanner.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+
+  const logoUrl = upstream({
+    record: orcidRecord([homepage]),
+    responses: { [homepage]: () => html('Jane Doe', 'https://researcher.dev/assets/site-logo.png') },
+  });
+  assert.equal((await (await fixture(logoUrl.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(logoUrl.calls.length, 2);
+
+  const mismatchedPage = upstream({
+    record: orcidRecord([homepage]),
+    responses: { [homepage]: () => html('Department Directory', portraitUrl) },
+  });
+  assert.equal((await (await fixture(mismatchedPage.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(mismatchedPage.calls.length, 2);
+
+  // Restrictive license on JSON-LD Person.image cannot be bypassed via og:image.
+  const ncPlusOg = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => new Response(
+        `<html><head><title>Jane Doe</title><meta property="og:image" content="${portraitUrl}"><script type="application/ld+json">${JSON.stringify(person({ url: homepage, image: { ...person().image, contentUrl: portraitUrl, license: 'https://creativecommons.org/licenses/by-nc/4.0/' } }))}</script></head></html>`,
+        { headers: { 'content-type': 'text/html' } },
+      ),
+    },
+  });
+  assert.equal((await (await fixture(ncPlusOg.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(ncPlusOg.calls.length, 2);
+
+  // Leading first-name initial must not match a different person with the same surname.
+  const initialRecord = orcidRecord([homepage]);
+  initialRecord.person.name = { visibility: 'public', 'given-names': { value: 'J.' }, 'family-name': { value: 'van der Berg' } };
+  const initialCollision = upstream({
+    record: initialRecord,
+    responses: { [homepage]: () => html('P. van der Berg', portraitUrl) },
+  });
+  assert.equal((await (await fixture(initialCollision.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(initialCollision.calls.length, 2);
+
+  // Non-profile GitHub URLs (repos/gists) are blocked from homepage scraping.
+  for (const ghUrl of ['https://github.com/some-org/jane-doe-project', 'https://gist.github.com/jane-doe']) {
+    const repo = upstream({ record: orcidRecord([ghUrl]) });
+    assert.equal((await (await fixture(repo.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+    assert.equal(repo.calls.length, 1);
+  }
+
+  // Homepage 429 falls back to GitHub avatar and never forwards third-party Retry-After.
+  const rateLimitedHomepage = upstream({
+    record: orcidRecord([homepage, 'https://github.com/jane-doe']),
+    responses: {
+      [homepage]: () => new Response(null, { status: 429, headers: { 'retry-after': '86400' } }),
+      'https://api.github.com/users/jane-doe': () => Response.json({ type: 'User', html_url: 'https://github.com/jane-doe', avatar_url: AVATAR, blog: '' }),
+    },
+  });
+  const fallbackRes = await fixture(rateLimitedHomepage.fetcher, () => handleAuthorPortrait(request(), environment()));
+  assert.equal(fallbackRes.status, 200);
+  assert.equal((await fallbackRes.json<Answer>()).portrait?.source, 'github');
+
+  const rateLimitedOnly = upstream({
+    record: orcidRecord([homepage]),
+    responses: { [homepage]: () => new Response(null, { status: 429, headers: { 'retry-after': '86400' } }) },
+  });
+  const onlyRes = await fixture(rateLimitedOnly.fetcher, () => handleAuthorPortrait(request(), environment()));
+  assert.equal(onlyRes.status, 429);
+  assert.equal(onlyRes.headers.get('retry-after'), null);
+
+  // GitHub Retry-After is preserved when a subsequent personal homepage also answers 429.
+  const ghAndPage429 = upstream({
+    record: orcidRecord(['https://github.com/jane-doe', homepage]),
+    responses: {
+      'https://api.github.com/users/jane-doe': () => new Response(null, { status: 429, headers: { 'retry-after': '600' } }),
+      [homepage]: () => new Response(null, { status: 429, headers: { 'retry-after': '86400' } }),
+    },
+  });
+  const ghPreserved = await fixture(ghAndPage429.fetcher, () => handleAuthorPortrait(request(), environment()));
+  assert.equal(ghPreserved.status, 429);
+  assert.equal(ghPreserved.headers.get('retry-after'), '600');
+
+  // Conflicting rel="me" ORCID rejects the page even if it also links to the target ORCID in a citation.
+  const conflictingMe = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => new Response(
+        `<html><head><title>Jane Doe</title><link rel="me" href="https://orcid.org/0000-0001-5109-3700"><meta property="og:image" content="${portraitUrl}"></head><body><a href="https://orcid.org/${ORCID}">Coauthor</a></body></html>`,
+        { headers: { 'content-type': 'text/html' } },
+      ),
+    },
+  });
+  assert.equal((await (await fixture(conflictingMe.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+
+  // Logo rejected by og:image:alt cannot be resurrected by twitter:image repeating the same URL.
+  const ogAltLogoRepeated = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => new Response(
+        `<html><head><title>Jane Doe</title><meta property="og:image" content="${portraitUrl}"><meta property="og:image:alt" content="University logo"><meta name="twitter:image" content="${portraitUrl}"></head></html>`,
+        { headers: { 'content-type': 'text/html' } },
+      ),
+    },
+  });
+  assert.equal((await (await fixture(ogAltLogoRepeated.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(ogAltLogoRepeated.calls.length, 2);
+
+  // Multi-tenant isolation: alice.github.io cannot load an image from bob.github.io.
+  const multiTenant = upstream({
+    record: orcidRecord(['https://alice.github.io/']),
+    responses: {
+      'https://alice.github.io/': () => html('Jane Doe', 'https://bob.github.io/jane.png'),
+    },
+  });
+  assert.equal((await (await fixture(multiTenant.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>()).portrait, null);
+  assert.equal(multiTenant.calls.length, 2);
+
+  // Transient 503 on declared-profile image fetch returns unavailable (120s cache), not not-found (1h cache).
+  const imageOutage = upstream({
+    record: orcidRecord([homepage]),
+    responses: {
+      [homepage]: () => html('Jane Doe', portraitUrl),
+      [portraitUrl]: () => new Response(null, { status: 503 }),
+    },
+  });
+  const outageAnswer = await (await fixture(imageOutage.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(outageAnswer.status, 'unavailable');
+  assert.equal(outageAnswer.portrait, null);
+});
+
+test('falls back to Gravatar for public verified ORCID emails without exposing the email and ignores private or unverified emails', async () => {
+  const email = 'Jane.Doe@University.edu';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.toLowerCase()));
+  const hash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const gravatarUrl = `https://gravatar.com/avatar/${hash}?s=256&d=404`;
+
+  const ok = upstream({
+    record: orcidRecord([], [{ email, visibility: 'public', verified: true }]),
+    responses: { [gravatarUrl]: () => new Response(PNG, { headers: { 'content-type': 'image/png' } }) },
+  });
+  const response = await fixture(ok.fetcher, () => handleAuthorPortrait(request(), environment()));
+  const answer = await response.json<Answer>();
+  assert.equal(answer.status, 'found');
+  assert.deepEqual({ ...answer.portrait, checkedAt: 'checked' }, {
+    imageUrl: gravatarUrl, source: 'gravatar', sourceUrl: `https://orcid.org/${ORCID}`, credit: 'Gravatar',
+    licenseUrl: null, usageBasis: 'declared-profile', checkedAt: 'checked', width: 64, height: 80, identityEvidence: 'orcid',
+  });
+  assert.ok(!JSON.stringify(answer).toLowerCase().includes('jane.doe@university.edu'));
+
+  const privateEmail = upstream({ record: orcidRecord([], [{ email, visibility: 'limited', verified: true }]) });
+  const hidden = await (await fixture(privateEmail.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(hidden.portrait, null);
+  assert.equal(privateEmail.calls.length, 1);
+
+  const unverifiedEmail = upstream({ record: orcidRecord([], [{ email, visibility: 'public', verified: false }]) });
+  const unverified = await (await fixture(unverifiedEmail.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(unverified.portrait, null);
+  assert.equal(unverifiedEmail.calls.length, 1);
+
+  const missingGravatar = upstream({
+    record: orcidRecord([], [{ email, visibility: 'public', verified: true }]),
+    responses: { [gravatarUrl]: () => new Response(null, { status: 404 }) },
+  });
+  const notFound = await (await fixture(missingGravatar.fetcher, () => handleAuthorPortrait(request(), environment()))).json<Answer>();
+  assert.equal(notFound.status, 'not-found');
+  assert.equal(notFound.portrait, null);
+});
+
+test('prefers explicit-license provenance when a verified linked profile licenses the GitHub avatar', async () => {
   const { fetcher, calls } = upstream({ record: orcidRecord(['https://github.com/jane-doe']), person: person({ image: { ...person().image, contentUrl: AVATAR } }) });
   const response = await fixture(fetcher, () => handleAuthorPortrait(request(), environment()));
   const answer = await response.json<Answer>();
   assert.equal(answer.portrait?.source, 'github');
+  assert.equal(answer.portrait?.usageBasis, 'explicit-license');
+  assert.equal(answer.portrait?.licenseUrl, 'https://creativecommons.org/licenses/by/4.0/');
   assert.equal(answer.portrait?.imageUrl, AVATAR);
   assert.equal(calls.length, 4);
 });
