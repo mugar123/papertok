@@ -24,24 +24,33 @@ const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}
 // fence included, are then indented to the item's text, and a line indented
 // less ends the item and the fence, as GitHub renders it.
 function markFencedCode(lines: string[]): Line[] {
-  return scanBlocks(lines).marked;
+  const scanner = blockScanner(0);
+  return lines.map(text => ({ text, code: scanner.line(text) }));
 }
 
-// Also reports whether the lines end in paragraph text, so that a block quote's
-// content can be scanned on its own.
-function scanBlocks(lines: string[]): { marked: Line[]; paragraph: boolean } {
+type BlockScanner = {
+  line: (text: string) => boolean; // Scans the next line; true when it is fenced code.
+  continuable: () => boolean; // Whether the lines so far end in text that a lazy line continues.
+};
+
+// Block quotes nested deeper than this are not scanned, and count as text.
+const MAX_QUOTE_DEPTH = 32;
+
+function blockScanner(nesting: number): BlockScanner {
   const items: number[] = []; // Text columns of the open list items, innermost last.
   let fence: { marker: string; column: number } | null = null;
   // Whether the previous line is paragraph text, and how many items held it.
   let paragraph = false;
   let paragraphDepth = 0;
-  // Whether the previous line is in a block quote, or continues one lazily, and
-  // the quote's content with its `>` stripped.
+  // Whether the previous line is in a block quote, or continues one lazily.
   let quoted = false;
-  let quoteLines: string[] = [];
+  // The open block quote: a scanner fed its content with the `>` stripped, and
+  // how many items held it.
+  let quote: { content: BlockScanner | null; items: number } | null = null;
   // Whether the innermost item was opened by a bare marker on the previous line.
   let emptyItem = false;
-  const marked = lines.map((text) => {
+  const quoteContinuable = () => quote?.content?.continuable() ?? true;
+  const line = (text: string) => {
     const indent = text.search(/\S|$/);
     const empty = indent === text.length;
     // An item can start with at most one blank line.
@@ -53,7 +62,8 @@ function scanBlocks(lines: string[]): { marked: Line[]; paragraph: boolean } {
       if (run?.[0] === fence.marker[0] && run.length >= fence.marker.length) fence = null;
       paragraph = false;
       quoted = false;
-      return { text, code: true };
+      quote = null;
+      return true;
     }
     // Only paragraph text continues lazily in an item it is indented less than.
     // Any other line closes that item.
@@ -94,19 +104,24 @@ function scanBlocks(lines: string[]): { marked: Line[]; paragraph: boolean } {
     // than, and no marker or underline interrupts them. A text line continues a
     // quote lazily only when the quote's content ends in paragraph text; after a
     // quoted fence, indented code or an empty `>` line, it starts a paragraph.
+    // A lazy line adds no block syntax to the quote.
     const quoteLine = /^ {0,3}>/.test(rest);
     const quoteLazy = !quoteLine && quoted && plain && items.length === depth && depth === paragraphDepth
-      && scanBlocks(quoteLines).paragraph;
-    if (quoteLine) quoteLines.push(rest.replace(/^ {0,3}> ?/, ''));
-    else if (quoteLazy) quoteLines.push(rest);
-    else quoteLines = [];
+      && quoteContinuable();
+    if (quoteLine) {
+      // A quote line after an unquoted line, or in another item, opens a new quote.
+      if (!quoted || !quote || items.length !== depth || depth !== quote.items) {
+        quote = { content: nesting < MAX_QUOTE_DEPTH ? blockScanner(nesting + 1) : null, items: items.length };
+      }
+      quote.content?.line(rest.replace(/^ {0,3}> ?/, ''));
+    } else if (!quoteLazy) quote = null;
     quoted = quoteLine || quoteLazy;
     // A line indented 4 spaces continues a paragraph, but cannot start one.
     paragraph = !empty && !quoted && !underline && (lazy || (plain && (paragraph || !/^ {4}/.test(rest))));
     paragraphDepth = items.length;
-    return { text, code: Boolean(opener) };
-  });
-  return { marked, paragraph };
+    return Boolean(opener);
+  };
+  return { line, continuable: () => paragraph || (quoted && quoteContinuable()) };
 }
 
 function sectionLines(body: string, heading: string) {

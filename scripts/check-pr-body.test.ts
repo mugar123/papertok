@@ -233,6 +233,10 @@ test('a line after a quote that ends in code or a blank starts a paragraph, so a
     `>\ntext\n-\n  \`\`\`md\n${deploy}\n  \`\`\``,
     `>     code\n  ===\ntext\n-\n  ---\n  \`\`\`\n- ${deploy}`,
     `   1. item\n> -\n  ===\n1.\n   \`\`\`md\n  - ${deploy}`,
+    // A nested quote continues lazily; a lazy line is not block syntax; a quote in another item is a new quote.
+    `> > quote\nlazy\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `> a\n===\ntext\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `- > \`\`\`\n> b\ntext\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
   ]) {
     assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
   }
