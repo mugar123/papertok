@@ -4,7 +4,7 @@ import { runAuthorReceiptCleanup } from './author-metrics.ts';
 import { authorPortraitUploadsConfigured, runAuthorPortraitCleanup } from './author-portrait-upload.ts';
 import { runEmailNotificationSchedule } from './email-notifications.ts';
 import { PAPER_HARVEST_CRON } from './paper-harvest.ts';
-import { PAPER_STORE_PING_CRON, pingPaperStore } from './paper-store.ts';
+import { PAPER_STORE_PING_CRON, openNextFeedQuotaHour, pingPaperStore } from './paper-store.ts';
 import { handleRequest, routeForLog } from './router.ts';
 import { captureWorkerException, captureWorkerResponseFailure } from './error-tracking.ts';
 
@@ -36,6 +36,11 @@ export default {
         context.waitUntil(runAuthorPortraitCleanup(env, controller.scheduledTime).then(result => {
           if (result?.deferred) console.warn('Author portrait cleanup deferred entries', result.deferred);
         }, (error: unknown) => { captureWorkerException(error, 'schedule'); }));
+      }
+      if (new Date(controller.scheduledTime).getUTCMinutes() === 59) {
+        context.waitUntil(openNextFeedQuotaHour(env, controller.scheduledTime).catch((error: unknown) => {
+          console.warn('Next hour feed quota ledger did not open', error);
+        }));
       }
       return pingPaperStore(env);
     }
