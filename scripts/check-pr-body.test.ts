@@ -225,3 +225,15 @@ test('block quote text is not paragraph text, so a deploy line after a quote can
     assert.deepEqual(prBodyProblems(`## Change\n> quote\n${marker}\n${completeBody}`), [], marker);
   }
 });
+
+test('a line after a quote that ends in code or a blank starts a paragraph, so a bare marker under it underlines a heading', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `> \`\`\`\n> x\n> \`\`\`\ntext\n-\n  \`\`\`md\n${deploy}\n  \`\`\``,
+    `>\ntext\n-\n  \`\`\`md\n${deploy}\n  \`\`\``,
+    `>     code\n  ===\ntext\n-\n  ---\n  \`\`\`\n- ${deploy}`,
+    `   1. item\n> -\n  ===\n1.\n   \`\`\`md\n  - ${deploy}`,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+});

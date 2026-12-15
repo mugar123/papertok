@@ -24,16 +24,24 @@ const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}
 // fence included, are then indented to the item's text, and a line indented
 // less ends the item and the fence, as GitHub renders it.
 function markFencedCode(lines: string[]): Line[] {
+  return scanBlocks(lines).marked;
+}
+
+// Also reports whether the lines end in paragraph text, so that a block quote's
+// content can be scanned on its own.
+function scanBlocks(lines: string[]): { marked: Line[]; paragraph: boolean } {
   const items: number[] = []; // Text columns of the open list items, innermost last.
   let fence: { marker: string; column: number } | null = null;
   // Whether the previous line is paragraph text, and how many items held it.
   let paragraph = false;
   let paragraphDepth = 0;
-  // Whether the previous line is in a block quote, or continues one lazily.
+  // Whether the previous line is in a block quote, or continues one lazily, and
+  // the quote's content with its `>` stripped.
   let quoted = false;
+  let quoteLines: string[] = [];
   // Whether the innermost item was opened by a bare marker on the previous line.
   let emptyItem = false;
-  return lines.map((text) => {
+  const marked = lines.map((text) => {
     const indent = text.search(/\S|$/);
     const empty = indent === text.length;
     // An item can start with at most one blank line.
@@ -81,15 +89,24 @@ function markFencedCode(lines: string[]): Line[] {
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
     if (opener) fence = { marker: opener, column };
     const plain = !empty && !opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest) && !/^ {0,3}#{1,6}(?:\s|$)/.test(rest);
-    // Block quotes are not modelled, so their lines, and the text that continues
-    // them lazily, are not paragraph text: the next line closes the items it is
-    // indented less than, and no marker or underline interrupts them.
-    quoted = /^ {0,3}>/.test(rest) || (quoted && plain && items.length === depth && depth === paragraphDepth);
+    // Block quote lines, and the text that continues them lazily, are not
+    // paragraph text here: the next line closes the items it is indented less
+    // than, and no marker or underline interrupts them. A text line continues a
+    // quote lazily only when the quote's content ends in paragraph text; after a
+    // quoted fence, indented code or an empty `>` line, it starts a paragraph.
+    const quoteLine = /^ {0,3}>/.test(rest);
+    const quoteLazy = !quoteLine && quoted && plain && items.length === depth && depth === paragraphDepth
+      && scanBlocks(quoteLines).paragraph;
+    if (quoteLine) quoteLines.push(rest.replace(/^ {0,3}> ?/, ''));
+    else if (quoteLazy) quoteLines.push(rest);
+    else quoteLines = [];
+    quoted = quoteLine || quoteLazy;
     // A line indented 4 spaces continues a paragraph, but cannot start one.
     paragraph = !empty && !quoted && !underline && (lazy || (plain && (paragraph || !/^ {4}/.test(rest))));
     paragraphDepth = items.length;
     return { text, code: Boolean(opener) };
   });
+  return { marked, paragraph };
 }
 
 function sectionLines(body: string, heading: string) {
