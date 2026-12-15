@@ -341,15 +341,17 @@ test('a searched DOI is the request the paper page makes for it, and a cancelled
 test('a searched DOI is sent at once while the feed\'s lookups fill the OpenAlex queue', async t => {
   const realFetch = openAlexClient.fetchImpl;
   const realBase = openAlexClient.apiBase;
+  const sent: string[] = [];
+  const held: Array<() => void> = [];
   t.after(() => {
+    // A failed assertion must not leave the shared queue full.
+    held.splice(0).forEach(release => release());
     openAlexClient.fetchImpl = realFetch;
     openAlexClient.apiBase = realBase;
     openAlexClient.clearMemoryCache();
   });
   openAlexClient.apiBase = 'https://api.papertok.app';
   openAlexClient.clearMemoryCache();
-  const sent: string[] = [];
-  const held: Array<() => void> = [];
   openAlexClient.fetchImpl = async input => {
     const url = new URL(String(input));
     sent.push(url.pathname);

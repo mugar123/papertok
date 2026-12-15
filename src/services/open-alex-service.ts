@@ -1894,7 +1894,8 @@ export async function fetchPaperByArxivIdViaOpenAlex(arxivId: unknown, { timeout
  *
  * `priority` is for a reader waiting on the answer, as in search: the
  * request goes ahead of the feed's enrichment and followed-entity lookups in
- * the shared OpenAlex queue. It is not part of the cache key.
+ * the shared OpenAlex queue. It is not part of the cache key, so a request
+ * already queued for the same URL is joined and keeps its place.
  *
  * `openAlexJson` is injectable for the test: the shared client binds
  * `globalThis.fetch` when the module loads, so swapping the global would not
