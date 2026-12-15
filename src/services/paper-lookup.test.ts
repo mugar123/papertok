@@ -6,7 +6,7 @@ import test from 'node:test';
 import { arxivPaper } from './arxiv-records.ts';
 import { encodePaperKey, parsePaperKey } from '../utils/public-navigation.ts';
 import { openAlexClient } from './open-alex-client.ts';
-import { fetchOpenReviewPaper, findArxivPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
+import { fetchOpenReviewPaper, findArxivPaper, findDoiPaper, loadArxivPaper, loadPaperByIdentity } from './paper-lookup.ts';
 
 // PAP-88: the public paper page opens a DOI as one OpenAlex work, which is
 // free and never refused by the Worker's budget. It used to ask for a works
@@ -284,4 +284,56 @@ test('a search cancelled right after it started sends neither request', async ()
   controller.abort();
   await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
   assert.equal(asked, 0);
+});
+
+test('a searched DOI is the request the paper page makes for it, and a cancelled search sends none', async t => {
+  const realFetch = openAlexClient.fetchImpl;
+  const realBase = openAlexClient.apiBase;
+  t.after(() => {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.apiBase = realBase;
+  });
+  openAlexClient.apiBase = 'https://api.papertok.app';
+  const urls: string[] = [];
+  const answering = (response: () => Response | Promise<Response>) => {
+    urls.length = 0;
+    openAlexClient.clearMemoryCache();
+    openAlexClient.fetchImpl = async input => {
+      const url = new URL(String(input));
+      urls.push(`${url.origin}${url.pathname}`);
+      return response();
+    };
+  };
+
+  answering(() => Response.json(WORK));
+  const paper = await findDoiPaper('10.7717/peerj.4375');
+  assert.deepEqual(urls, ['https://api.papertok.app/openalex/works/doi:10.7717/peerj.4375']);
+  assert.equal(paper?.title, 'The state of OA');
+  // The page then opens it from the cache, asking nothing more.
+  assert.equal((await loadPaperByIdentity(doiKey('10.7717/peerj.4375')))?.title, 'The state of OA');
+  assert.equal(urls.length, 1);
+
+  answering(() => Response.json({ error: 'Not found' }, { status: 404 }));
+  assert.equal(await findDoiPaper('10.1000/missing'), null);
+
+  answering(() => Response.json({ error: 'Service unavailable' }, { status: 503 }));
+  await assert.rejects(findDoiPaper('10.1000/down'), (error: { status?: number }) => error.status === 503);
+
+  answering(() => Response.json(WORK));
+  await assert.rejects(findDoiPaper('10.7717/peerj.4375', { signal: AbortSignal.abort() }), (error: Error) => error.name === 'AbortError');
+  const controller = new AbortController();
+  const cancelledAtOnce = findDoiPaper('10.7717/peerj.4375', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelledAtOnce, (error: Error) => error.name === 'AbortError');
+  assert.deepEqual(urls, [], 'nothing sent');
+
+  let release = () => {};
+  answering(() => new Promise<Response>(resolve => { release = () => resolve(Response.json(WORK)); }));
+  const waiting = new AbortController();
+  const searching = findDoiPaper('10.7717/peerj.4375', { signal: waiting.signal });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(urls.length, 1, 'in flight before the cancellation');
+  waiting.abort();
+  await assert.rejects(searching, (error: Error) => error.name === 'AbortError');
+  release();
 });

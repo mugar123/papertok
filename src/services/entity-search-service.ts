@@ -2,7 +2,7 @@ import type { Paper } from '../models/paper.ts';
 import type { OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from './adapters/open-alex-types.ts';
 import type { Project } from './open-aire-service.ts';
 import { searchProjects } from './open-aire-service.ts';
-import { parseArxivSearch, searchPapersAcrossSources } from './paper-search-service.ts';
+import { doiFromSearchText, parseArxivSearch, searchPapersAcrossSources } from './paper-search-service.ts';
 import { searchAuthors, searchConcepts, searchInstitutions, enrichAuthorInstitutionLocalization } from './open-alex-service.ts';
 import { authorProminenceWeight, authorSearchValues, filterRelevantSearchResults, isOrganisationAuthorRecord } from '../utils/search-relevance.ts';
 import { PaperBuilder } from './paper-builder.ts';
@@ -65,11 +65,11 @@ export interface EntitySearch {
 export function searchEntities(query: string, {
   signal, onUpdate, knownPapers = [], sources = providers, timeouts = SECTION_TIMEOUTS,
 }: { signal: AbortSignal; knownPapers?: Paper[]; onUpdate: (snapshot: SearchSnapshot) => void; sources?: SearchProviders; timeouts?: typeof SECTION_TIMEOUTS }): EntitySearch {
-  // A pasted arXiv link, `arXiv:` id or arXiv DOI names one paper: the search's answer is
+  // A pasted arXiv link, `arXiv:` id or DOI names one paper: the search's answer is
   // the whole answer, a confirmed miss included, so no loaded paper that only
   // cites it is suggested.
   const arxivSearch = parseArxivSearch(query);
-  const localPapers = arxivSearch?.explicit
+  const localPapers = arxivSearch?.explicit || doiFromSearchText(query)
     ? []
     : rankPaperSearchResults(query, knownPapers.filter(paper => scorePaperSearchMatch(query, paper) >= 80)).slice(0, 10);
   let snapshot: SearchSnapshot = { results: { ...EMPTY_SEARCH.results, papers: localPapers }, pending: [...SEARCH_SECTIONS], issues: [] };

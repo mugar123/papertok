@@ -15,6 +15,8 @@ import {
   DEFAULT_PAPER_SEARCH_PROVIDERS,
   arxivIdFromSearchText,
   arxivSearchMiss,
+  doiFromSearchText,
+  doiSearchMiss,
   openReviewSearchPapers,
   searchPapersAcrossSources,
 } from './paper-search-service.ts';
@@ -673,4 +675,153 @@ test('a bare id whose lookup arXiv refused, with no text match either, rejects a
     }),
     (error: Error & { searchSource?: string }) => /429/.test(error.message) && error.searchSource === 'arxiv',
   );
+});
+
+// OpenAlex answered `search=10.1038/nature14539` with 22,398 works, the paper
+// not among them, and `works/doi:10.1038/nature14539` with the paper (2026-12-14).
+const deepLearning = () => openAlexPaper('W1931339843', 'Deep learning', { doi: '10.1038/nature14539', year: 2015 });
+
+test('a DOI is read from the forms it is pasted in, without the punctuation a reference leaves around it', () => {
+  const cases: Array<[string, string]> = [
+    ['10.1038/nature14539', '10.1038/nature14539'],
+    ['  10.1038/NATURE14539 ', '10.1038/nature14539'],
+    ['doi:10.1038/nature14539', '10.1038/nature14539'],
+    ['DOI: 10.1038/nature14539', '10.1038/nature14539'],
+    ['https://doi.org/10.1038/nature14539', '10.1038/nature14539'],
+    ['http://dx.doi.org/10.1038/nature14539', '10.1038/nature14539'],
+    ['doi.org/10.1038/nature14539', '10.1038/nature14539'],
+    ['HTTPS://DOI.ORG/10.1038/nature14539/', '10.1038/nature14539'],
+    // Closing punctuation and quotes.
+    ['10.1038/nature14539.', '10.1038/nature14539'],
+    ['10.1038/nature14539,', '10.1038/nature14539'],
+    ['10.1038/nature14539;', '10.1038/nature14539'],
+    ['10.1038/nature14539)', '10.1038/nature14539'],
+    ['10.1038/nature14539).', '10.1038/nature14539'],
+    ['"10.1038/nature14539"', '10.1038/nature14539'],
+    ['“https://doi.org/10.1038/nature14539”', '10.1038/nature14539'],
+    ["'doi:10.1038/nature14539'", '10.1038/nature14539'],
+    // DOIs that hold punctuation of their own keep it.
+    ['10.1016/S0140-6736(20)30183-5', '10.1016/s0140-6736(20)30183-5'],
+    ['10.1016/S0140-6736(20)30183-5).', '10.1016/s0140-6736(20)30183-5'],
+    ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
+    ['https://doi.org/10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9;', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
+    // A link's query and fragment are not the DOI, and its path may be encoded.
+    ['https://doi.org/10.1038/nature14539?via=ihub', '10.1038/nature14539'],
+    ['https://doi.org/10.1038/nature14539#abstract', '10.1038/nature14539'],
+    ['https://doi.org/10.1016%2FS0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
+    ['https://doi.org/10.1016/S0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
+  ];
+  for (const [text, doi] of cases) assert.equal(doiFromSearchText(text), doi, text);
+});
+
+test('text that only looks like a DOI, or holds one among other words, is not one', () => {
+  for (const text of [
+    '', 'deep learning', '10.1038/', '10.5', '10.1038', 'doi:', 'https://doi.org/', 'https://doi.org/10.1038/',
+    'see 10.1038/nature14539', '10.1038/nature14539 deep learning',
+    // Encoding is read only in a doi.org link, and only a doi.org link is one.
+    '10.1038%2Fnature14539', 'https://doi.org/10.1038%2', 'https://example.org/10.1038/nature14539',
+    // arXiv's DOIs are arXiv's to look up (`parseArxivSearch`).
+    '10.48550/arXiv.2307.09288', 'https://doi.org/10.48550/arXiv.2401.99999', '10.48550/arXiv.2399.12345',
+  ]) {
+    assert.equal(doiFromSearchText(text), '', text);
+  }
+});
+
+test('a pasted DOI is looked up, its paper is the whole answer, and nobody is asked to match its text', async () => {
+  const asked: string[] = [];
+  const providers = {
+    searchOpenAlex: async () => { asked.push('openalex search'); return { papers: [openAlexPaper('W1', 'Unrelated')] }; },
+    searchArxiv: async () => { asked.push('arxiv search'); return []; },
+    searchOpenReview: async () => { asked.push('openreview search'); return []; },
+    findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return null; },
+    findDoiPaper: async (doi: string) => { asked.push(`doi ${doi}`); return doi === '10.1038/nature14539' ? deepLearning() : null; },
+  };
+  for (const text of ['10.1038/nature14539', 'doi:10.1038/NATURE14539', 'https://doi.org/10.1038/nature14539?via=ihub']) {
+    asked.length = 0;
+    const found = await searchPapersAcrossSources(text, { providers });
+    assert.deepEqual(found.map(paper => paper.title), ['Deep learning'], text);
+    assert.deepEqual(asked, ['doi 10.1038/nature14539'], text);
+  }
+  asked.length = 0;
+  assert.deepEqual(await searchPapersAcrossSources('10.1000/no-such-paper', { providers }), []);
+  assert.deepEqual(asked, ['doi 10.1000/no-such-paper'], 'a DOI nobody holds is not searched as text either');
+});
+
+test('a search that is not a DOI asks the providers it asked before DOIs were looked up', async () => {
+  // Recorded against the search before this lookup existed.
+  const cases: Array<[string, string[]]> = [
+    ['deep learning', ['arxiv search', 'openalex search', 'openreview search']],
+    ['10.1038/', ['arxiv search', 'openalex search', 'openreview search']],
+    ['10.5', ['arxiv search', 'openalex search', 'openreview search']],
+    ['see 10.1038/nature14539', ['arxiv search', 'openalex search', 'openreview search']],
+    ['10.1038%2Fnature14539', ['arxiv search', 'openalex search', 'openreview search']],
+    ['2307.09288', ['arxiv 2307.09288', 'arxiv search', 'openalex search']],
+    ['10.48550/arXiv.2307.09288', ['arxiv 2307.09288']],
+    ['https://doi.org/10.48550/arXiv.2401.99999', ['arxiv 2401.99999']],
+    ['10.48550/arXiv.2399.12345', ['arxiv search', 'openalex search']],
+  ];
+  for (const [text, expected] of cases) {
+    const asked: string[] = [];
+    await searchPapersAcrossSources(text, {
+      providers: {
+        searchOpenAlex: async () => { asked.push('openalex search'); return { papers: [] }; },
+        searchArxiv: async () => { asked.push('arxiv search'); return []; },
+        searchOpenReview: async () => { asked.push('openreview search'); return []; },
+        findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return null; },
+        findDoiPaper: async (doi: string) => { asked.push(`doi ${doi}`); return deepLearning(); },
+      },
+    });
+    assert.deepEqual(asked.sort(), expected, text);
+  }
+});
+
+test('an empty answer for a search that is a DOI says OpenAlex has no paper with it, in the papers and all scopes', () => {
+  assert.equal(doiSearchMiss('https://doi.org/10.1000/No-Such-Paper.'), 'OpenAlex has no paper with the DOI 10.1000/no-such-paper.');
+  assert.equal(doiSearchMiss('doi:10.1000/no-such-paper', 'papers'), 'OpenAlex has no paper with the DOI 10.1000/no-such-paper.');
+  for (const scope of ['authors', 'topics', 'institutions', 'projects']) assert.equal(doiSearchMiss('10.1000/no-such-paper', scope), null, scope);
+  for (const text of ['deep learning', '10.1038/', 'see 10.1038/nature14539', '10.48550/arXiv.2401.99999', '10.48550/arXiv.2399.12345']) {
+    assert.equal(doiSearchMiss(text), null, text);
+  }
+});
+
+test('an OpenAlex that cannot be reached for a pasted DOI rejects and names itself as the provider', async () => {
+  const refused = Object.assign(new Error('OpenAlex returned 429'), { status: 429 });
+  await assert.rejects(
+    searchPapersAcrossSources('10.1038/nature14539', {
+      providers: { ...providersWith({ openAlex: [deepLearning()] }), findDoiPaper: async () => { throw refused; } },
+    }),
+    (error: Error & { searchSource?: string; status?: number }) => error === refused && error.searchSource === 'openalex' && error.status === 429,
+  );
+  await assert.rejects(
+    searchPapersAcrossSources('10.1038/nature14539', {
+      openAlexTimeoutMs: 5,
+      providers: { ...providersWith({ openAlex: [deepLearning()] }), findDoiPaper: () => new Promise<null>(() => {}) },
+    }),
+    (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'openalex',
+  );
+});
+
+test('a cancelled search for a pasted DOI rejects with the cancellation, not an OpenAlex outage', async () => {
+  const controller = new AbortController();
+  let asked = false;
+  const searching = searchPapersAcrossSources('10.1038/nature14539', {
+    signal: controller.signal,
+    providers: {
+      ...providersWith(),
+      findDoiPaper: (_doi: string, { signal }: { signal?: AbortSignal } = {}) => new Promise<null>((_resolve, reject) => {
+        asked = true;
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(asked);
+  const startedAt = Date.now();
+  controller.abort();
+  await assert.rejects(searching, (error: Error & { searchSource?: string }) => error.name === 'AbortError' && error.searchSource === undefined);
+  assert.ok(Date.now() - startedAt < 1_000, 'the cancellation ends the wait, not the search deadline');
+});
+
+test('the default providers look a pasted DOI up', () => {
+  assert.equal(typeof DEFAULT_PAPER_SEARCH_PROVIDERS.findDoiPaper, 'function');
 });

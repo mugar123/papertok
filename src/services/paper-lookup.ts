@@ -161,10 +161,31 @@ export async function findArxivPaper(arxivId: string, {
       if (arxivAnswer.status === 'rejected') throw arxivAnswer.reason;
       return null;
     });
-  if (!signal) return found;
-  return Promise.race([found, new Promise<never>((_, reject) => {
+  return signal ? Promise.race([found, rejectOnAbort(signal)]) : found;
+}
+
+/**
+ * The paper a DOI names, for a search result: the record the paper page opens
+ * for that DOI (`loadPaperByIdentity`), so a DOI the page can open is one the
+ * search finds. Null when OpenAlex holds no work with that DOI; a failure
+ * rejects. As for `findArxivPaper`, a search cancelled before the request
+ * sends nothing, and one cancelled while waiting stops waiting, but the
+ * request itself runs on and lands in the cache the paper page reads.
+ */
+export async function findDoiPaper(doi: string, { signal }: { signal?: AbortSignal } = {}): Promise<Paper | null> {
+  signal?.throwIfAborted();
+  // A microtask later, like each of `findArxivPaper`'s requests.
+  const found = Promise.resolve().then(() => {
+    signal?.throwIfAborted();
+    return loadPaperByIdentity({ type: 'doi', value: doi });
+  });
+  return signal ? Promise.race([found, rejectOnAbort(signal)]) : found;
+}
+
+function rejectOnAbort(signal: AbortSignal) {
+  return new Promise<never>((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  })]);
+  });
 }
 
 // The PDF link is derived from the arXiv id we were asked for, since OpenAlex
