@@ -236,8 +236,8 @@ Nico or Pablo sets this up once for `mugar123/papertok`.
    and [Firestore IAM permission table](https://docs.cloud.google.com/firestore/docs/security/iam#required_permissions_for_api_methods).
    Grant the account no other role. In particular, it must have no
    `datastore.entities.*`, `firebaserules.releases.update` or
-   `firebaserules.rulesets.create` permission: the check requests the broad
-   `datastore` OAuth scope, so only IAM limits what the key can do.
+   `firebaserules.rulesets.create` permission: anyone holding the key can
+   request any OAuth scope, so only IAM limits what the key can do.
 3. Create a JSON key for that service account. If an organization policy blocks
    key creation, the alternative is Workload Identity Federation for GitHub
    Actions, which the workflow and the check do not support yet. In the upstream
