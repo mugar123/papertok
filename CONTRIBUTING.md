@@ -243,10 +243,12 @@ yearly and whenever someone with write access leaves. He may change that interva
 3. Create a JSON key for that service account. If an organization policy blocks
    key creation, the alternative is Workload Identity Federation for GitHub
    Actions, which the workflow and the check do not support yet.
-4. In the upstream GitHub repo, open **Settings → Environments** and create the
-   `firestore-check` environment before saving the key. The Production smoke job
-   uses it, and a run that names a missing environment creates one with no
-   restrictions.
+4. In the upstream GitHub repo, open **Settings → Environments**, create (or
+   open) the `firestore-check` environment, and set its branch rule before saving
+   the key. The Production smoke job uses it, and a run that names a missing
+   environment creates one with no restrictions. The rules apply to the whole
+   job: a run they reject or hold skips the production probe and the monitoring
+   issue too.
    - Under **Deployment branches and tags**, choose **Selected branches and
      tags** and add only `main`. Do not use **Protected branches only**, and add
      no tag rule.
@@ -260,9 +262,9 @@ yearly and whenever someone with write access leaves. He may change that interva
    reliably mask a JSON secret in logs. An absent secret fails the Firestore step
    with `not configured` and contributes to the same production monitoring issue.
 5. Keep `main` closed to direct pushes: its ruleset must require a pull request.
-   Never use `firestore-check` from a `pull_request_target` or `workflow_run`
-   workflow. Both run on `main`, so the branch rule would let them use the key
-   while they handle a pull request's code.
+   Never use `firestore-check` from a workflow that runs on `main` while it
+   handles others' input, such as one triggered by `pull_request_target`,
+   `workflow_run` or `issue_comment`: the branch rule would let it use the key.
 6. After merge, run **Production smoke** from `main` and confirm that both the
    production probe and the Firestore step pass.
 
