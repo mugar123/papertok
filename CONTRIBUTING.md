@@ -224,7 +224,9 @@ and paper interactions. Saved papers, lists, following and summaries have no cas
 
 #### Configure the daily Firestore check
 
-Nico or Pablo sets this up once for `mugar123/papertok`.
+Nico (`mugar123`) owns the check's key. He sets up the service account, the role,
+the environment and its secret once for `mugar123/papertok`, and rotates the key
+yearly and whenever someone with write access leaves. He may change that interval.
 
 1. Create a dedicated service account in Google Cloud project `papertok-168df`.
    Grant [Firebase Rules Viewer](https://docs.cloud.google.com/iam/docs/roles-permissions/firebaserules#firebaserules.viewer)
@@ -240,15 +242,29 @@ Nico or Pablo sets this up once for `mugar123/papertok`.
    request any OAuth scope, so only IAM limits what the key can do.
 3. Create a JSON key for that service account. If an organization policy blocks
    key creation, the alternative is Workload Identity Federation for GitHub
-   Actions, which the workflow and the check do not support yet. In the upstream
-   GitHub repo, open **Settings → Secrets and variables → Actions → New repository secret**.
-   Save the entire JSON as `FIREBASE_RULES_READER_KEY` and remove the downloaded
-   key from disk after saving it. Never print this variable or run the step with
-   `set -x`: GitHub cannot reliably mask a JSON secret in logs. An absent secret
-   fails the Firestore step with `not configured` and contributes to the same
-   production monitoring issue.
-4. After merge, run **Production smoke** from GitHub Actions and confirm both
-   the production probe and the Firestore step pass.
+   Actions, which the workflow and the check do not support yet.
+4. In the upstream GitHub repo, open **Settings → Environments** and create the
+   `firestore-check` environment before saving the key. The Production smoke job
+   uses it, and a run that names a missing environment creates one with no
+   restrictions.
+   - Under **Deployment branches and tags**, choose **Selected branches and
+     tags** and add only `main`. Do not use **Protected branches only**, and add
+     no tag rule.
+   - Add no required reviewer or wait timer: either would hold every scheduled run.
+   - Under **Environment secrets**, save the entire JSON as
+     `FIREBASE_RULES_READER_KEY`, then remove the downloaded key from disk. Do not
+     save it as a repository secret, which every branch can read; delete one if
+     it exists.
+
+   Never print this variable or run the step with `set -x`: GitHub cannot
+   reliably mask a JSON secret in logs. An absent secret fails the Firestore step
+   with `not configured` and contributes to the same production monitoring issue.
+5. Keep `main` closed to direct pushes: its ruleset must require a pull request.
+   Never use `firestore-check` from a `pull_request_target` or `workflow_run`
+   workflow. Both run on `main`, so the branch rule would let them use the key
+   while they handle a pull request's code.
+6. After merge, run **Production smoke** from `main` and confirm that both the
+   production probe and the Firestore step pass.
 
 For local runs, `--firebase-cli-token` uses the refresh token saved by
 `firebase login` in `~/.config/configstore/firebase-tools.json` (or under

@@ -18,6 +18,8 @@ jobs:
     # A scheduled run always uses the default branch, and its event has no repository.
     if: ${{ github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
+    # FIREBASE_RULES_READER_KEY is a secret of this environment, which only main can use.
+    environment: firestore-check
     timeout-minutes: 5
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
