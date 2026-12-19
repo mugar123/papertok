@@ -16,7 +16,7 @@ type Line = { text: string; code: boolean };
 const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)|[ \t]*$)/;
 // `- - -` and `* * *` are thematic breaks, not list items.
 const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const BLOCK_START = /^ *(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}|>)/;
+const BLOCK_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}|>)/;
 
 // Marks the lines of fenced code blocks, so that the headings and deploy
 // statements of an example are not read as the description's own. A list item
@@ -51,6 +51,12 @@ function blockScanner(nesting: number, limit: { overflow: boolean }): BlockScann
   // Whether the innermost item was opened by a bare marker on the previous line.
   let emptyItem = false;
   const quoteContinuable = () => quote?.content?.continuable() ?? true;
+  // Whether the line starts a block in the deepest item it is indented enough
+  // for. Indented 4 or more spaces past that item's text, it starts none.
+  const startsBlock = (text: string, indent: number) => {
+    const rest = text.slice(items.findLast(column => column <= indent) ?? 0);
+    return BLOCK_START.test(rest) || THEMATIC_BREAK.test(rest);
+  };
   const line = (text: string) => {
     if (limit.overflow) return true;
     const indent = text.search(/\S|$/);
@@ -70,13 +76,13 @@ function blockScanner(nesting: number, limit: { overflow: boolean }): BlockScann
     // Text after a quote's paragraph continues it lazily, inside every item that
     // holds the quote, whatever its indentation. A lazy line adds no block
     // syntax to the quote, so it is not fed to the quote's scanner.
-    if (!empty && quoted && quoteContinuable() && !BLOCK_START.test(text) && !THEMATIC_BREAK.test(text.trimStart())) {
+    if (!empty && quoted && quoteContinuable() && !startsBlock(text, indent)) {
       paragraph = false;
       return false;
     }
     // Only paragraph text continues lazily in an item it is indented less than.
     // Any other line closes that item.
-    if (!empty && (!paragraph || BLOCK_START.test(text) || THEMATIC_BREAK.test(text.trimStart()))) {
+    if (!empty && (!paragraph || startsBlock(text, indent))) {
       while (items.length && (items.at(-1) ?? 0) > indent) items.pop();
     }
     let column = items.at(-1) ?? 0;

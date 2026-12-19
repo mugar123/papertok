@@ -265,3 +265,17 @@ test('quotes or list items nested more than 32 levels make the rest of the body 
   assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1);
   assert.equal(prBodyProblems(`## Change\n${'- '.repeat(33)}x\n${completeBody}`).length, 3);
 });
+
+test('a line indented 4 spaces past the item it reaches starts no block, so it continues the paragraph lazily', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `> quote\n     \`\`\`md\nlazy\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `> quote\n    - lazy\ntext\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `   - Item\n    \`\`\`md\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `   - Item\n    - lazy\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+  // Indented to a nested item's text, the fence is in that item, and the deploy line after it is text.
+  assert.deepEqual(prBodyProblems(`${completeBody}\n## Production\n- a\n  - b\n    \`\`\`md\n${deploy}`, ['firestore.rules']), []);
+});
