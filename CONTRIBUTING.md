@@ -205,7 +205,9 @@ Wait for new composite indexes to reach `READY` before merging. For a PR that
 changes `firestore.rules`, put `Deploy Firestore rules before the web merge.` in
 its `## Production` section. For `firestore.indexes.json`, put
 `Deploy Firestore indexes before the web merge.` there. Use both lines when
-both files change. The PR check enforces the statement. The release operator
+both files change. The PR check enforces the statement. Each must be a line of
+its own, plain or after a list marker; a checkbox (`- [ ] Deploy…`) or other
+wording does not count. The release operator
 performs the deploy and checks the result.
 
 The check reads the active rules release and index configuration for the default
