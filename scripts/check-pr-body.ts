@@ -11,12 +11,13 @@ const REQUIRED_SECTIONS = ['Documentation', 'Verification', 'Review'];
 
 type Line = { text: string; code: boolean };
 
-// An item whose marker ends the line starts its text on the next line, one
-// column after the marker.
-const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)|[ \t]*$)/;
+// An item's text starts one column after its marker when the marker ends the
+// line (the text starts on the next line), or when 5 or more spaces follow it
+// (the rest of the line is indented code).
+const LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)| (?= {4,}\S)|[ \t]*$)/;
 // `- - -` and `* * *` are thematic breaks, not list items.
 const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const BLOCK_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3}|~{3}|>)/;
+const BLOCK_START = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?: |$)|#{1,6}(?:\s|$)|`{3,}[^`]*$|~{3}|>)/;
 
 // Marks the lines of fenced code blocks, so that the headings and deploy
 // statements of an example are not read as the description's own. A list item
@@ -33,8 +34,9 @@ type BlockScanner = {
   continuable: () => boolean; // Whether the lines so far end in text that a lazy line continues.
 };
 
-// Block quotes or list items nested deeper than this make the rest of the body
-// count as code: refusing such a body is safer than guessing how GitHub renders it.
+// Block quotes nested deeper than this, or more list markers than this in a row
+// on one line, make the rest of the body count as code: refusing such a body is
+// safer than guessing how GitHub renders it.
 const MAX_NESTING = 32;
 
 function blockScanner(nesting: number, limit: { overflow: boolean }): BlockScanner {
@@ -118,11 +120,11 @@ function blockScanner(nesting: number, limit: { overflow: boolean }): BlockScann
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
     if (opener) fence = { marker: opener, column };
     const plain = !empty && !opener && rest.trim() !== '' && !THEMATIC_BREAK.test(rest) && !/^ {0,3}#{1,6}(?:\s|$)/.test(rest);
-    // Block quote lines are not paragraph text here: the next line closes the
-    // items it is indented less than, and no marker or underline interrupts
-    // them. Text continues a quote lazily only when the quote's content ends in
-    // paragraph text (see above); after a quoted fence, indented code or an
-    // empty `>` line, it starts a paragraph.
+    // Block quote lines are not paragraph text here: a next line that does not
+    // continue the quote lazily (see above) closes the items it is indented less
+    // than, and no marker or underline interrupts them. Text continues a quote
+    // lazily only when the quote's content ends in paragraph text; after a
+    // quoted fence, indented code or an empty `>` line, it starts a paragraph.
     const quoteLine = /^ {0,3}>/.test(rest);
     if (quoteLine) {
       // A quote line after an unquoted line, or in another item, opens a new quote.

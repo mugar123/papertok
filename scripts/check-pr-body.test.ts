@@ -258,7 +258,7 @@ test('text after a quote in a list item continues the quote lazily, so the item 
   assert.deepEqual(prBodyProblems(`${completeBody}\n${visible}`, ['firestore.rules']), []);
 });
 
-test('quotes or list items nested more than 32 levels make the rest of the body count as code', () => {
+test('more than 32 nested quotes, or more than 32 list markers on one line, make the rest of the body count as code', () => {
   const deploy = 'Deploy Firestore rules before the web merge.';
   const quote = '> '.repeat(33);
   const example = `${quote}\`\`\`\n${quote}x\n${quote}\`\`\`\ntext\n-\n  \`\`\`md\n${deploy}\n  \`\`\``;
@@ -278,4 +278,24 @@ test('a line indented 4 spaces past the item it reaches starts no block, so it c
   }
   // Indented to a nested item's text, the fence is in that item, and the deploy line after it is text.
   assert.deepEqual(prBodyProblems(`${completeBody}\n## Production\n- a\n  - b\n    \`\`\`md\n${deploy}`, ['firestore.rules']), []);
+});
+
+test('a backtick line with a backtick in its info string opens no fence, so it continues the text before it', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `> quote\n\`\`\` a\`b\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `- Item\n\`\`\` a\`b\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+});
+
+test('a list marker followed by 5 spaces opens an item, whose text starts one space after the marker', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `> quote\n1.     x\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `1.     x\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
 });
