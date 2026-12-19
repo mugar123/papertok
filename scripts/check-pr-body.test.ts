@@ -241,3 +241,27 @@ test('a line after a quote that ends in code or a blank starts a paragraph, so a
     assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
   }
 });
+
+test('text after a quote in a list item continues the quote lazily, so the item stays open', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `- Item\n  > quote\nlazy\n2) \`\`\`md\n   ${deploy}\n   \`\`\``,
+    `- Item\n  > quote\nlazy\n2) \`\`\`md\n   - ${deploy}`,
+    `- > a\nlazy\n  \`\`\`md\ntext\n===\n  \`\`\`\n   ${deploy}`,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+  // The item's fence ends at the margin fence, which opens a fence that hides the sections.
+  assert.equal(prBodyProblems(`## Change\n- Item\n  > quote\nlazy\n  \`\`\`md\n\`\`\`\n${completeBody}`).length, 3);
+  // A line indented less than the item ends the item's fence.
+  const visible = `## Production\n- Item\n  > quote\nlazy\n  \`\`\`md\n  x\n${deploy}`;
+  assert.deepEqual(prBodyProblems(`${completeBody}\n${visible}`, ['firestore.rules']), []);
+});
+
+test('quotes or list items nested more than 32 levels make the rest of the body count as code', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  const quote = '> '.repeat(33);
+  const example = `${quote}\`\`\`\n${quote}x\n${quote}\`\`\`\ntext\n-\n  \`\`\`md\n${deploy}\n  \`\`\``;
+  assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1);
+  assert.equal(prBodyProblems(`## Change\n${'- '.repeat(33)}x\n${completeBody}`).length, 3);
+});
