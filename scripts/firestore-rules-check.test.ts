@@ -182,7 +182,7 @@ test('the settings contract writes the versions the web writes today', () => {
 });
 
 test('the web modules that load beside the CI credential import nothing', () => {
-  // Load the check in a fresh process and record every import it resolves.
+  // Load the check in a fresh process, build its write cases, and record every import resolved.
   const script = new URL('./firestore-rules-check.ts', import.meta.url).href;
   const probe = `
     import { registerHooks } from 'node:module';
@@ -192,7 +192,8 @@ test('the web modules that load beside the CI credential import nothing', () => 
       imports.push({ parent: context.parentURL, url: result.url });
       return result;
     } });
-    await import(${JSON.stringify(script)});
+    const { firestoreWriteCases } = await import(${JSON.stringify(script)});
+    firestoreWriteCases();
     console.log(JSON.stringify(imports));`;
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', probe], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
