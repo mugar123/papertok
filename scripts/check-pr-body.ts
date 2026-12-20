@@ -135,18 +135,30 @@ function blockScanner(nesting: number, limit: { overflow: boolean }): BlockScann
       quote.content?.line(rest.replace(/^ {0,3}> ?/, ''));
     } else quote = null;
     quoted = quoteLine;
-    // A line indented 4 spaces continues a paragraph, but cannot start one.
-    paragraph = !empty && !quoted && !underline && (lazy || (plain && (paragraph || !/^ {4}/.test(rest))));
+    // A line indented 4 spaces continues a paragraph, but cannot start one. A
+    // line that opens an item starts a new block, so it continues no paragraph.
+    paragraph = !empty && !quoted && !underline && (lazy || (plain && ((paragraph && items.length === depth) || !/^ {4}/.test(rest))));
     paragraphDepth = items.length;
     return Boolean(opener) || limit.overflow;
   };
   return { line, continuable: () => paragraph || (quoted && quoteContinuable()) };
 }
 
+// Tabs advance to the next multiple of 4 columns, as GitHub reads block structure.
+function expandTabs(text: string) {
+  let added = 0;
+  return text.replace(/\t/g, (_tab: string, offset: number) => {
+    const width = 4 - ((offset + added) % 4);
+    added += width - 1;
+    return ' '.repeat(width);
+  });
+}
+
 function sectionLines(body: string, heading: string) {
-  const lines = markFencedCode(body.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/));
+  // GitHub hides an HTML comment, and an unclosed one hides the rest of the body.
+  const lines = markFencedCode(body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/).map(expandTabs));
   const start = lines.findIndex(({ text, code }) =>
-    !code && !/^ {4}|^\t/.test(text) && text.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
+    !code && !/^ {4}/.test(text) && text.trim().toLowerCase() === `## ${heading.toLowerCase()}`);
   if (start === -1) return null;
   const end = lines.findIndex(({ text, code }, index) => index > start && !code && /^ {0,3}#{1,2}\s/.test(text));
   return lines.slice(start + 1, end === -1 ? undefined : end)
@@ -174,7 +186,7 @@ export function prBodyProblems(body: string, changedFiles: string[] = []) {
   for (const [file, change] of [['firestore.rules', 'rules'], ['firestore.indexes.json', 'indexes']]) {
     const instruction = `Deploy Firestore ${change} before the web merge.`;
     if (changedFiles.includes(file) && !production.some(line =>
-      !/^(?: {4}|\t)/.test(line) && line.trim().replace(/^(?:[-+*]|\d{1,9}[.)])\s+/, '').toLowerCase() === instruction.toLowerCase())) {
+      !/^ {4}/.test(line) && line.trim().replace(/^(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/, '').toLowerCase() === instruction.toLowerCase())) {
       problems.push(`Changes to ${file} require this line in "## Production": ${instruction}`);
     }
   }

@@ -299,3 +299,37 @@ test('a list marker followed by 5 spaces opens an item, whose text starts one sp
     assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
   }
 });
+
+test('a list item opened under paragraph text does not continue that paragraph', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const example of [
+    `No setup.\n-      x\nt\n  ~~~\n${deploy}`,
+    `No setup.\n- Item\n  1.     x\nlazy\n  \`\`\`md\n${deploy}`,
+  ]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+  assert.equal(prBodyProblems(`## Change\ntext\n1.     x\nmore\n   ~~~\n${completeBody}`).length, 3);
+  // Without a lazy line, the fence is in the item, and the deploy line after it is text.
+  assert.deepEqual(prBodyProblems(`${completeBody}\n## Production\n-      x\n  ~~~\n${deploy}`, ['firestore.rules']), []);
+});
+
+test('a deploy line after a list marker followed by 5 spaces is indented code', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  for (const marker of ['1.     ', '-     ']) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\n${marker}${deploy}`, ['firestore.rules']).length, 1, marker);
+  }
+});
+
+test('a tab advances to the next multiple of 4 columns', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  assert.equal(prBodyProblems(`## Change\n-     x\n  .\n-\t.\n  \`\`\`\n${completeBody}`).length, 3);
+  for (const example of [`-     x\n  .\n-\t.\n  \`\`\`\n${deploy}`, `\n \t${deploy}`]) {
+    assert.equal(prBodyProblems(`${completeBody}\n## Production\nNo setup.\n${example}`, ['firestore.rules']).length, 1, example);
+  }
+  assert.deepEqual(prBodyProblems(`${completeBody}\n## Production\n-\t${deploy}`, ['firestore.rules']), []);
+});
+
+test('an unclosed HTML comment hides the rest of the body', () => {
+  const deploy = 'Deploy Firestore rules before the web merge.';
+  assert.equal(prBodyProblems(`${completeBody}\n## Production\n<!--\n${deploy}`, ['firestore.rules']).length, 1);
+});
