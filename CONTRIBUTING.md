@@ -226,9 +226,10 @@ and paper interactions. Saved papers, lists, following and summaries have no cas
 
 #### Configure the daily Firestore check
 
-Nico (`mugar123`) owns the check's key. He sets up the service account, the role,
+Nico (`mugar123`) owns the check's key. Nico sets up the service account, the role,
 the environment and its secret once for `mugar123/papertok`, and rotates the key
-yearly and whenever someone with write access leaves. He may change that interval.
+yearly, whenever someone with write access leaves and whenever it may have been
+exposed. Nico may change that interval.
 
 1. Create a dedicated service account in Google Cloud project `papertok-168df`.
    Grant [Firebase Rules Viewer](https://docs.cloud.google.com/iam/docs/roles-permissions/firebaserules#firebaserules.viewer)
@@ -264,6 +265,10 @@ yearly and whenever someone with write access leaves. He may change that interva
    reliably mask a JSON secret in logs. An absent secret fails the Firestore step
    with `not configured` and contributes to the same production monitoring issue.
 5. Keep `main` closed to direct pushes: its ruleset must require a pull request.
+   That does not stop someone with write access from merging a workflow that
+   reads the environment, so anyone with write access can reach the key. The key
+   can only read the deployed rules and the index settings and run rules tests,
+   never user data; rotate it whenever someone with write access leaves.
    Never use `firestore-check` from a workflow that runs on `main` while it
    handles others' input, such as one triggered by `pull_request_target`,
    `workflow_run` or `issue_comment`: the branch rule would let it use the key.
