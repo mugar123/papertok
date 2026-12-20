@@ -1091,9 +1091,10 @@ export interface EmbeddingCursor { published: string; id: number }
  * a run's next pass reads on from where the last one stopped. Without it,
  * every pass read the index from the newest work down past every work with a
  * vector: 100-270 thousand rows and up to 6.7 s of D1 a pass, from 03:00
- * to 05:00 UTC (2026-11-29 to 2026-12-05). The works it passes are read from
- * the index works_embedding_claim (migration 0017), which holds each one's
- * claim, so a pass reads no row of `works` until it updates the ones it takes.
+ * to 05:00 UTC (2026-11-29 to 2026-12-05). A pass over the whole corpus reads
+ * the works it passes from the index works_embedding_claim (migration 0017),
+ * which holds each one's claim, so it reads no row of `works` until it
+ * updates the ones it takes.
  */
 async function claimUnembedded(db: D1Database, scope: string, params: unknown[], limit: number, after?: EmbeddingCursor, now = Date.now()) {
   const { results } = await db.prepare(`UPDATE works SET embedding_claimed_until = ? WHERE id IN (
