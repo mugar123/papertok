@@ -267,10 +267,12 @@ exposed. Nico may change that interval.
 5. Keep `main` closed to direct pushes: its ruleset must require a pull request.
    That does not stop someone with write access from merging a workflow that
    reads the environment, so anyone with write access can reach the key. The key
-   can only read the deployed rules and the index settings and run rules tests,
-   never user data; rotate it whenever someone with write access leaves.
-   Never use `firestore-check` from a workflow that runs on `main` while it
-   handles others' input, such as one triggered by `pull_request_target`,
+   can only read the project's security rules (the source of every Firestore and
+   Cloud Storage ruleset, not only the deployed one) and Firestore's index and
+   field settings, and test rules in the simulator; it cannot read or change
+   user data or deploy rules. Rotate it whenever someone with write access
+   leaves. Never use `firestore-check` from a workflow that runs on `main` while
+   it handles others' input, such as one triggered by `pull_request_target`,
    `workflow_run` or `issue_comment`: the branch rule would let it use the key.
 6. After merge, run **Production smoke** from `main` and confirm that both the
    production probe and the Firestore step pass.
