@@ -70,8 +70,10 @@ export function DesktopAbstract({ paper, text, loading, status, visible, menu, h
 }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
-  // Words that replace a wait arrive on their own; the others, with the card.
-  const [born] = useState(text);
+  // Words that replace a wait arrive on their own. The others come with the
+  // card, or take the place of words already there, and stay whole.
+  const [{ current, late }, setWords] = useState({ current: text, late: false });
+  if (text !== current) setWords({ current: text, late: !current });
   const region = useRef<HTMLDivElement | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const travel = useRef<AbortController | null>(null);
@@ -171,7 +173,7 @@ export function DesktopAbstract({ paper, text, loading, status, visible, menu, h
   const source = text ? sourceAttribution(paper) : null;
   const missing = missingAbstractNotice(paper);
   return (
-    <div className="dpc-box dpc-abstract" data-late={text !== born || undefined}>
+    <div className="dpc-box dpc-abstract" data-late={late || undefined}>
       <Heading id={`${id}-title`}>Abstract</Heading>
       {text ? (
         <>

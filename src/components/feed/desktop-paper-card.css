@@ -676,10 +676,32 @@
 
 :root[data-keyboard] :is(.dpc-view, .dpc-thumbs button) { transition: none; }
 
-/* Figures that come after their card replace its authors (useLaidOutFigures). */
-@media (prefers-reduced-motion: no-preference) {
-  .dpc[data-change='leave'] .dpc-side { opacity: 0; transition: opacity 120ms linear; }
-  .dpc[data-change='return'] .dpc-side { animation: appear var(--motion-base) linear; }
+/* Figures that come after their card replace its authors (useLaidOutFigures).
+   Overview is being read, so it never fades: it slides over both, on its own
+   opaque ground, from where it was. With Reduce Motion nothing travels: the
+   authors go at once and the figures fade in. */
+.dpc[data-changing] {
+  .dpc-side { position: relative; }
+  .dpc-overview { position: relative; z-index: 1; }
+  /* A press on an author who is leaving must not reach the figure under them. */
+  .dpc-figures { pointer-events: none; animation: appear 160ms linear backwards; }
+  .dpc-authors-room { display: none; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .dpc-overview { animation: dpc-make-room var(--unfold-open) var(--unfold-ease); }
+    /* Once Overview is past most of them: white plates would show around it. */
+    .dpc-figures { animation-delay: 120ms; }
+    .dpc-authors-room {
+      display: block;
+      position: absolute;
+      inset: var(--dpc-authors-top, 0) 0 0;
+      animation: vanish 120ms linear forwards;
+    }
+  }
+}
+
+@keyframes dpc-make-room {
+  from { transform: translateY(var(--dpc-from, 0)); }
 }
 
 /* ── Shapes ── */

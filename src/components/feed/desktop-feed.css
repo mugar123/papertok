@@ -70,16 +70,19 @@
     padding-inline: var(--shell-controls, 92px) var(--caption-right);
   }
   .related-card-overlay .related-card-content {
+    grid-area: -2 / 1 / -1;
     min-height: 0;
     min-width: 0;
     animation: none;
   }
   .related-card-overlay[data-instant] .related-card-content[role='status'] { animation: fadeIn 1ms linear 320ms backwards; }
-  /* The record can arrive while the page still travels. It only fades. */
-  .related-card-overlay:not([data-instant]) .related-card-content.is-ready {
-    transition: opacity 120ms linear;
-    @starting-style { opacity: .4; }
+  /* The record can arrive while the page still travels. The wait only fades. */
+  .related-card-overlay .related-card-content[data-leaving] {
+    z-index: 1;
+    pointer-events: none;
+    animation: vanish 180ms linear forwards;
   }
+  .related-card-overlay[data-instant] .related-card-content[data-leaving] { display: none; }
 
   .pc-gallery-scrim { z-index: 12114; }
   .pc-gallery[data-slot='dialog-content'] {

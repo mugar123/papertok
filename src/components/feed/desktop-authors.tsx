@@ -126,7 +126,12 @@ export function DesktopByline({ visible, ...credits }: AuthorCredits & { visible
 }
 
 /** The authors that fit whole under the facts, and a last row for the others. */
-export function DesktopAuthors({ heading: Heading, visible, ...credits }: AuthorCredits & { heading: 'h2' | 'h3'; visible: boolean }) {
+export function DesktopAuthors({ heading: Heading, visible, leaving, ...credits }: AuthorCredits & {
+  heading: 'h2' | 'h3';
+  visible: boolean;
+  /** The paper's figures are taking its place. */
+  leaving: boolean;
+}) {
   const { authors } = credits.paper;
   const room = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -148,7 +153,7 @@ export function DesktopAuthors({ heading: Heading, visible, ...credits }: Author
   const whole = authors.length <= rows;
   const count = authors.length.toLocaleString('en-US');
   return (
-    <div ref={room} className="dpc-authors-room">
+    <div ref={room} className="dpc-authors-room" inert={leaving}>
       <div ref={box} className="dpc-box dpc-authors" data-short={(!whole && rows < 2) || undefined}>
         <Heading>{authors.length > 1 ? <>Authors <small>{count}</small></> : 'Author'}</Heading>
         <ul ref={list}>

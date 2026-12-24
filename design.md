@@ -1418,11 +1418,20 @@ for the whole set, so the rows under it never move.
 A set comes whole, once its pictures can be painted, and the paper after the one
 on screen gets its own in advance. Until it is known whether a paper has figures,
 its authors stand in their column, so the abstract never changes its lines while
-it is read. Figures that come then fade into the place of the authors, as soon as
-the reader is not using those. A card that shows no such column gets the button
+it is read. Figures that come then take the place of the authors, as soon as the
+reader is not using those: the authors fade out where they were in 120ms,
+Overview slides down whole over `--unfold-open`, and the figures fade in above it
+in 160ms, after the first 120. With Reduce Motion the authors go at once,
+Overview changes place without the slide and the figures fade in. A card that shows no such column gets the button
 beside the actions, and has the figures in their place when it comes back. A
 paper that turns out to have none gives the column up once it is off screen. The
 skeleton is built on the card's own boxes.
+
+A paper on screen is never faded again. A page that opens with its copy enters
+once, and the providers' answer fills in what changed where it stands: a new
+abstract replaces the old one at once, and fades in only where there was none. A
+paper opened from Connections is whole under its skeleton, which dissolves over
+it in 180ms, or goes at once when it was opened from the keyboard.
 
 ### The Action Rail (signature)
 
