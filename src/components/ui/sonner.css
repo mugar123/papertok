@@ -317,10 +317,10 @@
     --notice-top: calc(var(--nav-total) + var(--space-2));
     @media (height < 36.5625rem) { --notice-top: calc(var(--title-height) + var(--space-2)); }
   }
-  /* Over Connections it has nothing above it, and gets the window less 66px. */
+  /* Over Connections it has nothing above it, and gets the window less 64px. */
   :root[data-shell='sidebar']:has(.related-card-overlay:not([data-under-reader]) .dpc) .toaster[data-sonner-toaster][data-x-position='right'] {
     --notice-top: calc(var(--title-height) + var(--space-2));
-    @media (height < 34.125rem) { --notice-top: calc(var(--nav-total) + var(--space-2)); }
+    @media (height < 34rem) { --notice-top: calc(var(--nav-total) + var(--space-2)); }
   }
 }
 

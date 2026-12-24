@@ -119,11 +119,11 @@ import { AnimatePresence, motion, useIsPresent, type Variants } from 'framer-mot
 // of the drawer's box declarations for the two sheets and has to come later
 // in the cascade to win them.
 import { Drawer, DrawerClose, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
-import { DesktopBack } from '../ui/desktop-back.tsx';
 import AbstractSheet from './abstract-sheet.tsx';
 import { SourceAttribution } from '../ui/source-attribution.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import PaperMenu from './paper-menu.tsx';
+import RelatedCardLayer from './related-card-layer.tsx';
 import type { PaperMenuAction, PaperMenuOrigin, ReaderCard, ReaderMenu } from './paper-menu.tsx';
 import { AcceptedConference, PaperRecordDetails, PaperRecordLinks, PaperTopics, type LibraryAccess } from './paper-record.tsx';
 import { citationCommands, paperActions, paperShareUrl, paperShortcuts, shareMethod } from './paper-actions.ts';
@@ -425,7 +425,9 @@ function mergeResearchResources(...groups: PaperResearchResource[][]) {
 }
 
 function RelatedPaperCardSkeleton() {
-  const [visible, setVisible] = useState(false);
+  // In the Mac app the page it stands on is arriving, and an empty one would
+  // hide that it moves. The keyboard's page does not, and waits in CSS.
+  const [visible, setVisible] = useState(isDesktop);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), 320);
     return () => clearTimeout(timer);
@@ -1305,7 +1307,15 @@ const PaperCard = memo(function PaperCard({
 
   const closeRelatedSheet = useCallback(() => {
     setRelatedView(null);
-  }, []);
+    if (!desktopApp) return;
+    // Leaving the graph from the sidebar takes the paper over it along.
+    relatedHydrationRequestRef.current += 1;
+    relatedCardClosingRef.current = false;
+    relatedPreparationRef.current = null;
+    setPendingRelatedPaper(null);
+    setSelectedRelatedPaper(null);
+    setIsClosingRelatedCard(false);
+  }, [desktopApp]);
 
   const prepareRelatedPaper = useCallback((relatedPaper: Paper) => {
     const identity = getRelatedPaperIdentity(relatedPaper);
@@ -1955,61 +1965,40 @@ const PaperCard = memo(function PaperCard({
   const trialUrl = trialRegistrationUrl(paper.trialRegistration);
   const studyTypeLabel = paper.studyType && STUDY_TYPE_LABELS[paper.studyType];
 
-  const relatedCard = (covered = false, instant = false) => (
-    <Dialog
-      open={Boolean(activeRelatedPaper) && !isClosingRelatedCard && !covered}
-      onOpenChange={(nextOpen) => { if (!nextOpen) closeRelatedCard(); }}
-      onOpenChangeComplete={(nextOpen) => { if (!nextOpen) finishRelatedCardClose(); }}
-    >
-      <DialogContent
-        className="related-card-overlay inset-0 max-w-none translate-x-0 translate-y-0 rounded-none"
-        overlayClassName="related-card-scrim"
-        data-instant={instant || undefined}
-        showClose={false}
-        {...(desktopApp && { keepMounted: Boolean(activeRelatedPaper), finalFocus: covered ? false : relatedOrigin })}
-        {...(covered && { asleep: true, inert: true, 'aria-modal': false, 'data-under-reader': '' })}
-        closeLabel={desktopApp ? 'Back to citations' : 'Back to previous paper'}
-        aria-label={'Related paper'}
-      >
-        {desktopApp ? (
-          <header className="dt-bar related-paper-bar" data-window-drag={covered ? undefined : ''}>
-            <DialogClose render={<DesktopBack title="Back to citations" />}>Back to citations</DialogClose>
-          </header>
-        ) : (
-          <DialogClose className="related-card-back" aria-label="Back to previous paper" title="Back">
-            <ArrowLeft size={22} />
-          </DialogClose>
-        )}
-        {selectedRelatedPaper ? (
-          <div className="related-card-content is-ready">
-            <PaperCard
-              paper={selectedRelatedPaper}
-              {...selectedRelatedState}
-              marksUnknown={marksUnknown}
-              onLike={onLike}
-              onOpenFavorites={onOpenFavorites}
-              onNotInterested={onNotInterested}
-              notInterestedHint={notInterestedHint}
-              onMarkAsRead={onMarkAsRead}
-              onUnmarkAsRead={onUnmarkAsRead}
-              markPaperViewed={markPaperViewed}
-              trackViewTime={trackViewTime}
-              trackSkip={trackSkip}
-              onOpenPdf={onOpenPdf}
-              onSaveToList={saveRelatedPaper}
-              onPickList={isDesktop() ? onPickList : undefined}
-              getInteractionState={getInteractionState}
-              hideScrollHint
-              publicMode={publicMode}
-              onAuthRequired={onAuthRequired}
-              analyticsSurface="connections"
-            />
-          </div>
-        ) : activeRelatedPaper ? (
-          <RelatedPaperCardSkeleton />
-        ) : null}
-      </DialogContent>
-    </Dialog>
+  const relatedContent = selectedRelatedPaper ? (
+    <div className="related-card-content is-ready">
+      <PaperCard
+        paper={selectedRelatedPaper}
+        {...selectedRelatedState}
+        marksUnknown={marksUnknown}
+        onLike={onLike}
+        onOpenFavorites={onOpenFavorites}
+        onNotInterested={onNotInterested}
+        notInterestedHint={notInterestedHint}
+        onMarkAsRead={onMarkAsRead}
+        onUnmarkAsRead={onUnmarkAsRead}
+        markPaperViewed={markPaperViewed}
+        trackViewTime={trackViewTime}
+        trackSkip={trackSkip}
+        onOpenPdf={onOpenPdf}
+        onSaveToList={saveRelatedPaper}
+        onPickList={isDesktop() ? onPickList : undefined}
+        getInteractionState={getInteractionState}
+        hideScrollHint
+        publicMode={publicMode}
+        onAuthRequired={onAuthRequired}
+        analyticsSurface="connections"
+      />
+    </div>
+  ) : activeRelatedPaper ? (
+    <RelatedPaperCardSkeleton />
+  ) : null;
+  const relatedOpen = Boolean(activeRelatedPaper) && !isClosingRelatedCard;
+  const relatedLayer = (covered: boolean, instant: boolean, graphOpen: boolean) => (
+    <RelatedCardLayer open={relatedOpen && graphOpen} covered={covered} instant={instant} returnFocus={relatedOrigin}
+      onClose={closeRelatedCard} onClosed={finishRelatedCardClose}>
+      {relatedContent}
+    </RelatedCardLayer>
   );
 
   const rankingDebug = SHOW_RANKING_DEBUG && paper._debugScore && (
@@ -2048,7 +2037,8 @@ const PaperCard = memo(function PaperCard({
         paper={paper}
         initialView={relatedView.view}
         pointerOpen={relatedView.pointer}
-        detail={desktopApp && activeRelatedPaper ? relatedCard : undefined}
+        detail={desktopApp && activeRelatedPaper ? relatedLayer : undefined}
+        detailOpen={relatedOpen}
         onPickList={desktopApp && user && !publicMode ? onPickList : undefined}
         returnFocus={desktopApp ? graphButtonRef : undefined}
         onClose={closeRelatedSheet}
@@ -2709,7 +2699,24 @@ const PaperCard = memo(function PaperCard({
       {showAbstractSheet && <AbstractSheet paper={paper} onClose={closeAbstractSheet} />}
 
       {relatedSheet}
-      {relatedCard()}
+      <Dialog
+        open={relatedOpen}
+        onOpenChange={(nextOpen) => { if (!nextOpen) closeRelatedCard(); }}
+        onOpenChangeComplete={(nextOpen) => { if (!nextOpen) finishRelatedCardClose(); }}
+      >
+        <DialogContent
+          className="related-card-overlay inset-0 max-w-none translate-x-0 translate-y-0 rounded-none"
+          overlayClassName="related-card-scrim"
+          showClose={false}
+          closeLabel={'Back to previous paper'}
+          aria-label={'Related paper'}
+        >
+          <DialogClose className="related-card-back" aria-label="Back to previous paper" title="Back">
+            <ArrowLeft size={22} />
+          </DialogClose>
+          {relatedContent}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 });

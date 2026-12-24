@@ -338,7 +338,7 @@ function useSearchFieldResize(fieldRef: RefObject<HTMLElement | null>, onSearchP
  * All of it is the window's drag region, which moves the window and zooms it
  * on a double click; its tabs and buttons stay clickable.
  */
-export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot, onToolbarSlot, onReaderToolbar, shell = false }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void; onToolbarSlot?: (node: HTMLDivElement | null) => void; onReaderToolbar?: (node: HTMLDivElement | null) => void; shell?: boolean }) {
+export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot, onTitlebarSlot, onToolbarSlot, onReaderToolbar, shell = false }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void; onTitlebarSlot?: (node: HTMLSpanElement | null) => void; onToolbarSlot?: (node: HTMLDivElement | null) => void; onReaderToolbar?: (node: HTMLDivElement | null) => void; shell?: boolean }) {
   const { user, loading } = useAuth();
   const [arriving, setArriving] = useState(() => !navbarHasArrived);
   const handleArrived = (event: AnimationEvent<HTMLElement>) => {
@@ -572,7 +572,7 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
       onAnimationEnd={handleArrived}
       aria-label={shell ? undefined : 'Main navigation'}
     >
-      {shell && <DesktopTitlebar apple={IS_MAC} backToPaper={backToPaper} openSearch={onOpenSearch} searchOpen={searchOpen} searchSlot={onSearchPage && !similarShown ? attachSearchSlot : undefined} />}
+      {shell && <DesktopTitlebar layerSlot={onTitlebarSlot} apple={IS_MAC} backToPaper={backToPaper} openSearch={onOpenSearch} searchOpen={searchOpen} searchSlot={onSearchPage && !similarShown ? attachSearchSlot : undefined} />}
       {shell && <div className="navbar-reader-slot" ref={onReaderToolbar} />}
       <div className={onSearchPage ? 'navbar-inner navbar-inner--search' : 'navbar-inner'}>
         {/* Sin `aria-label`. El botón ya se llama a sí mismo: el nombre sale de

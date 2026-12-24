@@ -212,7 +212,7 @@
   --graph-table-side: max(var(--graph-gutter), calc((100% - 86rem) / 2));
   --graph-gutter: var(--edge);
   --graph-line: color-mix(in srgb, var(--text-secondary) 14%, transparent);
-  &::before { background: var(--panel); }
+  background: var(--panel);
   .related-header {
     min-height: var(--graph-toolbar-height);
     padding-inline: var(--shell-controls, 92px) 12px;
@@ -221,16 +221,16 @@
     background-color: var(--window);
   }
   .related-header .desktop-citation-control { height: var(--title-control-height); }
-  .related-header :is(.graph-views-option, .graph-export) {
+  .related-header-actions :is(.graph-views-option, .graph-export) {
     justify-content: center;
     height: var(--title-control-height);
     font: var(--control);
     background-color: transparent;
     border-color: transparent;
   }
-  .related-header .graph-views-option { width: 70px; }
-  .related-header .graph-views-option[aria-pressed=true] { color: var(--text-primary); font-weight: 550; }
-  .related-header .graph-export { border: var(--seam); }
+  .related-header-actions .graph-views-option { width: 70px; }
+  .related-header-actions .graph-views-option[aria-pressed=true] { color: var(--text-primary); font-weight: 550; }
+  .related-header-actions .graph-export { border: var(--seam); }
   .graph-paper-header {
     flex: none;
     display: flex;
@@ -242,7 +242,7 @@
     background: var(--panel);
   }
   .graph-paper-header[data-view=list] { padding-inline: var(--graph-table-side); }
-  .graph-paper-copy { min-width: 0; }
+  .graph-paper-copy { flex: 1; min-width: 0; }
   .graph-paper-title {
     margin: 0;
     user-select: text;
@@ -545,7 +545,7 @@
   .graph-row-track { height: 6px; border-radius: var(--radius-sm); background: var(--inset); overflow: hidden; }
   .graph-row-track span { border-radius: inherit; }
   @media (hover: hover) and (pointer: fine) {
-    .related-header :is(.graph-views-option:not([aria-pressed='true']),.graph-export):hover { background-color: var(--bg-glass-hover); }
+    .related-header-actions :is(.graph-views-option:not([aria-pressed='true']),.graph-export):hover { background-color: var(--bg-glass-hover); }
     .graph-index-entry:not([aria-current]):hover, .graph-row:hover .graph-row-open:not(:disabled) { background: var(--row-hover); }
     .graph-picked-actions button:not(.graph-picked-open):hover { background: var(--bg-glass-hover); }
     .graph-row-locate:hover { background: color-mix(in srgb, var(--node-accent) 18%, var(--row)); }
@@ -602,8 +602,7 @@
     }
   }
   &[data-instant] {
-    &[data-starting-style], &[data-starting-style] > * { opacity: 1; }
-    &, &::before, > *, .graph-views::before, .graph-views-option, .desktop-citation-control,
+    .graph-views::before, .graph-views-option, .desktop-citation-control,
     .graph-link, .graph-node *, .graph-index-entry, [data-slot='tabs-indicator'] { transition: none; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -641,7 +640,7 @@
     .graph-row-title { font-size: .875rem; }
   }
   @media (max-width: 620px) {
-    .related-header .graph-views-option { width: 30px; }
+    .related-header-actions .graph-views-option { width: 30px; }
     .graph-table { --graph-table-columns: 32px minmax(0, 1fr) 44px 62px; }
     .graph-map-label { font: var(--control); }
   }
@@ -690,7 +689,7 @@
     .related-header .desktop-citation-control { width: 24px; min-width: 24px; }
     .related-header-actions { gap: var(--space-1); }
     .graph-views { flex: 1; }
-    .related-header .graph-views-option { width: 50%; padding-inline: 3px; }
+    .related-header-actions .graph-views-option { width: 50%; padding-inline: 3px; }
     .graph-views-option .graph-toolbar-label { display: inline; }
     .graph-map-tools { min-height: 40px; }
     .graph-zoom { top: -35px; }
@@ -710,12 +709,21 @@
     .graph-row-open .graph-row-count { grid-area: 3 / 2; }
     .graph-row-locate, .graph-row-centre, .graph-row-unmapped { top: 4px; translate: none; }
   }
+  /* Under the title bar the centre paper's header holds the views, and what
+     the page keeps above and below is out of its height already. */
+  &[data-shell] {
+    --graph-toolbar-height: calc(var(--title-height) + 4px + var(--space-2));
+    scroll-padding-top: 0;
+    @media (max-width: 480px) {
+      .graph-paper-header { flex-wrap: wrap; gap: var(--space-2); }
+      .graph-paper-copy { flex-basis: 100%; }
+    }
+  }
   /* Keep the native band in reach when the filters use most of the height. */
   @media (max-height: 430px) {
     overflow-y: auto;
     overflow-anchor: none;
     scroll-padding-top: var(--graph-toolbar-height);
-    &::before { position: fixed; }
     .related-header { position: sticky; top: 0; z-index: 10; }
     .graph-workspace, .graph-table { flex: 1 0 calc(100dvh - var(--graph-toolbar-height)); }
     .graph-workspace { min-height: 360px; overflow-y: visible; }

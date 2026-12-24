@@ -28,77 +28,56 @@
   .feed-snap-item--tail[data-offscreen] .petri-bubble { animation: none; }
   .pc { container: paper-card / size; display: block; padding: 0; background: var(--panel); }
 
-  /* A related article lives above the graph, in its own title bar and
-     measured reading area. Its parent graph stays mounted behind it. */
+  /* The citation graph and a paper opened from it lie over the page. */
+  :is(.related-sheet--window, .related-card-overlay)[data-shell] {
+    inset: calc(var(--title-height) + 4px) var(--space-2) var(--space-2);
+    border-radius: var(--radius-xl);
+    /* Over the feed's tabs, which stay above the page. */
+    z-index: var(--z-nav);
+  }
+  &[data-sidebar='open'] :is(.related-sheet--window, .related-card-overlay)[data-shell] { left: var(--sidebar-width); }
+  /* The reader has their level, and slides over them. */
+  :is(.related-sheet--window, .related-card-overlay)[data-shell][data-under-reader] { z-index: calc(var(--z-nav) - 1); }
+  /* Neither has a scrim: this one would take the title bar's presses. */
+  [data-slot='dialog-portal']:has(> :is(.related-sheet--window, .related-card-overlay)[data-shell]) > .related-card-scrim { display: none; }
+  &:has(.related-sheet--window[data-shell][data-open]) {
+    overflow: hidden;
+    /* The tabs under the graph leave the tab order once it covers them. */
+    .navbar--toolbar .navbar-inner { visibility: hidden; transition: visibility 0s var(--page-enter-ms); }
+  }
+  /* A page opened from the reader covers it in place. The suspended graph
+     can update a frame later, so it goes with the live reader. */
+  &:has(.pdf-overlay[data-shell]:is([data-exit='hold'], [data-parked]))
+    [data-slot='dialog-portal']:has(> .related-sheet--window[data-under-reader]) { display: none; }
+
   .related-card-overlay {
     display: grid;
     grid-template-rows: var(--title-height) minmax(0, 1fr);
-    gap: var(--space-1);
-    padding: 0 var(--space-2) var(--space-2);
-    background: var(--window);
+    width: auto;
+    max-width: none;
+    translate: none;
+    background: var(--panel);
     will-change: auto;
+    &[data-shell] { grid-template-rows: minmax(0, 1fr); }
+    &:not([data-page-layer]) { animation: none; }
+    &[data-instant] .sk-block::after { animation: none; }
   }
   .related-paper-bar.dt-bar {
     position: relative;
     inset: auto;
     display: flex;
     padding-inline: var(--shell-controls, 92px) var(--caption-right);
-    margin-inline: calc(-1 * var(--space-2));
-  }
-  .related-paper-bar.dt-bar .dt-back { min-width: 28px; padding-inline: 7px 10px; }
-  .related-paper-bar.dt-bar .dt-back span {
-    display: block;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
   .related-card-overlay .related-card-content {
     min-height: 0;
     min-width: 0;
-    border-radius: var(--radius-xl);
-    border: var(--seam);
-    overflow: hidden;
-    background: var(--panel);
     animation: none;
   }
-  .related-card-overlay[data-instant] .sk-block::after { animation: none; }
-  .related-card-overlay:is([data-open], [data-closed]) { animation: none; }
-  /* The graph card spans the window, the reader only the reading pane.
-     Crossfade the intact card over the incoming chrome. Cover the host
-     paper underneath until the reader has finished leaving. */
-  [data-slot='dialog-portal']:has(> [data-under-reader='paper'])::before {
-    content: '';
-    position: fixed;
-    inset: var(--shell-toolbar-height) 8px 8px var(--graph-reader-inset, 8px);
-    background: var(--panel);
-    z-index: calc(var(--z-nav) - 1);
-    pointer-events: none;
-  }
-  &[data-sidebar='open'] { --graph-reader-inset: var(--sidebar-width); }
-  /* A page opened from the reader covers it in place. The suspended graph
-     can update a frame later, so retire its backing with the live reader. */
-  &:has(.pdf-overlay[data-shell]:is([data-exit='hold'], [data-parked]))
-    [data-slot='dialog-portal']:has(> [data-under-reader='paper']) { display: none; }
-  .related-card-overlay[data-under-reader] {
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms linear, visibility 120ms;
-  }
-  &:has(.pdf-overlay[data-shell][data-ending-style]:not([data-exit='hold'])) .related-card-overlay[data-under-reader] {
-    visibility: visible;
-    opacity: 1;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .related-card-overlay:not([data-instant]) {
-      transition: opacity 140ms var(--ease-out-cubic);
-      &[data-open] { @starting-style { opacity: 0; } }
-      &[data-closed] { opacity: 0; transition-timing-function: linear; }
-      &[data-open] .related-card-content.is-ready {
-        transition: transform var(--motion-sheet) var(--ease-out-cubic), opacity 120ms linear;
-        @starting-style { transform: translateX(24px); opacity: .4; }
-      }
-    }
+  .related-card-overlay[data-instant] .related-card-content[role='status'] { animation: fadeIn 1ms linear 320ms backwards; }
+  /* The record can arrive while the page still travels. It only fades. */
+  .related-card-overlay:not([data-instant]) .related-card-content.is-ready {
+    transition: opacity 120ms linear;
+    @starting-style { opacity: .4; }
   }
 
   .pc-gallery-scrim { z-index: 12114; }

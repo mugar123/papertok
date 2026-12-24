@@ -44,7 +44,9 @@ export const SimilarFeedStateContext = createContext<SimilarFeedStateValue | nul
 export const ThemeContext = createContext<ThemeContextValue | null>(null);
 /** The Mac app toolbar's trailing slot (navbar.tsx), where a page puts its own items; null in a browser. */
 export const ToolbarSlotContext = createContext<HTMLElement | null>(null);
-// A citation map and its detail card yield their modal focus and the whole window to the Mac reader.
+/** The Mac app title bar's place for the Back of the citation graph and of its papers (desktop-titlebar.tsx); null without that bar. */
+export const TitlebarSlotContext = createContext<HTMLElement | null>(null);
+// A citation map and its detail card yield their place and the title bar's Back to the Mac reader.
 export const ShellReaderContext = createContext(false);
 // Portals belonging to a paused route must remain closed over the next page.
 export const PausedRouteContext = createContext(false);
