@@ -580,7 +580,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus, readerPa
                 </CommandItem>)}
               </CommandGroup>}
               <CommandGroup aria-label={copy.suggested}>
-                {SUGGESTIONS.filter(item => activeSection === 'all' || item.section === activeSection).map(item => <CommandItem key={item.label} value={`suggestion-${item.label}`} onSelect={() => changeQuery(item.query)}
+                {SUGGESTIONS.filter(item => activeSection === 'all' ? orderedSections.includes(item.section) : item.section === activeSection).map(item => <CommandItem key={item.label} value={`suggestion-${item.label}`} onSelect={() => changeQuery(item.query)}
                   {...menu('Search actions', trigger => <QueryMenuItems query={item.query} search={() => { if (trigger.isConnected) trigger.click(); }} />)}>
                   <item.Icon size={14} className="sc-icon" /><span className="sc-label">{item.label}</span><span className="sc-suggestion-type">{item.type}</span>
                 </CommandItem>)}

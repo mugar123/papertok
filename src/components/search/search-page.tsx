@@ -8,7 +8,7 @@ import type { SearchProviders, SearchSection, SearchScope as SearchScopeId, Sear
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { useActivePage } from '../../hooks/use-active-page.ts';
 import { createPortal, flushSync } from 'react-dom';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
 import {
   ArrowClockwise,
   BookOpenText,
@@ -43,6 +43,7 @@ import { ContextMenuCopy } from '../ui/context-menu.tsx';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../ui/tabs.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
 import { SearchLanding } from './search-landing.tsx';
+import { SearchSkeleton } from './search-skeleton.tsx';
 import { updateRecentSearches } from './recent-searches.ts';
 import { QueryMenuItems } from './query-menu-items.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
@@ -297,7 +298,6 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
   const menu = useDesktopMenu();
   const desktop = isDesktop();
   const uid = useAuth().user?.uid;
-  const [fade, setFade] = useState(false);
   const { language, locale } = useLanguage();
   const { trackEvent } = useAnalyticsConsent();
   const follows = useFollowing();
@@ -726,6 +726,21 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
       ? 'OpenAlex searches paused'
       : `${outageSourceNames} did not respond`;
   const landing = !query.trim() && !isSearching;
+  // On the Mac the skeleton hands over to the answer it stood for. Results that
+  // were never waited for (Back, or a tab already answered) are simply there, and
+  // a page out of sight forgets its arrival, or coming back would play it again.
+  // Windows and Linux keep the plain skeleton: search-page.css draws this one for macOS.
+  const handsOver = desktopPlatform() === 'macos';
+  const [handover, setHandover] = useState<{ pending: boolean; scope: SearchScopeId; phase: 'dissolving' | 'done' | null }>(
+    { pending: searchPending, scope: activeSearchFilter, phase: null },
+  );
+  if (handsOver && (handover.pending !== searchPending || handover.scope !== activeSearchFilter || (handover.phase && !present))) {
+    setHandover({
+      pending: searchPending,
+      scope: activeSearchFilter,
+      phase: present && handover.pending && !searchPending && !landing ? 'dissolving' : null,
+    });
+  }
   const searchInputRef = useRef<HTMLInputElement>(null);
   const paperFocus = useRef<'result' | 'query' | 'unchanged'>('result');
   // An edit keeps the field or tab in charge of focus. A search command
@@ -747,7 +762,6 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
   const updateQuery = (nextQuery: string, intent: string | null = null, filter: SearchScopeId = activeSearchFilter) => {
     if (desktop) showResults('unchanged');
     queryOwner.current = uid;
-    setFade(false);
     restoredQuery.current = null;
     settledSearchRef.current = null;
     if (!intent) suggestedTermRef.current = null;
@@ -767,10 +781,8 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
   };
 
   const handleSearchFilterChange = (filterId: SearchScopeId) => {
-    if (desktop) {
-      showResults('unchanged');
-      setFade(false);
-    } else setSearchIntent(filterId === 'all' ? null : filterId);
+    if (desktop) showResults('unchanged');
+    else setSearchIntent(filterId === 'all' ? null : filterId);
     writeSearchUrl(query.trim(), filterId, !desktop);
   };
 
@@ -778,6 +790,8 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
   useLayoutEffect(() => {
     const run = requestRef.current;
     if (run && run.scope !== activeSearchFilter) {
+      // Leaving a tab that was still loading does not make this one waited for.
+      if (run.search.settled(activeSearchFilter)) setHandover({ pending: false, scope: activeSearchFilter, phase: null });
       openSearchScope(run, activeSearchFilter, snapshot => {
         settledSearchRef.current = { term: run.term, snapshot };
         commit(snapshot);
@@ -820,7 +834,6 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
     return () => window.removeEventListener('keydown', listen);
   }, []);
   const retrySearch = () => {
-    setFade(false);
     settledSearchRef.current = null;
     void performSearch(query.trim(), activeSearchFilter);
     searchInputRef.current?.focus();
@@ -1038,9 +1051,8 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
           {!searchSlot && field}
           {landing ? (
             <SearchLanding key={uid} uid={uid} focusField={() => searchInputRef.current?.focus()}
-              run={(term, pointer, scope = 'all') => {
+              run={(term, scope = 'all') => {
                 updateQuery(term, null, scope);
-                setFade(pointer);
                 suggestedTermRef.current = term;
                 searchInputRef.current?.focus({ preventScroll: true });
               }} />
@@ -1134,7 +1146,11 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
               </EmptyState>
             )}
 
-            {searchPending && (
+            {handsOver && (searchPending || handover.phase === 'dissolving') && (
+              <SearchSkeleton scope={activeSearchFilter}
+                onGone={searchPending ? undefined : () => setHandover(current => ({ ...current, phase: 'done' }))} />
+            )}
+            {!handsOver && searchPending && (
               // Decorative: the input's own status region above already
               // announces "Searching" for assistive technology, so this
               // skeleton does not need to repeat it as a second live region.
@@ -1175,7 +1191,7 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
             )}
 
             {hasVisibleResults && !searchPending && (
-              <div className="search-filtered-results" data-fade={fade || undefined}>
+              <div className="search-filtered-results" data-arriving={handover.phase ? '' : undefined}>
                 {renderSections()}
               </div>
             )}

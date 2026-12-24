@@ -738,7 +738,7 @@ their names as tooltips; ⌘R refreshes the feed. Opening a publication from an 
 search result shows its card below the toolbar. The sidebar stays usable, and Back returns
 to the result.
 
-Desktop Search shares five examples and up to five recent queries with quick search.
+Desktop Search shares six examples and up to five recent queries with quick search.
 Recents stay on this device under the signed-in account. **Recent** and **Try a search** use
 the rows of the results and the columns of All, side by side where space permits; with no
 history, **Try a search** takes the first column. Each example names the kind of result it finds.
@@ -749,6 +749,13 @@ Journals and Projects tabs. A dash means the count is unknown. A confirmed zero 
 The URL records the selected tab so Back and Forward restore it. All puts papers on the
 left and other results on the right, stacking them when the panel narrows. An exact
 entity match appears once above the papers as **Best match**. A single kind uses one column.
+
+On Mac, while a search runs, placeholders fill the panel in the results' own columns and rows, and the
+shimmer goes down them. When the answer lands, each placeholder row dissolves over 160ms on a
+32ms step from the top. The words under it start 40ms later, fading in over 200ms and rising
+8px over 320ms. The rows' surfaces hold still, and the last delay is shared from the eighth step.
+Back, and a tab already answered, show their results at once. With Reduce Motion the
+placeholders are still and fade together over 120ms.
 
 
 In My lists on Mac, a single click opens a folder or paper. A second click
