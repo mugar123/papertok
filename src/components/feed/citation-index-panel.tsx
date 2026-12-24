@@ -40,8 +40,8 @@ type Controls = Pick<IndexProps, 'filter' | 'counts' | 'search' | 'locale' | 'on
 export function ConnectionControls({ variant, filter, counts, count, shown, search, locale, onChange, openFirst }: Controls) {
   const { group, scope, query, order } = filter;
   const unmapped = scope === 'unmapped';
-  const reset = () => {
-    onChange({ order, scope: 'all', query: '' });
+  const reset = (event: ReactMouseEvent) => {
+    onChange({ order, scope: 'all', query: '' }, event.detail > 0);
     search.current?.focus();
   };
   const sort = (
@@ -235,15 +235,15 @@ export function CitationIndexPanel({ rows, counts, count, offMap, filter, busy, 
         })}
         {!rows.length && !busy && <li className="graph-index-empty">
           <p>{count ? 'No matching papers in the loaded connections.' : 'No linked papers on this page.'}</p>
-          {count > 0 && <Button variant="outline" size="sm" onClick={() => {
-            onChange({ order, scope: 'all', query: '' });
+          {count > 0 && <Button variant="outline" size="sm" onClick={event => {
+            onChange({ order, scope: 'all', query: '' }, event.detail > 0);
             search.current?.focus();
           }}>Clear filters</Button>}
         </li>}
       </ul>
       {((offMap > 0 && !group && !unmapped) || canLoad) && <div className="graph-index-foot">
-        {offMap > 0 && !group && !unmapped && <Button size="sm" variant="ghost" title="Missing a year or citation count" onClick={() => {
-          onChange({ ...filter, query: '', scope: 'unmapped' });
+        {offMap > 0 && !group && !unmapped && <Button size="sm" variant="ghost" title="Missing a year or citation count" onClick={event => {
+          onChange({ ...filter, query: '', scope: 'unmapped' }, event.detail > 0);
           search.current?.focus();
         }}>{offMap} off map</Button>}
         {canLoad && <Button className="graph-index-more" ref={lastPageFocus} size="sm" variant="outline" disabled={busy} focusableWhenDisabled onClick={onLoad}>{busy ? 'Loading…' : 'Load more connections'}</Button>}

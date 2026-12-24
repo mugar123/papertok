@@ -1149,8 +1149,12 @@ the plot, or below it in a narrow window.
 
 Map and **List** share the search, relationship filter and sort order.
 ⌘F finds a title, author, year, DOI or arXiv ID in the loaded papers. Enter
-opens the first match. References and Citations frame that side of the
-graph. The list groups the results by direction. Each section keeps its
+opens the first match. References and Citations show that side of the graph
+alone: the papers, links and groups of the other side leave the map, the
+tab order and the list. The map frames the side it shows, no closer than
+400%, on the same year and citation scales. It opens on that frame when the
+filter was chosen in List. Escape from a search or a group keeps the side.
+The list groups the results by direction. Each section keeps its
 heading in view and distinguishes loaded papers from the reported total.
 Rows compare years and citation counts on one scale across both sections.
 An unknown value reads as a dash. The row opens the paper. Its star shows
@@ -1178,6 +1182,11 @@ Pointer steps use `--ease-out-quad` over `--motion-sheet`. A pinch follows
 the fingers. The keyboard and Reduce Motion skip easing. Changing the
 window size keeps the year and citation count in the middle of the view.
 Stars keep their size. Only newly separated stars fade in during a zoom.
+
+A filter chosen with the pointer moves the view like any other pointer step.
+The side that leaves fades out over 160ms as the move begins, and new labels
+and scale figures fade in as it ends. From the keyboard or with Reduce
+Motion the filter lands at once and nothing fades.
 
 Two fingers, the arrow keys on the focused map and a mouse drag move it.
 Reduce Motion also stops the glide after a drag. Drag the window on the

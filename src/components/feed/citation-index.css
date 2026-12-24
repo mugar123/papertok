@@ -330,13 +330,17 @@
     .graph-axis-tick { transform-origin: left center; scale: calc(1 / var(--map-x)) 1; }
     .graph-rail { translate: var(--map-rail) 0; scale: calc(1 / var(--map-x)) 1; }
     .graph-scale-tick { transform-origin: center top; scale: 1 calc(1 / var(--map-y)); }
+    /* A stroke only holds its width against the scales inside its own SVG, so
+       the lines take the plot's scale there and the SVG gives it back. */
+    .graph-lines { transform-origin: 0 0; scale: calc(1 / var(--map-x)) calc(1 / var(--map-y)); }
+    .graph-lines-plot { transform-origin: 0 0; transform: scale(var(--map-x), var(--map-y)); }
     .graph-lines :is(line, path) { vector-effect: non-scaling-stroke; }
   }
   .graph-map[inert] { opacity: .45; }
   .graph-node[data-hover] { z-index: 5; }
   .graph-scroll[data-link-hovered] .graph-plot { cursor: pointer; }
   .graph-scroll[data-link-hovered] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
-  .graph-scroll[data-link-hovered] .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .12; }
+  .graph-scroll[data-link-hovered] .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .12; }
   .graph-link { opacity: .8; transition: opacity var(--transition-fast); }
   .graph-link :is(.graph-edge, .graph-arrow) {
     stroke: var(--edge-accent, var(--text-secondary));
@@ -349,12 +353,33 @@
   }
   .graph-link .graph-arrow { stroke-width: 2; }
   .graph-link.is-dimmed { opacity: .34; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-arrow { display: none; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-edge { stroke-width: 1; }
-  .graph-lines[data-dense] .graph-link.is-dimmed:not(.is-hovered, [data-hover]) { opacity: .12; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-arrow { display: none; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-edge { stroke-width: 1; }
+  .graph-lines [data-dense] .graph-link.is-dimmed:not(.is-hovered, [data-hover]) { opacity: .12; }
   .graph-link:is(.is-hovered, [data-hover]) { opacity: 1; }
   .graph-link:is(.is-hovered, [data-hover]) :is(.graph-edge, .graph-arrow) { stroke-width: 2.5; }
+  /* A filter leaves the other side of the graph out. The papers it takes away
+     fade where they stood, out of reach, while the view moves to the rest. A
+     label or an axis figure of the new view waits until it has room. */
+  .graph-leaving {
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms var(--ease-out);
+    @starting-style { opacity: 1; }
+  }
+  .graph-leaving .graph-edge { vector-effect: non-scaling-stroke; }
+  .graph-lines .graph-branches .graph-link.is-revealed {
+    @starting-style { opacity: calc(.8 * var(--graph-from, 0)); }
+  }
+  .graph-lines .graph-branches[data-dense] .graph-link.is-revealed {
+    @starting-style { opacity: calc(.34 * var(--graph-from, 0)); }
+  }
+  .graph-map .graph-plot .is-late, .graph-axis .is-late {
+    transition: opacity 160ms var(--ease-out) 120ms;
+    @starting-style { opacity: 0; }
+  }
+  .graph-timeline-dot[data-hidden] { opacity: 0; }
   .graph-mark, .graph-chip { transition: none; cursor: default; }
   .graph-mark { background: var(--accent-primary); box-shadow: 0 0 0 3px var(--panel), 0 0 0 4.5px var(--accent-primary); }
   /* The painted ring belongs to the centre, too. Don't select a nearby arc through it. */
@@ -561,6 +586,7 @@
         transition: opacity 160ms var(--ease-out);
         @starting-style { opacity: 0; }
       }
+      .graph-node.is-revealed { @starting-style { opacity: var(--graph-from, 0); } }
       .graph-index-rows[aria-busy=true]:empty { opacity: 0; }
       .graph-mark {
         transition: opacity 160ms var(--ease-out), transform var(--motion-base) var(--ease-out);
@@ -587,6 +613,7 @@
           @starting-style { opacity: 0; }
         }
       }
+      .graph-timeline-dot { transition: opacity 160ms var(--ease-out); }
       .graph-index-rows:focus-within { transition: none; }
       .graph-node-dot::before {
         transition: opacity 120ms var(--ease-out), transform 160ms var(--ease-out);

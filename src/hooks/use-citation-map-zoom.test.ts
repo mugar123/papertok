@@ -2,7 +2,7 @@ import '../../tests/dom/dom-environment.ts';
 import { strict as assert } from 'node:assert';
 import { test, type TestContext } from 'node:test';
 import { cleanup, renderHook, act, fireEvent } from '@testing-library/react';
-import { CITATION_MAP_FITTED, citationMapFractionAt, type CitationMapView } from '../utils/citation-map.ts';
+import { CITATION_MAP_FITTED, citationMapFractionAt, citationMapScrollFor, citationMapSpan, type CitationMapView } from '../utils/citation-map.ts';
 import { useCitationMapZoom } from './use-citation-map-zoom.ts';
 
 function map(t: TestContext) {
@@ -25,9 +25,10 @@ function map(t: TestContext) {
   // A running zoom previews the view on the plot it had and lays the plot out
   // once at the end, so the published view is where the map is in between.
   let view: CitationMapView = CITATION_MAP_FITTED;
-  const hook = renderHook(({ enabled, reducedMotion, size }) => useCitationMapZoom({
-    enabled, box: size, reserve, scrollRef, resetKey: 'example', reducedMotion, onView(next) { view = next; },
-  }), { initialProps: { enabled: true, reducedMotion: false, size: box } });
+  const initialProps: { enabled: boolean; reducedMotion: boolean; size: typeof box; home?: CitationMapView } = { enabled: true, reducedMotion: false, size: box };
+  const hook = renderHook(({ enabled, reducedMotion, size, home = CITATION_MAP_FITTED }) => useCitationMapZoom({
+    enabled, box: size, reserve, scrollRef, resetKey: 'example', home, reducedMotion, onView(next) { view = next; },
+  }), { initialProps });
   function tick(ms = 16) {
     time += ms;
     act(() => {
@@ -243,4 +244,89 @@ test('enabling reduced motion finishes a running zoom without waiting for anothe
   rerender({ enabled: true, reducedMotion: true, size: box });
   assert.equal(tick().zoom.x, 2);
   assert.equal(frames.size, 0);
+});
+
+const CITATIONS_VIEW: CitationMapView = { x: 4, y: 3, left: 2160, top: 900 };
+
+/** Where a fraction of the plot stands in the view, as the reader sees it: the plot's own place with the preview's transform on it. */
+function onScreen(scroller: HTMLElement, plotWidth: number, fraction: number) {
+  const span = citationMapSpan(plotWidth, 'x');
+  const place = span.start + fraction * span.length;
+  const preview = (name: string, rest: number) => (scroller.hasAttribute('data-tween') ? parseFloat(scroller.style.getPropertyValue(name)) : rest);
+  return preview('--map-dx', 0) + place * preview('--map-x', 1) - scroller.scrollLeft;
+}
+
+test('a filter lays its view out at once and brings it in from the view it left', (t) => {
+  const { result, tick, scroller, frames, box } = map(t);
+  const at = 0.97;
+  const before = onScreen(scroller, box.width, at);
+  act(() => result.current.showSide(CITATIONS_VIEW, true));
+  assert.equal(result.current.zoom.x, 4, 'nothing is left to regroup on arrival');
+  assert.ok(Math.abs(onScreen(scroller, result.current.size.width, at) - before) < 1, 'the first paint is the map the reader pressed on');
+  const landed = citationMapScrollFor(at, 0, box.width * 4, 'x') - CITATIONS_VIEW.left;
+  let prior = before;
+  // The layout holds up the first frame. The motion starts after it.
+  tick(180);
+  assert.ok(Math.abs(onScreen(scroller, result.current.size.width, at) - before) < 1);
+  for (let frame = 0; frames.size && frame < 40; frame += 1) {
+    tick();
+    const now = onScreen(scroller, result.current.size.width, at);
+    assert.ok(now <= prior + 1 && now >= landed - 1, `${prior} → ${now}: the papers it frames never leave the view on the way`);
+    prior = now;
+  }
+  assert.equal(frames.size, 0);
+  assert.equal(scroller.hasAttribute('data-tween'), false);
+  assert.deepEqual([scroller.scrollLeft, scroller.scrollTop], [CITATIONS_VIEW.left, CITATIONS_VIEW.top]);
+});
+
+test('a second filter turns back from the painted view, and a pinch stops one there', (t) => {
+  const { result, tick, scroller, shown } = map(t);
+  act(() => result.current.showSide(CITATIONS_VIEW, true));
+  for (let frame = 0; frame < 6; frame += 1) tick();
+  const reached = shown().x;
+  assert.ok(reached > 1.2 && reached < 3.8);
+  act(() => result.current.showSide(CITATION_MAP_FITTED, true));
+  tick();
+  assert.equal(shown().x, reached);
+  for (let frame = 0; frame < 30; frame += 1) tick();
+  assert.equal(shown().x, 1);
+  act(() => result.current.showSide(CITATIONS_VIEW, true));
+  for (let frame = 0; frame < 6; frame += 1) tick();
+  fireEvent.wheel(scroller, { ctrlKey: true, deltaY: 0, clientX: 300, clientY: 200 });
+  tick();
+  assert.equal(result.current.zoom.x, shown().x);
+  assert.ok(result.current.zoom.x < 3.8);
+  assert.equal(scroller.hasAttribute('data-tween'), false);
+});
+
+test('from the keyboard or with reduced motion a filter lands in the same render', (t) => {
+  const { result, scroller, frames, rerender, box } = map(t);
+  act(() => result.current.showSide(CITATIONS_VIEW, false));
+  assert.equal(result.current.zoom.x, 4);
+  assert.deepEqual([scroller.scrollLeft, scroller.scrollTop, frames.size], [CITATIONS_VIEW.left, CITATIONS_VIEW.top, 0]);
+  rerender({ enabled: true, reducedMotion: true, size: box });
+  act(() => result.current.showSide(CITATION_MAP_FITTED, true));
+  assert.equal(result.current.zoom.x, 1);
+  assert.deepEqual([scroller.scrollLeft, frames.size, scroller.hasAttribute('data-tween')], [0, 0, false]);
+});
+
+test('a map shown again opens on the side its filter shows', (t) => {
+  const { result, scroller, rerender, box } = map(t);
+  rerender({ enabled: false, reducedMotion: false, size: box });
+  scroller.scrollLeft = 0;
+  rerender({ enabled: true, reducedMotion: false, size: box, home: CITATIONS_VIEW });
+  assert.equal(result.current.zoom.x, 4);
+  assert.deepEqual([scroller.scrollLeft, scroller.scrollTop], [CITATIONS_VIEW.left, CITATIONS_VIEW.top]);
+});
+
+test('fitting the map with the pointer keeps the plot it shrinks until it arrives', (t) => {
+  const { result, tick, shown } = map(t);
+  act(() => result.current.showSide(CITATIONS_VIEW, false));
+  act(() => result.current.flyTo(CITATION_MAP_FITTED, true));
+  tick();
+  tick();
+  assert.ok(shown().x < 4);
+  assert.equal(result.current.zoom.x, 4, 'its stars regroup once they are close, not as it starts');
+  for (let frame = 0; frame < 30; frame += 1) tick();
+  assert.equal(result.current.zoom.x, 1);
 });

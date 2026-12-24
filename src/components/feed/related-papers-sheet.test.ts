@@ -882,6 +882,133 @@ test('Map and List keep one search and filter, and Enter opens the first matchin
   assert.equal(screen.getByRole('tab', { name: /Citations/ }).getAttribute('aria-selected'), 'true');
 });
 
+async function filteredGraph(t: import('node:test').TestContext, { width = 1200, motion = false, extra = [] as Paper[] } = {}) {
+  // The test browser asks for reduced motion unless a test needs to see some.
+  if (motion) t.mock.method(window, 'matchMedia', (media: string) => Object.assign(new window.EventTarget(), { media, matches: false }));
+  const resize = observePlotSize(t);
+  const show = await desktopSheet(t);
+  const at = (name: string, year: number, citationCount: number) => ({ ...paper(name), year, citationCount });
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({
+    references: [...[1990, 1995, 2000, 2005].map(year => at('Reference ' + year, year, 900)), at('Beside a citation', 2012, 40)],
+    citations: [at('Beside a reference', 2012, 40), at('Citation 2013', 2013, 10), ...extra],
+  })));
+  show({ ...paper('A'), citationCountKnown: true });
+  await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
+  resize(width);
+  const map = () => screen.getByRole('group', { name: 'Citation map' });
+  return {
+    map,
+    stars: () => within(map()).getAllByRole('button').map(star => star.getAttribute('aria-label') || '').filter(label => /this paper,|at this point/.test(label)).sort(),
+    links: () => map().querySelectorAll('.graph-branches .graph-link').length,
+    zoom: () => parseFloat(map().querySelector<HTMLElement>('.graph-plot')?.style.width || '') / width,
+    /** `detail` is 1 for a pointer and 0 for a key, as in the browser. */
+    filter: (name: RegExp, detail = 0) => fireEvent.click(screen.getByRole('tab', { name }), { detail }),
+  };
+}
+
+test('a filter takes the other side off the map: its stars, links, places in a group and tab stops', async t => {
+  const { map, stars, links, zoom, filter } = await filteredGraph(t);
+  const all = stars();
+  assert.deepEqual([all.length, links(), zoom()], [7, 7, 1]);
+  filter(/Citations/);
+  assert.deepEqual(stars(), ['Beside a reference, 2012, Cites this paper, 40 citations', 'Citation 2013, 2013, Cites this paper, 10 citations']);
+  assert.equal(links(), 2);
+  assert.ok(zoom() > 1 && zoom() <= 4, `framed at ${zoom()}`);
+  assert.equal(map().querySelectorAll('.is-dimmed').length, 0);
+  filter(/References/);
+  assert.equal(stars().length, 5);
+  assert.ok(stars().every(label => label.includes('Cited by this paper')));
+  assert.equal(links(), 5);
+  filter(/All/);
+  assert.deepEqual(stars(), all);
+  assert.equal(zoom(), 1);
+});
+
+test('the side a pointer filters out fades as a picture, and a key skips it', async t => {
+  const { map, stars, filter } = await filteredGraph(t, { motion: true });
+  const leaving = () => map().querySelectorAll('div.graph-leaving > *').length;
+  filter(/Citations/, 1);
+  assert.equal(leaving(), 5);
+  assert.equal(map().querySelector('div.graph-leaving')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(map().querySelectorAll('.graph-leaving :is(button, a, [tabindex])').length, 0);
+  assert.equal(stars().length, 2, 'what is leaving is already out of reach');
+  await waitFor(() => assert.equal(map().querySelectorAll('.graph-leaving').length, 0));
+  filter(/References/);
+  assert.equal(map().querySelectorAll('.graph-leaving').length, 0);
+});
+
+test('a second filter fades what it takes away afresh, and resumes what it brings back', async t => {
+  const { map, filter } = await filteredGraph(t, { motion: true });
+  const plot = () => map().querySelector<HTMLElement>('.graph-plot')!;
+  filter(/Citations/, 1);
+  const first = map().querySelector<HTMLElement>('div.graph-leaving')!;
+  first.style.opacity = '0.4';
+  filter(/References/, 1);
+  const second = map().querySelector('div.graph-leaving');
+  assert.ok(second && second !== first);
+  assert.equal(second.children.length, 2);
+  assert.equal(plot().style.getPropertyValue('--graph-from'), '0.4');
+});
+
+test('with reduced motion a pointer filter leaves nothing fading', async t => {
+  const { map, stars, zoom, filter } = await filteredGraph(t);
+  filter(/Citations/, 1);
+  assert.equal(map().querySelectorAll('.graph-leaving').length, 0);
+  assert.equal(stars().length, 2);
+  assert.ok(zoom() > 1 && !map().hasAttribute('data-tween'));
+});
+
+test('a point both sides share counts only the side on view', async t => {
+  const { stars, filter } = await filteredGraph(t, { width: 320 });
+  assert.ok(stars().includes('Show 2 papers at this point'), 'they merge in a narrow window');
+  filter(/Citations/);
+  assert.deepEqual(stars(), ['Beside a reference, 2012, Cites this paper, 40 citations', 'Citation 2013, 2013, Cites this paper, 10 citations']);
+});
+
+test('the map frames the side on view from a group and from the papers off the map', async t => {
+  const extra = [...Array.from({ length: 60 }, (_, index) => ({ ...paper('Twin ' + index), year: 2013, citationCount: 10 })), { ...paper('Undated'), year: null }];
+  const { map, stars, zoom, filter } = await filteredGraph(t, { extra });
+  const selected = () => screen.getByRole('tab', { selected: true }).textContent;
+  const search = () => screen.getByRole('searchbox');
+  const openGroup = () => fireEvent.click(within(map()).getAllByRole('button', { name: /at this point/ })[0]);
+  filter(/References/);
+  const references = [stars(), zoom()];
+  filter(/Citations/);
+  const citations = [stars(), zoom()];
+  assert.notEqual(references[1], citations[1]);
+
+  openGroup();
+  assert.deepEqual([stars(), zoom()], citations);
+  fireEvent.keyDown(search(), { key: 'Escape' });
+  assert.ok(selected()?.startsWith('Citations'));
+  assert.deepEqual([stars(), zoom()], citations);
+
+  openGroup();
+  filter(/References/);
+  assert.deepEqual([stars(), zoom()], references);
+
+  filter(/Citations/);
+  fireEvent.click(screen.getByRole('button', { name: 'All connections' }));
+  filter(/Citations/);
+  fireEvent.click(screen.getByRole('button', { name: '1 off map' }));
+  assert.ok(stars().some(label => label.includes('Cited by this paper')));
+  assert.equal(zoom(), 1);
+});
+
+test('a filter chosen in List opens the map framed on its side', async t => {
+  const { stars, zoom, filter } = await filteredGraph(t);
+  filter(/Citations/);
+  const framed = zoom();
+  filter(/All/);
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  filter(/Citations/);
+  const list = within(screen.getByRole('region', { name: 'Citation list' }));
+  assert.equal(list.queryByText('Reference 1990'), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  assert.equal(stars().length, 2);
+  assert.equal(zoom(), framed);
+});
+
 test('a citation row locates the same paper on the map and returns to the row with the filter intact', async t => {
   const show = await desktopSheet(t);
   t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({
