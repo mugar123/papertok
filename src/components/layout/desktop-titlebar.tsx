@@ -47,9 +47,11 @@ function ChatHistory() {
   );
 }
 
-export default function DesktopTitlebar({ openSearch, searchOpen, searchSlot, apple, backToPaper }: {
+export default function DesktopTitlebar({ layerSlot, openSearch, searchOpen, searchSlot, apple, backToPaper }: {
   apple: boolean;
   backToPaper: (() => void) | null;
+  /** Where a layer over the page puts its Back, in place of the page's. */
+  layerSlot?: (node: HTMLSpanElement | null) => void;
   openSearch: () => void;
   searchOpen: boolean;
   searchSlot?: (node: HTMLDivElement | null) => void;
@@ -118,6 +120,7 @@ export default function DesktopTitlebar({ openSearch, searchOpen, searchSlot, ap
             </DesktopBack>
           </span>
         )}
+        <span className="dt-layer" ref={layerSlot} />
       </div>
       {searchSlot && !reader ? <div className="navbar-search-slot dt-field" ref={searchSlot} data-window-control="" /> : (
         <button className="dt-search" type="button" title={apple ? 'Search (⌘K)' : 'Search (Ctrl K)'}

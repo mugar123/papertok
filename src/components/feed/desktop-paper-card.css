@@ -34,7 +34,7 @@
    feed-container.css). */
 :is(
   [data-nav-direction='-1'], [data-nav-lateral='true'], .page-transition[data-exploration],
-  .paper-overlay[data-shell], .feed-container[data-moved], .feed-snap-item--returned
+  .paper-overlay[data-shell], .related-card-overlay, .feed-container[data-moved], .feed-snap-item--returned
 ) .dpc {
   animation: none;
 }

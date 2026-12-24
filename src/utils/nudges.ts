@@ -281,9 +281,9 @@ export function visitChoiceGates({ user, loading, onboardingComplete, pathname }
   return { signedIn, nudge: signedIn && pathname === NUDGE_PATH, privacy: signedIn && isFeedPath(pathname) };
 }
 
-// The desktop reader shares the toolbar, but still covers the feed a nudge belongs to.
+// The desktop reader and citation graph share the toolbar, but still cover the feed a nudge belongs to.
 export function modalIsOpen(root: { querySelector(selector: string): unknown }) {
-  return root.querySelector('[aria-modal="true"], .pdf-overlay[data-open]') !== null;
+  return root.querySelector('[aria-modal="true"], .pdf-overlay[data-open], .related-sheet--window[data-open]:not([data-under-reader])') !== null;
 }
 
 /**

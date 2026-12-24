@@ -19,7 +19,7 @@ import PageTransition from './components/layout/page-transition.tsx'
 import RoutePages from './components/layout/route-pages.tsx'
 import { isReaderPageRoute } from './components/pdf/cited-paper-route.ts'
 import { settingsRouteKey } from './components/settings/settings-pages.ts'
-import { ShellReaderContext, ToolbarSlotContext } from './context/contexts.ts'
+import { ShellReaderContext, TitlebarSlotContext, ToolbarSlotContext } from './context/contexts.ts'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
 import { useOverlayHistory, useOverlayState } from './hooks/use-overlay-history.ts'
 import { isSamePageVisit, type RouteVisit, useKeptRoutes } from './hooks/use-kept-routes.ts'
@@ -266,6 +266,7 @@ function AppContent() {
   const [searchSlot, setSearchSlot] = useState<HTMLElement | null>(null)
   // The Mac toolbar's trailing end, where a page puts its own actions (navbar.tsx).
   const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
+  const [titlebarSlot, setTitlebarSlot] = useState<HTMLElement | null>(null)
   const [readerToolbar, setReaderToolbar] = useState<HTMLElement | null>(null)
   const openSearch = useCallback(() => {
     searchOpenerRef.current = document.activeElement instanceof HTMLElement
@@ -522,6 +523,8 @@ function AppContent() {
   return (
     <FeedProvider feedRouteActive={normalizedPathname === '/feed'}>
     <ShellReaderContext value={Boolean(readerToolbar && pdfOpen?.route === location.key)}>
+    {/* Around Similar papers too: its cards open citation graphs. */}
+    <TitlebarSlotContext value={titlebarSlot}>
     <SimilarFeedProvider kept={kept} keep={keep} onOpenPdf={openPdf} onSaveToList={openSaveModal}>
     <AgentSession>
       {/* Electron collects drag regions in document order. The title bar must
@@ -534,7 +537,7 @@ function AppContent() {
       {/* In the Mac app the bar becomes a sidebar with the window's controls
           and a toolbar that keeps the feed tabs (desktop-sidebar.tsx). */}
       {showFrame && isDesktop() && <DesktopSidebar onOpenEditor={openEditor} onOpenSearch={openSearch} onShow={prepareSidebarPages} />}
-      {showFrame && <Navbar shell={isDesktop()} searchOpen={searchOpen} onOpenSearch={openSearch} onSearchSlot={setSearchSlot} onToolbarSlot={setToolbarSlot} onReaderToolbar={setReaderToolbar} />}
+      {showFrame && <Navbar shell={isDesktop()} searchOpen={searchOpen} onOpenSearch={openSearch} onSearchSlot={setSearchSlot} onTitlebarSlot={setTitlebarSlot} onToolbarSlot={setToolbarSlot} onReaderToolbar={setReaderToolbar} />}
       {/* Focus target for the skip link and for route changes (RouteAnnouncer).
           A div, not <main>: several routes render their own <main> inside. */}
       <div id="main-content" tabIndex={-1}>
@@ -928,6 +931,7 @@ function AppContent() {
       </Suspense>
     </AgentSession>
     </SimilarFeedProvider>
+    </TitlebarSlotContext>
     </ShellReaderContext>
     </FeedProvider>
   )

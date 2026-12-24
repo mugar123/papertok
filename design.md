@@ -1120,10 +1120,15 @@ the citation that opened the tray. An Explorer page opened from the reader keeps
 the Explorer’s usual bar: Back alone at the left, and at the right Follow, Share and Make
 it a feed where they apply.
 
-In the Mac app, Connections opens a full-window citation graph from the
-card's button. Its 52px toolbar holds the centre paper, Map, List and BibTeX.
-Escape closes the active menu or details, then clears a search or leaves
-a group or the off-map results. Otherwise it returns to the card.
+In the Mac app, Connections opens the citation graph over the page. The title
+bar and the sidebar stay in place and usable, and Back sits in the title bar as
+it does on an author's page. The centre paper's header holds Map, List and
+BibTeX. The graph, and each paper opened from it, arrives and leaves with the
+Mac page motion; the graph's branches still grow from the centre paper once it
+has loaded. From the keyboard both open at once.
+Escape closes the sidebar if it lies over the page, then the active menu or
+details, then clears a search or leaves a group or the off-map results.
+Otherwise it returns to the card.
 
 **Map** plots every loaded connection with a year and a known citation count.
 A hollow star marks a reference and a filled star marks a paper that cites

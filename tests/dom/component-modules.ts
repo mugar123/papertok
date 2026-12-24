@@ -1,6 +1,6 @@
 import './dom-environment.ts';
 import { fileURLToPath } from 'node:url';
-import type { Context, ReactNode, Ref } from 'react';
+import type { Context, ReactNode, RefObject, Ref } from 'react';
 import type { Paper } from '../../src/models/paper.ts';
 import type { ReadAloudChapter, ReadAloudTimeline, SpokenPassage } from '../../src/components/pdf/read-aloud.ts';
 import { startAppModules } from './app-modules.ts';
@@ -542,15 +542,23 @@ export async function loadDesktopPageMenu() {
 }
 
 export async function loadRelatedPapersSheet() {
-  const { modules: [sheet, contexts, firebase, menu, navigation], close } = await loadModules<[
-    { default: Component<{ paper: Paper; onClose: () => void; onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void }> },
-    Record<'LanguageContext' | 'AnalyticsContext' | 'ShellReaderContext', Context<unknown>>,
+  const { modules: [sheet, contexts, firebase, menu, navigation, card], close } = await loadModules<[
+    { default: Component<{
+      paper: Paper; onClose: () => void; onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void;
+      pointerOpen?: boolean; returnFocus?: RefObject<HTMLButtonElement | null>;
+      detail?: (covered: boolean, instant: boolean, graphOpen: boolean) => ReactNode; detailOpen?: boolean;
+    }> },
+    Record<'LanguageContext' | 'AnalyticsContext' | 'ShellReaderContext' | 'TitlebarSlotContext', Context<unknown>>,
     import('./firebase-stub.ts').FirebaseStub,
     { default: Component<{ children?: ReactNode }> },
     typeof import('../../src/context/desktop-navigation-context.ts'),
+    { default: Component<{
+      open: boolean; covered: boolean; instant: boolean; returnFocus: RefObject<HTMLElement | null>;
+      onClose: () => void; onClosed: () => void; children?: ReactNode;
+    }> },
   ]>('/src/components/feed/related-papers-sheet.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts',
-    '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts');
-  return { Sheet: sheet.default, contexts, auth: firebase.auth, DesktopPageMenu: menu.default, ...navigation, close };
+    '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts', '/src/components/feed/related-card-layer.tsx');
+  return { Sheet: sheet.default, RelatedCardLayer: card.default, contexts, auth: firebase.auth, DesktopPageMenu: menu.default, ...navigation, close };
 }
 
 const SAVE_STORES_STUB = fileURLToPath(new URL('./quick-save-stores-stub.ts', import.meta.url)).replaceAll('\\', '/');

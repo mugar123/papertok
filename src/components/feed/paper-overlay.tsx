@@ -1,7 +1,8 @@
 import type { PropsWithChildren } from 'react';
-import { useContext, useLayoutEffect, useRef } from 'react';
+import { useContext, useRef } from 'react';
 import { PausedRouteContext, ShellReaderContext, ToolbarSlotContext } from '../../context/contexts.ts';
 import { useKeepPage } from '../../hooks/use-keep-page.ts';
+import { shellTakesEscape, useCoveredHost } from '../../hooks/use-shell-layer.ts';
 import { ArrowLeft } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
@@ -14,34 +15,20 @@ import './paper-overlay.css';
  */
 export default function PaperOverlay({ open, onClose, onExitComplete, label, finalFocus, arriving, fromLibrary, children }: PropsWithChildren<{ open: boolean; onClose: () => void; onExitComplete?: () => void; label?: string; finalFocus?: (overlay: HTMLElement | null) => HTMLElement | boolean; arriving?: boolean; fromLibrary?: boolean }>) {
   const popupRef = useRef<HTMLDivElement | null>(null);
-  const origin = useRef<HTMLSpanElement | null>(null);
   const paused = useContext(PausedRouteContext);
   const reader = useContext(ShellReaderContext);
   const inShell = Boolean(useContext(ToolbarSlotContext));
   const shown = open && !paused;
   // Only the desktop shell keeps this overlay mounted and paused across navigations.
   useKeepPage(open && inShell);
-  useLayoutEffect(() => {
-    if (!shown || !inShell) return;
-    // The first page in the document may belong to a paused reader. Only
-    // the route containing this portal's origin leaves the tab order.
-    const page = origin.current?.closest<HTMLElement>('.page-transition');
-    if (!page || page.inert) return;
-    page.inert = true;
-    return () => { page.inert = false; };
-  }, [shown, inShell]);
+  const origin = useCoveredHost(shown && inShell);
   return (
     <Dialog
       open={shown}
       modal={!inShell}
       disablePointerDismissal={inShell}
       onOpenChange={(nextOpen, details) => {
-        if (nextOpen) return;
-        if (inShell && details.reason === 'escape-key' && document.documentElement.dataset.sidebar === 'overlay') {
-          details.cancel();
-          details.allowPropagation();
-          return;
-        }
+        if (nextOpen || (inShell && shellTakesEscape(details, popupRef))) return;
         onClose();
       }}
       onOpenChangeComplete={(nextOpen) => { if (!nextOpen && !open) onExitComplete?.(); }}

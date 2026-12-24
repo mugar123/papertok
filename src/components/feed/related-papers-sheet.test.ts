@@ -1,25 +1,31 @@
 import '../../../tests/dom/dom-environment.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createElement, useRef, useState } from 'react';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { loadRelatedPapersSheet } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import { paperLegacyAdapter, type Paper } from '../../models/paper.ts';
 import { DesktopNavigation } from '../../utils/desktop-navigation.ts';
 
-async function desktopSheet(t: import('node:test').TestContext) {
+async function loadDesktopSheet(t: import('node:test').TestContext) {
   mockDesktop(() => null);
   Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
   Object.assign(globalThis, { CSS: window.CSS, HTMLAnchorElement: window.HTMLAnchorElement, DOMRect: window.DOMRect, matchMedia: window.matchMedia });
-  const { Sheet, contexts: { LanguageContext, AnalyticsContext, ShellReaderContext }, auth, DesktopPageMenu, DesktopNavigationContext, close } = await loadRelatedPapersSheet();
+  const { close, ...modules } = await loadRelatedPapersSheet();
   t.after(async () => {
     cleanup();
     Reflect.deleteProperty(document, 'fonts');
     for (const key of ['paperTokDesktop', 'CSS', 'HTMLAnchorElement', 'DOMRect', 'matchMedia']) Reflect.deleteProperty(globalThis, key);
     await close();
   });
-  auth.currentUser = { uid: 'reader', getIdToken: async () => 'session' };
+  modules.auth.currentUser = { uid: 'reader', getIdToken: async () => 'session' };
+  return modules;
+}
+
+async function desktopSheet(t: import('node:test').TestContext) {
+  const { Sheet, contexts: { LanguageContext, AnalyticsContext, ShellReaderContext }, DesktopPageMenu, DesktopNavigationContext } = await loadDesktopSheet(t);
   return (name: string | Paper, onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void = () => {}) => {
     const navigation = new DesktopNavigation(history);
     const props = (detail: boolean) => ({
@@ -145,9 +151,9 @@ test('opening the reader over a zoomed graph preserves the node that opened the 
   fireEvent.click(open);
   assert.ok(origin === star);
   reader(true);
-  assert.ok(!map.closest('[data-under-reader="paper"]'), 'there is no card under a standalone reader');
+  assert.ok(map.closest('[data-under-reader=""][inert]'));
   reader(true, true);
-  assert.ok(map.closest('[data-under-reader="paper"][inert]'));
+  assert.ok(map.closest('[data-under-reader=""][inert]'));
   assert.ok(!screen.queryByRole('dialog'), 'the reader owns focus until it closes');
   resize(0);
   assert.ok(star.isConnected, 'a hidden plot must not discard the return target');
@@ -946,4 +952,181 @@ test('a citation search with no local match can load another page without fetchi
   assert.equal(search.value, 'periodic');
   fireEvent.keyDown(search, { key: 'Escape' });
   assert.ok(screen.getByText('Reference 2'));
+});
+
+/** The feed page and its title bar, with the graph and the papers opened from it over the page. */
+async function shellGraph(t: import('node:test').TestContext, { keyboard = false } = {}) {
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({ references: [paper('B')] })));
+  const { Sheet, RelatedCardLayer, contexts: { LanguageContext, AnalyticsContext, ShellReaderContext, TitlebarSlotContext } } = await loadDesktopSheet(t);
+
+  function Shell() {
+    const [reading, setReading] = useState(false);
+    const [pointer, setPointer] = useState(true);
+    const navigate = useNavigate();
+    const [bar, setBar] = useState<HTMLElement | null>(null);
+    const [graph, setGraph] = useState(false);
+    const [selected, setSelected] = useState<Paper | null>(null);
+    const [detailOpen, setDetailOpen] = useState(false);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const origin = useRef<HTMLElement | null>(null);
+    return createElement(TitlebarSlotContext, { value: bar }, createElement(ShellReaderContext, { value: reading },
+      createElement('header', null,
+        createElement('button', { onClick: () => setReading(current => !current) }, 'Toggle reader'),
+        createElement('button', { onClick: () => { void navigate('/feed'); } }, 'Home'),
+        createElement('span', { ref: setBar })),
+      createElement('main', { className: 'page-transition' },
+        createElement('button', { ref: trigger, onClick: event => { setPointer(event.detail > 0); setGraph(true); } }, 'Connections'),
+        graph && createElement(Sheet, {
+          paper: paper('A'), pointerOpen: pointer, returnFocus: trigger, detailOpen,
+          onClose: () => setGraph(false),
+          onSelectPaper(item: Paper, target?: HTMLElement | null) { origin.current = target ?? null; setSelected(item); setDetailOpen(true); },
+          detail: selected ? (covered: boolean, instant: boolean, graphOpen: boolean) => createElement(RelatedCardLayer, {
+            open: detailOpen && graphOpen, covered, instant, returnFocus: origin,
+            onClose: () => setDetailOpen(false), onClosed: () => setSelected(null),
+            children: createElement('h2', null, selected.title),
+          }) : undefined,
+        }))));
+  }
+
+  render(createElement(MemoryRouter, { initialEntries: ['/feed'] },
+    createElement(LanguageContext, { value: { language: 'en', locale: 'en-US' } },
+      createElement(AnalyticsContext, { value: { trackEvent: async () => {} } }, createElement(Shell)))));
+  const header = within(screen.getByRole('banner'));
+  const connections = screen.getByRole('button', { name: 'Connections' });
+  fireEvent.click(connections, { detail: keyboard ? 0 : 1 });
+  return { header, connections, page: connections.parentElement!, graph: await screen.findByRole('dialog', { name: 'Citation graph' }) };
+}
+
+test('the graph and its papers keep the title bar in use and put their Back there', async t => {
+  const { header, connections, page, graph } = await shellGraph(t);
+  assert.equal(graph.getAttribute('aria-modal'), 'false');
+  assert.ok(page.inert, 'the covered page leaves the tab order');
+  assert.ok(header.getByRole('button', { name: 'Home' }));
+  assert.ok(header.getByRole('button', { name: 'Back from Citation graph' }));
+  assert.ok(await within(graph).findByRole('button', { name: 'Download these papers as BibTeX' }));
+
+  const entry = await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ });
+  fireEvent.click(entry);
+  fireEvent.click(await within(graph).findByRole('button', { name: 'Open paper' }));
+  const card = await screen.findByRole('dialog', { name: 'Related paper' });
+  assert.equal(card.getAttribute('aria-modal'), 'false');
+  assert.ok(graph.hasAttribute('inert'), 'the covered graph leaves the tab order');
+  fireEvent.click(header.getByRole('button', { name: 'Back to citations' }));
+  await waitFor(() => assert.ok(!card.isConnected));
+  assert.ok(!graph.hasAttribute('inert') && page.inert);
+  assert.ok(document.activeElement === entry);
+
+  fireEvent.click(header.getByRole('button', { name: 'Back from Citation graph' }));
+  await waitFor(() => assert.ok(!graph.isConnected));
+  assert.ok(!page.inert);
+  assert.ok(document.activeElement === connections);
+  assert.equal(header.queryByRole('button', { name: /Back/ }), null);
+});
+
+test('Command-F reaches the graph search from the title bar', async t => {
+  const { header, graph } = await shellGraph(t);
+  const search = await within(graph).findByRole('searchbox');
+  const home = header.getByRole('button', { name: 'Home' });
+  home.focus();
+  fireEvent.keyDown(home, { key: 'f', metaKey: true });
+  assert.ok(document.activeElement === search);
+});
+
+test('a pointer opens and leaves the graph and its papers with the page motion', async t => {
+  const { header, graph } = await shellGraph(t);
+  assert.equal(graph.dataset.pageLayer, 'enter');
+  fireEvent.click(await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ }));
+  fireEvent.click(await within(graph).findByRole('button', { name: 'Open paper' }));
+  const card = await screen.findByRole('dialog', { name: 'Related paper' });
+  assert.equal(card.dataset.pageLayer, 'enter');
+  const left: Array<string | undefined> = [];
+  const watch = (layer: HTMLElement) => {
+    const observer = new window.MutationObserver(() => { left.push(layer.dataset.pageLayer); });
+    observer.observe(layer, { attributes: true, attributeFilter: ['data-page-layer'] });
+  };
+  watch(card);
+  watch(graph);
+  fireEvent.click(header.getByRole('button', { name: 'Back to citations' }));
+  await waitFor(() => assert.deepEqual(left, ['leave']));
+  await waitFor(() => assert.ok(!card.isConnected));
+  fireEvent.click(header.getByRole('button', { name: 'Back from Citation graph' }));
+  await waitFor(() => assert.deepEqual(left, ['leave', 'leave']));
+});
+
+test('a graph and a paper opened from the keyboard have no page motion', async t => {
+  const { graph } = await shellGraph(t, { keyboard: true });
+  assert.equal(graph.dataset.pageLayer, undefined);
+  assert.ok(graph.hasAttribute('data-instant'));
+  const row = await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ });
+  fireEvent.keyDown(row, { key: 'Enter' });
+  fireEvent.click(row);
+  fireEvent.click(await within(graph).findByRole('button', { name: 'Open paper' }));
+  const card = await screen.findByRole('dialog', { name: 'Related paper' });
+  assert.equal(card.dataset.pageLayer, undefined);
+});
+
+test('the reader takes the title bar from the graph and gives it back', async t => {
+  const { header, graph, page } = await shellGraph(t);
+  const toggle = header.getByRole('button', { name: 'Toggle reader' });
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(header.queryByRole('button', { name: /Back/ }), null));
+  assert.ok(graph.hasAttribute('inert') && !page.inert);
+  fireEvent.click(toggle);
+  assert.ok(await header.findByRole('button', { name: 'Back from Citation graph' }));
+  assert.ok(!graph.hasAttribute('inert') && page.inert);
+  assert.equal(graph.dataset.pageLayer, undefined, 'the uncovered graph does not arrive again');
+});
+
+test('Escape leaves the graph alone while a title bar menu has it, then undoes a selection first', async t => {
+  const { header, graph } = await shellGraph(t);
+  const row = await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ });
+  fireEvent.click(row);
+  await within(graph).findByRole('button', { name: 'Open paper' });
+  const menu = document.createElement('div');
+  menu.setAttribute('role', 'menu');
+  menu.tabIndex = -1;
+  document.body.append(menu);
+  menu.focus();
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  menu.remove();
+  assert.ok(within(graph).getByRole('button', { name: 'Open paper' }));
+  const home = header.getByRole('button', { name: 'Home' });
+  home.focus();
+  fireEvent.keyDown(home, { key: 'Escape' });
+  await waitFor(() => assert.equal(within(graph).queryByRole('button', { name: 'Open paper' }), null));
+  assert.ok(graph.hasAttribute('data-open'));
+  home.focus();
+  fireEvent.keyDown(home, { key: 'Escape' });
+  await waitFor(() => assert.ok(!graph.isConnected));
+});
+
+test('Escape closes an open sidebar before the graph', async t => {
+  const { graph } = await shellGraph(t);
+  fireEvent.click(await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ }));
+  await within(graph).findByRole('button', { name: 'Open paper' });
+  document.documentElement.dataset.sidebar = 'overlay';
+  t.after(() => { delete document.documentElement.dataset.sidebar; });
+  let reached = 0;
+  const count = (event: KeyboardEvent) => { if (event.key === 'Escape') reached++; };
+  window.addEventListener('keydown', count);
+  t.after(() => window.removeEventListener('keydown', count));
+  fireEvent.keyDown(graph, { key: 'Escape' });
+  assert.equal(reached, 1);
+  assert.ok(within(graph).getByRole('button', { name: 'Open paper' }), 'the selection stays too');
+  delete document.documentElement.dataset.sidebar;
+  fireEvent.keyDown(graph, { key: 'Escape' });
+  await waitFor(() => assert.equal(within(graph).queryByRole('button', { name: 'Open paper' }), null));
+  fireEvent.keyDown(graph, { key: 'Escape' });
+  await waitFor(() => assert.ok(!graph.isConnected));
+});
+
+test('Home closes a graph opened over the feed itself, with the paper over it', async t => {
+  const { header, graph, page } = await shellGraph(t);
+  fireEvent.click(await within(graph).findByRole('button', { name: /Cited by this paper.*B$/ }));
+  fireEvent.click(await within(graph).findByRole('button', { name: 'Open paper' }));
+  await screen.findByRole('dialog', { name: 'Related paper' });
+  fireEvent.click(header.getByRole('button', { name: 'Home' }));
+  await waitFor(() => assert.ok(!graph.isConnected));
+  assert.equal(screen.queryByRole('dialog'), null);
+  assert.ok(!page.inert);
 });

@@ -257,12 +257,12 @@
   }
 
   :root[data-shell-motion] .pdf-overlay[data-shell],
-  :root[data-shell-motion] .paper-overlay[data-shell],
+  :root[data-shell-motion] :is(.paper-overlay, .related-sheet--window, .related-card-overlay)[data-shell],
   :root[data-shell-motion] .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
     transition: left 240ms var(--ease-drawer);
   }
 
-  :root[data-shell-motion][data-sidebar='collapsed'] :is(#main-content, .ds-sidebar, .navbar--toolbar .navbar-inner, .navbar-reader-slot, .pdf-overlay[data-shell], .paper-overlay[data-shell], .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade'])) {
+  :root[data-shell-motion][data-sidebar='collapsed'] :is(#main-content, .ds-sidebar, .navbar--toolbar .navbar-inner, .navbar-reader-slot, .pdf-overlay[data-shell], :is(.paper-overlay, .related-sheet--window, .related-card-overlay)[data-shell], .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade'])) {
     transition-duration: 200ms;
   }
 }

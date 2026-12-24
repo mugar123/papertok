@@ -35,6 +35,10 @@
 .dt-bar .dt-brand { font-weight: 600; color: var(--text-primary); padding-inline: 6px; gap: 10px; }
 .dt-brand svg { color: var(--text-secondary); }
 .dt-subject { margin-left: var(--space-3); }
+/* A layer over the page names itself where the page does, and the topmost one
+   where several are open. */
+.dt-layer { display: contents; }
+.dt-subject:has(+ .dt-layer:not(:empty)), .dt-layer > :not(:last-child) { display: none; }
 :is(.dt-bar, .graph-window-title) .dt-back {
   gap: 5px;
   padding-inline: 7px 10px;

@@ -147,16 +147,22 @@ test('the email outage appears in Notifications after a minute and Settings answ
   assert.equal(toast.getToasts().length, 0);
 });
 
-test('a reader overlay hides the ORCID toast without answering it, then My profile answers for this account only', async t => {
+test('a reader overlay or the citation graph hides the ORCID toast without answering it, then My profile answers for this account only', async t => {
   const { notifications } = visit(t, false);
   assert.ok(notifications.getByText('Connect your ORCID iD'));
   const overlay = document.createElement('div');
-  overlay.className = 'pdf-overlay';
   overlay.setAttribute('data-open', '');
   document.body.append(overlay);
   t.after(() => overlay.remove());
-  await waitFor(() => assert.ok(!notifications.queryByText('Connect your ORCID iD')));
-  assert.equal(orcidNudgeAnswered('reader'), false);
+  for (const layer of ['pdf-overlay', 'related-sheet--window']) {
+    overlay.className = layer;
+    await waitFor(() => assert.ok(!notifications.queryByText('Connect your ORCID iD')), { onTimeout: () => new Error(layer) });
+    assert.equal(orcidNudgeAnswered('reader'), false);
+    overlay.className = '';
+    overlay.toggleAttribute('data-open', false);
+    assert.ok(await notifications.findByText('Connect your ORCID iD'));
+    overlay.toggleAttribute('data-open', true);
+  }
   overlay.remove();
   fireEvent.click(await notifications.findByRole('button', { name: 'Open My profile' }));
   assert.equal(location.pathname, '/profile');

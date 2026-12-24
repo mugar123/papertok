@@ -2654,17 +2654,9 @@ button.pc-topics-pop-item:focus-visible {
   background: transparent;
 }
 
-/* Keep the map mounted for Back. A reader opened over a graph card
-   crossfades just that card, including a card several graphs deep. */
+/* The map stays mounted for Back. */
 [data-slot='dialog-portal']:has(> [data-under-reader='parked']) {
   display: none;
-}
-
-[data-slot='dialog-portal']:has(> [data-under-reader]) {
-  /* Name the layers. A wildcard after :has() makes Chromium restyle the
-     whole feed when an unrelated figure loads. */
-  > .related-card-scrim, > .related-sheet--window { display: none; }
-  &:has(> [data-slot='dialog-portal'] > [data-under-reader]) > .related-card-overlay { display: none; }
 }
 
 .related-card-scrim[data-open],
@@ -2672,11 +2664,11 @@ button.pc-topics-pop-item:focus-visible {
   animation: none;
 }
 
-.related-card-overlay[data-open] {
+.related-card-overlay[data-open]:not([data-page-layer]) {
   animation: relatedCardIn 280ms var(--ease-out) both;
 }
 
-.related-card-overlay[data-closed] {
+.related-card-overlay[data-closed]:not([data-page-layer]) {
   animation: relatedCardOut 180ms var(--ease-out) both;
   pointer-events: none;
 }
@@ -3620,8 +3612,8 @@ button.pc-topics-pop-item:focus-visible {
   background: var(--bg-sunken);
 }
 
-.related-header .graph-views-option,
-.related-header .graph-export {
+.related-header-actions .graph-views-option,
+.related-header-actions .graph-export {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3634,18 +3626,18 @@ button.pc-topics-pop-item:focus-visible {
   font: var(--fw-medium) 0.8125rem / 1 var(--font-body);
 }
 
-.related-header .graph-views-option[aria-pressed='true'] {
+.related-header-actions .graph-views-option[aria-pressed='true'] {
   border-color: var(--border-default);
   background: var(--bg-primary);
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
 }
 
-.related-header .graph-views-option[aria-pressed='true'] svg {
+.related-header-actions .graph-views-option[aria-pressed='true'] svg {
   color: var(--text-primary);
 }
 
-.related-header .graph-export {
+.related-header-actions .graph-export {
   height: 30px;
   margin-left: var(--space-2);
   border-color: var(--border-default);
@@ -3654,19 +3646,19 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .related-header .graph-views-option:not([aria-pressed='true']):hover,
-  .related-header .graph-export:hover {
+  .related-header-actions .graph-views-option:not([aria-pressed='true']):hover,
+  .related-header-actions .graph-export:hover {
     background: var(--bg-secondary);
     color: var(--text-primary);
   }
 }
 
-/* ── The Mac app's citation graph: the whole window (related-papers-sheet.tsx) ──
-   The dialog's popup laid edge to edge, as the reader and the Similar layer
-   lay theirs, so the centred sheet is undone here in an unlayered rule. Three
-   rows: the toolbar, which is the window's title bar and keeps the corner of
-   the window's buttons free; the map or the list; and, under the map, a line
-   that names the two kinds of star. */
+/* ── The Mac app's citation graph (related-papers-sheet.tsx) ──
+   The dialog's popup laid edge to edge, so the centred sheet is undone here in
+   an unlayered rule. Under the title bar it takes the page's box
+   (desktop-feed.css); without one it is the whole window, and its first row is
+   a toolbar of its own. Then the centre paper, the map or the list and, under
+   the map, a line that names the two kinds of star. */
 .related-sheet.related-sheet--window {
   --bleed: 0px;
   --graph-gutter: 28px;
@@ -3681,74 +3673,16 @@ button.pc-topics-pop-item:focus-visible {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  /* Only the ground grows. The plot keeps its hit targets in place. */
-  background: transparent;
-  transition: opacity var(--motion-base) var(--ease-out);
+  background: var(--bg-card);
   will-change: auto;
 }
 
-.related-sheet--window:is([data-open], [data-closed]) {
+/* It moves as a page does (page-transition.css), or not at all. */
+.related-sheet--window:not([data-page-layer]) {
   animation: none;
 }
 
-.related-sheet--window::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--bg-card);
-  transform-origin: var(--graph-origin, center);
-  transition: transform var(--motion-base) var(--ease-out);
-}
-
-.related-sheet--window:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
-}
-
-.related-sheet--window:is([data-starting-style], [data-ending-style])::before {
-  transform: scale(.96);
-}
-
-.related-sheet--window[data-ending-style] {
-  transition-duration: 160ms;
-  pointer-events: none;
-}
-
-.related-sheet--window[data-ending-style]::before { transition-duration: 160ms; }
-
-/* Keep the toolbar and the plot on one clock, with the ground just ahead. */
-.related-sheet--window > * {
-  transition: opacity 160ms var(--ease-out) 40ms;
-}
-
-.related-sheet--window:is([data-starting-style], [data-ending-style]) > * {
-  opacity: 0;
-}
-
-.related-sheet--window[data-ending-style] > * {
-  transition: opacity 120ms var(--ease-out);
-}
-
 .related-sheet--window :is(.graph-node.is-entering, .graph-edge, .graph-now, .graph-mark, .graph-chip) { animation: none; }
-
-/* Choosing a paper clears the window for the card arriving over it. */
-.related-sheet--window.is-selecting-paper[data-ending-style] { transition: opacity 145ms linear; }
-.related-sheet--window.is-selecting-paper[data-ending-style]::before { transform: none; transition: none; }
-.related-sheet--window.is-selecting-paper[data-ending-style] > * { opacity: 1; transition: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .related-sheet.related-sheet--window { transition: opacity 140ms linear; }
-  .related-sheet--window:is([data-starting-style], [data-ending-style])::before {
-    transform: none;
-    transition: none;
-  }
-
-  .related-sheet--window > *,
-  .related-sheet--window:is([data-starting-style], [data-ending-style]) > * {
-    opacity: 1;
-    transition: none;
-  }
-}
 
 .related-sheet--window .related-header {
   flex: none;

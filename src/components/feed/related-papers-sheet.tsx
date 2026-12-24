@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode, RefObject, MouseEvent as ReactMouseEvent
 import type { Paper, PaperAuthor } from '../../models/paper.ts';
 import type { CitationGraph, GraphPage } from '../../services/citation-graph-service.ts';
 import { useIsPresent } from 'framer-motion';
-import { PausedRouteContext, ShellReaderContext } from '../../context/contexts.ts';
+import { PausedRouteContext, ShellReaderContext, TitlebarSlotContext } from '../../context/contexts.ts';
 import { Component, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -26,6 +26,8 @@ import {
   Warning,
   X,
 } from '@phosphor-icons/react';
+import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import useMediaQuery from '../../hooks/use-media-query.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
@@ -53,6 +55,7 @@ import {
   nearestCitationLink,
 } from '../../utils/citation-map.ts';
 import { MOTION_SHEET_S } from '../../utils/motion-curves.ts';
+import { shellTakesEscape, useCoveredHost } from '../../hooks/use-shell-layer.ts';
 import { useCitationMapZoom } from '../../hooks/use-citation-map-zoom.ts';
 import type { CitationTimelineHandle } from './citation-timeline.tsx';
 import { CitationTimeline } from './citation-timeline.tsx';
@@ -182,13 +185,6 @@ function PathCrumb({ title, max, current, onSelect }: { title: string | undefine
       <TooltipContent>{title}</TooltipContent>
     </Tooltip>
   );
-}
-
-// Anchor just the background to Connections. Text stays at reading size.
-function buttonOrigin(trigger: HTMLElement | null | undefined) {
-  const box = trigger?.isConnected ? trigger.getBoundingClientRect() : null;
-  if (!box?.width || !box.height) return undefined;
-  return `${box.left + box.width / 2}px ${box.top + box.height / 2}px`;
 }
 
 const RELATION_LABEL = { reference: 'Cited by this paper', citation: 'Cites this paper' } as const;
@@ -405,19 +401,30 @@ class CitationTable extends Component<CitationTableProps> {
  * for, a chosen paper reaches the parent at once.
  *
  * The Mac app has a fourth, at any window width: the same Dialog laid over
- * the whole window (`related-sheet--window` in paper-card.css). Its header is
- * the window's toolbar, with the exit beside the window's buttons and the
- * centre paper's title, and a line at its foot names the two kinds of star.
- * A picked star shows its paper in the connections inspector,
- * and the list is a table whose rows open their paper at once, since a row
- * already says everything the strip would. It grows out of the card's
- * Connections button and folds back into it.
+ * the page (`related-sheet--window` in paper-card.css), under the title bar
+ * and beside the sidebar, which both stay usable. The title bar holds its
+ * Back, and the centre paper's header its views. Without that bar it takes
+ * the whole window, with a header of its own. A picked star shows its paper
+ * in the connections inspector, and the list is a table whose rows open their
+ * paper at once, since a row already says everything the strip would. It
+ * arrives and leaves as a page does (page-transition.css), at once from the
+ * keyboard.
  */
 function InlineRoot({ children }: { children: ReactNode }) {
   return children;
 }
 
-export default function RelatedPapersSheet({ paper, inline = false, initialView = 'map', pointerOpen = false, detail, returnFocus, onClose, onPreparePaper, onSelectPaper, onPickList }: { paper: Paper; inline?: boolean; initialView?: 'map' | 'list'; pointerOpen?: boolean; detail?: (covered: boolean, instant: boolean) => ReactNode; returnFocus?: RefObject<HTMLButtonElement | null>; onClose: () => void; onPickList?: (paper: Paper, surface?: string) => void | Promise<void>; onPreparePaper?: (paper: Paper) => unknown; onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void }) {
+/** A sidebar or title bar link can update the page under the graph without leaving it, as Home does on the feed. */
+function CloseOnNavigation({ active, onClose }: { active: boolean; onClose: () => void }) {
+  const { key } = useLocation();
+  const [openedOn] = useState(key);
+  const moved = active && key !== openedOn;
+  const close = useEffectEvent(onClose);
+  useEffect(() => { if (moved) close(); }, [moved]);
+  return null;
+}
+
+export default function RelatedPapersSheet({ paper, inline = false, initialView = 'map', pointerOpen = false, detail, detailOpen = false, returnFocus, onClose, onPreparePaper, onSelectPaper, onPickList }: { paper: Paper; inline?: boolean; initialView?: 'map' | 'list'; pointerOpen?: boolean; detail?: (covered: boolean, instant: boolean, graphOpen: boolean) => ReactNode; detailOpen?: boolean; returnFocus?: RefObject<HTMLButtonElement | null>; onClose: () => void; onPickList?: (paper: Paper, surface?: string) => void | Promise<void>; onPreparePaper?: (paper: Paper) => unknown; onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void }) {
   const { locale } = useLanguage();
   // All stars share one formatter for their accessible citation counts.
   const countFormatter = useMemo(() => new Intl.NumberFormat(locale), [locale]);
@@ -430,9 +437,14 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const present = useIsPresent();
   // The outgoing page is still mounted while Search takes focus.
   const covered = windowed && (paused || readerOpen || !present);
+  const slot = useContext(TitlebarSlotContext);
+  const shell = windowed && slot ? slot : null;
+  const host = useCoveredHost(open && !covered && Boolean(shell));
   // Back uncovers the same graph, already drawn. Only a new pointer
   // interaction should start a fresh transition.
   if (covered && pointerMotion) setPointerMotion(false);
+  const [arriving, setArriving] = useState(pointerOpen);
+  if (covered && arriving) setArriving(false);
   const drawer = isPhone && !windowed;
   const Root = inline ? InlineRoot : drawer ? Drawer : Dialog;
   const Content = inline ? 'section' : drawer ? DrawerContent : DialogContent;
@@ -497,9 +509,6 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // The sideways places a zoomed map's stars hold from one layout to the
   // next, for as long as the fitted map they grew from is the same one.
   const [heldSlots, setHeldSlots] = useState<{ from: object; slots: ReadonlyMap<string, number> } | null>(null);
-  // The Mac window opens out of the button that asked for it. Its box is
-  // measured again on the way out: the window may have been resized since.
-  const [graphOrigin, setGraphOrigin] = useState(() => (windowed && pointerOpen ? buttonOrigin(returnFocus?.current) : undefined));
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [phase, setPhase] = useState('idle');
   const [travel, setTravel] = useState<{ x: number; y: number; accent: string } | null>(null);
@@ -524,6 +533,10 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const paperOrigin = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const viewToggleRef = useRef<HTMLButtonElement | null>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  // Back is outside the dialog when the title bar holds it, where Escape
+  // would no longer clear a selection or a filter first.
+  const homeRef: RefObject<HTMLElement | null> = shell ? popupRef : closeButtonRef;
   const walkTimersRef = useRef<number[]>([]);
   const walkingRef = useRef(false);
   const resizeRef = useRef<{ disconnect: () => void } | null>(null);
@@ -676,7 +689,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     if (retry) {
       // The Retry button disappears on success. Keep focus in the window
       // while the request runs, without stealing it again when it settles.
-      closeButtonRef.current?.focus({ preventScroll: true });
+      homeRef.current?.focus({ preventScroll: true });
       const gap = pages?.findIndex(part => part.degraded) ?? -1;
       page = status === 'error' ? centerEntry.page ?? null : gap > 0 ? pages![gap - 1].nextPage : { page: 1 };
     }
@@ -987,8 +1000,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     if (origin.isConnected) return;
     const row = byPaper.reference.get(current.openedPaper) ?? byPaper.citation.get(current.openedPaper);
     const target = row ? pointButton(row) : null;
-    (target ?? closeButtonRef.current)?.focus({ preventScroll: true });
-  }, [byPaper, covered, current.openedPaper, detail, pointButton]);
+    (target ?? homeRef.current)?.focus({ preventScroll: true });
+  }, [byPaper, covered, current.openedPaper, detail, homeRef, pointButton]);
   const previousVisits = useRef(history.index);
   useLayoutEffect(() => {
     const depth = history.index;
@@ -996,12 +1009,12 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       if (!retaining) scrollRef.current?.scrollTo(current.left, current.scroll);
       const { trigger } = current;
       const target = trigger && (trigger.onPlot ? pointButton(trigger.row)
-        : closeButtonRef.current?.closest('.related-sheet--window')?.querySelector<HTMLButtonElement>(`[data-centre="${CSS.escape(trigger.row)}"]`));
-      (target ?? closeButtonRef.current)?.focus({ preventScroll: true });
+        : popupRef.current?.querySelector<HTMLButtonElement>(`[data-centre="${CSS.escape(trigger.row)}"]`));
+      (target ?? homeRef.current)?.focus({ preventScroll: true });
       if (target && (trigger?.onPlot || target.closest('.graph-index'))) target.scrollIntoView({ block: 'nearest' });
     }
     previousVisits.current = depth;
-  }, [current, history.index, pointButton, windowed, retaining]);
+  }, [current, history.index, homeRef, pointButton, windowed, retaining]);
 
   const matches = useMemo(() => rows.length === entries.length ? null
     : new Set(rows.map(row => pointFor.get(row.key))), [rows, entries.length, pointFor]);
@@ -1758,19 +1771,150 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     </>
   );
 
+  // Escape undoes one step at a time before it leaves the graph.
+  const stepBack = () => {
+    if (focusedEntry) {
+      dismissSelection();
+      return true;
+    }
+    if (!filter.query && !filter.group && filter.scope !== 'unmapped') return false;
+    changeFilter(filter.query ? { ...filter, query: '' } : { ...ALL_CONNECTIONS, order: filter.order });
+    search.current?.focus();
+    return true;
+  };
+  // The sidebar and the title bar keep their focus beside the graph, and the
+  // command still means its search there. The window's own keys are handled below.
+  const findFromShell = useEffectEvent((event: KeyboardEvent) => {
+    if (!event.metaKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f' || !search.current ||
+        (event.target instanceof Node && popupRef.current?.contains(event.target)) ||
+        document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    findConnections();
+  });
+  const reachable = Boolean(shell) && open && !covered && !detailOpen;
+  useEffect(() => {
+    if (!reachable) return;
+    window.addEventListener('keydown', findFromShell, true);
+    return () => window.removeEventListener('keydown', findFromShell, true);
+  }, [reachable]);
+
+  const headerActions = (
+    <div className="related-header-actions">
+      {/* The Mac app names both views, as a Mac window's segmented
+          control does, and the export says what it saves. With no
+          graph to show in either view the switch stays out. */}
+      {windowed ? canShowGraph && (
+        <div className="graph-views" role="group" aria-label={'Graph view'}>
+          {(['map', 'list'] as const).map(option => (
+            <button
+              key={option}
+              type="button"
+              className="graph-views-option"
+              aria-pressed={view === option}
+              // The label goes at a narrow width (paper-card.css); the name stays.
+              aria-label={option === 'map' ? 'Map' : 'List'}
+              title={option === 'map' ? 'Map' : 'List'}
+              ref={option === 'list' ? viewToggleRef : undefined}
+              onClick={() => {
+                if (view === option) return;
+                track('switch_view', option);
+                if (option === 'map') setIsMapReturning(true);
+                setHasSwitched(true);
+                setView(option);
+              }}
+            >
+              {option === 'map' ? <Graph size={14} aria-hidden="true" /> : <ListBullets size={14} aria-hidden="true" />}
+              <span className="graph-toolbar-label">{option === 'map' ? 'Map' : 'List'}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+      /* One button: pressed, the graph reads as a list; released,
+          as the map. The name stays and the pressed state carries
+          the change (the theme toggle's reasoning). */
+      <Toggle
+        size="icon"
+        className="graph-view-button"
+        pressed={view === 'list'}
+        onPressedChange={(next) => {
+          if (canShowGraph) track('switch_view', next ? 'list' : 'map');
+          if (!next) setIsMapReturning(true);
+          setHasSwitched(true);
+          setView(next ? 'list' : 'map');
+        }}
+        aria-label={'List view'}
+        title={'List view'}
+        ref={viewToggleRef}
+      >
+        <Stack size={17} />
+      </Toggle>
+      )}
+      {/* Beside the title it holds its place while the graph loads: arriving
+          later it could wrap the title and move the map as it draws. */}
+      {(graphStatus === 'ready' || shell) && (
+        <button
+          type="button"
+          className={windowed ? 'graph-export' : 'graph-view-button'}
+          style={graphStatus === 'ready' ? undefined : { visibility: 'hidden' }}
+          onClick={() => {
+            track('export');
+            downloadCitationFile(citationGraphExportPapers(graph), 'bibtex', 'papertok-citations');
+          }}
+          aria-label={'Download these papers as BibTeX'}
+          title={'Download BibTeX'}
+        >
+          <DownloadSimple size={windowed ? 15 : 17} aria-hidden={windowed ? true : undefined} />
+          {windowed && <span className="graph-toolbar-label">{'BibTeX'}</span>}
+        </button>
+      )}
+      {!inline && !windowed && <span className="related-header-divider" aria-hidden="true" />}
+      {!inline && !windowed && (
+        <Close
+          ref={closeButtonRef}
+          aria-label={'Close'}
+          title={'Close'}
+        >
+          <X size={20} />
+        </Close>
+      )}
+    </div>
+  );
+  const windowControls = (
+    <DesktopCitationControls
+      firstRef={isWalking ? closeButtonRef : undefined}
+      back={isWalking ? { label: `Back to ${previousCentre?.title}`, onClick: () => goToVisit(trail.length - 2) } : undefined}
+      close={<Close ref={isWalking ? undefined : closeButtonRef} render={<DesktopBack aria-label="Back from Citation graph" title="Back" />}>
+        Citation graph
+      </Close>}
+    />
+  );
+
   return (
     <Root
       open={open && !covered}
-      onOpenChange={(nextOpen) => {
+      onOpenChange={(nextOpen, details) => {
         if (nextOpen) return;
-        if (windowed) setGraphOrigin(buttonOrigin(returnFocus?.current));
+        if (shell && details.reason === 'escape-key') {
+          if (shellTakesEscape(details, popupRef)) return;
+          setPointerMotion(false);
+          // Focus can be in the title bar or the sidebar, whose keys the window below does not see.
+          if (stepBack()) {
+            details.cancel();
+            return;
+          }
+        }
         requestClose();
       }}
       onOpenChangeComplete={handleOpenChangeComplete}
+      {...(shell && { modal: false, disablePointerDismissal: true })}
     >
+      {shell && open && !covered && <span ref={host} hidden />}
       <Content
         className={`related-sheet related-sheet--graph related-sheet--${sheetStatus} ${inline ? 'related-sheet--inline' : windowed ? 'related-sheet--window' : drawer ? '' : 'related-sheet--dialog'} ${isSelectingPaper ? 'is-selecting-paper' : ''}`}
         data-instant={windowed && (!pointerMotion || covered) || undefined}
+        data-shell={shell ? '' : undefined}
+        data-page-layer={!windowed || covered ? undefined : open ? (arriving ? 'enter' : undefined) : pointerMotion ? 'leave' : undefined}
         onPointerDownCapture={windowed && !pointerMotion ? () => setPointerMotion(true) : undefined}
         onKeyDownCapture={event => {
           if (windowed && pointerMotion) setPointerMotion(false);
@@ -1779,12 +1923,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
               event.target.closest('[role="menu"], [role="dialog"]') !== event.currentTarget) return;
           if (event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
             findConnections();
-          } else if (event.key === 'Escape' && focusedEntry) {
-            dismissSelection();
-          } else if (event.key === 'Escape' && (filter.query || filter.group || filter.scope === 'unmapped')) {
-            changeFilter(filter.query ? { ...filter, query: '' } : { ...ALL_CONNECTIONS, order: filter.order });
-            search.current.focus();
-          } else return;
+          } else if (event.key !== 'Escape' || (shell && document.documentElement.dataset.sidebar === 'overlay') || !stepBack()) return;
           event.stopPropagation();
           event.preventDefault();
         }}
@@ -1795,17 +1934,18 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           // Edge to edge and opaque, the window leaves its scrim nothing to
           // show, as the related paper's card does.
           overlayClassName: windowed ? 'related-card-scrim' : 'related-overlay',
-          ...(graphOrigin && { style: { '--graph-origin': graphOrigin } }),
-          'aria-modal': !covered,
+          'aria-modal': !covered && !shell,
           ...(windowed && {
-            keepMounted: open, asleep: covered, inert: covered,
-            'data-under-reader': covered ? (present && !paused && detail ? 'paper' : 'parked') : undefined,
+            ref: popupRef, keepMounted: open, asleep: covered, inert: covered || (Boolean(shell) && detailOpen),
+            'data-under-reader': covered ? (present && !paused ? '' : 'parked') : undefined,
           }),
-          // The control that leaves the sheet, not the first tabbable thing
-          // (the map/list switch): a keyboard user who opened it by mistake
-          // leaves it at once.
-          initialFocus: windowed && detail ? false : closeButtonRef,
-          ...(returnFocus && { finalFocus: isSelectingPaper || covered ? false : returnFocus }),
+          // The control that leaves the sheet, or the window itself, which
+          // Escape leaves; not the first tabbable thing (the map/list
+          // switch): a keyboard user who opened it by mistake leaves at once.
+          initialFocus: windowed && detail ? false : homeRef,
+          // A search started from the title bar closes the graph and keeps the caret.
+          ...(returnFocus && { finalFocus: isSelectingPaper || covered ? false
+            : () => (shell && document.activeElement?.closest('.dt-field') ? false : returnFocus.current ?? true) }),
         })}
       >
         {windowed && <span className="sr-only" role="status">
@@ -1816,17 +1956,16 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             : connectionCount === 1 ? '1 connection loaded.' : `${connectionCount.toLocaleString(locale)} connections loaded.`)}
         </span>}
         {drawer && !inline && <div className="related-grabber" aria-hidden="true" />}
-        {(!inline || sheetStatus === 'ready') && (
+        {shell && <>
+          <CloseOnNavigation active={!paused} onClose={requestClose} />
+          <Title className="sr-only">Citation graph</Title>
+          {open && !covered && createPortal(<span className="dt-subject">{windowControls}</span>, shell)}
+        </>}
+        {!shell && (!inline || sheetStatus === 'ready') && (
         <header className="related-header" data-window-drag={windowed ? '' : undefined}>
           {windowed ? (
             <div className="graph-window-title">
-              <DesktopCitationControls
-                firstRef={isWalking ? closeButtonRef : undefined}
-                back={isWalking ? { label: `Back to ${previousCentre?.title}`, onClick: () => goToVisit(trail.length - 2) } : undefined}
-                close={<Close ref={isWalking ? undefined : closeButtonRef} render={<DesktopBack aria-label="Back from Citation graph" title="Back" />}>
-                  Citation graph
-                </Close>}
-              />
+              {windowControls}
               <Title className="sr-only">Citation graph</Title>
             </div>
           ) : inline ? (
@@ -1840,86 +1979,11 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
               <Title render={<h3 />}>{'Paper connections'}</Title>
             </div>
           )}
-          <div className="related-header-actions">
-            {/* The Mac app names both views, as a Mac window's segmented
-                control does, and the export says what it saves. With no
-                graph to show in either view the switch stays out. */}
-            {windowed ? canShowGraph && (
-              <div className="graph-views" role="group" aria-label={'Graph view'}>
-                {(['map', 'list'] as const).map(option => (
-                  <button
-                    key={option}
-                    type="button"
-                    className="graph-views-option"
-                    aria-pressed={view === option}
-                    // The label goes at a narrow width (paper-card.css); the name stays.
-                    aria-label={option === 'map' ? 'Map' : 'List'}
-                    title={option === 'map' ? 'Map' : 'List'}
-                    ref={option === 'list' ? viewToggleRef : undefined}
-                    onClick={() => {
-                      if (view === option) return;
-                      track('switch_view', option);
-                      if (option === 'map') setIsMapReturning(true);
-                      setHasSwitched(true);
-                      setView(option);
-                    }}
-                  >
-                    {option === 'map' ? <Graph size={14} aria-hidden="true" /> : <ListBullets size={14} aria-hidden="true" />}
-                    <span className="graph-toolbar-label">{option === 'map' ? 'Map' : 'List'}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-            /* One button: pressed, the graph reads as a list; released,
-                as the map. The name stays and the pressed state carries
-                the change (the theme toggle's reasoning). */
-            <Toggle
-              size="icon"
-              className="graph-view-button"
-              pressed={view === 'list'}
-              onPressedChange={(next) => {
-                if (canShowGraph) track('switch_view', next ? 'list' : 'map');
-                if (!next) setIsMapReturning(true);
-                setHasSwitched(true);
-                setView(next ? 'list' : 'map');
-              }}
-              aria-label={'List view'}
-              title={'List view'}
-              ref={viewToggleRef}
-            >
-              <Stack size={17} />
-            </Toggle>
-            )}
-            {graphStatus === 'ready' && (
-              <button
-                type="button"
-                className={windowed ? 'graph-export' : 'graph-view-button'}
-                onClick={() => {
-                  track('export');
-                  downloadCitationFile(citationGraphExportPapers(graph), 'bibtex', 'papertok-citations');
-                }}
-                aria-label={'Download these papers as BibTeX'}
-                title={'Download BibTeX'}
-              >
-                <DownloadSimple size={windowed ? 15 : 17} aria-hidden={windowed ? true : undefined} />
-                {windowed && <span className="graph-toolbar-label">{'BibTeX'}</span>}
-              </button>
-            )}
-            {!inline && !windowed && <span className="related-header-divider" aria-hidden="true" />}
-            {!inline && !windowed && (
-              <Close
-                ref={closeButtonRef}
-                aria-label={'Close'}
-                title={'Close'}
-              >
-                <X size={20} />
-              </Close>
-            )}
-          </div>
+          {headerActions}
         </header>
         )}
 
-        {windowed && center.title && (
+        {windowed && (center.title || shell) && (
           <div className="graph-paper-header" data-view={view}>
             <div className="graph-paper-copy">
               <h3 className="graph-paper-title" lang={center.language}><ScientificText>{center.title}</ScientificText></h3>
@@ -1929,6 +1993,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
               <div><dt>Published</dt><dd>{center.year || '—'}</dd></div>
               <div><dt>Citations</dt><dd>{center.citationCountKnown && center.citationCount != null ? formatCount(center.citationCount, locale) : '—'}</dd></div>
             </dl>
+            {shell && headerActions}
           </div>
         )}
 
@@ -2082,7 +2147,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
 
         {!windowed && renderPeek()}
 
-        {detail?.(covered, !pointerMotion)}
+        {detail?.(covered, !pointerMotion, open)}
       </Content>
     </Root>
   );

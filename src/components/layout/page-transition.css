@@ -99,8 +99,10 @@
 }
 
 /* A local Mac card and a routed paper share the same motion. A card
-   restored inside an arriving route moves with that route. */
+   restored inside an arriving route moves with that route. The citation
+   graph and its papers are layers of the page too (`data-page-layer`). */
 .paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving),
+[data-slot='dialog-content'][data-page-layer='enter'],
 .page-transition[data-page-motion="enter"] {
   animation:
     pageEnterTravel var(--page-enter-ms) var(--ease-out-cubic) both,
@@ -167,19 +169,37 @@
 
 /* Mac exploration uses the reader's motion at every depth. The background
    stays in place. Back slides the opaque page clear of the window. */
-body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving)) #main-content > .page-transition[data-page-motion="rest"],
+body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
 .page-transition[data-exploration][data-page-motion="hold"] {
   animation: pageDim var(--page-enter-ms) linear both;
 }
 
-body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transition[data-page-motion="rest"],
+body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
 .page-transition[data-exploration][data-page-motion="reveal"] {
   animation: pageUncover var(--page-enter-ms) var(--ease-out-cubic) both;
 }
 
 .paper-overlay[data-shell][data-closed],
+[data-slot='dialog-content'][data-page-layer='leave'],
 .page-transition[data-exploration][data-page-motion="leave"] {
   animation: pageLeaveOverReader var(--page-enter-ms) var(--ease-out-cubic) both;
+}
+
+[data-page-layer='leave'] { pointer-events: none; }
+
+/* A layer under another one dims too. It lies over the page, which its own
+   opacity would let through, so the panel's colour veils it instead. */
+[data-slot='dialog-portal']:has(> [data-slot='dialog-portal'] > [data-page-layer]) > [data-slot='dialog-content']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+  background: var(--panel);
+  pointer-events: none;
+  animation: pageVeil var(--page-enter-ms) linear both;
+}
+[data-slot='dialog-portal']:has(> [data-slot='dialog-portal'] > [data-page-layer='leave']) > [data-slot='dialog-content']::after {
+  animation: pageUnveil var(--page-enter-ms) var(--ease-out-cubic) both;
 }
 
 /* As Back uncovers the reader, its toolbar shows through the space above the card. */
@@ -289,6 +309,17 @@ body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transiti
   to { opacity: 0.72; }
 }
 
+@keyframes pageVeil {
+  from { opacity: 0; }
+  to { opacity: 0.28; }
+}
+
+/* Its own name: a finished animation that only changes direction does not run again. */
+@keyframes pageUnveil {
+  from { opacity: 0.28; }
+  to { opacity: 0; }
+}
+
 @keyframes pageUncover {
   from { opacity: 0.72; }
   to { opacity: 1; }
@@ -305,6 +336,7 @@ body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transiti
    specificity of the rules they override. */
 @media (prefers-reduced-motion: reduce) {
   .paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving),
+  [data-slot='dialog-content'][data-page-layer='enter'],
   .page-transition[data-page-motion="enter"],
   .page-transition[data-page-motion="enter-lateral"][data-nav-direction="1"],
   .page-transition[data-page-motion="enter-lateral"][data-nav-direction="-1"] {
@@ -312,13 +344,14 @@ body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transiti
   }
 
   .paper-overlay[data-shell][data-closed],
+  [data-slot='dialog-content'][data-page-layer='leave'],
   .page-transition[data-page-motion="leave"],
   .page-transition[data-page-motion="fade"],
   .page-transition[data-exploration][data-page-motion="leave"] {
     animation: pageFadeOut var(--page-reduced-ms) linear both;
   }
 
-  body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving)) #main-content > .page-transition[data-page-motion="rest"],
+  body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
   .page-transition[data-page-motion="hold"],
   .page-transition[data-exploration][data-page-motion="hold"],
   .page-transition[data-page-motion="hold-lateral"] {
@@ -330,10 +363,14 @@ body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transiti
     animation: pageYield var(--page-reduced-ms) linear both;
   }
 
-  body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transition[data-page-motion="rest"],
+  body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
   .page-transition[data-page-motion="reveal"],
   .page-transition[data-exploration][data-page-motion="reveal"] {
     animation: pageUncover var(--page-reduced-ms) linear both;
+  }
+
+  [data-slot='dialog-portal']:has(> [data-slot='dialog-portal'] > [data-page-layer]) > [data-slot='dialog-content']::after {
+    animation-duration: var(--page-reduced-ms);
   }
 }
 
