@@ -423,7 +423,7 @@ codebase across macOS, Linux, and Windows (`scripts/build-desktop.ts`,
 `electron-builder.config.mjs`):
 
 - `PaperTok` (`channel=stable`, bundle ID `app.papertok.desktop`, public GitHub Releases tagged `desktop-vX.Y.Z` served through `/desktop/stable/*`).
-- `PaperTok Preview` (`channel=preview`, bundle ID `app.papertok.desktop.preview`, restricted to `DESKTOP_DEVELOPER_UIDS`, served privately through `/desktop/preview/*` and hosting the developer **Releases** dashboard in the sidebar).
+- `PaperTok Preview` (`channel=preview`, bundle ID `app.papertok.desktop.preview`, restricted to `DESKTOP_DEVELOPER_UIDS` and optional beta testers in `DESKTOP_PREVIEW_TESTER_UIDS`, served privately through `/desktop/preview/*`; the **Releases** dashboard in the sidebar is shown only to `DESKTOP_DEVELOPER_UIDS`).
 
 Local commands:
 

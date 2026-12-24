@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react';
 import type { UpdateStep, VerifiedDeveloper } from '../services/developer-releases-service.ts';
 import type { DesktopAppInfo, DesktopUpdaterState } from '../types/desktop.d.ts';
 
-/** PaperTok Preview as a confirmed developer has it open (preview-access-gate.tsx). */
+/** PaperTok Preview as a confirmed maintainer or beta tester has it open (preview-access-gate.tsx). */
 export interface DesktopDeveloper {
   appInfo: DesktopAppInfo;
   developer: VerifiedDeveloper;

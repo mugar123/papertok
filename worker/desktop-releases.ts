@@ -10,8 +10,10 @@ import { allowedOrigins, corsHeaders, json, RESPONSE_SECURITY_HEADERS } from './
  * The private side of the desktop app: who may use PaperTok Preview, its builds
  * and update manifests, and the releases dashboard inside it.
  *
- * Every route verifies the Firebase session without the identity cache and then
- * looks the account up in `DESKTOP_DEVELOPER_UIDS`. An empty list authorizes
+ * Every non-stable route verifies the Firebase session without the identity
+ * cache. `DESKTOP_DEVELOPER_UIDS` authorizes both Preview access and the
+ * Releases dashboard/dispatch endpoints; `DESKTOP_PREVIEW_TESTER_UIDS`
+ * authorizes Preview access and private updates only. Empty lists authorize
  * nobody. GitHub is only ever called from here: `GITHUB_DESKTOP_TOKEN` never
  * reaches a client, nor do the signed addresses GitHub answers with.
  */
@@ -746,8 +748,16 @@ async function previewDownload(env: WorkerEnv, name: string, headers: Record<str
   });
 }
 
+function parseUidList(value: string | undefined) {
+  return (value ?? '').split(',').map(entry => entry.trim()).filter(Boolean);
+}
+
 function isDeveloper(env: WorkerEnv, uid: string) {
-  return (env.DESKTOP_DEVELOPER_UIDS ?? '').split(',').map(value => value.trim()).filter(Boolean).includes(uid);
+  return parseUidList(env.DESKTOP_DEVELOPER_UIDS).includes(uid);
+}
+
+function isPreviewTester(env: WorkerEnv, uid: string) {
+  return parseUidList(env.DESKTOP_PREVIEW_TESTER_UIDS).includes(uid);
 }
 
 // Public stable desktop release feed (isolated from web v* GitHub releases)
@@ -823,13 +833,20 @@ async function route(request: Request, env: WorkerEnv, pathname: string, headers
   // Never from the identity cache: an account removed from the list, or a
   // session revoked a moment ago, must stop here on its next request.
   const identity = await verifyFirebaseIdentity(request, env, { allowCache: false });
-  if (!isDeveloper(env, identity.uid)) return json({ error: 'forbidden', authorized: false }, 403, headers);
+  const developer = isDeveloper(env, identity.uid);
+  const previewAllowed = developer || isPreviewTester(env, identity.uid);
+  if (!previewAllowed) return json({ error: 'forbidden', authorized: false }, 403, headers);
+
+  const isPreviewRoute = pathname === '/desktop/developer/status' || pathname.startsWith('/desktop/preview/');
+  if (!isPreviewRoute && !developer) return json({ error: 'forbidden', authorized: false }, 403, headers);
 
   const allow = pathname === '/desktop/developer/releases/dispatch' ? 'POST' : 'GET';
   if (request.method !== allow) {
     throw new DesktopReleaseError('method_not_allowed', 405, `Use ${allow}.`, {}, { allow });
   }
-  if (pathname === '/desktop/developer/status') return json({ authorized: true, uid: identity.uid, email: identity.email || null }, 200, headers);
+  if (pathname === '/desktop/developer/status') {
+    return json({ authorized: true, canPublishReleases: developer, uid: identity.uid, email: identity.email || null }, 200, headers);
+  }
   if (pathname === '/desktop/developer/overview') return json(await overview(env), 200, headers);
   if (pathname === '/desktop/developer/releases/dispatch') return json(await dispatchRelease(request, env, identity), 202, headers);
   const [, kind, name] = /^\/desktop\/preview\/(manifest|download)\/(.+)$/.exec(pathname) ?? [];

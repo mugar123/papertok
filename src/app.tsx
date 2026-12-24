@@ -298,8 +298,9 @@ function AppContent() {
   const isPhone = useIsPhone()
   const { user, loading: authLoading, onboardingComplete, profileLoadError, reopenSignIn } = useAuth()
   const developer = useDesktopDeveloper()
+  const canPublishReleases = developer?.developer.canPublishReleases === true
   const normalizedPathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '')
-  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following', ...(isDesktop() ? ['/settings/agents', '/editor'] : []), ...(developer ? ['/developer/releases'] : [])]
+  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following', ...(isDesktop() ? ['/settings/agents', '/editor'] : []), ...(canPublishReleases ? ['/developer/releases'] : [])]
   // The paper, list and entity pages keep the app chrome for a signed-in
   // user — reaching a paper from a list, a list from someone's shared link,
   // or an author from a card, must not feel like leaving the app. Measured
@@ -729,7 +730,7 @@ function AppContent() {
           {isDesktop() && (
             <Route
               path="/developer/releases"
-              element={developer ? (
+              element={canPublishReleases ? (
                 <ProtectedRoute>
                   <PageTransition>
                     <DeveloperReleasesPage />

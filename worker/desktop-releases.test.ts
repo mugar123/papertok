@@ -220,7 +220,7 @@ test('an account outside the list is refused, and the answer names nobody in it'
 test('a listed developer is identified, and the identity never comes from the cache', async () => {
   const response = await call('/desktop/developer/status');
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { authorized: true, uid: 'dev-uid', email: 'dev@example.test' });
+  assert.deepEqual(await response.json(), { authorized: true, canPublishReleases: true, uid: 'dev-uid', email: 'dev@example.test' });
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('access-control-allow-origin'), 'tauri://localhost');
   account = { localId: 'reader-uid' };
@@ -228,9 +228,68 @@ test('a listed developer is identified, and the identity never comes from the ca
   assert.deepEqual(cacheReads, []);
 });
 
+test('a listed preview tester can open Preview and download updates, but is refused Releases routes', async () => {
+  privateRelease({ 'preview-mac.yml': 'version: 0.1.24-preview.1\n', 'PaperTok.zip': 'zip-bytes' });
+  const testerEnv = env({ DESKTOP_PREVIEW_TESTER_UIDS: ' other-tester , tester-uid ' });
+  account = { localId: 'tester-uid', email: 'tester@example.test' };
+
+  const status = await call('/desktop/developer/status', testerEnv);
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), { authorized: true, canPublishReleases: false, uid: 'tester-uid', email: 'tester@example.test' });
+
+  const manifest = await call('/desktop/preview/manifest/mac', testerEnv);
+  assert.equal(manifest.status, 200);
+  assert.equal(await manifest.text(), 'version: 0.1.24-preview.1\n');
+
+  const download = await call('/desktop/preview/download/PaperTok.zip', testerEnv);
+  assert.equal(download.status, 200);
+  assert.equal(await download.text(), 'zip-bytes');
+
+  sent.length = 0;
+  for (const [path, method] of [
+    ['/desktop/developer/overview', 'GET'],
+    ['/desktop/developer/releases/dispatch', 'POST'],
+    ['/desktop/developer/releases/dispatch', 'GET'],
+    ['/desktop/developer/unknown', 'GET'],
+  ] as const) {
+    const refused = await call(path, testerEnv, { method, body: method === 'POST' ? { version: '0.4.0', confirmVersion: '0.4.0', releaseNotes: 'x' } : undefined });
+    assert.equal(refused.status, 403, `${method} ${path}`);
+    assert.deepEqual(await refused.json(), { error: 'forbidden', authorized: false });
+  }
+  assert.deepEqual(sent, []);
+
+  // A tester still gets Preview access even when DESKTOP_DEVELOPER_UIDS is unset.
+  const testerOnlyEnv = env({ DESKTOP_DEVELOPER_UIDS: undefined, DESKTOP_PREVIEW_TESTER_UIDS: 'tester-uid' });
+  const testerOnlyStatus = await call('/desktop/developer/status', testerOnlyEnv);
+  assert.equal(testerOnlyStatus.status, 200);
+  assert.deepEqual(await testerOnlyStatus.json(), { authorized: true, canPublishReleases: false, uid: 'tester-uid', email: 'tester@example.test' });
+  assert.equal((await call('/desktop/developer/overview', testerOnlyEnv)).status, 403);
+
+  // Near-miss UIDs and whitespace/comma-only tester lists authorize nobody.
+  for (const uid of ['tester', 'TESTER-UID', 'tester-uid2', 'other-tester , tester-uid']) {
+    account = { localId: uid, email: 'tester@example.test' };
+    assert.equal((await call('/desktop/developer/status', testerEnv)).status, 403, uid);
+  }
+  account = { localId: 'tester-uid', email: 'tester@example.test' };
+  for (const list of [undefined, '', ' ', ',', ' , ,']) {
+    assert.equal((await call('/desktop/developer/status', env({ DESKTOP_DEVELOPER_UIDS: undefined, DESKTOP_PREVIEW_TESTER_UIDS: list }))).status, 403, JSON.stringify(list));
+  }
+
+  // An account listed in both developer and tester lists keeps release publishing access.
+  account = { localId: 'dev-uid', email: 'dev@example.test' };
+  const both = await call('/desktop/developer/status', env({ DESKTOP_PREVIEW_TESTER_UIDS: 'dev-uid' }));
+  assert.equal(both.status, 200);
+  assert.deepEqual(await both.json(), { authorized: true, canPublishReleases: true, uid: 'dev-uid', email: 'dev@example.test' });
+
+  // Removing the tester list revokes access immediately (without reading identity cache).
+  account = { localId: 'tester-uid', email: 'tester@example.test' };
+  assert.equal((await call('/desktop/developer/status', env({ DESKTOP_PREVIEW_TESTER_UIDS: '' }))).status, 403);
+  assert.deepEqual(cacheReads, []);
+});
+
 test('an account without an email gets a null one', async () => {
   account = { localId: 'dev-uid' };
-  assert.deepEqual(await (await call('/desktop/developer/status')).json(), { authorized: true, uid: 'dev-uid', email: null });
+  assert.deepEqual(await (await call('/desktop/developer/status')).json(), { authorized: true, canPublishReleases: true, uid: 'dev-uid', email: null });
 });
 
 test('an outage of the identity service is not reported as a refusal', async () => {

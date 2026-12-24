@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type PropsWithChildren, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LockKey } from '@phosphor-icons/react';
 import { useAuth } from '../../context/auth-context.tsx';
@@ -22,10 +22,11 @@ const PUBLIC_DOWNLOAD = `${(import.meta.env.VITE_PAPER_API_BASE_URL || 'https://
 type Check = { uid: string; attempt: number; outcome: AccessOutcome; developer: VerifiedDeveloper | null };
 
 /**
- * Keeps PaperTok Preview for its developers. The web and the public app pass straight
- * through. In Preview a signed-out visitor reaches the welcome, and a signed-in account
- * sees nothing of the app until the Worker says it is a developer: a refusal, an outage
- * or a build that cannot say which channel it is all stay closed, each with its way out.
+ * Keeps PaperTok Preview for invited maintainers and beta testers. The web and
+ * the public app pass straight through. In Preview a signed-out visitor reaches
+ * the welcome, and a signed-in account sees nothing of the app until the Worker
+ * confirms access: a refusal, an outage or a build that cannot say which channel
+ * it is all stay closed, each with its way out.
  *
  * The answer belongs to the account it was asked about and is dropped the moment another
  * one, or nobody, is signed in. It is never stored. This decides what the window shows;
@@ -74,6 +75,8 @@ function DesktopGate({ children }: PropsWithChildren) {
   const verifyAccess = useCallback(() => setAttempt(count => count + 1), []);
   const developer = answer?.developer ?? null;
   const { updaterState, updatePreview } = usePreviewUpdater(developer !== null, appInfo?.packaged === true);
+  // Beta testers do not have the Releases sidebar page, so surface Preview updates via toast.
+  usePreviewUpdateToasts(developer !== null && !developer.canPublishReleases && appInfo?.packaged === true, updaterState, updatePreview);
   useStableUpdater(channel === 'stable', appInfo?.packaged === true);
   const context = useMemo<DesktopDeveloper | null>(
     () => (appInfo && developer ? { appInfo, developer, updaterState, updatePreview, verifyAccess } : null),
@@ -101,22 +104,22 @@ function DesktopGate({ children }: PropsWithChildren) {
       );
     case 'denied':
       return (
-        <Closed denied title="PaperTok Preview is for developers">
+        <Closed denied title="PaperTok Preview is invite-only">
           {user?.email
-            ? `You are signed in as ${user.email}, which is not one of PaperTok’s maintainers. The public app is open to everyone.`
-            : 'This account is not one of PaperTok’s maintainers. The public app is open to everyone.'}
+            ? `You are signed in as ${user.email}, which does not have access to PaperTok Preview. The public app is open to everyone.`
+            : 'This account does not have access to PaperTok Preview. The public app is open to everyone.'}
         </Closed>
       );
     case 'signed-out':
       return (
         <Closed title="Your session could not be confirmed" retry={verifyAccess}>
-          {'Try again, or sign out and sign in with your developer account.'}
+          {'Try again, or sign out and sign in with an invited account.'}
         </Closed>
       );
     case 'unreachable':
       return (
         <Closed title="Your access could not be checked" retry={verifyAccess}>
-          {'PaperTok Preview opens once the server confirms that you are a developer. Check your connection and try again.'}
+          {'PaperTok Preview opens once the server confirms your access. Check your connection and try again.'}
         </Closed>
       );
   }
@@ -163,6 +166,119 @@ function usePreviewUpdater(confirmed: boolean, packaged: boolean) {
   }, [confirmed, packaged, updatePreview]);
 
   return { updaterState, updatePreview };
+}
+
+/** Offers Download / Restart / Retry update toasts to Preview beta testers who do not see the Releases page. */
+function usePreviewUpdateToasts(
+  enabled: boolean,
+  state: DesktopUpdaterState | null,
+  updatePreview: (step: UpdateStep) => Promise<void>,
+) {
+  const notifiedAvailable = useRef<string | undefined>(undefined);
+  const notifiedDownloaded = useRef<string | undefined>(undefined);
+  const pendingStep = useRef<UpdateStep | null>(null);
+  const toastShown = useRef(false);
+  const enabledRef = useRef(enabled);
+
+  const runStep = useCallback((initialStep: UpdateStep) => {
+    const trigger = (step: UpdateStep) => {
+      pendingStep.current = step;
+      void updatePreview(step).catch((error: unknown) => {
+        console.warn(`Preview update step '${step}' failed`, error);
+        notifiedAvailable.current = undefined;
+        notifiedDownloaded.current = undefined;
+        pendingStep.current = null;
+        if (!enabledRef.current) return;
+        void import('sonner').then(({ toast }) => {
+          if (!enabledRef.current) return;
+          toastShown.current = true;
+          toast.error('Preview update could not be started', {
+            id: 'papertok-preview-update',
+            duration: 15_000,
+            action: {
+              label: 'Retry',
+              onClick: () => { trigger(step); },
+            },
+          });
+        }).catch(console.warn);
+      });
+    };
+    trigger(initialStep);
+  }, [updatePreview]);
+
+  useEffect(() => {
+    enabledRef.current = enabled;
+    if (!enabled) {
+      notifiedAvailable.current = undefined;
+      notifiedDownloaded.current = undefined;
+      pendingStep.current = null;
+      if (toastShown.current) {
+        toastShown.current = false;
+        void import('sonner').then(({ toast }) => { toast.dismiss('papertok-preview-update'); }).catch(console.warn);
+      }
+      return undefined;
+    }
+    if (!state || state.channel !== 'preview') return undefined;
+    if (state.status === 'not-available') {
+      pendingStep.current = null;
+      return undefined;
+    }
+    let live = true;
+    if (state.status === 'error' && pendingStep.current) {
+      const message = state.error || 'Preview update failed';
+      void import('sonner').then(({ toast }) => {
+        if (!live || !pendingStep.current) return;
+        const failedStep = pendingStep.current;
+        pendingStep.current = null;
+        notifiedAvailable.current = undefined;
+        notifiedDownloaded.current = undefined;
+        const retryStep: UpdateStep = failedStep === 'install' ? 'download' : failedStep;
+        toastShown.current = true;
+        toast.error(message, {
+          id: 'papertok-preview-update',
+          duration: 15_000,
+          action: {
+            label: 'Retry',
+            onClick: () => { runStep(retryStep); },
+          },
+        });
+      }).catch(console.warn);
+      return () => { live = false; };
+    }
+    if (!state.availableVersion) return undefined;
+    const version = state.availableVersion;
+    if (state.status === 'available' && notifiedAvailable.current !== version) {
+      void import('sonner').then(({ toast }) => {
+        if (!live || notifiedAvailable.current === version) return;
+        notifiedAvailable.current = version;
+        toastShown.current = true;
+        toast(`PaperTok Preview ${version} is available`, {
+          id: 'papertok-preview-update',
+          duration: 15_000,
+          action: {
+            label: 'Download',
+            onClick: () => { runStep('download'); },
+          },
+        });
+      }).catch(console.warn);
+    } else if (state.status === 'downloaded' && notifiedDownloaded.current !== version) {
+      pendingStep.current = null;
+      void import('sonner').then(({ toast }) => {
+        if (!live || notifiedDownloaded.current === version) return;
+        notifiedDownloaded.current = version;
+        toastShown.current = true;
+        toast(`PaperTok Preview ${version} is ready to install`, {
+          id: 'papertok-preview-update',
+          duration: Infinity,
+          action: {
+            label: 'Restart to update',
+            onClick: () => { runStep('install'); },
+          },
+        });
+      }).catch(console.warn);
+    }
+    return () => { live = false; };
+  }, [enabled, state, runStep]);
 }
 
 /** Checks for public Stable updates on startup and offers Download / Restart actions via toast. */

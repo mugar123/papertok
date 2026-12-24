@@ -20,6 +20,7 @@ const UPDATER_STATUSES = ['idle', 'checking', 'available', 'not-available', 'dow
 export interface VerifiedDeveloper {
   uid: string;
   email: string | null;
+  canPublishReleases: boolean;
 }
 
 /** A published build. `platforms` lists the systems with an installer in the release. */
@@ -242,7 +243,10 @@ export async function verifyDeveloper(uid: string, signal?: AbortSignal, operati
   const body = await ask('/desktop/developer/status', { signal }, undefined, operations);
   // The token is the session's at the time of the request, which can have moved on to another account.
   if (!isFields(body) || body.authorized !== true || body.uid !== uid) throw malformed();
-  return { uid, email: text(body.email) };
+  // Older Workers only ever returned 200 for maintainers and omitted canPublishReleases;
+  // current Workers always send a boolean, and any non-boolean value fails closed.
+  const canPublishReleases = body.canPublishReleases === undefined ? true : body.canPublishReleases === true;
+  return { uid, email: text(body.email), canPublishReleases };
 }
 
 export async function fetchReleasesOverview(signal?: AbortSignal, operations: Operations = {}): Promise<ReleasesOverview> {

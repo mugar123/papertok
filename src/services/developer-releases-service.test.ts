@@ -37,10 +37,23 @@ const OVERVIEW = {
   lastDispatch: null,
 };
 
-test('a developer is confirmed only by a yes about the same account', async () => {
-  const yes = worker(200, { authorized: true, uid: 'dev', email: 'dev@example.com' });
-  assert.deepEqual(await verifyDeveloper('dev', undefined, yes.operations), { uid: 'dev', email: 'dev@example.com' });
+test('a developer or beta tester is confirmed only by a yes about the same account', async () => {
+  const yes = worker(200, { authorized: true, canPublishReleases: true, uid: 'dev', email: 'dev@example.com' });
+  assert.deepEqual(await verifyDeveloper('dev', undefined, yes.operations), { uid: 'dev', email: 'dev@example.com', canPublishReleases: true });
   assert.equal(yes.asked[0].url, 'https://worker.test/desktop/developer/status');
+
+  const tester = worker(200, { authorized: true, canPublishReleases: false, uid: 'tester', email: 'tester@example.com' });
+  assert.deepEqual(await verifyDeveloper('tester', undefined, tester.operations), { uid: 'tester', email: 'tester@example.com', canPublishReleases: false });
+
+  // Older Workers omitted canPublishReleases and only returned 200 for maintainers.
+  const legacy = worker(200, { authorized: true, uid: 'dev', email: 'dev@example.com' });
+  assert.deepEqual(await verifyDeveloper('dev', undefined, legacy.operations), { uid: 'dev', email: 'dev@example.com', canPublishReleases: true });
+
+  // Fail closed when canPublishReleases is present but non-boolean.
+  for (const flag of ['true', 1, null]) {
+    const answer = worker(200, { authorized: true, canPublishReleases: flag, uid: 'dev', email: null });
+    assert.deepEqual(await verifyDeveloper('dev', undefined, answer.operations), { uid: 'dev', email: null, canPublishReleases: false });
+  }
 
   for (const body of [{ authorized: true, uid: 'other' }, { authorized: false, uid: 'dev' }, { authorized: 'true', uid: 'dev' }, {}, [], 'ok', '<html>']) {
     await assert.rejects(verifyDeveloper('dev', undefined, worker(200, body).operations), failsWith(502, 'invalid_response'), JSON.stringify(body));
