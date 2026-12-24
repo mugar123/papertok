@@ -106,43 +106,6 @@
   color: var(--text-primary);
 }
 
-.following-settings-feedback {
-  min-height: 24px;
-  padding-top: 9px;
-  color: var(--tint-red-fg);
-  font-size: 12px;
-}
-
-/* The dialog's last unfollow and its Undo, above the list (FollowedList).
-   The status line is always there, so the message put into it is announced;
-   it takes no room while it is empty. */
-.following-settings-undo {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-/* It stays at the top of the list's scroll, in view however far down the
-   row it answers was. */
-.following-settings-undo:has(> button) {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin-bottom: var(--space-3);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--bg-sunken);
-}
-
-.following-settings-undo > p {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-}
-
 .following-settings-list {
   display: grid;
 }
@@ -514,5 +477,270 @@
   .following-settings-unfollow:disabled svg,
   .following-settings-loading svg {
     animation-duration: 2.4s;
+  }
+}
+
+:root[data-platform='macos'] .following-settings-page {
+  padding: calc(var(--nav-total) + var(--space-4)) var(--edge) var(--space-8);
+  background-color: var(--panel);
+
+  .following-settings-shell {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: var(--space-4) var(--space-2);
+  }
+  .following-settings-back { margin: 0; width: 2rem; height: 2rem; }
+  .following-settings-heading {
+    margin: 0;
+    h1 { font: 575 1.5rem/1.25 var(--font-body); }
+    p { margin-top: var(--space-1); font: var(--body); }
+  }
+  .following-settings-layout { grid-column: 1 / -1; gap: var(--space-3); }
+  .following-dialog-body { padding: 0; }
+  .following-dialog-panel { overflow: visible; }
+  :is(a, button) { scroll-margin-block: calc(var(--nav-total) + var(--space-2)) var(--space-3); }
+}
+
+:root[data-platform='macos'] .following-dialog[data-slot='dialog-content'] {
+  width: 32.75rem;
+  max-width: calc(100vw - 1.75rem);
+  height: auto;
+  max-height: calc(100dvh - 3.75rem);
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  border: var(--seam);
+  border-radius: calc(var(--radius-2xl) + 2px);
+  background: var(--panel);
+  box-shadow: 0 12px 64px color-mix(in srgb, var(--scrim) 80%, transparent), var(--frame);
+  font: var(--body);
+
+  .following-dialog-header {
+    padding: 18px 3.75rem 0 var(--space-5);
+    border: 0;
+    h2 { margin: 0; color: inherit; font: 580 1.1875rem/1.26 var(--font-body); letter-spacing: -.03em; }
+    p { margin: 5px 0 0; font: var(--body); }
+  }
+  [data-slot='dialog-close'] {
+    top: 14px;
+    right: var(--space-4);
+    color: var(--text-secondary);
+  }
+  .following-dialog-body { padding: 0 var(--space-5) var(--space-5); }
+  .following-dialog-rail { margin-top: 17px; }
+  @media (max-height: 30rem) {
+    .following-dialog-header { padding-top: var(--space-2); }
+    [data-slot='dialog-close'] { top: var(--space-1); }
+    .following-dialog-body { padding-bottom: var(--space-3); }
+    .following-dialog-rail { margin-block: var(--space-2); }
+  }
+}
+
+:root[data-platform='macos'] :is(.following-dialog, .following-sheet) .following-dialog-panel {
+  flex: 0 1 auto;
+  height: min(var(--follow-list-height, 100%), 30rem, max(8rem, 100dvh - 10.5rem));
+  @media (prefers-reduced-motion: no-preference) {
+    transition: height var(--motion-base) var(--ease-out-quad);
+  }
+}
+
+:root[data-platform='macos'] .following-sheet {
+  .following-dialog-body { padding: 0 var(--space-4) var(--space-4); }
+}
+
+:root[data-platform='macos'] :is(.following-dialog, .following-sheet, .following-settings-page) {
+  .following-dialog-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0;
+  }
+  .following-dialog-rail {
+    display: flex;
+    flex-flow: row nowrap;
+    flex: none;
+    align-items: center;
+    width: 100%;
+    max-height: none;
+    overflow: auto hidden;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+    scroll-padding-inline: var(--space-3);
+    --follow-fade-start: 0px;
+    --follow-fade-end: 0px;
+    &[data-fade-start] { --follow-fade-start: var(--space-3); }
+    &[data-fade-end] { --follow-fade-end: var(--space-3); }
+    mask-image: linear-gradient(to right, transparent, black var(--follow-fade-start), black calc(100% - var(--follow-fade-end)), transparent);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    gap: var(--space-1);
+    margin-bottom: var(--space-3);
+    background: transparent;
+    [data-slot='tabs-indicator'] { border-radius: var(--radius-md); }
+  }
+  .following-dialog-tab {
+    flex: none;
+    min-height: 1.875rem;
+    padding: 0 8px;
+    gap: 6px;
+    white-space: nowrap;
+    border-radius: var(--radius-md);
+    font: 500 .8125rem/1.4 var(--font-body);
+    color: var(--text-secondary);
+    outline-offset: -2px;
+    &[data-active] { color: var(--text-primary); }
+    small { font: var(--caption); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+  }
+  .following-dialog-panel {
+    margin: 0;
+    padding: 0;
+    scroll-padding-block: var(--space-1);
+    justify-content: safe center;
+  }
+  .following-settings-list { gap: 6px; }
+  .following-journal-note {
+    margin: 0 0 var(--space-1);
+    color: var(--text-secondary);
+    font: var(--caption);
+  }
+  .following-settings-item {
+    min-height: 60px;
+    padding: 10px 14px;
+    background: var(--row);
+    border-radius: var(--radius-xl);
+  }
+  .following-settings-link { border-radius: var(--radius-md); }
+  .following-settings-entity-name {
+    display: block;
+    overflow: visible;
+    font: 550 var(--fs-sm)/1.4 var(--font-body);
+    letter-spacing: -.012em;
+  }
+  .following-settings-initials {
+    border-radius: var(--radius-md);
+    color: var(--accent-secondary);
+    background: var(--selected);
+  }
+  .following-settings-unfollow {
+    /* Keep names and focus stationary as the action changes. */
+    min-width: 5.25rem;
+    width: auto;
+    min-height: 1.75rem;
+    height: auto;
+    padding: 0 9px;
+    gap: 7px;
+    font: var(--control);
+    letter-spacing: normal;
+    background: var(--tint-follow);
+    color: var(--ink-follow);
+    border-radius: var(--radius-md);
+    border: 0;
+    box-shadow: none;
+    svg { width: 16px; height: 16px; }
+    &:enabled { opacity: 1; }
+    &:not([data-follow],[data-unfollow-preview]) {
+      background: var(--bg-glass);
+      color: var(--text-secondary);
+      box-shadow: inset 0 0 0 1px var(--border-default);
+    }
+    &[aria-busy] { opacity: .7; cursor: progress; }
+  }
+  .following-settings-loading,
+  .following-settings-empty {
+    display: grid;
+    place-content: center;
+    min-height: 12rem;
+    padding: 0;
+    font: var(--body);
+  }
+  .following-settings-empty .empty-state {
+    padding: var(--space-2);
+    .empty-state-art { margin-bottom: var(--space-2); }
+    .empty-state-art > svg { width: 3rem; height: 3rem; }
+    .empty-state-body { margin-top: var(--space-1); max-width: 100%; }
+    .empty-state-actions { margin-top: var(--space-3); }
+    .empty-state-actions button { min-height: 2rem; height: auto; font: var(--section); }
+  }
+
+  @media (max-width: 28rem) {
+    .following-dialog-rail { gap: 2px; }
+    .following-dialog-tab { padding-inline: 5px; font-size: .75rem; gap: var(--space-1); }
+    .following-settings-item { padding-inline: var(--space-2); gap: var(--space-2); }
+    .following-settings-link { gap: var(--space-2); }
+    .following-settings-initials { width: 2rem; height: 2rem; }
+  }
+  @media (max-height: 30rem) {
+    .following-settings-item { min-height: 52px; padding-block: var(--space-2); }
+    .following-settings-loading,
+    .following-settings-empty { min-height: 8rem; }
+    .following-settings-empty .empty-state {
+      display: grid;
+      grid-template-columns: 3rem minmax(0, 1fr);
+      gap: var(--space-1) var(--space-3);
+      text-align: left;
+      .empty-state-art { grid-row: 1 / 3; margin: 0; }
+      .empty-state-body { margin: 0; }
+      .empty-state-actions { grid-column: 2; justify-content: flex-start; margin-top: var(--space-1); }
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .following-dialog-tab:not([data-active]):hover,
+    .following-settings-item:hover { background: var(--row-hover); }
+    .following-settings-unfollow[data-follow]:enabled:hover {
+      background: color-mix(in srgb, var(--accent-success) 19%, var(--panel));
+    }
+  }
+}
+
+/* Leave the right inset to Sonner. Where its normal position overlaps the
+   sheet, keep Undo above the close button and the newly focused row. */
+@media (max-width: 88rem) and (max-height: 56rem) {
+  :root[data-platform='macos']:has(.following-dialog, .following-sheet)
+    .toaster[data-sonner-toaster][data-x-position='right'] {
+    --notice-top: var(--space-1);
+    width: min(var(--width, 20rem), 100vw - var(--shell-controls) - var(--space-4));
+
+    /* A long project name must leave Close and Undo reachable together.
+       The text remains available to assistive technology and in Undo's
+       tooltip. Keep the same height when Sonner expands on focus or hover. */
+    @media (max-width: 74rem) {
+      /* Expand repeated confirmations inside the space above Close. Sonner
+         already scrolls this list. Avoid shifting Undo when its bar appears. */
+      &:has(> [data-expanded='true'][data-front='false']):not(:has(> [data-sonner-toast]:not([data-type='success']), [data-description])) {
+        max-height: 3.125rem;
+        scrollbar-width: none;
+        @media (width > 600px) and (height <= 30rem) {
+          max-height: 2.375rem;
+        }
+      }
+      [data-sonner-toast][data-type='success']:not(:has([data-description])) [data-title] {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        @media (width > 600px) and (height <= 30rem) {
+          -webkit-line-clamp: 1;
+        }
+      }
+    }
+  }
+  :root[data-platform='macos'] .following-dialog[data-slot='dialog-content'][role='dialog'] {
+    max-height: calc(100dvh - 5.5rem);
+  }
+}
+
+:root[data-platform='macos'] :is(.following-unfollow-dialog, .following-unfollow-drawer) {
+  .following-unfollow-petri.is-journal {
+    --balloon-fill: var(--tint-blue-bg);
+    --balloon-ink: var(--tint-blue-fg);
+  }
+  .following-unfollow-title { font: var(--title); overflow-wrap: anywhere; }
+  .following-unfollow-actions { margin-top: var(--space-3); }
+  .following-unfollow-actions button { min-height: 2rem; height: auto; font: 525 .8125rem/1.4 var(--font-body); }
+  @media (max-height: 30rem) {
+    .petri.following-unfollow-petri { width: 4.5rem; }
+    .following-unfollow-sheet { padding-top: var(--space-1); }
   }
 }

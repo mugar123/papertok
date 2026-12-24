@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mockDesktop } from '../../tests/dom/desktop.ts';
 import { papersToBibTeX } from '../utils/reading-library.ts';
 import {
+  combineCitationGraphPages,
+  storeCitationGraphPage,
   citationGraphExportPapers,
   getCitationGraph,
   getCitationGraphDoi,
@@ -17,18 +20,32 @@ test('requires a valid DOI before requesting a citation graph', () => {
 
 test('maps graph payloads to stable PaperTok papers and preserves counts', () => {
   const graph = mapCitationGraphPayload({
-    references: [{ id: '10.1000/ref', doi: '10.1000/ref', title: 'Reference', year: 2020 }],
+    references: [{ id: '10.1000/ref', doi: '10.1000/ref', title: 'Référence', language: 'fr', year: 2020 }],
     citations: [{ id: '10.1000/cite', doi: '10.1000/cite', title: 'Citation', year: 2025 }],
     counts: { references: 42, citations: 7 },
     source: 'opencitations+openalex',
     partial: true,
     degraded: true,
   });
-  assert.equal(graph.references[0].title, 'Reference');
+  assert.equal(graph.references[0].title, 'Référence');
+  assert.equal(graph.references[0].language, 'fr');
+  assert.equal(graph.citations[0].language, undefined);
   assert.equal(graph.citations[0].doi, '10.1000/cite');
   assert.deepEqual(graph.counts, { references: 42, citations: 7 });
   assert.equal(graph.partial, true);
   assert.equal(graph.degraded, true);
+});
+
+test('desktop graph rows retain their OpenAlex alias beside the DOI, with the web mapping unchanged', t => {
+  const row = { id: '10.1000/a', doi: '10.1000/a', openAlexId: 'W42', title: 'A' };
+  const payload = { references: [row], citations: [{ ...row, openAlexId: 'unknown' }] };
+  const web = mapCitationGraphPayload(payload);
+  assert.equal(web.references[0].openAlexId, undefined);
+  mockDesktop(() => null);
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const desktop = mapCitationGraphPayload(payload);
+  assert.deepEqual(desktop.references[0], { ...web.references[0], openAlexId: 'W42' });
+  assert.equal(desktop.citations[0].openAlexId, undefined);
 });
 
 test('a payload that never mentions degradation is not treated as degraded', () => {
@@ -163,4 +180,41 @@ test('exports every neighbour as BibTeX and leaves an unknown year out', () => {
   assert.match(dated, /year = \{2020\}/);
   assert.match(undated, /title = \{Undated citation\}/);
   assert.doesNotMatch(undated, /year =/);
+});
+
+test('desktop pages carry the provider cursor and keep each neighbour once across pages', async () => {
+  const paper = { doi: '10.1000/paged' };
+  const urls: URL[] = [];
+  const fetchPage = async (url: string | URL) => {
+    urls.push(new URL(url));
+    const ids = urls.length === 1 ? ['one', 'two'] : ['two', 'three'];
+    return Response.json({
+      nextPage: urls.length === 1 ? { page: 2, cursor: 'a+b=' } : null,
+      citations: ids.map(id => ({ title: id, doi: `10.1000/${id}` })),
+    });
+  };
+  const deps = { authenticatedWorkerFetch: fetchPage, apiBase: 'https://worker.example' };
+  const first = await getCitationGraph(paper, { page: 1 }, deps);
+  assert.deepEqual(first?.nextPage, { page: 2, cursor: 'a+b=' });
+  const second = await getCitationGraph(paper, first.nextPage, deps);
+  assert.ok(second);
+  const combined = combineCitationGraphPages([first, second]);
+  assert.ok(combined);
+  assert.deepEqual(combined.citations.map(item => item.title), ['one', 'two', 'three']);
+  assert.equal(combined.nextPage, null);
+  assert.equal(urls[1].searchParams.get('cursor'), 'a+b=');
+  assert.equal(urls[1].searchParams.get('page'), '2');
+});
+
+
+test('retrying a partial page keeps later pages reached with the same cursor', () => {
+  const partial = mapCitationGraphPayload({ degraded: true, nextPage: { page: 2, cursor: 'next' } });
+  const second = mapCitationGraphPayload({ citations: [{ id: 'later', title: 'Later' }] });
+  const recovered = mapCitationGraphPayload({ citations: [{ id: 'found', title: 'Found' }], nextPage: partial.nextPage });
+  const repaired = storeCitationGraphPage([partial, second], 0, recovered);
+  assert.deepEqual(combineCitationGraphPages(repaired)?.citations.map(paper => paper.title), ['Found', 'Later']);
+  assert.equal(combineCitationGraphPages(repaired)?.degraded, false);
+  const changed = storeCitationGraphPage(repaired, 0, { ...recovered, nextPage: { page: 2, cursor: 'changed' } });
+  assert.equal(changed.length, 1);
+  assert.equal(combineCitationGraphPages(changed)?.nextPage?.cursor, 'changed');
 });

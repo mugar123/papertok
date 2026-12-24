@@ -1,0 +1,1239 @@
+/* The LaTeX source editor (latex-editor-pane.tsx), the Mac app's tab in place of the AI summary.
+   It sits in the viewer's stage beside the agent's column, so the chat stays usable while editing. */
+.le-pane {
+  /* The columns' heads (files, open file, preview tabs) share one height, the line tabs' own. */
+  --le-head: 2.5rem;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+}
+.le-pane[hidden] { display: flex; visibility: hidden; content-visibility: hidden; pointer-events: none; }
+.le-pane--status { align-items: stretch; justify-content: center; }
+/* Before the project is open, the agent's button keeps the corner the bar gives it. */
+.le-status-bar { position: absolute; top: var(--space-2); left: var(--space-3); }
+.le-empty { margin: auto; max-width: 34rem; }
+
+/* The source on its way (source-loading.tsx): the editor's own frame, drawn from the first frame,
+   before there is anything to put in it. The placeholders stand where the workspace's columns
+   will, at its default widths (column-layout.ts): the files' 232px on their sunken ground, the
+   source after the separator's 24px track, and in the preview's 440px, Petri and one sentence
+   say what is happening. As in the workspace, the preview gives way first, down to 280px, then
+   the files, down to 160px. Under 808px the preview stacks under the files and the source, as
+   the workspace's does (`.le-body[data-layout='stacked']`).
+   A wait shorter than 320ms shows the placeholders still; after that the sweep goes down the
+   lines one after another, as a page is read. */
+.le-loading {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.le-loading::before { content: ''; position: absolute; inset: var(--le-head) 0 auto; height: 1px; background: var(--border-subtle); }
+.le-loading-columns { display: flex; flex: 1; column-gap: 24px; min-width: 0; }
+.le-loading-rail {
+  display: flex;
+  flex: 0 1 232px;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 160px;
+  padding: calc(var(--le-head) + var(--space-5)) var(--space-4) 0;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+.le-loading-rail .sk-block { height: 10px; }
+.le-loading-source {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  min-width: 320px;
+  padding: calc(var(--le-head) + 1px + var(--space-3)) var(--space-5) 0 0;
+}
+/* In the workspace, the source column's own head stands over the lines. */
+.le-source-waiting { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding: var(--space-3) var(--space-5) 0 0; }
+.le-loading-line { display: flex; flex: none; align-items: center; gap: var(--space-4); height: 1.6rem; }
+.le-loading-number { flex: none; width: 3rem; color: var(--text-tertiary); font: var(--fs-xs) / 1 var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.le-loading-text { display: flex; flex: 1; min-width: 0; }
+.le-loading-line .sk-block { height: 9px; }
+.le-loading-rail .sk-block::after,
+.le-loading-line .sk-block::after { animation-delay: calc(320ms + var(--line, 0) * 45ms); }
+/* The preview's share: it gives up its width before the files and the source do. */
+.le-loading-words { flex: 0 1000 440px; justify-content: center; min-width: 280px; border-left: 1px solid var(--border-subtle); }
+/* Stacked, the files take what columnLayout gives them, 232px down to 160px as the source keeps
+   its 320px, and the preview the bottom two fifths across the editor. */
+@container (max-width: 807px) {
+  .le-loading-columns {
+    display: grid;
+    grid-template: minmax(0, 3fr) minmax(0, 2fr) / clamp(160px, 100cqi - 344px, 232px) minmax(0, 1fr);
+  }
+  .le-loading-source { min-width: 0; }
+  .le-loading-words { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border-subtle); border-left: 0; }
+}
+.le-loading-words .empty-state-title { max-width: none; font-size: var(--fs-lg); }
+/* The project, opened with the pointer, comes into the frame its placeholders held: they stay
+   over the workspace for a moment and dissolve, so the frame is never empty between the two and
+   the source's lines give way to its text where they stood. */
+.le-loading[data-leaving] { position: absolute; inset: 0; z-index: 4; background: var(--bg-primary); pointer-events: none; animation: vanish var(--motion-base) var(--ease-out) forwards; }
+/* Drawn again for the dissolve, Petri stands as she stood: she does not rise a second time. */
+.le-loading[data-leaving] .petri :is(.onboarding-petri-body, .petri-download-arrow, .petri-download-line) { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .le-loading[data-leaving] { animation-duration: 120ms; animation-timing-function: linear; }
+}
+
+/* Build PDF while it builds: the words change in one place, so the bar does not move, with the
+   moving ellipsis of work under way (ui/working.tsx); a dash runs along the button's lower edge
+   on the timing of Listen's wait bar, and the button keeps its ink instead of dimming, as a
+   button that waits does (reader-version-card.css). */
+.le-bar-build { position: relative; overflow: hidden; }
+.le-bar-build[data-building] { opacity: 1; }
+.le-build-words { display: inline-grid; }
+.le-build-words > span { grid-area: 1 / 1; opacity: 0; visibility: hidden; filter: blur(2px); transition: opacity 120ms var(--ease-out), filter 120ms var(--ease-out), visibility 0s 120ms; }
+.le-build-words > span[data-shown] { opacity: 1; visibility: visible; filter: none; transition: opacity 160ms var(--ease-out) 60ms, filter 160ms var(--ease-out) 60ms, visibility 0s; }
+.le-bar-build > svg { transition: opacity 160ms var(--ease-out); }
+.le-bar-build[data-building] > svg { opacity: 0.45; }
+.le-bar-build::after { content: ''; position: absolute; inset: auto 0 0; width: 40%; height: 2px; background: currentColor; opacity: 0; transition: opacity 120ms linear; }
+.le-bar-build[data-building]::after { opacity: 1; animation: leBuildRun 1300ms var(--ease-in-out) infinite; }
+@keyframes leBuildRun { from { translate: -100% 0; } to { translate: 250% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .le-build-words > span, .le-build-words > span[data-shown] { filter: none; transition-duration: 0s; transition-delay: 0s; }
+  .le-bar-build[data-building]::after { width: 100%; opacity: 0.5; animation: none; }
+}
+.le-empty .empty-state-actions { flex-wrap: wrap; justify-content: center; }
+
+/* The file rail and title stay at the start. Utilities and Build PDF follow
+   the right edge, wrapping as a group when the title has given up its width. */
+.le-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-primary);
+}
+/* As the agent's panel slides beside the editor (agent-push.ts), the bar's rule and the foot's
+   reach under it, to its edge: the bar and the foot are laid out at once, the panel takes its time. */
+.le-bar, .le-foot { position: relative; }
+.le-bar::before, .le-foot::before { content: ''; position: absolute; left: 100%; width: 640px; height: 1px; pointer-events: none; }
+.le-bar::before { bottom: -1px; background: var(--border-default); }
+.le-foot::before { top: -1px; background: var(--border-subtle); }
+/* The preview follows chat until its edge settles. The source stays in
+   place and the panel covers the part still outside the final grid. */
+.le-pane[data-agent-travel='in'] > .le-body { margin-right: -640px; padding-right: 640px; }
+.le-pane[data-agent-travel] :is(.le-preview-col, .le-bar-end) { position: relative; z-index: 3; background: var(--panel); }
+.le-pane[data-agent-travel] .le-preview-col { overflow: clip; }
+.le-bar-start { display: flex; flex: none; align-items: center; gap: var(--space-1); padding-right: var(--space-3); border-right: 1px solid var(--border-subtle); }
+.le-bar-title { display: flex; flex: 1 1 10rem; flex-direction: column; gap: 2px; min-width: 0; }
+.le-bar-paper {
+  overflow: hidden;
+  font: var(--fw-semibold) 0.9375rem/1.3 var(--font-serif);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.le-bar-meta {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.le-bar-meta > * + *::before { content: '·'; margin-right: var(--space-2); color: var(--text-tertiary); }
+/* Short of room, what the project is gives way before whether it is saved. */
+.le-bar-meta > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.le-bar-meta > .le-save-state { flex: none; }
+.le-kicker { font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--text-secondary); }
+.le-bar-end {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+  margin-left: auto;
+}
+.le-bar-actions, .le-bar-tools { display: flex; flex: none; align-items: center; gap: var(--space-2); }
+/* The highlights' live region stays in the bar when it has nothing to say (reader-placement-ui.tsx),
+   so the group is dropped from the layout only while it shows nothing. */
+.le-bar-actions:not(:has(button, .le-placement)) { display: contents; }
+.le-bar-build { flex: none; }
+.le-bar-tools { padding-left: var(--space-3); border-left: 1px solid var(--border-subtle); }
+
+/* Live collaboration: a mono stamp, the dot and the words both saying the state. */
+.le-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.le-live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-full);
+}
+.le-live:is([data-state='live'], [data-state='sending']) { color: var(--tint-green-fg); }
+.le-live:is([data-state='live'], [data-state='sending'])::before { background: currentColor; }
+.le-live[data-state='error'] { color: var(--tint-red-fg); }
+/* Edits on their way: the dot breathes while they go, a state rather than decoration. */
+.le-live[data-state='sending']::before { animation: le-breathe 1.2s var(--ease-in-out) infinite alternate; }
+@keyframes le-breathe { to { opacity: 0.35; } }
+
+/* Files, source and preview side by side, each edge a track of its own. The pane sets the columns
+   from the editor's own width (column-layout.ts), so the separators announce what is drawn and the
+   source always keeps its 320px. Too narrow for that, the preview stacks under the source. */
+.le-body {
+  position: relative;
+  overflow: clip;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  /* The heads' rule carries on through the separators' tracks, which draw nothing of their own
+     there, so the heads read as one ruled line across the workspace. */
+  background: linear-gradient(var(--border-subtle), var(--border-subtle)) 0 var(--le-head) / 100% 1px no-repeat;
+}
+.le-body[data-layout='stacked'] { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+.le-body[data-layout='stacked'] > .le-preview-col { grid-column: 1 / -1; border-top: 1px solid var(--border-subtle); }
+
+/* The rail: a sunken column, the project's index (project-rail.tsx). */
+.le-files-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-secondary);
+}
+.le-files-col { z-index: 2; transform: translateX(0); }
+.le-files-col[data-closed] { position: absolute; inset-block: 0; left: 0; transform: translateX(-100%); visibility: hidden; }
+/* In full motion prepareFileSlide moves the rail with both separators. */
+@media (prefers-reduced-motion: reduce) {
+  .le-files-col[data-closed] { transform: none; opacity: 0; }
+  [data-files-motion] > .le-files-col { transition: opacity 120ms linear, visibility 0s; }
+  [data-files-motion] > .le-files-col[data-closed] { transition: opacity 90ms linear, visibility 0s 90ms; }
+}
+/* A column's head: the files' label, the open file, the preview's tabs. All three are one height
+   over one hairline, so the file list, the source and the PDF start on the same line. */
+.le-col-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: calc(var(--le-head) + 1px);
+  padding: 0 var(--space-3) 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.le-col-count { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.le-files {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-1) 0 var(--space-3);
+  overscroll-behavior: contain;
+}
+.le-files-list { margin: 0; padding: 0; list-style: none; }
+.le-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 28px;
+  /* One step of indent per folder level (project-files.tsx sets --le-depth on a nested list). */
+  padding: 0 var(--space-3) 0 calc(var(--space-3) * (1 + var(--le-depth, 0)));
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+.le-file svg { flex: none; }
+.le-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.le-file[aria-current='true'] {
+  background: var(--bg-primary);
+  /* The open file is the tree's active item: the yellow thread marks it (design.md, rule 3). */
+  box-shadow: inset 3px 0 0 var(--brand-yellow);
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+}
+/* The column is already the wash, so a pointed row takes a deeper one; the open row keeps its paper. */
+@media (hover: hover) and (pointer: fine) {
+  .le-file:not([aria-current='true']):hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+}
+.le-file-caret { flex: none; width: 12px; }
+.le-file[aria-expanded='true'] .le-file-caret { transform: rotate(90deg); }
+/* The same interruptible fold as the sidebar's recent papers. Closed children stay mounted
+   for the exit, but inert removes them from keyboard and accessibility navigation at once. */
+.le-folder-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--unfold-close) var(--unfold-ease), visibility 0s linear var(--unfold-close);
+}
+.le-folder-fold[data-open] { grid-template-rows: 1fr; visibility: visible; transition-duration: var(--unfold-open), 0s; transition-delay: 0s; }
+.le-folder-content { min-height: 0; overflow: hidden; opacity: 0; transition: opacity var(--unfold-close) var(--ease-out); }
+.le-folder-fold[data-open] > .le-folder-content { opacity: 1; transition-duration: var(--unfold-open); }
+.le-file-caret { transition: transform var(--unfold-close) var(--unfold-ease); }
+.le-file[aria-expanded='true'] .le-file-caret { transition-duration: var(--unfold-open); }
+[data-folder-instant] > .le-folder-fold,
+[data-folder-instant] > .le-folder-fold > .le-folder-content,
+[data-folder-instant] > .le-file .le-file-caret { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .le-folder-fold, .le-folder-content, .le-file-caret { transition: none; }
+}
+.le-file-tag {
+  margin-left: auto;
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.le-file-dirty {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: var(--radius-full);
+  background: var(--text-primary);
+}
+.le-file-tag + .le-file-dirty { margin-left: var(--space-1); }
+
+/* The rail with a project (project-rail.tsx). Its head is the project's picker, the control the
+   agent's panel heads its chats with: a mono chip in a hairline. Under it the source, the
+   project's documents and its chats on this paper are sections of one scrolling index, each
+   folding under its mono name like a folder of the source. The foot stays put. */
+.le-rail-head { padding-inline: var(--space-2); }
+.le-rail-project.le-rail-project {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.le-rail-project > span { flex: 1; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.le-rail-project[data-popup-open] { border-color: var(--border-ink); color: var(--text-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .le-rail-project:hover { border-color: var(--border-strong); color: var(--text-primary); }
+}
+/* Menus opened from the editor sit over the viewer, the app's top layer, as the agent's do. */
+.le-menu-positioner { z-index: 12110; }
+.le-rail-menu { max-width: 19rem; }
+.le-rail-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.le-rail-menu [data-slot='dropdown-menu-radio-indicator'] svg { color: var(--tint-green-fg); }
+
+.le-rail-scroll { flex: 1; min-height: 0; overflow: auto; padding-bottom: var(--space-3); overscroll-behavior: contain; }
+/* Inside a section the files are part of the rail's one scroll. */
+.le-rail-scroll .le-files { flex: none; overflow: visible; padding: 0; }
+.le-rail-section + .le-rail-section { margin-top: var(--space-2); }
+.le-rail-section-head { display: flex; align-items: center; gap: var(--space-1); min-height: 32px; padding-right: var(--space-2); }
+.le-rail-heading { flex: 1; min-width: 0; margin: 0; font: inherit; }
+.le-rail-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.le-rail-toggle:focus-visible { outline-offset: -2px; }
+.le-rail-toggle > .le-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.le-rail-caret { flex: none; color: var(--text-tertiary); transition: transform var(--unfold-close) var(--unfold-ease); }
+.le-rail-toggle[aria-expanded='true'] .le-rail-caret { transform: rotate(90deg); transition-duration: var(--unfold-open); }
+[data-folder-instant] > .le-rail-section-head .le-rail-caret { transition: none; }
+@media (hover: hover) and (pointer: fine) {
+  .le-rail-toggle:hover > .le-label { color: var(--text-primary); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .le-rail-caret { transition: none; }
+}
+.le-rail-action { flex: none; width: 24px; height: 24px; color: var(--text-tertiary); }
+/* A row of the project: its glyph and name as a file's, then in mono what a file's tag says of it. */
+.le-rail-row > .le-file-name { flex: 1; }
+/* A document is read here, not opened: its row does not answer the pointer. */
+.le-file.le-rail-row--still { cursor: default; }
+@media (hover: hover) and (pointer: fine) {
+  .le-file.le-rail-row--still:hover { background: none; color: var(--text-secondary); }
+  /* On the deeper wash of a pointed row the tertiary ink falls under 4.5:1. */
+  .le-file:not(.le-rail-row--still):hover .le-rail-meta, .le-history-row:hover .le-history-time { color: var(--text-secondary); }
+}
+.le-rail-row[aria-disabled='true'] { cursor: not-allowed; opacity: 0.55; }
+.le-rail-meta {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--space-2);
+  font: 400 0.6875rem/1.4 var(--font-mono);
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.le-rail-note { margin: 0; padding: var(--space-1) var(--space-3) var(--space-2) calc(var(--space-3) + 12px + var(--space-1)); color: var(--text-tertiary); font-size: var(--fs-xs); line-height: 1.5; }
+.le-rail-note p { margin: 0 0 var(--space-2); }
+.le-rail-foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-top: 1px solid var(--border-default);
+}
+/* The folder's path may be selected and copied; two lines of it say where it is. */
+.le-rail-path {
+  display: -webkit-box;
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  font: 400 0.6875rem/1.5 var(--font-mono);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.le-source-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The open file's path in mono: its folder in the tertiary ink, giving way first; its name in ink. */
+.le-source-head { justify-content: flex-start; padding-inline: var(--space-4); }
+.le-source-head .le-file-tag { margin-left: 0; }
+.le-source-path { display: flex; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); white-space: nowrap; }
+.le-source-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-tertiary); }
+.le-source-name { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); font-weight: var(--fw-medium); }
+.le-source { flex: 1; min-height: 0; }
+.le-source .cm-editor { height: 100%; }
+/* Inline outer marks preserve CodeMirror's wrapping and leave the caret and selection unmasked. */
+.le-source .cm-source-updated[data-source-reveal='sweep'] {
+  -webkit-mask-image: var(--rd-write-mask);
+  mask-image: var(--rd-write-mask);
+  -webkit-mask-size: 260% 100%;
+  mask-size: 260% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  animation: rdWriteIn var(--motion-sheet) var(--ease-out) backwards;
+}
+.le-source .cm-source-updated[data-source-reveal='fade'] { animation: fadeIn 120ms linear backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .le-source .cm-source-updated[data-source-reveal] {
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: fadeIn 120ms linear;
+    animation-delay: 0ms;
+  }
+}
+.le-source-empty { margin: auto; }
+
+/* Find and replace (latex-find-bar.tsx): a ruled strip over the source, never over its text.
+   One line holds the query, then a group of its count, the moves and the options, then Close; the
+   replace row opens under it on request, its field under the query's so the two read as a pair.
+   Every size is in rem, so the strip grows with the reader's text size: the group wraps within its
+   own track before it can cover the query, and in a column too narrow for one line it takes the
+   lines under the query. */
+.le-find { container-type: inline-size; padding: var(--space-2) var(--space-3); }
+.le-find-bar {
+  display: grid;
+  /* The toggle's track keeps its width when a locked file drops the toggle, so the query stays put. */
+  grid-template-columns: 1.75rem minmax(8rem, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.le-find-reveal { grid-column: 1; grid-row: 1; }
+.le-find-reveal svg { transition: rotate 150ms var(--ease-out); }
+.le-find-reveal[aria-expanded='true'] svg { rotate: 90deg; }
+.le-find-search { grid-column: 2; grid-row: 1; }
+.le-find-meta {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.le-find-close { grid-column: 4; grid-row: 1; align-self: start; }
+.le-find-replace { grid-column: 2 / 4; grid-row: 2; display: grid; grid-template-columns: subgrid; align-items: center; }
+.le-find-replace[hidden] { display: none; }
+.le-find-replace > .le-find-field { grid-column: 1; }
+.le-find-replace-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* The query is LaTeX source, so it is typed in the source's mono. The fields and the option
+   toggles are framed in the tertiary ink rather than a rule: no rule token reaches the 3:1 a
+   control's boundary needs (WCAG 1.4.11), and this ink holds 5.5:1 on paper, 6.2:1 at night.
+   Hover steps up to the secondary ink; focus and a pressed toggle keep the ink frame. */
+.le-find-field {
+  height: 1.75rem;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--text-tertiary);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: var(--fs-sm)/1 var(--font-mono);
+  transition: border-color 150ms var(--ease-out);
+}
+.le-find-field::placeholder { color: var(--text-tertiary); font-family: var(--font-body); }
+.le-find-field:hover { border-color: var(--text-secondary); }
+.le-find-field[aria-invalid='true'] { border-color: var(--tint-red-fg); }
+/* The editor's theme washes every selection inside it in the ink at 18% for its source, and the
+   query, opened already selected, kept the global selection ink on that wash: navy on grey at
+   night. The fields take the app's own selection back. */
+.le-find .le-find-field::selection { background: var(--brand-yellow); color: var(--text-on-brand); }
+
+.le-find-count {
+  /* A count shares the line with the moves; a longer notice takes a line of its own and wraps. */
+  flex: 1 1 auto;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.le-find-count[data-state='invalid'] { color: var(--tint-red-fg); }
+.le-find-count[data-state='found'] { color: var(--text-primary); }
+.le-find-nav, .le-find-options { display: flex; gap: var(--space-1); }
+.le-find-option { border-color: var(--text-tertiary); font: var(--fw-semibold) var(--fs-xs)/1 var(--font-mono); }
+.le-find-option:hover { border-color: var(--text-secondary); }
+.le-find-option[data-pressed] { border-color: var(--border-ink); }
+/* Whole word: the letters set in a bracket, the mark editors give it. */
+.le-find-word { padding: 0 2px 1px; border: 1px solid currentColor; border-top: 0; }
+
+@container (width < 32rem) {
+  .le-find-bar { grid-template-columns: 1.75rem minmax(0, 1fr) auto; }
+  .le-find-close { grid-column: 3; }
+  .le-find-meta { grid-column: 2 / 4; grid-row: 2; justify-content: flex-start; }
+  .le-find-replace { grid-column: 2; grid-row: 3; row-gap: var(--space-2); }
+  .le-find-replace-actions { grid-column: 1; grid-row: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .le-find-reveal svg { transition: none; }
+}
+
+/* A conflict or a set-aside draft: a ruled band over the source, arriving with a short rise since
+   it comes from another writer, not from the reader's own key. */
+.le-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--tint-neutral-line);
+  background: var(--tint-neutral-bg);
+  color: var(--tint-neutral-fg);
+  font-size: var(--fs-sm);
+}
+.le-banner p { margin: 0; }
+.le-banner--conflict { border-color: var(--tint-amber-line); background: var(--tint-amber-bg); color: var(--tint-amber-fg); }
+.le-banner-actions { display: flex; gap: var(--space-2); }
+.le-banner-hint { flex-basis: 100%; font-size: var(--fs-xs); }
+@media (prefers-reduced-motion: no-preference) {
+  .le-banner { animation: rise var(--motion-base) var(--ease-out) backwards; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .le-banner { animation: appear 120ms linear backwards; }
+}
+
+/* The preview column. The tabs head it and the chosen panel fills the rest. */
+.le-preview-col { position: relative; display: flex; min-width: 0; min-height: 0; }
+.le-preview { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 0; }
+.le-preview-panels { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; }
+.le-preview-panels > .le-preview-panel { grid-area: 1 / 1; }
+/* A parked PDF keeps its measured viewport and canvases. display:none would force a blank
+   redraw when returning from the log; inert and visibility keep it out of focus and sight. */
+.le-preview-panels > .le-preview-panel[hidden] { display: flex; visibility: hidden; pointer-events: none; }
+.le-preview-tabs { flex: none; padding: 0 var(--space-4); }
+/* The preview tabs and the actions on the PDF share a single row. */
+.le-preview-head {
+  container: le-preview-head / inline-size;
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: var(--space-2);
+  min-height: calc(var(--le-head) + 1px);
+  padding-right: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.le-preview-head .le-preview-tabs { flex: 1; min-width: 0; border-bottom-width: 0; }
+.le-preview-open { flex: none; align-self: center; }
+.le-preview-head .pdf-zoom { align-self: center; }
+/* Too narrow for its words beside the PDF's zoom, the action keeps its icon; the hidden label stays
+   its name. */
+@container le-preview-head (max-width: 30rem) {
+  .le-preview-open { width: 2rem; padding: 0; }
+  .le-preview-open-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+}
+/* At the preview's narrowest the zoom keeps its two steps and gives up its figure, which the
+   status still says; ⌘0 still fits the width. The tabs close up a little. */
+@container le-preview-head (max-width: 22rem) {
+  .le-preview-head .le-preview-tabs { padding-inline: var(--space-2); }
+  .le-preview-head .pdf-zoom-value { display: none; }
+}
+/* The PDF shown is an earlier build's: the note takes the caution tint, as a conflict over the source does. */
+.le-note-line.le-preview-note { padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--tint-amber-line); background: var(--tint-amber-bg); color: var(--tint-amber-fg); }
+.le-preview-panel { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.le-preview-panel:focus-visible { outline-offset: -2px; }
+/* The built PDF's pages scroll in their own scroller (pdf-pages.css), and nothing else in the panel
+   outgrows the panel, so the panel is not a second scroller around them. */
+.le-preview-panel.le-preview-pages { overflow: clip; }
+.le-pdf { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+/* How many errors TeX reported, beside the Errors tab: a status chip in the red tint, the colour
+   from what it counts. */
+.le-count {
+  min-width: 1.25rem;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--tint-red-line);
+  border-radius: var(--radius-sm);
+  background: var(--tint-red-bg);
+  color: var(--tint-red-fg);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* A PDF on its way (latex-preview.tsx, PreviewWait): a sheet where the first page will be, on the
+   pages' own ground, with a paper's title, abstract and columns as placeholders and the words
+   for what is under way across it. A saved PDF being opened would otherwise leave the column
+   empty as the editor opens, so its sheet is there at once, still, and shimmers after 320ms, as
+   the source's placeholders do. Asked for by the reader (a build) it comes in at once. Over
+   pages that are being drawn it waits out the first 320ms, then covers them, and they ease in
+   from under it (pdf-pages.css). */
+.le-wait {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: var(--space-2);
+  background: var(--bg-secondary);
+}
+.le-wait[data-soon] { animation: appear var(--motion-base) var(--ease-out) backwards; }
+.le-wait[data-cover] { position: absolute; inset: 0; z-index: 1; animation: appear var(--motion-base) var(--ease-out) 320ms backwards; }
+.le-wait[data-still] { animation: none; }
+.le-wait:not([data-soon], [data-cover]) .sk-block::after { animation-delay: 320ms; }
+/* Pages are usually drawn in a moment: over them the sheet says so only once the wait is long. */
+.le-wait[data-cover] .le-wait-words { animation: appear var(--motion-base) var(--ease-out) 900ms backwards; }
+.le-wait-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  aspect-ratio: 8.5 / 11;
+  padding: 13% 11% 0;
+  overflow: hidden;
+  background: var(--bg-card);
+  box-shadow: var(--shadow-sm);
+}
+.le-wait-top { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); }
+.le-wait-top .sk-block { height: 8px; }
+.le-wait-words {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--text-primary);
+  font: var(--fw-semibold) var(--fs-lg) / 1.3 var(--font-serif);
+  text-align: center;
+}
+.le-wait-words > span:not(.working) { color: var(--text-secondary); font: var(--fs-sm) / 1.5 var(--font-body); }
+.le-wait-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 7%; }
+.le-wait-columns > div { display: flex; flex-direction: column; gap: var(--space-2); }
+.le-wait-columns .sk-block { height: 7px; }
+.le-wait-columns > div:last-child .sk-block::after { animation-delay: 240ms; }
+.le-wait:not([data-soon], [data-cover]) .le-wait-columns > div:last-child .sk-block::after { animation-delay: 560ms; }
+
+.le-file-status { margin: 0; padding: var(--space-3) var(--space-4); color: var(--text-secondary); font-size: var(--fs-sm); }
+.le-file-loading { opacity: 0; animation: fadeIn var(--motion-base) var(--ease-out) 320ms forwards; position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; background: var(--bg-primary); pointer-events: none; }
+.le-file-loading .onboarding-petri-body { animation: none; }
+.le-file-stack { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1; min-height: 0; }
+.le-file-asset { grid-area: 1 / 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+.le-file-asset[data-pending] { visibility: hidden; pointer-events: none; }
+.le-figure { margin: 0; padding: var(--space-4); }
+.le-figure img {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-figure-plate);
+}
+.le-figure figcaption { margin-top: var(--space-2); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-secondary); text-align: center; }
+
+/* The build's log: one line saying what the build did, the errors TeX located, then the whole log,
+   which takes the rest of the column and scrolls on its own so the line and the errors stay put.
+   The log wraps rather than scrolling sideways: TeX already breaks its lines at 79 characters. */
+.le-log { display: flex; flex-direction: column; }
+.le-log-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  min-height: 44px;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.le-log-state { margin: 0; font-size: var(--fs-sm); color: var(--text-primary); }
+.le-log-state[data-failed] { color: var(--tint-red-fg); }
+.le-errors {
+  flex: none;
+  max-height: 30dvh;
+  overflow: auto;
+  margin: 0;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  list-style: none;
+}
+/* An error's glyph, its message and its place all sit on the message's first line (20px): the place
+   is a 24px button lifted 2px onto that line rather than a 32px one hanging below it. */
+.le-errors li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-sm);
+  line-height: 1.25rem;
+}
+.le-errors li:last-child { border-bottom: 0; }
+.le-errors li > svg { margin-top: 0.15625rem; color: var(--tint-red-fg); }
+.le-error-message { font-family: var(--font-mono); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.le-error-place { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-secondary); white-space: nowrap; }
+button.le-error-place { height: 1.5rem; margin-top: -0.125rem; padding-inline: var(--space-2); }
+.le-log-text {
+  flex: 1 1 auto;
+  min-height: 8rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-6);
+  background: var(--bg-sunken);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 8;
+}
+.le-log-text:focus-visible { outline-offset: -2px; }
+.le-log-none { margin: 0; padding: var(--space-3) var(--space-4); font-size: var(--fs-sm); color: var(--text-secondary); }
+
+.le-note-form { display: flex; flex-direction: column; gap: var(--space-2); }
+.le-note-actions { display: flex; gap: var(--space-2); }
+.le-mono { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-secondary); }
+.le-label { font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--text-secondary); }
+.le-note-line { margin: 0; font-size: var(--fs-sm); color: var(--text-secondary); }
+.le-error { margin: 0; font-size: var(--fs-sm); color: var(--tint-red-fg); }
+/* Reserve one line below the workspace so short status messages do not move the panes.
+   Longer messages and alerts can wrap. */
+.le-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(var(--fs-xs) * 1.5 + 2 * var(--space-1) + 1px);
+  padding: var(--space-1) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.le-foot-line { margin: 0; }
+.le-foot-line:empty { display: none; }
+.le-foot-line.le-error { font-size: var(--fs-xs); color: var(--tint-red-fg); }
+
+/* The editor's dialogs are opened from inside the viewer, so each sits on the viewer's dialog layer
+   (agent-panel.css): on the primitive's own layer a dialog is drawn under the viewer
+   (pdf-viewer.css), open but unseen. */
+:is(.le-dialog-scrim, .le-history-scrim, .le-placement-scrim):is(.le-dialog-scrim, .le-history-scrim, .le-placement-scrim),
+:is(.le-overleaf, .le-reconstruct-dialog, .le-discard, .le-history, .le-placement-dialog):is(.le-overleaf, .le-reconstruct-dialog, .le-discard, .le-history, .le-placement-dialog) { z-index: 12112; }
+
+/* Overleaf (overleaf-dialog.tsx): a head with Overleaf's leaf on a white plate, then ruled blocks,
+   one for who is signed in, one for the project and, once linked, live editing and the comments.
+   The head and the foot stay while the blocks scroll. The foot says what last happened and holds
+   the one action of the step; with neither it is not drawn. */
+.le-overleaf.le-overleaf {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: min(44rem, calc(100dvh - 4rem));
+  padding: 0;
+}
+/* The head keeps clear of the primitive's close button in the corner. */
+.le-overleaf-head { display: flex; flex: none; align-items: flex-start; gap: var(--space-3); padding: var(--space-5) var(--space-12) var(--space-4) var(--space-6); }
+.le-overleaf-head [data-slot='dialog-description'] { margin-top: var(--space-1); }
+/* A service's mark on a white plate in its own colour, as Settings draws it, so it reads the same on either theme. */
+.le-overleaf-plate {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: #fff;
+  color: #47a141;
+}
+.le-overleaf-body { flex: 1 1 auto; min-height: 0; border-top: 1px solid var(--border-subtle); overflow-y: auto; overscroll-behavior: contain; }
+.le-overleaf-body > * { padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border-subtle); }
+.le-overleaf-body > :last-child { border-bottom: 0; }
+.le-overleaf-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.le-overleaf-row p { margin: 0; }
+.le-overleaf-row > .le-error { flex: 1 1 14rem; line-height: var(--lh-normal); }
+.le-overleaf-who { display: flex; flex: 1 1 14rem; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.le-overleaf-name { font-size: var(--fs-sm); font-weight: var(--fw-medium); line-height: var(--lh-normal); color: var(--text-primary); overflow-wrap: anywhere; }
+.le-overleaf-who > .le-note-line { max-width: 22rem; line-height: var(--lh-normal); }
+.le-overleaf-who > .le-mono { overflow-wrap: anywhere; }
+.le-overleaf-stamp {
+  flex: none;
+  padding: 2px var(--space-1);
+  border: 1px solid var(--tint-amber-line);
+  border-radius: var(--radius-sm);
+  background: var(--tint-amber-bg);
+  color: var(--tint-amber-fg);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.le-overleaf-live { display: flex; flex-direction: column; gap: var(--space-3); }
+.le-overleaf-live h3 { margin: 0; }
+.le-overleaf-live > .le-note-line { line-height: var(--lh-normal); }
+.le-overleaf-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); }
+.le-overleaf-projects { display: flex; flex-direction: column; gap: var(--space-3); }
+.le-overleaf-projects > p { margin: 0; }
+/* The list is the block's last thing and runs to the dialog's edges, each row a whole target. It is a
+   fieldset named by the label above it, drawn without a fieldset's own frame. */
+.le-overleaf-projects:has(.le-overleaf-list, .le-overleaf-loading) { padding-bottom: 0; }
+.le-overleaf-list { min-width: 0; max-height: min(17rem, 40dvh); margin: 0 calc(-1 * var(--space-6)); padding: 0; border: 0; border-top: 1px solid var(--border-subtle); overflow-y: auto; overscroll-behavior: contain; }
+.le-overleaf-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 2.5rem;
+  padding: var(--space-1) var(--space-6);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.le-overleaf-option:last-child { border-bottom: 0; }
+.le-overleaf-option > input { margin: 0; accent-color: var(--text-primary); cursor: pointer; }
+.le-overleaf-option-name { min-width: 0; overflow-wrap: anywhere; }
+/* The chosen project is the list's active item: the yellow thread marks it (design.md, rule 3). */
+.le-overleaf-option:has(input:checked) { background: var(--bg-secondary); box-shadow: inset 3px 0 0 var(--brand-yellow); color: var(--text-primary); font-weight: var(--fw-medium); }
+.le-overleaf-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .le-overleaf-option:not(:has(input:checked)):hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+}
+/* Projects on their way: the rows they will fill, breathing. Like every wait that is usually over
+   at once, it shows only after 320ms. */
+.le-overleaf-loading { --skeleton-ink: color-mix(in srgb, var(--text-primary) 12%, transparent); display: flex; flex-direction: column; margin-inline: calc(-1 * var(--space-6)); border-top: 1px solid var(--border-subtle); }
+.le-overleaf-loading > i { display: block; height: 2.5rem; border-bottom: 1px solid var(--border-subtle); background: linear-gradient(var(--skeleton-ink), var(--skeleton-ink)) var(--space-6) 50% / 45% 0.625rem no-repeat; }
+.le-overleaf-loading > i:nth-of-type(2n) { background-size: 30% 0.625rem; }
+.le-overleaf-loading > i:last-child { border-bottom: 0; }
+.le-overleaf-late { opacity: 0; animation: fadeIn 160ms linear 320ms forwards; }
+/* A block that arrives as the step changes fades in; the dialog's own arrival is the only travel.
+   The projects the window had already listed when the dialog opened come with the dialog; a list
+   that answers later fades in where the pulsing rows stood. */
+.le-overleaf-body > :not(:first-child),
+.le-overleaf-projects:not([data-listed]) > .le-overleaf-list { animation: appear var(--motion-base) linear backwards; }
+.le-overleaf-body > .le-overleaf-projects[data-listed] { animation: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .le-overleaf-loading > i { animation: le-breathe 900ms var(--ease-in-out) infinite alternate; }
+}
+.le-overleaf-foot { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-6); border-top: 1px solid var(--border-subtle); }
+/* With nothing to say the foot takes no room, but its status line stays in the page: a live region
+   that is not rendered while empty is not announced when its words arrive. */
+.le-overleaf-foot:not(:has(button, p:not(:empty))) { padding-block: 0; border-top: 0; }
+.le-overleaf-said { display: flex; flex: 1 1 12rem; flex-direction: column; min-width: 0; }
+.le-overleaf-said > p { line-height: var(--lh-normal); }
+.le-overleaf-said > p:not(:empty) + p { margin-top: var(--space-1); }
+
+/* Beside the agent's column the editor keeps to the width the chat leaves (agent-panel.css). */
+@container reader-shell (min-width: 720px) {
+  .pdf-stage[data-agent-open] > .le-pane { right: var(--agent-col); }
+}
+/* A column's edge (pane-resizer.tsx): a 24px track of its own, so its target covers nothing beside
+   it. Its 1px line sits against the column it sizes, a hairline at rest and the ink when it is
+   pointed at, dragged or focused. The columns follow the edge while it is dragged. */
+.le-resizer {
+  position: relative;
+  min-height: 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+.le-resizer::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--border-subtle);
+  transition: background-color 120ms linear;
+}
+.le-resizer[data-side='start']::after { left: 0; }
+.le-resizer[data-side='end']::after { right: 0; }
+.le-resizer:is([data-dragging], :focus-visible)::after { background: var(--border-ink); width: 2px; }
+.le-resizer:focus-visible { outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .le-resizer:hover::after { background: var(--border-ink); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .le-resizer::after { transition: none; }
+}
+
+/* Overleaf comment threads: ruled rows, the words in the serif, who and when in mono. */
+.le-overleaf-comments { display: flex; flex-direction: column; gap: var(--space-2); }
+/* Refresh has no frame, so its words are set against the block's edge. */
+.le-overleaf-comments > .le-overleaf-row:first-child > button { margin-right: calc(-1 * var(--space-3)); }
+.le-overleaf-comments h3 { margin: 0; }
+.le-threads { max-height: 40dvh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.le-thread { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) 0; border-bottom: 1px solid var(--border-subtle); }
+.le-thread:last-child { padding-bottom: 0; border-bottom: 0; }
+.le-thread[data-resolved] { color: var(--text-secondary); }
+.le-thread-messages { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.le-thread-messages p { margin: 0; }
+.le-thread-text { font-family: var(--font-serif); font-size: var(--fs-sm); line-height: var(--lh-normal); white-space: pre-wrap; }
+
+/* The offer to rebuild the paper with the reader's agent, under the missing-source state. */
+.le-reconstruct {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 34rem;
+  margin: calc(-1 * var(--space-2)) auto var(--space-6);
+  padding: var(--space-4) var(--space-4) 0;
+  border-top: 1px solid var(--border-subtle);
+  text-align: center;
+}
+.le-reconstruct-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+/* Rebuilding as LaTeX and discarding drafts: a padded sheet, as the agent's dialogs are (agent-panel.css). */
+.le-reconstruct-dialog,
+.le-discard { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-6); }
+.le-reconstruct-dialog > [data-slot='dialog-title'] { padding-right: var(--space-8); }
+:is(.le-reconstruct-dialog, .le-discard) > .le-reconstruct-foot { margin-top: var(--space-3); }
+.le-reconstruct-points { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding-left: var(--space-5); font-size: var(--fs-sm); line-height: var(--lh-normal); }
+.le-reconstruct-points a { display: inline-flex; align-items: center; gap: 2px; color: var(--text-primary); text-decoration: underline; text-underline-offset: 2px; }
+.le-reconstruct-license { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin: 0; }
+.le-reconstruct-license .le-mono { overflow-wrap: anywhere; }
+.le-reconstruct-foot { justify-content: flex-end; }
+
+/* Version history (history-dialog.tsx): a dialog with a fixed head and foot over two columns.
+   On the left the versions, an index under a mono heading for each day: the time in mono, then
+   what the version is. The one on view is marked as the open file is in the rail. On the right
+   what that version holds: when it was saved in the serif, what it is with its files and size,
+   a sentence for how much of it differs from the source now, its files as ruled mono rows with
+   the ones that differ stamped, and Restore.
+   Like every dialog of the editor it sits on the viewer's dialog layer (the rule over Overleaf's). */
+.le-history.le-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: min(47rem, calc(100vw - 2rem));
+  max-width: none;
+  height: min(32rem, calc(100dvh - 4rem));
+  padding: 0;
+}
+/* The head keeps clear of the primitive's close button in the corner. */
+.le-history-head { flex: none; padding: var(--space-5) var(--space-12) var(--space-4) var(--space-6); }
+.le-history > .le-banner { flex: none; border-top: 1px solid var(--tint-amber-line); }
+.le-history-body {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(13rem, 19rem) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  border-block: 1px solid var(--border-subtle);
+}
+/* Reading, failed or empty: one message across both columns. */
+.le-history-wide { grid-column: 1 / -1; padding: var(--space-4) var(--space-6); }
+.le-history-note { margin: 0; font-size: var(--fs-sm); line-height: var(--lh-normal); color: var(--text-secondary); }
+.le-history-failed { display: flex; flex-wrap: wrap; align-items: center; align-content: start; justify-content: space-between; gap: var(--space-2) var(--space-3); }
+.le-history-versions {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: var(--space-2);
+  border-right: 1px solid var(--border-subtle);
+}
+.le-history-files:focus-visible { outline-offset: -2px; }
+/* The day's heading stays at the top of the list while its versions scroll under it. */
+.le-history-day-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  background: var(--bg-card);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.le-history-list { margin: 0; padding: 0; list-style: none; }
+.le-history-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 2.125rem;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+.le-history-row:focus-visible { outline-offset: -2px; }
+.le-history-row[aria-current='true'] {
+  background: var(--bg-secondary);
+  /* The version on view is the list's active item: the yellow thread marks it (design.md, rule 3). */
+  box-shadow: inset 3px 0 0 var(--brand-yellow);
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+}
+@media (hover: hover) and (pointer: fine) {
+  .le-history-row:not([aria-current='true']):hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); }
+}
+.le-history-time { flex: none; min-width: 4.25rem; font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.le-history-row[aria-current='true'] .le-history-time { color: var(--text-secondary); }
+.le-history-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.le-history-current, .le-history-mark {
+  flex: none;
+  padding: 2px var(--space-1);
+  border: 1px solid var(--tint-neutral-line);
+  border-radius: var(--radius-sm);
+  background: var(--tint-neutral-bg);
+  color: var(--tint-neutral-fg);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A file that is not as the source has it now takes the caution tint, as a conflict does. */
+.le-history-mark { border-color: var(--tint-amber-line); background: var(--tint-amber-bg); color: var(--tint-amber-fg); }
+
+.le-history-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--space-5) var(--space-6) var(--space-4); }
+.le-history-when { margin: 0; font: var(--fw-semibold) var(--fs-xl)/1.25 var(--font-serif); color: var(--text-primary); }
+/* What the version is, and at the row's other end what it holds, over the sizes it adds up. */
+.le-history-reason { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); margin: var(--space-1) 0 0; font-size: var(--fs-sm); color: var(--text-secondary); }
+.le-history-holds { font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--text-tertiary); white-space: nowrap; }
+/* The one fact a restore turns on: how much of this version is not what the source holds now. */
+.le-history-differs { margin: var(--space-4) 0 0; font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-primary); }
+.le-history-differs[data-same] { font-weight: var(--fw-regular); color: var(--text-secondary); }
+.le-history-files { flex: 1 1 auto; min-height: 3rem; margin-top: var(--space-3); border-top: 1px solid var(--border-subtle); overflow-y: auto; overscroll-behavior: contain; }
+.le-history-files ul { margin: 0; padding: 0; list-style: none; }
+.le-history-files li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.875rem;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.le-history-path { min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.le-history-files li[data-absent] .le-history-path { color: var(--text-tertiary); }
+.le-history-size { flex: none; margin-left: auto; padding-left: var(--space-2); color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.le-history-action { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2) var(--space-4); padding-top: var(--space-3); }
+.le-history-action > .le-history-note { flex: 1 1 10rem; font-size: var(--fs-xs); line-height: 1.5; }
+/* Restore and its busy word keep one width, so the row does not shift while it runs. */
+.le-history-restore { flex: none; min-width: 10.5rem; }
+/* In a window too narrow for two columns, the versions take the top and the chosen one's files what is left. */
+@media (max-width: 36rem) {
+  .le-history-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .le-history-versions { max-height: 11rem; border-right: 0; border-bottom: 1px solid var(--border-subtle); }
+}
+.le-history-foot { flex: none; padding: var(--space-2) var(--space-6) var(--space-3); }
+/* The live line stays in the document while empty, so what it says next is announced. */
+.le-history-foot > * { margin: 0; }
+.le-history-foot > * + * { margin-top: var(--space-2); }
+.le-history-retention { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-tertiary); }
+
+/* Saving is automatic; its state is a mono stamp that changes in place, without motion. */
+.le-save-state { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-secondary); white-space: nowrap; }
+.le-save-state:is([data-state='failed'], [data-state='conflict']) { color: var(--tint-red-fg); }
+/* Opened from the keyboard, the history is there at once and gone at once, scrim included, as
+   About this paper is (about-paper-dialog.css): its arrival and its leave are for the pointer. */
+.le-history[data-instant],
+.le-history-scrim:has(~ .le-history[data-instant]) { animation: none; }
+/* The reader's highlights in the source (reader-placement-ui.tsx). The bar's word on them is a mono
+   stamp; it is a button only when it asks something: highlights to place, or highlights that could
+   not be loaded or need repair. Its live region keeps its node through every state, with Try again
+   beside it. With nothing to say it is kept out of the flow, still in the page, so the next state
+   is announced. */
+.le-placement-group,
+.le-placement-status { display: inline-flex; align-items: center; gap: var(--space-2); }
+.le-placement-group:not(:has(.le-placement)) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The stamp keeps the button's box, so its words stay in place when a state turns into a question. */
+.le-placement {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 2rem;
+  padding-inline: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.le-placement[data-state='pending'] { color: var(--tint-amber-fg); }
+.le-placement[data-state='failed'] { color: var(--tint-red-fg); }
+/* The end of a wait. With nothing to say after it, its words go out of focus where they stand and
+   the bar closes up only once they are gone; a state that follows the wait resolves in their place.
+   The leave is the shorter of the two, on the quad curve so the words are seen going for its whole
+   length: on `--ease-out` they are gone in a third of it and the bar waits empty for the rest.
+   With reduced motion the words fade and the state is there at once. */
+/* While they leave, the emptied live region takes no place beside them, so nothing in the bar moves. */
+.le-placement-status:empty { position: absolute; }
+.le-placement[data-leaving] { animation: le-placement-leave 160ms var(--ease-out-quad) forwards; }
+/* Try again arrives with the state it stands beside. */
+.le-placement[data-arrived],
+.le-placement-group:has(> .le-placement-status > [data-arrived]) > button { animation: le-placement-arrive var(--motion-base) var(--ease-out-cubic) backwards; }
+@keyframes le-placement-leave { to { opacity: 0; filter: blur(2px); } }
+@keyframes le-placement-arrive { from { opacity: 0; filter: blur(2px); } }
+@media (prefers-reduced-motion: reduce) {
+  .le-placement[data-leaving] { animation: vanish 120ms linear forwards; }
+  /* There at once, and still an animation that ends, so the mark is taken off as it is with motion. */
+  .le-placement[data-arrived],
+  .le-placement-group:has(> .le-placement-status > [data-arrived]) > button { animation-duration: 1ms; }
+}
+
+/* Each highlight's colour is the reader's own: a swatch before its words in the list, as the agent's
+   rows draw one, and a rule down the band while it is placed. */
+.le-placement-row,
+.le-banner--placing { --le-highlight: var(--brand-yellow); }
+.le-placement-row[data-color='teal'],
+.le-banner--placing[data-color='teal'] { --le-highlight: var(--accent-teal); }
+.le-placement-row[data-color='sky'],
+.le-banner--placing[data-color='sky'] { --le-highlight: var(--accent-sky); }
+.le-placement-row[data-color='violet'],
+.le-banner--placing[data-color='violet'] { --le-highlight: var(--accent-violet); }
+.le-placement-row[data-color='rose'],
+.le-banner--placing[data-color='rose'] { --le-highlight: var(--accent-rose); }
+
+/* The highlights' dialog (reader-placement-ui.tsx). With nothing to list it is a status screen:
+   Petri, the title, one sentence and the action, centred. With highlights to place, or the Mac
+   app's error about them, the title heads the error's band and a ruled list, which scrolls under
+   them. */
+.le-placement-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(40rem, calc(100dvh - 4rem));
+  /* A band that ends the dialog keeps to the sheet's corners. */
+  overflow: hidden;
+}
+.le-placement-dialog[data-instant],
+.le-placement-scrim:has(~ .le-placement-dialog[data-instant]) { animation: none; }
+.le-placement-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-8) var(--space-8) var(--space-6);
+  text-align: center;
+}
+.le-placement-art { margin-bottom: var(--space-3); color: var(--text-primary); }
+.le-placement-art > svg { display: block; width: 6rem; height: 6rem; overflow: visible; }
+.le-placement-state [data-slot='dialog-description'] { max-width: 44ch; margin-top: var(--space-2); }
+.le-placement-state .le-placement-reason { color: var(--tint-red-fg); }
+.le-placement-actions { display: flex; justify-content: center; margin-top: var(--space-5); }
+/* The head keeps clear of the primitive's close button in the corner. */
+.le-placement-head { flex: none; padding: var(--space-5) var(--space-12) var(--space-4) var(--space-6); }
+.le-placement-head [data-slot='dialog-description'] { margin-top: var(--space-2); }
+/* A band is ruled above, as the list is, and comes with the dialog, not after it. */
+.le-placement-dialog > .le-banner {
+  flex: none;
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--tint-neutral-line);
+  border-bottom: 0;
+  animation: none;
+}
+.le-placement-dialog > .le-banner--conflict { border-top-color: var(--tint-amber-line); }
+.le-placement-dialog > .le-banner > p { flex: 1 1 16rem; line-height: var(--lh-normal); }
+.le-placement-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--border-subtle);
+  list-style: none;
+}
+.le-placement-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.le-placement-row:last-child { border-bottom: 0; }
+.le-placement-row > button { align-self: center; }
+.le-placement-swatch { width: 8px; height: 8px; margin-top: 0.45em; border-radius: var(--radius-sm); background: var(--le-highlight); }
+.le-placement-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.le-placement-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-serif);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-normal);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.le-placement-note { font-size: var(--fs-sm); color: var(--text-secondary); overflow-wrap: anywhere; }
+
+/* Placing: a band over the source in the highlight's colour, asking for a selection. */
+.le-banner--placing { box-shadow: inset 3px 0 0 var(--le-highlight); }
+.le-banner--placing p { flex: 1 1 18rem; }
+.le-banner--placing .le-placement-quote { display: inline; -webkit-line-clamp: unset; }
+.le-placement[data-state='saved'] { color: var(--text-secondary); }

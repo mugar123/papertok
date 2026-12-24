@@ -1,8 +1,9 @@
 import type { StyledProps } from './props.ts';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, RefObject } from 'react';
 
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { X } from '@phosphor-icons/react';
+import { popupFocus } from './popup-focus.ts';
 import { cn } from '../../lib/utils.ts';
 import { trackModalOverlay } from './toast.ts';
 
@@ -15,25 +16,19 @@ import { trackModalOverlay } from './toast.ts';
  * makes the page behind inert but does not write the attribute, and
  * FeedContainer's scroll guard and screen readers both read it.
  *
- * Motion is spelled with the keyframes `styles/variables.css` already
- * defines (`fadeIn`/`fadeOut`, `dialogIn`/`dialogOut`), on Base UI's own
- * attributes: `[data-open]` is the arrival, `[data-closed]` the leave. It
- * has to be an `animation`, not a `transition`, for the same reason the
- * palette's own stylesheet says: `getAnimations()` is how the primitive
- * knows to hold the node until the leave has played. `dialogIn`/`dialogOut`
- * animate `opacity` and the native `scale`, never `transform`/`translate`,
- * because the sheet is centred with Tailwind's `translate` utilities and a
- * keyframe touching them would drag it to the corner mid-animation.
- * `motion-safe:` keeps the travel and scale out of a reduced-motion session;
- * there the popup and scrim only fade (2026-10-15), as everywhere
- * else in this repo.
+ * The default motion uses the keyframes in styles/variables.css. Desktop
+ * dialogs use transitions in styles/desktop.css so Escape can reverse an
+ * unfinished entrance. Base UI waits for both through getAnimations().
+ * Native scale preserves Tailwind's translate-based centering. With reduced
+ * motion the popup and scrim only fade.
  */
 function Dialog(props: ComponentProps<typeof DialogPrimitive.Root>) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
 }
 
-function DialogPortal(props: Omit<ComponentProps<typeof DialogPrimitive.Portal>, 'ref'>) {
-  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} ref={trackModalOverlay} />;
+/** `asleep`: a kept-mounted dialog waiting closed (pdf-viewer.tsx) is no overlay for the toasts. */
+function DialogPortal({ asleep = false, ...props }: Omit<ComponentProps<typeof DialogPrimitive.Portal>, 'ref'> & { asleep?: boolean }) {
+  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} ref={asleep ? undefined : trackModalOverlay} />;
 }
 
 function DialogClose(props: ComponentProps<typeof DialogPrimitive.Close>) {
@@ -71,13 +66,14 @@ function DialogOverlay({ className, ...props }: StyledProps<typeof DialogPrimiti
  * its close button says so here. `closeLabel` is the accessible name of the
  * X, in the active language — it is bilingual copy like everything else.
  */
-function DialogContent({ className, children, showClose = true, showCloseButton, closeLabel = 'Close', overlayClassName, ...props }: StyledProps<typeof DialogPrimitive.Popup> & { showClose?: boolean; showCloseButton?: boolean; closeLabel?: string; overlayClassName?: string }) {
+function DialogContent({ className, children, showClose = true, showCloseButton, closeLabel = 'Close', overlayClassName, keepMounted, asleep, initialFocus, desktopInitialFocus, ...props }: StyledProps<typeof DialogPrimitive.Popup> & { showClose?: boolean; showCloseButton?: boolean; closeLabel?: string; overlayClassName?: string; keepMounted?: boolean; asleep?: boolean; desktopInitialFocus?: RefObject<HTMLElement | null> }) {
   const withClose = showCloseButton ?? showClose;
   return (
-    <DialogPortal>
+    <DialogPortal keepMounted={keepMounted} asleep={asleep}>
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Popup
         aria-modal="true"
+        initialFocus={popupFocus(initialFocus, desktopInitialFocus)}
         data-slot="dialog-content"
         className={cn(
           'fixed left-1/2 top-1/2 z-[12051] w-full max-w-lg -translate-x-1/2 -translate-y-1/2',

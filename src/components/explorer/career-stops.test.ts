@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { careerStops, foldYears, lineStops, stopWidth, stopYears } from './career-stops.ts';
+import { careerInstitution, careerStops, foldYears, lineStops, stopWidth, stopYears } from './career-stops.ts';
 
 test('studies and work merge into one line ordered by start, undated first', () => {
   const career = careerStops({
@@ -60,4 +60,18 @@ test('a career wider than the line cuts the next stop at the edge', () => {
   assert.ok(width >= 86);
   const shown = (301 + 20) / (width + 20);
   assert.ok(shown % 1 > 0.3 && shown % 1 < 0.6, `cut stop shows ${shown % 1}`);
+});
+
+test('career photos follow the institution of each job or degree, independently of the current affiliation', () => {
+  const campus = { id: 'https://openalex.org/I12', display_name: 'Università di prova',
+    localized_names: { en: 'Test University' }, ror: 'https://ror.org/03yrm5c26', homepage_url: 'https://university.example' };
+  const institute = { id: 'I34', display_name: 'Research Institute', aliases: ['RI'] };
+  const known = [campus, null, institute, { ...campus }];
+  assert.deepEqual(careerInstitution({ organization: 'Test University' }, known), campus);
+  assert.deepEqual(careerInstitution({ organization: 'RI' }, known), institute);
+  assert.deepEqual(careerInstitution({ organization: 'Other name', ror: '03yrm5c26' }, known), campus);
+  assert.deepEqual(careerInstitution({ organization: 'Test University', ror: 'https://ror.org/05dxps055' }, known), { ror: '05dxps055' });
+  assert.equal(careerInstitution({ organization: 'University' }, known), null);
+  assert.equal(careerInstitution({ organization: 'RI' }, [...known, { id: 'I56', display_name: 'RI' }]), null);
+  assert.equal(careerInstitution({}, known), null);
 });

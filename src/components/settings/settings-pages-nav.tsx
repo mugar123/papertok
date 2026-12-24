@@ -1,12 +1,10 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { CaretDown, Check } from '@phosphor-icons/react';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
-import { HELP_PAGE, SETTINGS_PAGES, isFollowsPath, type SettingsPageEntry } from './settings-pages.ts';
+import { HELP_PAGE, SETTINGS_PAGES, isFollowsPath, settingsPageHref, type SettingsPageEntry } from './settings-pages.ts';
 
 const PAGES_LABEL = 'Settings pages';
-
-const pageHref = (entry: SettingsPageEntry) => entry.to ?? `/settings/${entry.slug}`;
 
 /**
  * The navigation state for a step from `pathname` to `entry`. The settings
@@ -56,7 +54,7 @@ export function SettingsSwitcher({ active }: { active: SettingsPageEntry }) {
               {SETTINGS_PAGES.map(entry => (
                 <li key={entry.slug}>
                   <NavLink
-                    to={pageHref(entry)}
+                    to={settingsPageHref(entry)}
                     replace={!entry.to}
                     state={stepState(entry, pathname)}
                     className={({ isActive }) => (isActive ? 'is-active' : '')}
@@ -83,6 +81,45 @@ export function SettingsSwitcher({ active }: { active: SettingsPageEntry }) {
   );
 }
 
+/**
+ * The Mac app's way between the pages: tabs in the window's toolbar, as a Mac
+ * settings window has them, instead of the rail beside the content
+ * (navbar.tsx, `shell`). They are side by side like the feeds' tabs, and a
+ * step between them moves as a step between feeds does: the yellow rule, which
+ * navbar.tsx measures, slides to the new tab and the page arrives along the bar
+ * (app.tsx keys each page as its own route here). Help is one of them, so a
+ * step to it is no different.
+ */
+export function SettingsToolbarTabs({ ref, rule }: { ref: Ref<HTMLElement>; rule: { transform: string; measured: boolean } }) {
+  const { pathname } = useLocation();
+  const followsOpen = isFollowsPath(pathname);
+  return (
+    <nav ref={ref} className="navbar-links navbar-links--pages" aria-label={PAGES_LABEL}>
+      <span
+        className={`navbar-link-rule${rule.measured ? ' is-measured' : ''}`}
+        aria-hidden="true"
+        style={{ transform: rule.transform || undefined, opacity: rule.transform ? 1 : 0 }}
+      />
+      {SETTINGS_PAGES.map(entry => (
+        <NavLink
+          key={entry.slug}
+          to={settingsPageHref(entry)}
+          replace={!entry.to}
+          data-tab={entry.slug}
+          className={({ isActive }) => `navbar-link${isActive || (followsOpen && entry.slug === 'discovery') ? ' active' : ''}`}
+        >
+          {({ isActive }) => (
+            <>
+              <entry.Icon size={15} weight={isActive || (followsOpen && entry.slug === 'discovery') ? 'fill' : 'regular'} aria-hidden="true" />
+              {entry.label}
+            </>
+          )}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
 /** The rail of pages beside the content, from 901px. */
 export function SettingsRail() {
   const { pathname } = useLocation();
@@ -95,7 +132,7 @@ export function SettingsRail() {
         {SETTINGS_PAGES.map(entry => (
           <NavLink
             key={entry.slug}
-            to={pageHref(entry)}
+            to={settingsPageHref(entry)}
             replace={!entry.to}
             state={stepState(entry, pathname)}
             className={({ isActive }) => (marked(entry, isActive) ? 'is-active' : '')}

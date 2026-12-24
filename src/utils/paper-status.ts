@@ -194,9 +194,8 @@ export function isPublishedVersionCopy(copy: OpenCopy) {
 /**
  * The availability chip for a paper, or null when the record cannot say.
  *
- * The reader's library is not in here on purpose: what anyone can read is
- * what the chip says, and the way in through a library is the button's to
- * name (`PaperCard`), since the button is what goes through it.
+ * This describes general availability. The desktop record adds library
+ * coverage separately for this paper and the currently linked account.
  */
 export function accessTagForPaper(paper: Partial<Paper> | null | undefined, { openCopy = null }: { openCopy?: OpenCopy } = {}) {
   const status = accessStatusForPaper(paper, { openCopy });
@@ -206,6 +205,18 @@ export function accessTagForPaper(paper: Partial<Paper> | null | undefined, { op
   const weakerCopy = status === 'open' && openCopy && !isPublishedVersionCopy(openCopy);
   const tag = weakerCopy ? ACCESS_TAGS.openCopy : ACCESS_TAGS[status];
   return localize(tag);
+}
+
+/** About in the desktop app describes how this reader can read the work.
+ * Only pass a library name with a positive answer for the linked domain and DOI. */
+export function desktopRecordAccess(record: ReturnType<typeof accessTagForPaper>, library: string | null) {
+  if (record?.key === 'open') return record;
+  if (record?.key === 'openCopy') return { ...record, key: 'open' as const, label: 'Open access' };
+  if (library) return {
+    key: 'university' as const, label: 'University access', tone: 'blue',
+    hint: `Access to the published article through ${library}.`,
+  };
+  return record;
 }
 
 /**

@@ -87,7 +87,7 @@ function SelectItem({ className, children, ...props }: StyledProps<typeof Select
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        'relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pl-2 pr-8 outline-none',
+        'relative flex w-full cursor-pointer select-none items-center gap-2 rounded-sm py-1.5 pl-2 pr-8 outline-none',
         'data-highlighted:bg-secondary data-highlighted:text-foreground data-selected:font-semibold',
         'data-disabled:pointer-events-none data-disabled:opacity-50',
         className,

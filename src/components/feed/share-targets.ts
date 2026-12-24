@@ -1,7 +1,7 @@
-import type { ExternalToast } from 'sonner';
-
 import { InstagramLogo, LinkedinLogo, RedditLogo, WhatsappLogo, XLogo } from '@phosphor-icons/react';
 import { toast } from 'sonner';
+import { copyText } from '../../utils/clipboard.ts';
+import { actionStart, afterOverlaysSince, confirmCopy, sameAccount, toastError, type ActionStart } from '../ui/toast.ts';
 
 export type Shared = (method: string) => void;
 type ShareData = { text: string; url: string };
@@ -18,14 +18,27 @@ export const NETWORKS = [
 
 export const INSTAGRAM_NOTE = 'Link copied. Paste it in your Instagram story or bio.';
 
-export async function copyLink({ url, onShared, method, message, position }: { url: string; onShared?: Shared; method: string; message: string; position?: ExternalToast['position'] }) {
+let latestCopy: ActionStart | undefined;
+let copyNotice: string | number | undefined;
+
+function replaceCopyNotice(id: string | number) {
+  if (copyNotice !== undefined && copyNotice !== id) toast.dismiss(copyNotice);
+  copyNotice = id;
+}
+
+export async function copyLink({ url, onShared, method, message, modal = false }: { url: string; onShared?: Shared; method: string; message: string; modal?: boolean }) {
+  const startedAt = actionStart({ leaving: Number(modal) });
+  latestCopy = startedAt;
   try {
-    await navigator.clipboard.writeText(url);
+    await copyText(url);
   } catch (error) {
     console.error('Could not copy the link', error);
-    toast.error('Could not copy the link', { position });
+    afterOverlaysSince(startedAt, () => {
+      if (latestCopy === startedAt) replaceCopyNotice(toastError('Could not copy the link'));
+    });
     return;
   }
+  if (!sameAccount(startedAt)) return;
   onShared?.(method);
-  toast.success(message, { position });
+  if (latestCopy === startedAt) replaceCopyNotice(confirmCopy(message));
 }

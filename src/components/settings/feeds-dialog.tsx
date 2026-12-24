@@ -2,13 +2,17 @@ import type { ComponentType, ReactNode, Ref } from 'react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowsClockwise, ArrowUp, CircleNotch, CloudSlash, PencilSimple, Plus, Trash, Tray } from '@phosphor-icons/react';
 import type { IconProps } from '@phosphor-icons/react';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { feedPositionSentence, MAX_CUSTOM_FEEDS } from '../../utils/custom-feeds.ts';
 import { actionStart, toastError } from '../ui/toast.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
-import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
+import { SettingsSheet } from './settings-sheet.tsx';
+import { Drawer, DrawerTitle } from '../ui/drawer.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { feedRows, focusAfterMove, liveStatusText, rowAfterDelete, type FeedRow } from './feeds-settings-rows.ts';
 import './edit-interests-modal.css';
@@ -73,7 +77,12 @@ export default function FeedsDialog({ open, onOpenChange }: { open: boolean; onO
     const { activeElement, body } = document;
     if (activeElement !== body && activeElement !== moveButtons.current.get(`${handOff.id}:${handOff.pressed}`)) return;
     const target = focusAfterMove(row, handOff.pressed);
-    if (target) moveButtons.current.get(`${handOff.id}:${target}`)?.focus();
+    if (!target) return;
+    const button = moveButtons.current.get(`${handOff.id}:${target}`);
+    button?.focus();
+    // A reordered button may still have focus, so focus() alone will not
+    // bring it back above the fixed footer in a short desktop window.
+    if (isDesktop()) button?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
   });
 
   // A deleted feed's row leaves with the button that asked, so focus goes to
@@ -81,6 +90,7 @@ export default function FeedsDialog({ open, onOpenChange }: { open: boolean; onO
   // it, else to New feed.
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
   const newFeedButton = useRef<HTMLButtonElement | null>(null);
+  const title = useRef<HTMLHeadingElement | null>(null);
   const confirmDelete = (id: string) => {
     const nextId = rowAfterDelete(feeds, id);
     confirmDeleteFeed(id, {
@@ -167,6 +177,9 @@ export default function FeedsDialog({ open, onOpenChange }: { open: boolean; onO
   }
 
   const full = feeds.length >= MAX_CUSTOM_FEEDS;
+  // At the limit or while loading, New feed is disabled. Start at the
+  // heading so the next Tab reaches the first available row action.
+  const initialFocus = full || status !== 'ready' ? title : newFeedButton;
   const footer = (
     <div className="eim-footer fsd-footer">
       {status === 'ready' && <span className="eim-selected-count fsd-count">{COPY.count(feeds.length)}</span>}
@@ -181,26 +194,25 @@ export default function FeedsDialog({ open, onOpenChange }: { open: boolean; onO
   if (isPhone) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="settings-sheet" overlayClassName="settings-sheet-backdrop">
-          <DrawerHandle />
+        <SettingsSheet desktopInitialFocus={initialFocus} className="settings-sheet" overlayClassName="settings-sheet-backdrop">
           <div className="settings-sheet-head">
-            <DrawerTitle render={<h2 />}>{COPY.title}</DrawerTitle>
+            <DrawerTitle ref={title} tabIndex={isDesktop() ? -1 : undefined} render={<h2 />}>{COPY.title}</DrawerTitle>
             <p>{COPY.description}</p>
           </div>
           <div className="settings-sheet-body fsd-body" data-base-ui-swipe-ignore="">{body}</div>
           {footer}
           {announcer}
-        </DrawerContent>
+        </SettingsSheet>
       </Drawer>
     );
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} modal>
-      <DialogContent className="eim-modal fsd-modal" overlayClassName="eim-overlay" closeLabel={'Close'}>
+      <DialogContent desktopInitialFocus={initialFocus} className="eim-modal fsd-modal" overlayClassName="eim-overlay" closeLabel={'Close'}>
         <div className="eim-header">
           <div className="eim-header-text">
-            <DialogTitle>{COPY.title}</DialogTitle>
+            <DialogTitle ref={title} tabIndex={isDesktop() ? -1 : undefined}>{COPY.title}</DialogTitle>
             <DialogDescription>{COPY.description}</DialogDescription>
           </div>
         </div>
@@ -222,9 +234,29 @@ function FeedsDialogRow({ row, position, saving, editRef, moveRef, onMove, onEdi
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const menu = useDesktopMenu();
   const { feed, ingredients, names, canMoveUp, canMoveDown } = row;
+  const upDisabled = saving || !canMoveUp;
+  const downDisabled = saving || !canMoveDown;
   return (
-    <li className="fsd-row">
+    <li className="fsd-row" {...menu('Feed actions', trigger => (
+      <>
+        <ContextMenuItem aria-keyshortcuts="Meta+E" onClick={() => { if (trigger.isConnected) onEdit(); }}>
+          <PencilSimple size={15} />Edit feed
+        </ContextMenuItem>
+        <ContextMenuCopy value={feed.name}>Copy name</ContextMenuCopy>
+        <ContextMenuItem aria-keyshortcuts="Meta+ArrowUp" disabled={upDisabled} onClick={() => { if (trigger.isConnected) onMove('up'); }}>
+          <ArrowUp size={15} />Move up
+        </ContextMenuItem>
+        <ContextMenuItem aria-keyshortcuts="Meta+ArrowDown" disabled={downDisabled} onClick={() => { if (trigger.isConnected) onMove('down'); }}>
+          <ArrowDown size={15} />Move down
+        </ContextMenuItem>
+        <hr role="separator" />
+        <ContextMenuItem aria-keyshortcuts="Meta+Backspace" onClick={() => { if (trigger.isConnected) onDelete(); }}>
+          <Trash size={15} />Delete feed
+        </ContextMenuItem>
+      </>
+    ))}>
       <span className="fsd-position" aria-hidden="true">{String(position).padStart(2, '0')}</span>
       <div className="fsd-copy">
         <h3 className="fsd-name" dir="auto">{feed.name}</h3>
@@ -236,8 +268,8 @@ function FeedsDialogRow({ row, position, saving, editRef, moveRef, onMove, onEdi
       <div className="fsd-actions">
         {/* While its move is saved, the pressed button keeps focus (disabled
             but focusable); at an end it is disabled outright. */}
-        <RowButton ref={moveRef('up')} Icon={ArrowUp} label={names.moveUp} disabled={saving || !canMoveUp} focusableWhenDisabled={saving} onClick={() => onMove('up')} />
-        <RowButton ref={moveRef('down')} Icon={ArrowDown} label={names.moveDown} disabled={saving || !canMoveDown} focusableWhenDisabled={saving} onClick={() => onMove('down')} />
+        <RowButton ref={moveRef('up')} Icon={ArrowUp} label={names.moveUp} disabled={upDisabled} focusableWhenDisabled={saving} onClick={() => onMove('up')} />
+        <RowButton ref={moveRef('down')} Icon={ArrowDown} label={names.moveDown} disabled={downDisabled} focusableWhenDisabled={saving} onClick={() => onMove('down')} />
         <RowButton ref={editRef} Icon={PencilSimple} label={names.edit} className="fsd-edit" onClick={onEdit} />
         <RowButton Icon={Trash} label={names.delete} className="fsd-delete" onClick={onDelete} />
       </div>

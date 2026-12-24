@@ -1,11 +1,13 @@
 import type { AnimationEvent, PropsWithChildren } from 'react';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { usePresence, usePresenceData } from 'framer-motion';
 import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
-import { PageArrivalProvider } from '../../hooks/use-page-arrival.ts';
+import { PageArrivalProvider, PageLeavingProvider } from '../../hooks/use-page-arrival.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import RouteFallback from './route-fallback.tsx';
-import { EXIT_SAFETY_MS, isArrivalMotion, pageMotionFor } from './page-motion.ts';
+import { EXIT_SAFETY_MS, isArrivalMotion, isLeavingMotion, pageMotionFor } from './page-motion.ts';
+import { startOnFirstFrame } from '../../utils/start-on-first-frame.ts';
 import './page-transition.css';
 
 /**
@@ -37,6 +39,26 @@ function rememberScroll(key: string, top: number) {
 }
 
 /**
+ * Hides a page on its way out, painting and pointer alike. A page leaving over the Mac app's reader
+ * is clipped to nothing instead, as the reader is (paper-reader.css): `visibility` is inherited, so
+ * hiding it restyled every element of the page, over half a second for an author's page of 21,000
+ * elements, in the frames that hand a long paper back. Clipped, the page can still be focused until
+ * it unmounts, a commit later; the reader restores focus once the page has left.
+ */
+function hideLeaving(root: HTMLElement) {
+  if (root.dataset.overReader === undefined) root.style.visibility = 'hidden';
+  else root.style.clipPath = 'inset(50%)';
+}
+
+type PageTransitionProps = PropsWithChildren<{ overReader?: boolean }>;
+
+export default function PageTransition(props: PageTransitionProps) {
+  // Mount the animation owner with the content. An inner boundary lets a cold
+  // route consume its entrance while only the loading fallback is painted.
+  return <Suspense fallback={<RouteFallback />}><TransitionPage {...props} /></Suspense>;
+}
+
+/**
  * One route page, and how it arrives or leaves.
  *
  * Two pages share the screen during a navigation (`AnimatePresence
@@ -53,7 +75,7 @@ function rememberScroll(key: string, top: number) {
  * with no page painted between the feed going and the entity arriving, the
  * exit accelerated on an ease-in, and the whole handover took ~500ms.
  */
-export default function PageTransition({ children }: PropsWithChildren) {
+function TransitionPage({ children, overReader }: PageTransitionProps) {
   // `present` flips to false the moment the router leaves this page;
   // AnimatePresence keeps it mounted until `safeToRemove` is called.
   const [present, safeToRemove] = usePresence();
@@ -66,12 +88,12 @@ export default function PageTransition({ children }: PropsWithChildren) {
   // asking there answered for the wrong one (see use-page-transition-custom.ts).
   const presenceCustom = usePresenceData() as ReturnType<typeof usePageTransitionCustomValue> | undefined;
   const providerCustom = usePageTransitionCustomValue();
-  const { direction, lateral, still, historyDirection } = presenceCustom ?? providerCustom;
+  const { direction, lateral, still, historyDirection = 0, exploration } = presenceCustom ?? providerCustom;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Routes retains the outgoing location during exit. A replace while this
   // page is present must use its new key when saving the scroll position.
-  const { key: locationKey } = useLocation();
+  const { key: locationKey, state } = useLocation();
   // The window scroll this page had, kept while it is present. Read at the
   // moment it leaves it would already be the value the browser restored on a
   // popstate, and a page that left at 800px would jump to its top for its
@@ -79,7 +101,7 @@ export default function PageTransition({ children }: PropsWithChildren) {
   const scrollYRef = useRef(0);
   // The direction this page ARRIVED with: the reset below runs once, and
   // must not re-run when the context changes to the navigation that ejects it.
-  const arrival = useRef({ direction: historyDirection, key: locationKey });
+  const [arrival, setArrival] = useState({ direction: historyDirection, key: locationKey });
   // True once the arrival animation has ended: the page drops its motion
   // attribute, and with it the stacking context it needed while animating.
   const [settled, setSettled] = useState(false);
@@ -112,6 +134,7 @@ export default function PageTransition({ children }: PropsWithChildren) {
   if (present !== wasPresent) {
     setWasPresent(present);
     if (present) {
+      setArrival({ direction: historyDirection, key: locationKey });
       setSettled(false);
       setArrivedWith(direction);
       setArrivedLateral(lateral);
@@ -119,6 +142,19 @@ export default function PageTransition({ children }: PropsWithChildren) {
   }
 
   const motion = present && settled ? 'rest' : pageMotionFor({ direction, lateral, present });
+  const leavingOverReader = overReader && motion === 'leave';
+
+  // A cached author can mount a long list before its first paint. Keep both halves of the
+  // handover on their first keyframes until that frame, including pages outside the reader.
+  useLayoutEffect(() => {
+    if (still || motion === 'rest') return undefined;
+    const root = rootRef.current;
+    const stop = startOnFirstFrame(() => root, motion);
+    return () => {
+      stop();
+      if (root) delete root.dataset.live;
+    };
+  }, [motion, still]);
 
   // Handed to everything inside the page, so a settle in there does not animate
   // a second displacement while this one is travelling. A callback, not a flag:
@@ -129,8 +165,10 @@ export default function PageTransition({ children }: PropsWithChildren) {
   const isArriving = useCallback(() => {
     const root = rootRef.current;
     if (!root || !isArrivalMotion(root.dataset.pageMotion)) return false;
-    return root.getAnimations().some((animation) => animation.playState === 'running');
+    if (root.dataset.live !== root.dataset.pageMotion) return true;
+    return root.getAnimations().some((animation) => animation.playState === 'running' || animation.playState === 'paused');
   }, []);
+  const isLeaving = useCallback(() => isLeavingMotion(rootRef.current?.dataset.pageMotion), []);
 
   // A new page starts at the top, and a page come back to starts where it
   // was left. The first used to happen by accident: with the pages in
@@ -139,14 +177,26 @@ export default function PageTransition({ children }: PropsWithChildren) {
   // would carry into the next. The second is `scrollMemory` above, read by
   // the entry's key. `instant`, because `html { scroll-behavior: smooth }`
   // would turn either into a visible glide.
+  // An arrival seen twice is a page the Mac app kept hidden (route-pages.tsx)
+  // and shows again: it goes back to where it was, whichever way it came.
+  const arrivedRef = useRef<typeof arrival>(undefined);
+  const readScrollKey = useEffectEvent(() => locationKey);
   useLayoutEffect(() => {
-    if (arrival.current.direction === 0) return;
-    const top = arrival.current.direction! < 0 ? (scrollMemory.get(arrival.current.key) ?? 0) : 0;
+    if (!present) return;
+    const shownAgain = arrivedRef.current === arrival;
+    arrivedRef.current = arrival;
+    if (!shownAgain && arrival.direction === 0) return;
+    // A replace (such as typing a search) updates `locationKey` while keeping
+    // `arrival.key`; restore under the current key when a kept page returns.
+    const top = shownAgain
+      ? (scrollMemory.get(readScrollKey()) ?? scrollMemory.get(arrival.key) ?? 0)
+      : arrival.direction < 0 ? (scrollMemory.get(arrival.key) ?? 0) : 0;
+    if (top > 0) window.scrollTo({ top, behavior: 'instant' });
     // Child layout effects can add controls such as Read more. Restore after
     // those commits, before paint, so browser anchoring cannot shift the target.
     const frame = window.requestAnimationFrame(() => window.scrollTo({ top, behavior: 'instant' }));
     return () => window.cancelAnimationFrame(frame);
-  }, []);
+  }, [arrival, present]);
 
   // Track the scroll only while present. A layout effect so the listener is
   // gone in the mutation phase of the commit that ejects the page — before
@@ -156,8 +206,12 @@ export default function PageTransition({ children }: PropsWithChildren) {
     const record = () => { scrollYRef.current = window.scrollY; };
     record();
     window.addEventListener('scroll', record, { passive: true });
-    return () => window.removeEventListener('scroll', record);
-  }, [present]);
+    return () => {
+      window.removeEventListener('scroll', record);
+      // A page the Mac app hides instead of unmounting never stops being present.
+      rememberScroll(locationKey, scrollYRef.current);
+    };
+  }, [present, locationKey]);
 
   // Out of flow the same frame it stops being present: the stylesheet makes
   // a leaving page `position: fixed`, and this lifts it by the scroll it had,
@@ -166,7 +220,10 @@ export default function PageTransition({ children }: PropsWithChildren) {
     const root = rootRef.current;
     if (!root) return;
     root.style.top = present ? '' : `${-scrollYRef.current}px`;
-    if (present) root.style.visibility = '';
+    if (present) {
+      root.style.visibility = '';
+      root.style.clipPath = '';
+    }
     // Filed under the entry the reader may step back to (`scrollMemory`).
     else rememberScroll(locationKey, scrollYRef.current);
   }, [present, locationKey]);
@@ -175,15 +232,18 @@ export default function PageTransition({ children }: PropsWithChildren) {
   // effect keyed on it would restart the clock on any app state change during
   // the exit; the ref keeps the latest one and the clock keys on presence.
   const safeToRemoveRef = useRef(safeToRemove);
+  // And whether it is present now, for the check `handleAnimationEnd` defers to the next frame.
+  const presentRef = useRef(present);
   useLayoutEffect(() => {
     safeToRemoveRef.current = safeToRemove;
+    presentRef.current = present;
   });
 
   // A navigation marked still has no handover: the page leaving goes the
   // frame the router leaves it.
   useLayoutEffect(() => {
     if (present || !still) return;
-    if (rootRef.current) rootRef.current.style.visibility = 'hidden';
+    if (rootRef.current) hideLeaving(rootRef.current);
     if (safeToRemoveRef.current) safeToRemoveRef.current();
   }, [present, still]);
 
@@ -194,41 +254,63 @@ export default function PageTransition({ children }: PropsWithChildren) {
   // and a motion element inside the page whose exit never settles would leave
   // this root mounted — fixed, opaque, and painting over the live page. Hidden,
   // the worst case is a page that vanishes 700ms early. Cleared if the page
-  // becomes present again.
+  // becomes present again. Over the reader the leave only starts on its first
+  // painted frame, which a long commit (the reader restored with its text)
+  // delays, so the clock starts there too.
   useEffect(() => {
     if (present) return undefined;
     const root = rootRef.current;
-    const timer = window.setTimeout(() => {
-      if (root) root.style.visibility = 'hidden';
-      if (safeToRemoveRef.current) safeToRemoveRef.current();
-    }, EXIT_SAFETY_MS);
-    return () => window.clearTimeout(timer);
-  }, [present]);
+    let timer = 0;
+    const arm = () => {
+      timer = window.setTimeout(() => {
+        if (root) hideLeaving(root);
+        if (safeToRemoveRef.current) safeToRemoveRef.current();
+      }, EXIT_SAFETY_MS);
+    };
+    const frame = overReader ? requestAnimationFrame(arm) : 0;
+    if (!overReader) arm();
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [present, overReader]);
 
   // The cards and the hero animate too, and their `animationend` bubbles up
   // here; only the root's own counts.
   const handleAnimationEnd = useCallback((event: AnimationEvent<HTMLDivElement>) => {
-    if (event.target !== rootRef.current) return;
-    // The root now runs TWO animations at once: the travel, which owns the
+    const root = rootRef.current;
+    if (!root || event.target !== root) return;
+    const done = () => {
+      if (presentRef.current) setSettled(true);
+      else {
+        // Nested motion elements may keep this presence context mounted after
+        // the route finishes. Hide its held frame before the arriving page
+        // drops its stacking context, even if removal has to wait for them.
+        hideLeaving(root);
+        if (safeToRemoveRef.current) safeToRemoveRef.current();
+      }
+    };
+    // Back during Mac exploration is one animation (page-transition.css).
+    if (event.animationName === 'pageLeaveOverReader' || event.animationName === 'pageReturnToReader') {
+      done();
+      return;
+    }
+    // The root otherwise runs TWO animations at once: the travel, which owns the
     // clock and the tuned per-frame curve, and a shorter fade that covers or
     // uncovers early so two text pages are never both legible (page-transition.css
     // says why). The short one ends first, and acting on it would settle a page
     // still moving and hand a leaving page back halfway out. Ask the element
     // which of its own animations are still running rather than naming them:
-    // a fade added later is then handled without touching this.
-    const stillMoving = rootRef.current
-      .getAnimations()
-      .some((animation) => animation.playState === 'running');
-    if (stillMoving) return;
-    if (present) setSettled(true);
-    else {
-      // Nested motion elements may keep this presence context mounted after
-      // the route finishes. Hide its held frame before the arriving page
-      // drops its stacking context, even if removal has to wait for them.
-      rootRef.current.style.visibility = 'hidden';
-      if (safeToRemove) safeToRemove();
-    }
-  }, [present, safeToRemove]);
+    // a fade added later is then handled without touching this. Asked on the
+    // next frame, where the style it needs is computed for painting anyway:
+    // asked here, between frames, it recalculated styles of its own, 58-128 ms
+    // with a long paper in the Mac app's reader.
+    requestAnimationFrame(() => {
+      if (!root.isConnected) return;
+      if (root.getAnimations().some((animation) => animation.playState === 'running' || animation.playState === 'paused')) return;
+      done();
+    });
+  }, []);
 
   // `data-nav-direction` is for the page's own content: coming back (-1) is a
   // return to something that was there, so the feed's cards resume at rest
@@ -240,23 +322,31 @@ export default function PageTransition({ children }: PropsWithChildren) {
   // leaving page — two `<main>` landmarks and a duplicate heading for up to
   // 220ms otherwise — out of the accessibility tree and the tab order, the
   // way `pointer-events: none` (page-transition.css) already takes it out of
-  // the pointer's.
+  // the pointer's. `data-over-reader` lifts a page opened from the Mac app's
+  // reader over that reader while it arrives and while it leaves. Leaving, it
+  // is `aria-hidden` rather than `inert`, and keeps the pointer out with a
+  // sheet of its own (page-transition.css): `inert` and `pointer-events` are
+  // inherited, so they restyle every element of the page in the commit that
+  // restores the reader with its text, and the first frame waits for it.
   return (
     <div
       ref={rootRef}
       className="page-transition"
+      data-over-reader={overReader || undefined}
+      data-reader-link={(overReader || (isDesktop() && state?.fromAgent === true)) || undefined}
+      data-exploration={exploration || undefined}
       data-nav-direction={present ? direction : arrivedWith}
       data-nav-lateral={(present ? lateral : arrivedLateral) || undefined}
       data-leave-direction={present ? undefined : direction}
       data-page-motion={motion}
-      inert={!present || undefined}
+      inert={(!present && !leavingOverReader) || undefined}
+      aria-hidden={leavingOverReader || undefined}
       onAnimationEnd={handleAnimationEnd}
     >
-      {/* A chunk that is not cached suspends HERE, inside the page arriving,
-          so the fallback (delayed 320ms in route-fallback.css) is drawn over
-          this page alone while the one leaving stays on screen. */}
       <PageArrivalProvider value={isArriving}>
-        <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+        <PageLeavingProvider value={isLeaving}>
+          {children}
+        </PageLeavingProvider>
       </PageArrivalProvider>
     </div>
   );

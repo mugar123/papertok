@@ -1,0 +1,956 @@
+/* Desktop chrome. Window traffic lights are native, and their space scales with zoom. */
+
+/* The window does not rubber-band. While WebKit on a Mac stretches the page,
+   it keeps fixed elements on the document, so the toolbar, the sidebar and
+   the window's band would ride the stretch down and open a gap above them. */
+:root[data-platform='macos'] {
+  --native-window-scale: 1;
+  --window-control-scale: 1;
+  --title-control-height: min(28px, var(--title-height));
+  --title-height: max(40px, env(titlebar-area-height, 0px));
+  --caption-right: max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  --shell-toolbar-height: calc(var(--title-height) + 44px);
+  overscroll-behavior-y: none;
+}
+
+/* Keep toolbar controls clickable even above a draggable title bar. */
+[data-window-drag] {
+  app-region: drag;
+}
+
+[data-window-drag], .navbar--toolbar {
+  user-select: none;
+}
+
+:is([data-window-drag], .navbar--toolbar) :is(button, a, input, select, textarea, [role='button'], [tabindex], [data-window-control]),
+.skip-link,
+.ds-toggle {
+  app-region: no-drag;
+}
+
+/* Keep the focused skip link clear of the traffic lights and sidebar toggle. */
+:root[data-platform='macos'] .skip-link:focus-visible {
+  transform: translateY(var(--shell-toolbar-height));
+}
+
+/* Nor do the app's own scrollers, at either end. WebKit stretches every
+   scroller whose `overscroll-behavior` is `auto` or `contain` once a gesture
+   runs past its end; only `none` stops it, and it also stops a gesture at the
+   end from moving a scrolling parent. So the list holds the scrollers with no
+   scrolling parent: the feed (its pull to refresh is touch only), the
+   sidebar, the reader's columns and Listen, the agent's conversation and the
+   scrolling bodies of windows, sheets and menus. It also holds the card's open
+   abstract and its connections list, which were `contain` already and so never
+   moved the feed. A scroller nested in another one (a textarea, a wide table,
+   a tool call's arguments, a paper in a small window) keeps `auto`: a new
+   gesture at its end scrolls its parent, though one that began inside it still
+   stretches it. Each top-level scroller added to the app belongs here. */
+:root[data-platform='macos'] :is(
+  .feed-container,
+  .ds-nav-scroll,
+  .search-results,
+  .ee-filter-body,
+  .pc-abstract--open,
+  .dpc-authors-scroll,
+  .pc-paper-menu,
+  .related-list,
+  .ui-drawer-popup,
+  .settings-sheet-body,
+  .list-row-authors-sheet,
+  .email-notification-body,
+  .privacy-popover,
+  .rd-podcast,
+  .rd-podcast-drawer,
+  .related-sheet--window .graph-scroll,
+  .feed-dialog-body,
+  .save-modal-body,
+  .save-modal-view--forward,
+  .eim-body,
+  .eim-rail-list,
+  .eim-rail > .eim-area,
+  .following-dialog-rail,
+  .following-dialog-panel,
+  .email-notification-modal,
+  .institution-dialog,
+  .account-menu,
+  .agent-intro,
+  .pmf-survey,
+  .privacy-notice,
+  .rd-scroll,
+  .ft-scroll,
+  .ft-outline-scroll,
+  .pdf-pages,
+  .pdf-info-body,
+  .vn-side,
+  .ag-log,
+  .agp-rail-list,
+  .agp-pane,
+  [data-slot='dropdown-menu-content'],
+  [data-slot='context-menu-content'],
+  [data-slot='select-content'],
+  [cmdk-list]
+) {
+  overscroll-behavior-y: none;
+}
+
+:root[data-platform='macos']:not([data-shell]) .feed-wrapper {
+  --nav-total: var(--shell-toolbar-height);
+}
+
+:root[data-shell='sidebar'] {
+  --sidebar-width: 14rem;
+  /* The toolbar's height, which every page already offsets from. */
+  --nav-height: var(--shell-toolbar-height);
+  --nav-height-mobile: var(--shell-toolbar-height);
+  --nav-total: var(--nav-height);
+  /* The traffic lights (18px in, three 14px lights 23px apart) and the
+     sidebar toggle beside them: what a toolbar without the sidebar leaves free. */
+  --shell-toolbar-inset: 10px;
+  --shell-toggle-left: calc(env(titlebar-area-x, 0px) + var(--space-3));
+  --shell-toggle-size: calc(var(--title-control-height) * var(--window-control-scale));
+  --shell-controls: calc(var(--shell-toggle-left) + var(--shell-toggle-size) + var(--space-3));
+}
+
+/* Other hosts supply their own frame. If they expose a titlebar overlay,
+   env() above keeps the native caption buttons clear on either side. */
+:root[data-shell='sidebar']:not([data-window-fullscreen]):has(.dt-bar[data-caption='mac']) {
+  /* The 14 pt lights sit at y=19 pt. Centre the toolbar at 26 pt,
+     retaining accessible pointer targets above 200% zoom. */
+  --title-height: max(26px, 52px * var(--native-window-scale));
+  --shell-toggle-left: calc(84px * var(--native-window-scale));
+}
+
+:root[data-sidebar='collapsed'] .ds-sidebar {
+  transform: translateX(-100%);
+}
+
+/* With reduced motion the sidebar fades where it stands instead of sliding
+   (the slide's timing is below, with the page's). */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-sidebar='collapsed'] .ds-sidebar {
+    transform: none;
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+/* The reader and the page crossing it share the same window controls. */
+:root[data-shell='sidebar']:has(#main-content > [data-over-reader]:is([data-page-motion='enter'], [data-page-motion='leave']))
+  :is(.navbar--toolbar, .ds-sidebar, .ds-toggle),
+:root[data-shell='sidebar']:has(#main-content > [data-over-reader]:is([data-page-motion='enter'], [data-page-motion='leave'])) #main-content::after {
+  --z-nav: 12113;
+}
+
+/* Bring the frame in where it will stay. Moving the toolbar separately
+   from the native controls would leave their centres out of alignment. */
+:root[data-shell='sidebar']:has(.navbar--arriving) :is(.navbar--toolbar, .ds-sidebar, .ds-toggle) {
+  animation: fadeIn var(--motion-base) var(--ease-out) both;
+}
+
+/* Without the sidebar (the welcome, onboarding, public and status pages)
+   the window's buttons need a band of their own: pages that honour the top
+   inset start under it, and the band moves and zooms the window (app.tsx). */
+:root[data-platform='macos']:not([data-shell]) {
+  --inset-top: calc(40px * var(--window-control-scale));
+}
+
+/* Electron's native drag region must end above Home and the page tools,
+   even when the toolbar has a second row. */
+.mac-titlebar {
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--title-height);
+  pointer-events: none;
+}
+
+:root:not([data-shell]) .mac-titlebar {
+  height: var(--inset-top);
+  z-index: calc(var(--z-overlay) - 1);
+  background: var(--bg-primary);
+}
+
+/* ── The page beside the sidebar ──
+   Each element takes its place from the root's attributes: switching a custom
+   property on :root restyles every element in the document, and on the For
+   you feed WebKit then held the first frame of a toggle for 85–250ms, most of
+   the slide. Only an open sidebar takes room: in a narrow window it is an
+   overlay. */
+:root[data-sidebar='open'] #main-content {
+  margin-left: var(--sidebar-width);
+}
+
+/* A page on its way out is fixed to the window (page-transition.css), beside
+   the sidebar: as wide as the space left of it, or its content, centred in a
+   window-wide box, would jump sideways by half the sidebar while it goes.
+*/
+:root[data-shell='sidebar'] .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
+  width: auto;
+}
+
+:root[data-sidebar='open'] .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
+  left: var(--sidebar-width);
+}
+
+/* The outer feed paints up to the moving sidebar. Its scrollport takes the
+   final reading width once so the abstract keeps its line breaks as it moves. */
+:root[data-shell='sidebar'] .feed-wrapper {
+  overflow-x: clip;
+  /* The window and the toolbar already determine both dimensions. Updating a
+     byline or the figure controls must not measure every paper again. */
+  contain: size;
+}
+
+:root[data-shell='sidebar'] .feed-wrapper > .feed-container {
+  align-self: center;
+  width: calc(100vw - 16px);
+}
+
+:root[data-sidebar='open'] .feed-wrapper > .feed-container {
+  width: calc(100vw - var(--sidebar-width) - 8px);
+}
+
+/* Keep the reading column at its destination width throughout the slide.
+   The list follows the sidebar edge. The paper stays centred like a feed card. */
+:root[data-shell='sidebar'] .page-transition > .ml-page[data-papers] {
+  width: calc(100vw - 16px);
+  margin-inline: max(0px, (100% - var(--library-width)) / 2);
+}
+
+:root[data-shell='sidebar'] .public-paper-page[data-library] > :is(.public-paper-card, .public-paper-skeleton) {
+  display: flex;
+  justify-content: center;
+  background: var(--bg-secondary);
+}
+
+:root[data-shell='sidebar'] .public-paper-page[data-library] .pc {
+  flex: none;
+  width: calc(100vw - 16px);
+}
+
+:root[data-shell='sidebar'][data-sidebar='open'] .page-transition > .ml-page[data-papers],
+:root[data-shell='sidebar'][data-sidebar='open'] .public-paper-page[data-library] .pc {
+  width: calc(100vw - var(--sidebar-width) - 8px);
+}
+
+/* ── The slide ──
+   Only a click slides the sidebar (`data-shell-motion`, desktop-sidebar.tsx);
+   ⌃⌘S and Escape show or hide it at once. The page and the toolbar's tabs keep
+   the sidebar's clock and curve, so its hairline and the page never part.
+   Opening takes the drawer's curve and closing is a little quicker. A
+   transition turns around from where it stands, so a second click reverses
+   the slide midway. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell-motion] #main-content {
+    transition: margin-left 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion] .ds-sidebar {
+    transition: transform 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion] .navbar-reader-slot {
+    transition: margin-left 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion] .navbar--toolbar .navbar-inner {
+    transition: padding-left 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion] .pdf-overlay[data-shell],
+  :root[data-shell-motion] .paper-overlay[data-shell],
+  :root[data-shell-motion] .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
+    transition: left 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion][data-sidebar='collapsed'] :is(#main-content, .ds-sidebar, .navbar--toolbar .navbar-inner, .navbar-reader-slot, .pdf-overlay[data-shell], .paper-overlay[data-shell], .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade'])) {
+    transition-duration: 200ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell-motion] .ds-sidebar {
+    transition: opacity 120ms linear, visibility 0s;
+  }
+
+  :root[data-shell-motion][data-sidebar='collapsed'] .ds-sidebar {
+    transition: opacity 90ms linear, visibility 0s 90ms;
+  }
+}
+
+/* ── The sidebar ── */
+.ds-sidebar {
+  position: fixed;
+  inset: var(--title-height) auto 0 0;
+  z-index: calc(var(--z-nav) + 1);
+  width: var(--sidebar-width);
+  padding-top: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  background: var(--window);
+}
+
+/* Beside the traffic lights whether the sidebar shows or not, as in Mail. */
+.ds-toggle {
+  position: fixed;
+  top: calc((var(--title-height) - var(--shell-toggle-size)) / 2);
+  left: var(--shell-toggle-left);
+  z-index: calc(var(--z-nav) + 2);
+  display: grid;
+  place-items: center;
+  width: var(--shell-toggle-size);
+  height: var(--shell-toggle-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-tertiary);
+}
+
+.ds-toggle svg {
+  width: calc(16px * var(--window-control-scale));
+  height: calc(16px * var(--window-control-scale));
+}
+
+.ds-toggle:active {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ds-toggle:hover {
+    background: var(--bg-sunken);
+    color: var(--text-primary);
+  }
+}
+
+.ds-nav {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 9px;
+}
+
+.ds-nav-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: var(--space-2) var(--space-4) 4px;
+}
+
+.ds-places {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-places--foot {
+  flex: none;
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+
+.ds-place {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font: var(--body);
+  text-decoration: none;
+  -webkit-user-drag: none;
+}
+
+.ds-place svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.ds-place[aria-current='page'] {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.ds-place[aria-current='page'] svg { color: var(--accent-secondary); }
+.ds-place[href$='/__favorites__'] svg { color: var(--accent-like); }
+.ds-place[href$='/__read_later__'] svg { color: var(--accent-save); }
+.ds-place[href$='/__read__'] svg { color: var(--accent-teal); }
+.ds-place > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ds-places > li { min-width: 0; }
+.ds-place-group .ds-place > svg { width: 15px; height: 15px; }
+.ds-place-group .ds-disclosure { top: 4px; }
+.ds-place-group .esg-paper { font: var(--caption); }
+
+
+.ds-place:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ds-place:not([aria-current='page']):hover {
+    background: var(--bg-glass-hover);
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+}
+
+/* ── The account, at the foot ── */
+.ds-account {
+  flex: 0 0 auto;
+  margin-inline: var(--space-4);
+  padding-block: 4px 13px;
+}
+
+.ds-account .account-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding-inline: var(--space-2);
+  border: var(--seam);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+  color: var(--text-primary);
+  font: 500 .8125rem/1.2 var(--font-body);
+  text-align: left;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ds-account .account-row { transition: background-color var(--transition-fast), border-color var(--transition-fast); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ds-account .account-row:hover {
+    background: var(--row);
+    border-color: var(--border-default);
+  }
+}
+
+.ds-account .account-row[data-popup-open] {
+  background: var(--selected);
+  border-color: var(--border-default);
+}
+
+.ds-account .account-row:focus-visible { outline-offset: 2px; }
+.ds-account .account-row .navbar-avatar { flex: none; }
+
+.ds-account .account-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-account .account-row-caret {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* ── The toolbar over the page ── */
+/* The feed toolbar stays on one row at every width. */
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-inner {
+  display: flex;
+  max-width: none;
+  margin: 0;
+  padding: 0 var(--space-4);
+  padding-left: calc(8px + var(--shell-toolbar-inset));
+}
+
+:root[data-sidebar='open'] .navbar--toolbar .navbar-inner {
+  padding-left: calc(var(--sidebar-width) + var(--shell-toolbar-inset));
+}
+
+.navbar-reader-slot {
+  margin-left: 8px;
+}
+
+.navbar-reader-slot:has(> .pdf-topbar:not([hidden])) {
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root[data-sidebar='open'] .navbar-reader-slot {
+  margin-left: var(--sidebar-width);
+}
+
+:root[data-shell='sidebar'] .navbar-reader-slot:has(> .pdf-topbar:not([hidden])) + .navbar-inner,
+.navbar-reader-slot .pdf-topbar[hidden] {
+  display: none;
+}
+
+:root[data-shell='sidebar'] .navbar-reader-slot .pdf-topbar {
+  min-height: 100%;
+  height: 100%;
+  padding: 0 var(--space-4) 0 0;
+  grid-template-columns: minmax(max-content, 1fr) max-content minmax(max-content, 1fr);
+}
+
+.navbar-reader-slot .pdf-view-tools {
+  flex-wrap: nowrap;
+}
+
+/* Keep the version and format choices within reach beside the window buttons. */
+.navbar-reader-slot .pdf-view-tools[hidden],
+.navbar-reader-slot .pdf-view-switch[data-hidden] { display: none; }
+
+@media (max-width: 849px) {
+  :root[data-shell='sidebar'] .navbar-reader-slot .pdf-topbar {
+    grid-template-columns: max-content minmax(max-content, 1fr);
+    gap: var(--space-1);
+    padding-right: var(--space-2);
+  }
+
+  .navbar-reader-slot .pdf-view-tools {
+    position: fixed;
+    inset: var(--shell-toolbar-height) 0 auto;
+    height: var(--shell-toolbar-height);
+    padding: 0 var(--space-2);
+    border-bottom: 1px solid var(--border-subtle);
+    justify-self: stretch;
+    justify-content: safe center;
+    overflow-x: auto;
+    background: var(--bg-primary);
+    app-region: no-drag;
+  }
+
+  :root[data-sidebar='open'] .navbar-reader-slot .pdf-view-tools { left: var(--sidebar-width); }
+
+  .pdf-overlay[data-shell][data-tools] { top: calc(2 * var(--shell-toolbar-height)); }
+}
+
+/* The tabs start the toolbar instead of following a search field. Away from
+   a feed the line stays mounted, for its measurements, and out of sight. */
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-links {
+  margin-left: 0;
+}
+
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-links[hidden] {
+  display: none;
+}
+
+/* Settings' pages as toolbar tabs (settings-pages-nav.tsx): the feed tabs'
+   type, with their sliding yellow rule. */
+:root[data-shell='sidebar'] .navbar-links--pages {
+  min-width: 0;
+}
+
+:root[data-shell='sidebar'] .navbar-links--pages .navbar-link.active {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+:root[data-shell='sidebar'] .navbar-links--pages .navbar-link.active svg {
+  color: var(--text-primary);
+}
+
+/* A page's own toolbar items, at the toolbar's trailing end. */
+.navbar-toolbar-slot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.navbar-toolbar-slot:empty {
+  display: none;
+}
+
+/* A toolbar button drawn as a Mac toolbar draws one: the icon alone, no frame,
+   the sidebar toggle's look (`.ds-toggle`). Refresh (feed-container.tsx) and
+   Return to feed (navbar.tsx) wear it; their words stay as the accessible name
+   and `title` is the tooltip. The selector outranks the feed's refresh pill's
+   states and the Button's utilities, whose look this replaces. A press
+   darkens it, as on the toggle, without the squeeze of the page's buttons. */
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-toolbar-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--shell-toggle-size);
+  height: var(--shell-toggle-size);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  box-shadow: none;
+  color: var(--text-tertiary);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-shell='sidebar'] .navbar--toolbar .navbar-toolbar-btn:hover:not([aria-disabled='true']) {
+    background: var(--bg-sunken);
+    color: var(--text-primary);
+  }
+}
+
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-toolbar-btn:active:not([aria-disabled='true']) {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  scale: 1;
+}
+
+/* ── Native defaults for the Mac app's controls ──
+   A Mac lets no one select a control's label by dragging. Its controls keep
+   the pointing hand, as in the browser: with the arrow over them, nothing
+   said which things answer a press (global.css, Whatever answers a press). */
+:root[data-platform='macos'] :is(.ds-sidebar, .ds-toggle, .navbar--toolbar, .dpc-tools) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ── The account menu from the sidebar's foot (account-menu.tsx, `row`) ──
+   A Mac menu: the account at the top with its avatar, 28px rows in 13px
+   Inter, the appearance as three choices with a check beside the current
+   one, and the menu's quiet frame (design.md, The Quiet Frame Rule). */
+.account-menu--row {
+  width: 15.5rem;
+  padding: 5px;
+  border-radius: var(--radius-xl);
+}
+
+.account-menu-head--row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 9px;
+}
+
+.account-menu-head--row .account-menu-avatar {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.account-menu-head--row .account-menu-identity {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  white-space: normal;
+}
+
+.account-menu-head--row strong {
+  font-size: 0.8125rem;
+}
+
+.account-menu--row .account-menu-label {
+  padding: 8px 8px 4px;
+  color: var(--text-tertiary);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+}
+
+.account-menu--row .account-menu-item {
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+/* The check holds its column whether or not it shows, so the labels align. */
+.account-menu--row .account-menu-check {
+  padding-left: 4px;
+}
+
+.account-menu-check-mark {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  color: var(--text-primary);
+}
+
+.account-menu-check-mark:not([data-checked]) {
+  visibility: hidden;
+}
+
+/* ── The Similar feed as a tab of the toolbar (navbar.tsx, similar-feed-layer.css) ──
+   Similar papers opens its feed in a violet tab, after the reader's own
+   feeds. It arrives the way the line is read, cut open from its left edge,
+   as the feed grows out of the card's button below it; the yellow rule
+   leaves For you at the same time and the tab draws its own rule in the
+   action's ink. Return to feed comes in from the toolbar's end, where it
+   stays. Leaving is quicker than arriving, and goes back the way each came.
+   Opacity runs linear and the travel on the curve (an expo on opacity
+   flashes). */
+:root[data-shell='sidebar'] .navbar-links[data-similar] .navbar-link.active {
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+}
+
+:root[data-shell='sidebar'] .navbar-links[data-similar] .navbar-link.active svg {
+  color: var(--text-tertiary);
+}
+
+.navbar-similar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-left: var(--space-2);
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  background: var(--selected);
+  color: var(--text-primary);
+  font: var(--control);
+  white-space: nowrap;
+  animation:
+    similar-tab-cut 280ms var(--ease-out) 60ms both,
+    fadeIn 200ms linear 60ms both;
+}
+
+.navbar-similar svg {
+  color: var(--accent-teal);
+}
+
+.navbar-similar-count {
+  margin-left: 2px;
+  color: var(--text-secondary);
+  font: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.navbar-similar[data-closing] {
+  animation:
+    similar-tab-uncut 180ms var(--ease-out) both,
+    fadeOut 160ms linear both;
+}
+
+.navbar-return {
+  flex: none;
+  margin-left: auto;
+  animation:
+    similar-return-in 260ms var(--ease-out) 100ms both,
+    fadeIn 180ms linear 100ms both;
+}
+
+/* While Return to feed is there it takes the place of the feed's Refresh,
+   the slot's only item on a feed: the slot goes, so neither its `auto` margin
+   nor the toolbar's gap moves Return to feed off the toolbar's end. */
+.navbar-return ~ .navbar-toolbar-slot {
+  display: none;
+}
+
+.navbar-return[data-closing] {
+  animation:
+    similar-return-out 160ms var(--ease-out) both,
+    fadeOut 140ms linear both;
+}
+
+/* The yellow rule leaves and returns as a fade: it does not travel to a tab
+   that is not the current one. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='sidebar'] .navbar--toolbar .navbar-link-rule.is-measured {
+    transition: transform 120ms var(--ease-out-cubic), opacity 160ms linear;
+  }
+}
+
+@keyframes similar-tab-cut {
+  from { clip-path: inset(0 100% 0 0 round 3px); translate: -6px 0; }
+  to { clip-path: inset(0 0 0 0 round 3px); translate: 0 0; }
+}
+
+@keyframes similar-tab-uncut {
+  from { clip-path: inset(0 0 0 0 round 3px); translate: 0 0; }
+  to { clip-path: inset(0 100% 0 0 round 3px); translate: -6px 0; }
+}
+
+@keyframes similar-return-in {
+  from { translate: 12px 0; }
+  to { translate: 0 0; }
+}
+
+@keyframes similar-return-out {
+  from { translate: 0 0; }
+  to { translate: 12px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navbar-similar,
+  .navbar-return {
+    animation: fadeIn 150ms linear both;
+  }
+
+  .navbar-similar[data-closing],
+  .navbar-return[data-closing] {
+    animation: fadeOut 120ms linear both;
+  }
+}
+
+.ds-library-label, .ds-list-label {
+  margin: 18px 0 5px;
+  padding-inline: 9px;
+  color: var(--text-secondary);
+  font: 500 .75rem/20px var(--font-body);
+}
+
+.ds-list-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 20px;
+  padding: 0 4px 0 0;
+  flex: none;
+}
+.ds-list-label ul { flex: 1; }
+.ds-list-label .ds-place { color: inherit; font: inherit; height: 26px; }
+.ds-list-label .ds-place > svg { display: none; }
+.ds-list-label button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-md);
+}
+/* A heading with no page of its own folds its list from end to end. */
+.ds-list-label .ds-disclosure--label {
+  flex: 1;
+  grid-template-columns: 1fr 24px;
+  padding: 0 0 0 9px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  justify-items: start;
+}
+.ds-disclosure--label svg { justify-self: center; color: var(--text-tertiary); }
+
+.ds-count {
+  margin-left: auto;
+  font: var(--caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.ds-count { opacity: 0; transition: opacity 120ms linear; }
+.ds-place:is(:focus-visible,[aria-current]) .ds-count { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .ds-list-label button:hover { background: var(--bg-glass-hover); }
+  .ds-place:hover .ds-count { opacity: 1; }
+}
+
+:root[data-shell='sidebar'] body { background: var(--window); }
+:root[data-shell='sidebar'] #main-content {
+  margin-right: var(--space-2);
+}
+:root[data-shell='sidebar']:not([data-sidebar='open']) #main-content { margin-left: var(--space-2); }
+:root[data-shell='sidebar'] .page-transition { background: var(--panel); }
+:root[data-shell='sidebar'] .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
+  right: var(--space-2);
+}
+:root[data-shell='sidebar']:not([data-sidebar='open']) .page-transition:is([data-page-motion='hold'], [data-page-motion='hold-lateral'], [data-page-motion='leave'], [data-page-motion='fade']) {
+  left: var(--space-2);
+}
+
+/* Draw the rim independently of the document scroller. A fixed or transformed
+   parent here would change the coordinate space of menus and parked readers. */
+:root[data-shell='sidebar'] #main-content::after {
+  content: '';
+  position: fixed;
+  inset: calc(var(--title-height) + 4px) 8px 8px 0;
+  margin-left: inherit;
+  z-index: calc(var(--z-nav) + 1);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--frame), 0 0 0 9px var(--window);
+  clip-path: inset(-4px -9px -9px);
+  pointer-events: none;
+}
+:root[data-shell='sidebar'] .navbar--toolbar {
+  height: var(--shell-toolbar-height);
+  padding-top: calc(var(--title-height) + 4px);
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+:root[data-shell='sidebar'] .navbar--toolbar :is(.navbar-inner,.navbar-reader-slot) {
+  pointer-events: auto;
+}
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-inner {
+  height: 40px;
+  gap: var(--space-2);
+  background: var(--panel);
+  border-bottom: var(--seam);
+}
+:root[data-shell='sidebar'] .navbar--toolbar:not([data-strip]) .navbar-inner:not(:has(.navbar-toolbar-slot:not(:empty))) {
+  display: none;
+}
+:root[data-shell='sidebar'] .navbar-reader-slot {
+  margin-right: var(--space-2);
+  pointer-events: auto;
+}
+:root[data-shell='sidebar'] .navbar-reader-slot:has(> .pdf-topbar:not([hidden])) {
+  background: var(--panel);
+  border-bottom: var(--seam);
+}
+:root[data-shell='sidebar'] :is(.explorer--app, .search-page-container, .profile-page, .public-paper-page--app) {
+  --nav-total: calc(var(--title-height) + 4px);
+}
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-links {
+  --nav-links-reach: 0px;
+  padding-block: 0;
+  height: 100%;
+  gap: 2px;
+}
+:root[data-shell='sidebar'] .navbar-links .navbar-link {
+  min-height: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  font: var(--body);
+  padding: 0 var(--space-3);
+}
+:root[data-shell='sidebar'] .navbar-links .navbar-link-rule { display: none; }
+:root[data-shell='sidebar'] .navbar-links:not([data-similar]) .navbar-link.active {
+  background: var(--selected);
+  font-weight: 550;
+  color: var(--text-primary);
+}
+:root[data-shell='sidebar'] .navbar-links .navbar-link svg { height: 15px; width: 15px; }
+:root[data-shell='sidebar'] .navbar-links .navbar-link:focus-visible { outline-offset: -2px; }
+:root[data-shell='sidebar'] .navbar-links .navbar-link--add { padding-inline: 7px; }
+:root[data-shell='sidebar'] .navbar--toolbar .navbar-reader-slot .pdf-topbar { background: var(--panel); }
+:root[data-shell='sidebar'] .dt-bar::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 5px;
+  background: var(--window);
+  pointer-events: none;
+}
+:root[data-sidebar='overlay'] .ds-sidebar { border-right: var(--seam); }
+@media (max-height: 760px) {
+  .ds-nav .ds-place { height: 29px; }
+  .ds-nav .ds-library-label, .ds-nav .ds-list-label { margin-top: 12px; }
+}
+@media (max-width: 849px) {
+  :root[data-shell='sidebar'] { --reader-tools-height: 40px; }
+  :root[data-shell='sidebar'] .navbar-reader-slot .pdf-view-tools {
+    height: var(--reader-tools-height);
+    background: var(--panel);
+    right: 8px;
+  }
+  :root[data-shell='sidebar'] .pdf-overlay[data-shell][data-tools] { top: calc(var(--shell-toolbar-height) + var(--reader-tools-height)); }
+}
+.ds-account .navbar-avatar.navbar-avatar--fallback {
+  background: var(--window);
+  border: var(--seam);
+  color: var(--text-secondary);
+  font: 500 .6875rem/1 var(--font-body);
+}

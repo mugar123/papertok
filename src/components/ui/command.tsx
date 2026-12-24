@@ -1,6 +1,7 @@
 import type { StyledProps } from './props.ts';
 import type { ComponentProps, CSSProperties, ReactNode } from 'react';
 
+import { useId } from 'react';
 import { Command as CommandPrimitive } from 'cmdk';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import { cn } from '../../lib/utils.ts';
@@ -103,6 +104,7 @@ function CommandInput({ className, wrapperClassName, wrapperStyle, children, ...
     >
       <MagnifyingGlass size={16} className="shrink-0 text-muted-foreground" />
       <CommandPrimitive.Input
+        aria-haspopup="grid"
         className={cn(
           // 16px, not 15: iOS Safari auto-zooms the page when a focused
           // field's font is under 16px, and this field opens autoFocused —
@@ -119,6 +121,12 @@ function CommandInput({ className, wrapperClassName, wrapperStyle, children, ...
   );
 }
 
+// cmdk's List slot needs a component so it can insert its sizing element.
+// A grid exposes the command and its optional button in distinct cells.
+function CommandGrid({ children }: { children?: ReactNode }) {
+  return <div role="grid">{children}</div>;
+}
+
 /**
  * `svh`, not `dvh`: this is the scrolled results list itself
  * (`overflow-y-auto`), and nothing here transitions its `max-height` the way
@@ -129,12 +137,15 @@ function CommandInput({ className, wrapperClassName, wrapperStyle, children, ...
  * open, actively-scrolled list, at the cost of not reclaiming the extra room
  * once the bar hides — the safer trade for a live scroll container.
  */
-function CommandList({ className, ...props }: StyledProps<typeof CommandPrimitive.List>) {
+function CommandList({ className, children, ...props }: StyledProps<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
+      asChild
       className={cn('max-h-[60svh] overflow-y-auto overflow-x-hidden p-1', className)}
       {...props}
-    />
+    >
+      <CommandGrid>{children}</CommandGrid>
+    </CommandPrimitive.List>
   );
 }
 
@@ -142,9 +153,15 @@ function CommandEmpty(props: ComponentProps<typeof CommandPrimitive.Empty>) {
   return <CommandPrimitive.Empty className="px-4 py-8 text-center text-sm text-muted-foreground" {...props} />;
 }
 
-function CommandGroup({ className, ...props }: StyledProps<typeof CommandPrimitive.Group>) {
+// cmdk's Group always creates a listbox group. Search filters its own rows,
+// so only the group markers for keyboard jumps and heading scroll are needed.
+function CommandGroup({ className, heading, children, ...props }: ComponentProps<'div'> & { heading?: ReactNode }) {
+  const headingId = useId();
   return (
-    <CommandPrimitive.Group
+    <div
+      cmdk-group=""
+      role="rowgroup"
+      aria-labelledby={heading ? headingId : undefined}
       className={cn(
         'overflow-hidden p-1 text-foreground',
         '[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5',
@@ -154,7 +171,10 @@ function CommandGroup({ className, ...props }: StyledProps<typeof CommandPrimiti
         className,
       )}
       {...props}
-    />
+    >
+      {heading && <div cmdk-group-heading="" aria-hidden="true" id={headingId}>{heading}</div>}
+      <div cmdk-group-items="">{children}</div>
+    </div>
   );
 }
 
@@ -184,9 +204,10 @@ function CommandGroup({ className, ...props }: StyledProps<typeof CommandPrimiti
  * on the field and moves rows via `aria-activedescendant`, so no real focus
  * ring is being hidden.
  */
-function CommandItem({ className, ...props }: StyledProps<typeof CommandPrimitive.Item>) {
+function CommandItem({ className, children, action, ...props }: StyledProps<typeof CommandPrimitive.Item> & { action?: ReactNode }) {
   return (
     <CommandPrimitive.Item
+      asChild
       className={cn(
         'relative flex cursor-pointer select-none items-center gap-3 px-2 py-2 text-sm',
         'data-[selected=true]:bg-[color-mix(in_srgb,var(--text-primary)_10%,var(--bg-card))]',
@@ -194,7 +215,12 @@ function CommandItem({ className, ...props }: StyledProps<typeof CommandPrimitiv
         className,
       )}
       {...props}
-    />
+    >
+      <div role="row">
+        <div role="gridcell" className="min-w-0 flex-1">{children}</div>
+        {action && <div role="gridcell" className="flex shrink-0 items-center">{action}</div>}
+      </div>
+    </CommandPrimitive.Item>
   );
 }
 

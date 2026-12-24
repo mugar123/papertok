@@ -12,8 +12,7 @@ interface ListName {
  * Takes the reader back to the index of lists the way they left it: scrolled
  * to the same place, with focus on the list they had open.
  *
- * The page swaps the index and an open list in one AnimatePresence, and that
- * swap puts the window at the top in both directions. Without this, closing a
+ * Opening a list puts the window at the top. Without this, closing a
  * list leaves the reader at the top of the index, with focus on <body>.
  */
 export function createIndexReturn(view: IndexView) {

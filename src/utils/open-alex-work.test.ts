@@ -18,6 +18,21 @@ const work = (source: NonNullable<OpenAlexWork['primary_location']>['source']): 
   primary_location: { is_published: true, landing_page_url: 'https://doi.org/10.1257/aer.20260001', source },
 });
 
+test('every work mapper retains a usable ORCID even when the author has no OpenAlex id', () => {
+  const record: OpenAlexWork = {
+    id: 'https://openalex.org/W7000000001',
+    authorships: [
+      { author: { display_name: 'Ada Researcher', orcid: 'https://orcid.org/0000-0002-1825-0097' } },
+      { author: { display_name: 'Grace Researcher', orcid: '0000-0002-1825-0098' } },
+    ],
+  };
+  for (const paper of [mapOpenAlexWork(record), formatOpenAlexWorkAsPaper(record), mapOpenAlexEnrichmentWork(record)?.enrichment]) {
+    assert.deepEqual(paper?.authors?.map(author => typeof author === 'string' ? undefined : author.orcid), [
+      '0000-0002-1825-0097', undefined,
+    ]);
+  }
+});
+
 test('every work mapper retains the work institutions and each author affiliation', () => {
   // Trimmed authorships captured from JEPA-ICL (W7239363374) on 2026-12-01.
   const uts = { id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', display_name: 'University of Technology Sydney' };

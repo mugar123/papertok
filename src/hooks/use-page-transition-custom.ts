@@ -1,8 +1,15 @@
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 import { directionForHistoryIndex } from '../utils/route-direction.ts';
 import { lateralTabDirection } from '../utils/tab-direction.ts';
 import { useFeedTabs } from './use-feed-tabs.ts';
+import { isReaderPageRoute } from '../components/pdf/cited-paper-route.ts';
+import { isDesktop } from '../services/desktop.ts';
+import { SETTINGS_PAGES, settingsPageAt, settingsPageHref } from '../components/settings/settings-pages.ts';
+
+/** The settings pages' place in the Mac app's toolbar, and the memory `lateralTabDirection` keeps for them. */
+const SETTINGS_TAB_ORDER = SETTINGS_PAGES.map(settingsPageHref);
+const settingsTabMemory: { index?: number; direction?: number | null } = {};
 
 /**
  * Computed once, in `App`, and read from here by every `PageTransition`.
@@ -19,7 +26,7 @@ import { useFeedTabs } from './use-feed-tabs.ts';
  * leaving and mis-reporting `data-nav-direction` for the rest of the run. One
  * caller, one answer, handed down.
  */
-const PageTransitionCustomContext = createContext<ReturnType<typeof usePageTransitionCustom>>({ direction: 0, lateral: false, historyDirection: 0 });
+const PageTransitionCustomContext = createContext<ReturnType<typeof usePageTransitionCustom>>({ direction: 0, lateral: false, historyDirection: 0, exploration: false });
 
 export const PageTransitionCustomProvider = PageTransitionCustomContext.Provider;
 
@@ -52,11 +59,8 @@ export function usePageTransitionCustomValue() {
  * context above for what a second caller does to the shared memory.
  */
 export function usePageTransitionCustom() {
-  // The index, not the type: this router reports POP for every navigation
-  // (measured on the tab bar — a push arrived as POP with the index at 1), so
-  // the type alone made every page a return. The index grows on a push,
-  // shrinks on a step back, holds on a replace; the type only stands in where
-  // there is no index at all.
+  // The index distinguishes Back from Forward. An explicit push can
+  // reuse the index of a desktop reader that closed on the same route.
   const historyDirection = directionForHistoryIndex(
     typeof window !== 'undefined' ? window.history.state?.idx : null,
     undefined,
@@ -70,9 +74,24 @@ export function usePageTransitionCustom() {
   // reader's custom feeds included.
   const feedTabs = useFeedTabs();
   const tabOrder = useMemo(() => feedTabs.map(tab => tab.path), [feedTabs]);
-  const lateral = lateralTabDirection(useLocation().pathname, undefined, tabOrder);
+  const location = useLocation();
+  // Both pages use the motion of the page on top. On Back that is the
+  // previous entry, even when the page being revealed is the feed.
+  const detail = isDesktop() && (/^\/(explorer|public\/entity|paper)\//.test(location.pathname) || isReaderPageRoute(location) || location.state?.fromAgent === true);
+  const [entry, setEntry] = useState({ key: location.key, detail, previousDetail: false });
+  if (entry.key !== location.key) setEntry({ key: location.key, detail, previousDetail: entry.detail });
+  const exploration = historyDirection === -1 ? entry.previousDetail : detail;
+  // In the Mac app the settings pages are toolbar tabs too (app.tsx keys each
+  // as its own route there), with a memory of their own. Both bars answer on
+  // every render, so each forgets where it was when the reader leaves it.
+  const feedStep = lateralTabDirection(location.pathname, undefined, tabOrder);
+  const page = settingsPageAt(location.pathname);
+  const settingsStep = lateralTabDirection(page ? settingsPageHref(page) : location.pathname, settingsTabMemory, isDesktop() ? SETTINGS_TAB_ORDER : []);
+  // A chat link can lead to another visible feed tab. While it covers
+  // the reader (and on Back), its depth takes precedence over tab order.
+  const lateral = exploration ? null : feedStep ?? settingsStep;
   // An explicit still navigation suppresses motion without losing the
   // history direction used for scroll restoration.
-  if (useLocation().state?.pageMotion === 'still') return { direction: 0, lateral: false, still: true, historyDirection };
-  return { direction: lateral ?? historyDirection, lateral: lateral !== null, historyDirection };
+  if (location.state?.pageMotion === 'still') return { direction: 0, lateral: false, still: true, historyDirection };
+  return { direction: lateral ?? historyDirection, lateral: lateral !== null, historyDirection, exploration };
 }

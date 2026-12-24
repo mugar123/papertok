@@ -17,6 +17,11 @@
   color: var(--text-primary);
 }
 
+/* Both layouts retain their formatting context. Clipping the spare to zero keeps its text
+   outside native Find and selection without invalidating the paper's MathML renderers. */
+.ft-version-layout { display: flow-root; overflow-y: clip; contain: layout style; }
+.ft-version-layout:is([data-reader-staged], [data-reader-covered]) { height: 0; }
+
 .ft-kicker {
   margin: 0 0 var(--space-3);
   font: 500 11px/1.4 var(--font-mono);
@@ -32,8 +37,26 @@
   text-wrap: balance;
 }
 
+.ft-pdf-only {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-block: var(--space-5);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ft-pdf-only p {
+  flex: 1 1 16rem;
+  margin: 0;
+  font: var(--fs-sm)/1.5 var(--font-body);
+}
+
 .ft-warning {
   margin: 0 0 var(--space-5);
+}
+.ft-pdf-only,
+.ft-warning {
   padding: var(--space-3);
   border-left: 3px solid var(--border-strong);
   background: var(--bg-sunken);
@@ -79,6 +102,14 @@
 .ft-article a { color: var(--text-primary); text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
 .ft-article a[href^="#"] { --ft-link: var(--accent-teal); text-decoration-line: underline; text-decoration-color: color-mix(in srgb, var(--ft-link) 45%, transparent); text-decoration-thickness: 1.5px; }
 .ft-article a[data-cites] { --ft-link: var(--accent-secondary); }
+:root[data-platform='macos'] .ft-article a[data-cites] {
+  text-decoration-color: color-mix(in srgb, var(--ft-link) 42%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  @media (hover: hover) and (pointer: fine) {
+    &:hover { color: var(--ft-link); background: var(--link-wash); }
+  }
+}
 @media (hover: hover) and (pointer: fine) {
   .ft-article a[href^="#"]:hover { text-decoration-color: var(--ft-link); }
 }
@@ -96,10 +127,20 @@
   overflow-x: auto;
   overflow-y: hidden;
 }
-.ft-equation .ft-math, .ft-equation .ft-formula-image, .ft-equation .ft-tex { flex: 1; text-align: center; }
+.ft-equation-body { flex: 1; text-align: center; }
+.ft-equation-body > .ft-math { display: inline-block; }
+.ft-equation-body .katex-display { margin: 0; }
+.ft-equation-body .katex-display > .katex > .katex-html > .tag {
+  position: static;
+  margin-inline-start: var(--space-2);
+}
+.ft-equation-body .tag:has(.eqn-num),
+.ft-equation:has(> .ft-label) .katex-html > .tag,
+.ft-equation:has(> .ft-label) .tml-tag { display: none; }
+.ft-equation-body .mml-eqn-num::before { content: none; }
 /* A browser does not break MathML across lines as KaTeX's markup breaks, so a
    long inline formula scrolls on its own rather than widening the page. */
-:not(.ft-equation) > .ft-math:has(> math) {
+:not(.ft-equation-body) > .ft-math:has(> math) {
   display: inline-block;
   max-width: 100%;
   padding-block: 0.15em;
@@ -107,16 +148,20 @@
   overflow-y: hidden;
   vertical-align: middle;
 }
+/* In the Mac app only a formula measured wider than its line (`data-wide`,
+   full-text-article.tsx) is a scroll box: WebKit paints each scroll box apart,
+   which for every short formula of a long paper made painting the text nearly
+   twice as slow. */
+:root[data-platform='macos'] :not(.ft-equation-body) > .ft-math:not([data-wide]):has(> math) { overflow: visible; }
 .ft-math > math { font-size: 1.09em; }
 .ft-equation .ft-math > math { font-size: 1.13em; }
 .ft-math .tml-eqn::before { content: none; }
 .ft-formula-image { display: inline-block; max-height: 2.4em; vertical-align: middle; }
 .ft-equation .ft-formula-image { max-height: none; max-width: 100%; }
 .ft-copy { flex-shrink: 0; color: var(--text-tertiary); }
-.ft-copy[data-copied] { color: var(--accent-success); }
 @media (hover: hover) and (pointer: fine) {
   .ft-copy { opacity: 0; transition: opacity 150ms ease; }
-  :is(.ft-equation, .ft-figure-frame):hover .ft-copy, .ft-copy:focus-visible, .ft-copy[data-copied] { opacity: 1; }
+  :is(.ft-equation, .ft-figure-frame):hover .ft-copy, .ft-copy:focus-visible { opacity: 1; }
 }
 @media (pointer: coarse) {
   .ft-copy { min-width: 44px; min-height: 44px; }
@@ -136,6 +181,9 @@
   border-radius: var(--radius-md);
 }
 .ft-figure img[width] { box-sizing: border-box; width: 100%; }
+/* With both sizes known, the ratio they give holds the picture's own box before it
+   has loaded, as it does after, so its arrival moves nothing below it. */
+.ft-figure img[width][height] { box-sizing: content-box; width: calc(100% - 2 * var(--space-3) - 2px); }
 .ft-figure-frame .ft-copy { position: absolute; top: var(--space-2); right: var(--space-2); background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-subtle); }
 .ft-figure figcaption, .ft-table figcaption {
   font-size: var(--fs-sm);
@@ -233,9 +281,58 @@
   60% { opacity: 1; }
   to { background-position: 0 0; opacity: 0; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .ft-article [data-landed]::before { background: color-mix(in srgb, var(--text-primary) 6%, transparent); animation: fadeOut 900ms var(--ease-out) both; }
+.ft-article [data-landed="reduced"]::before {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  animation: fadeOut 900ms var(--ease-out) both;
 }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-platform='macos']) .ft-article [data-landed]::before { background: color-mix(in srgb, var(--text-primary) 6%, transparent); animation: fadeOut 900ms var(--ease-out) both; }
+  :root[data-platform='macos'] .ft-article [data-landed=""]::before { background: none; }
+}
+/* A passage Undo restored (reader-document-motion.ts) wears the Ink Wash over its words, like the
+   landing above: still on its first painted frame, held 200ms once that frame is painted, then
+   gone over 700ms. Only its opacity changes, so Reduce Motion keeps it; without animation it
+   never shows. */
+.ft-article [data-restored] { position: relative; }
+.ft-article [data-restored]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+  pointer-events: none;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  opacity: 0;
+  animation: fadeOut 700ms linear 200ms backwards paused;
+}
+/* Where Undo only took text out, and it was in view, a 2px rule in --border-strong lies across
+   the free space between the boxes that now meet (a figure counts whole, image and caption),
+   halfway, over no words or images. The script places it (--seam-top) from the box that draws
+   it. It shares the wash's clock and closes to its centre as it fades; Reduce Motion keeps the
+   fade alone. */
+.ft-article [data-seam] { position: relative; }
+.ft-article [data-seam]::before {
+  content: '';
+  position: absolute;
+  top: var(--seam-top, 0);
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  pointer-events: none;
+  background: var(--border-strong);
+  opacity: 0;
+  animation: ftSeamClose 700ms var(--ease-in-out) 200ms backwards paused, fadeOut 700ms linear 200ms backwards paused;
+}
+@keyframes ftSeamClose {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ft-article [data-seam]::before { animation: fadeOut 700ms linear 200ms backwards paused; }
+}
+/* After the overrides above, which would pause them again. */
+.ft-article [data-restored='running']::after,
+.ft-article [data-seam='running']::before { animation-play-state: running; }
 
 
 .ft-section, .ft-subsection, .ft-abstract .ft-kicker { scroll-margin-top: var(--space-6); }
@@ -304,3 +401,309 @@
   .ft-peek-head button { min-width: 44px; min-height: 44px; }
   .ft-peek-links a, .ft-peek-retry { min-height: 44px; }
 }
+
+.ft-tray-backdrop { display: none; }
+.ui-drawer-viewport.ft-tray-viewport { z-index: 12111; pointer-events: none; }
+/* A reference stays near the bottom of the reader. The heading and abstract
+   have one scroll area, with the controls reachable on either side of it. */
+.ui-drawer-popup.ft-tray {
+  --drawer-enter-ms: 200ms;
+  --bleed: 0px;
+  --tray-gap: clamp(8px, 2dvh, 16px);
+  pointer-events: auto;
+  width: min(44rem, calc(100% - var(--space-6)));
+  max-height: min(calc(100dvh - var(--title-height, 40px) - 2 * var(--tray-gap)), max(22rem, 62dvh));
+  margin-bottom: var(--tray-gap);
+  padding: var(--space-4) var(--space-4) var(--space-5);
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-floating);
+}
+.ui-drawer-popup.ft-tray:is([data-starting-style], [data-ending-style]) {
+  transform: translateY(calc(100% + var(--tray-gap) + 2px));
+}
+.ft-tray-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.ft-tray-body p { margin: 0; }
+.ft-tray-nav, .ft-tray-links { padding-inline: 4px; }
+.ft-tray-nav, .ft-tray-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ft-tray-nav {
+  flex: none;
+  color: var(--text-secondary);
+  font: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+.ft-tray-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-md);
+  background: var(--row);
+  color: var(--tint-blue-fg);
+}
+.ft-tray-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--section);
+  color: var(--text-primary);
+}
+.ft-tray-year, .ft-tray-count {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--row);
+}
+.ft-tray-count .sk-block { width: 10ch; height: .75em; margin-block: .375em; }
+.ft-tray-nav button { flex: none; margin: 0 -4px 0 auto; }
+.ft-tray-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: var(--space-3);
+  margin-block: -4px;
+  padding: 4px;
+}
+.ft-tray-title {
+  margin: 0;
+  font: 600 1.125rem/1.35 var(--font-body);
+  letter-spacing: -.025em;
+  text-wrap: pretty;
+}
+.ft-tray-placeholder { width: min(28rem, 80%); height: 1.125rem; margin-block: 4px; }
+.ft-tray-authors, .ft-tray-venue, .ft-tray-message, .ft-tray-citation {
+  color: var(--text-secondary);
+  font: var(--body);
+}
+.ft-tray-body .ft-tray-authors { margin-top: 6px; line-height: 1.65; }
+.ft-tray-body .ft-tray-title + .ft-tray-citation { margin-top: var(--space-2); }
+.ft-tray-authors a { color: inherit; text-decoration: none; }
+.ft-tray-body .ft-tray-venue {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ft-tray-venue svg { flex: none; margin-top: 2px; }
+.ft-tray-excerpt {
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background-color: var(--row);
+  font: 400 .875rem/1.56 var(--font-body);
+  color: var(--text-primary);
+}
+.ft-tray-abstract, .ft-tray-citation, .ft-tray-title { user-select: text; }
+.ft-tray-body:not([data-details]) :is(.ft-tray-abstract, .ft-tray-citation),
+.ft-tray-body:not([data-details]):has(.ft-tray-more) .ft-tray-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ft-tray-lines { display: grid; align-items: center; grid-auto-rows: 1lh; }
+.ft-tray-lines .sk-block { height: .65em; }
+.ft-tray-lines .sk-block:last-child { width: 64%; }
+.ft-tray-message { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.ft-tray-links {
+  flex: none;
+  flex-wrap: wrap;
+  margin-top: var(--space-1);
+}
+.ft-tray-links > :is(a, button) { font: var(--control); min-height: 32px; border-radius: var(--radius-md); }
+.ft-tray-links .ft-tray-more { min-width: 6.5rem; border-color: var(--border-default); background: transparent; }
+.ft-tray-more[aria-expanded=true] svg { rotate: 180deg; }
+/* A long DOI gives up space before it crowds out a shorter arXiv ID. */
+.ft-tray-sources {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, max-content);
+  gap: var(--space-2);
+  margin-left: auto;
+  min-width: 0;
+}
+.ft-tray-source {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  min-height: 28px;
+  color: var(--tint-blue-fg);
+  text-decoration: none;
+  font: var(--control);
+}
+.ft-tray-source > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ft-tray-source svg { flex: none; }
+@media (hover: hover) {
+  .ft-tray-authors a:hover, .ft-tray-source:hover { color: var(--tint-blue-fg); text-decoration: underline; text-underline-offset: 3px; }
+  .ft-tray-links .ft-tray-more:hover { background-color: var(--row-hover); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ft-tray-more svg { transition: rotate 160ms var(--ease-out); }
+  .ft-tray-count, .ft-tray-abstract, .ft-tray-venue, .ft-tray-authors > span:nth-child(n+5) { animation: fadeIn 140ms var(--ease-out); }
+}
+@media (max-width: 34rem), (max-height: 430px) {
+  .ui-drawer-popup.ft-tray { padding: var(--space-3) var(--space-2); width: min(44rem, calc(100% - var(--space-4))); }
+  .ft-tray-body { gap: var(--space-2); }
+  .ft-tray-nav { gap: 6px; }
+  .ft-tray-title { font: var(--title); }
+  .ft-tray-excerpt { font: var(--body); padding: 10px var(--space-3); }
+  .ft-tray-links { margin: 0; gap: var(--space-1) var(--space-2); }
+}
+@media (max-width: 27rem) {
+  .ft-tray-sources { flex-basis: 100%; }
+  .ft-tray-links > :is(a, button) { flex: 1 1 auto; padding-inline: var(--space-2); }
+}
+@media (max-width: 21rem) {
+  .ft-tray-mark { display: none; }
+  .ft-tray-nav { gap: var(--space-1); }
+}
+@media (pointer: coarse) {
+  .ft-tray-nav button, .ft-tray-links :is(a, button) { min-height: 44px; }
+  .ft-tray-nav button { min-width: 44px; }
+}
+/* At high zoom, even the controls can be taller than the window. Keep
+   the close button in reach and scroll the citation and actions together. */
+@media (max-height: 15rem), (max-width: 18.5rem) {
+  .ui-drawer-popup.ft-tray {
+    --tray-gap: 4px;
+    width: min(44rem, calc(100% - var(--space-2)));
+    padding: var(--space-1);
+  }
+  .ft-tray-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scroll-padding-block: 44px 4px;
+  }
+  .ft-tray-nav {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background-color: var(--panel);
+    padding-block: 4px;
+  }
+  .ft-tray-nav button { margin-right: 0; }
+  /* Anchor the focused action as the abstract above it grows. */
+  .ft-tray-content { flex: none; overflow: visible; overflow-anchor: none; }
+  .ft-tray-links { padding-bottom: 4px; }
+}
+@media (max-width: 18rem) {
+  .ft-tray-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+  .ft-tray-count { grid-row: 2; grid-column: 1 / 3; justify-self: start; }
+  .ft-tray-nav button { grid-column: 3; grid-row: 1 / 3; }
+  .ft-tray-body { scroll-padding-top: 60px; }
+  .ft-tray-sources { grid-auto-flow: row; }
+}
+/* The reader holds under a page opened from this tray (paper-reader.css),
+   and the tray holds with it, where it is and without the dimming, which
+   would let the text under the sheet show through; clipped away on the last
+   frame, as the reader is. Its links are out of the pointer's reach
+   meanwhile, in the strip the arriving page has not covered yet. */
+.ui-drawer-popup.ft-tray[data-exit='hold'] {
+  pointer-events: none;
+  animation: readerCovered var(--page-enter-ms) step-end both;
+}
+.ui-drawer-popup.ft-tray[data-exit='hold']:not([data-live='hold']) {
+  animation-play-state: paused;
+}
+/* Kept with the reader parked under the page (full-text-article.tsx): closed for the primitive, which
+   marks it `hidden`, but laid out where it was. It closes for the park without its slide down, which
+   nobody would see, and opens again on Back without its slide up: it was there all along. */
+.ui-drawer-popup.ft-tray[data-kept][hidden] {
+  display: flex;
+}
+.ui-drawer-popup.ft-tray[data-exit='hold'][data-ending-style],
+.ui-drawer-popup.ft-tray[data-arrival='reveal'][data-starting-style] {
+  transform: translateY(var(--drawer-swipe-movement-y));
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-drawer-popup.ft-tray, .ft-tray-backdrop { transition-duration: 0s; }
+  .ui-drawer-popup.ft-tray[data-exit='hold'] { animation-duration: var(--page-reduced-ms); }
+}
+
+.ft-figure-recovery {
+  margin-block: var(--space-3);
+  color: var(--text-secondary);
+  font: var(--fs-sm)/1.5 var(--font-body);
+}
+.ft-figure-unavailable {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-block: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+}
+.ft-figure-message { min-width: 0; overflow-wrap: anywhere; }
+.ft-figure-message > p { margin: 0; color: var(--text-primary); font-weight: var(--fw-medium); }
+.ft-figure-recovery[data-expanded] {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.ft-figure-recovery[data-expanded] .ft-figure-unavailable {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-top: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  padding: var(--space-2) var(--space-3);
+}
+.ft-figure-page-number {
+  display: inline-block;
+  margin-left: var(--space-3);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font: var(--fs-xs)/1.4 var(--font-mono);
+}
+.ft-figure-recovery > p,
+.ft-figure-recovery .ft-pdf-figure-preview > p:not(.visually-hidden) {
+  margin: 0;
+  padding: var(--space-4);
+}
+.ft-figure-recovery .ft-pdf-figure { margin: 0; }
+.ft-figure-recovery canvas:not([hidden]) {
+  display: block;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ft-figure-recovery[data-animate] :is(canvas:not([hidden]), .ft-figure-page-number) {
+    transition: opacity 180ms var(--ease-out);
+    @starting-style { opacity: 0; }
+  }
+}
+.ft-figure-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.ft-figure-actions:empty { display: none; }
+.ft-figure-actions > :is(button, a) {
+  min-height: var(--space-8);
+  height: auto;
+  padding-block: var(--space-1);
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 42rem) {
+  .ft-figure-unavailable { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .ft-figure-actions { grid-column: 2; }
+  .ft-figure-recovery[data-expanded] .ft-figure-actions { grid-column: 1 / -1; justify-content: space-between; }
+}
+
+.ft-local-figure-loading { margin-block: var(--space-3); display: grid; place-items: center; width: 100%; color: var(--text-secondary); font-family: var(--font-body); font-size: var(--fs-sm); }

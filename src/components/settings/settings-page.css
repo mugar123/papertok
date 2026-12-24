@@ -347,6 +347,18 @@
   color: #cc2936;
 }
 
+.settings-brand-plate--overleaf {
+  color: #47a141;
+}
+
+/* A row with two actions keeps them together at its end. */
+.settings-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
 .settings-account-id {
   position: relative;
   max-width: 100%;
@@ -728,4 +740,256 @@
   .settings-levels button {
     transition: none;
   }
+}
+
+/* ── The Mac app ──
+   The window's toolbar holds the pages as tabs (settings-pages-nav.tsx), so
+   the page drops its own title and rail and is one column of panels, the
+   width of a Mac settings pane. The title stays for assistive technology. */
+:root[data-platform='macos'] .settings-page {
+  --settings-panel-line: var(--border-subtle);
+  width: 100%;
+  padding: calc(var(--nav-total) + var(--space-6)) var(--edge) var(--space-12);
+  background: var(--panel);
+
+  .settings-shell { width: min(45rem, 100%); }
+  .settings-section { margin-top: var(--space-6); }
+  .settings-content > :nth-child(1 of .settings-section) { margin-top: 0; }
+  .settings-section-heading { margin-bottom: var(--space-3); }
+  .settings-section-heading h2 {
+    margin: 0;
+    font: 560 1.125rem/1.35 var(--font-body);
+    letter-spacing: -.02em;
+  }
+  .settings-content > :nth-child(1 of .settings-section) .settings-section-heading h2 {
+    font: 575 1.5rem/1.25 var(--font-body);
+    letter-spacing: -.03em;
+  }
+  .settings-method-name, .settings-row-content h3, .profile-switch-label, .settings-level-copy strong {
+    color: var(--text-primary);
+    font: 575 var(--fs-sm)/1.45 var(--font-body);
+  }
+  .settings-section-heading p, .settings-level-copy span, .profile-switch-hint, .settings-row-content > p {
+    color: var(--text-secondary);
+    font: var(--body);
+  }
+  .settings-section-heading p, .settings-row-content { overflow-wrap: anywhere; }
+  .settings-list, .settings-levels, .profile-fields {
+    border: 0;
+    background: var(--row);
+    border-radius: var(--radius-xl);
+  }
+  .settings-list { padding-inline: var(--space-4); }
+  .settings-row {
+    min-height: 52px;
+    padding-block: var(--space-3);
+    gap: var(--space-3);
+  }
+  .settings-row.settings-row-inline { padding-block: var(--space-2); }
+  .settings-account-id { font: var(--body); white-space: normal; text-align: right; overflow-wrap: anywhere; }
+  .settings-method-name > svg { flex: none; }
+  .settings-row.settings-connection { grid-template-columns: 2rem minmax(0, 1fr) auto; }
+  .settings-connection-mark {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    color: var(--text-secondary);
+    background-color: var(--inset);
+    border-radius: var(--radius-md);
+  }
+  .settings-connection-mark > svg { width: 1.25rem; height: 1.25rem; }
+  .settings-connection-mark .settings-brand-plate { border: 0; width: 100%; height: 100%; }
+  .settings-connection-mark .settings-brand-plate svg { width: 1.375rem; height: 1.375rem; }
+  .settings-row-action[data-slot='button'] {
+    font: 500 .8125rem/1.4 var(--font-body);
+    min-height: 2rem;
+    gap: 6px;
+  }
+  :is(.settings-row-inline, .settings-row-side, .settings-connection, .agent-settings-heading) .settings-row-action {
+    border-color: var(--border-default);
+    background: var(--panel);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+  }
+  [aria-labelledby='settings-danger-heading'] .settings-row-action {
+    color: var(--tint-red-fg);
+    border-color: var(--tint-red-line);
+    background-color: var(--tint-red-bg);
+  }
+  .settings-levels { padding: var(--space-1); gap: 2px; }
+  .settings-levels button { border-radius: var(--radius-md); padding: var(--space-3); }
+  .settings-levels button[data-checked] { background: var(--panel); border-color: transparent; box-shadow: var(--frame); }
+  .settings-levels button:not([data-checked]) .settings-level-radio { border-color: var(--text-tertiary); }
+  .settings-row-pill, .settings-status { font: var(--caption); letter-spacing: 0; text-transform: none; }
+  .settings-status { border-radius: var(--radius-sm); }
+  .settings-count { font: var(--caption); color: var(--text-secondary); }
+  .settings-interest-summary > span {
+    max-width: 100%;
+    border-radius: var(--radius-sm);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    color: color-mix(in srgb, var(--area-accent) 78%, var(--text-primary));
+  }
+  .profile-fields { gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+  .profile-fields > [role='status'] { color: var(--text-secondary); font: var(--body); }
+  .profile-fields > button, .agent-settings-status .empty-state-actions button {
+    justify-self: start;
+    height: auto;
+    min-height: 2rem;
+    font: var(--section);
+    border-color: var(--border-default);
+    background-color: var(--panel);
+  }
+  .profile-fields > [role='status']:empty { position: absolute; }
+  .profile-switch + .profile-switch { padding-top: var(--space-3); }
+  .settings-toggle { height: 1.375rem; }
+  .settings-toggle:not([data-checked]) { border-color: var(--text-tertiary); }
+  :is(h2, button, [tabindex], a) {
+    scroll-margin-block: calc(var(--nav-total) + var(--space-2)) var(--space-2);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .profile-fields > button:hover, .agent-settings-status .empty-state-actions button:hover { background-color: var(--row-hover); }
+    [aria-labelledby='settings-danger-heading'] .settings-row-action:hover { background-color: var(--tint-red-line); }
+    :is(.settings-row-inline, .settings-row-side, .settings-connection, .agent-settings-heading) .settings-row-action:not([data-disabled]):hover,
+    .settings-levels button:not([data-checked]):hover { background-color: var(--row-hover); }
+  }
+
+  @media (max-width: 700px) {
+    .settings-list { padding-inline: var(--space-3); }
+    .settings-row { column-gap: var(--space-2); }
+    .profile-fields { padding-inline: var(--space-3); }
+  }
+
+  @media (max-width: 520px) {
+    .settings-row.settings-connection { grid-template-columns: 2rem minmax(0, 1fr); }
+    .settings-connection-mark { align-self: start; }
+    .settings-connection > :is(.settings-row-action, .settings-row-actions) {
+      grid-column: 2;
+      justify-self: start;
+      justify-content: flex-start;
+    }
+    .settings-row-tags { grid-column: 1 / -1; }
+  }
+}
+
+:root[data-platform='macos'] :is(.settings-pages-sheet, .eim-modal, .settings-sheet) {
+  background: var(--panel);
+  &.eim-modal {
+    max-height: min(90dvh, calc(100dvh - 3.5rem));
+    box-shadow: var(--shadow-xl);
+  }
+  .settings-pages-title { font: var(--title); }
+  .settings-pages-list a { border-radius: var(--radius-md); font: var(--body); }
+  .settings-pages-list a.is-active { background: var(--selected); }
+  .eim-header {
+    padding: var(--space-4) var(--space-12) var(--space-4) var(--space-5);
+    border-bottom: var(--seam);
+    h2 { margin: 0 0 var(--space-1); }
+  }
+  .eim-body:not(.fsd-body) { padding: var(--space-5); }
+  .eim-rail-list {
+    gap: 2px;
+    background: var(--row);
+    border: 0;
+    border-radius: var(--radius-xl);
+    scroll-padding-block: var(--space-1);
+  }
+  .eim-rail-tab {
+    flex: none;
+    min-height: 2rem;
+    height: auto;
+    font: var(--body);
+    border-radius: var(--radius-md);
+    padding: 6px var(--space-2);
+    gap: var(--space-2);
+    white-space: normal;
+  }
+  .eim-rail-tab[data-active] { font-weight: 550; }
+  .eim-rail-tab > svg { width: 1rem; height: 1rem; }
+  .eim-rail-label { overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+  .eim-area { scroll-padding-block: var(--space-1); }
+  .eim-rail > .eim-area { padding: var(--space-1); }
+  .eim-rail { grid-template-columns: min(17rem, 37%) minmax(0, 1fr); gap: var(--space-4); }
+  .eim-subcats { gap: var(--space-2); }
+  .eim-area-title { font: var(--section); }
+  .eim-area-count { font: var(--caption); }
+  .eim-area-header { flex-wrap: wrap; }
+  .eim-area-header [data-slot='button'] {
+    border-color: var(--border-default);
+    background: var(--row);
+    font: var(--control);
+  }
+  .eim-pill {
+    font: var(--control);
+    border-radius: var(--radius-md);
+    min-height: 2rem;
+    padding: 6px 10px;
+    overflow-wrap: anywhere;
+  }
+  .eim-pill:not([data-pressed]) { background-color: var(--row); }
+  .eim-footer {
+    padding: var(--space-3) var(--space-5);
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .eim-selected-count { margin-right: auto; font: var(--caption); }
+  .eim-footer [data-slot='button'] {
+    height: auto;
+    min-height: 2rem;
+    padding: 6px var(--space-3);
+    font: 525 .8125rem/1.4 var(--font-body);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .eim-pill:hover:not([data-pressed]), .eim-area-header [data-slot='button']:hover { background-color: var(--row-hover); }
+  }
+  @media (max-height: 32rem) {
+    .eim-header { padding-block: var(--space-2); }
+    .eim-body:not(.fsd-body) { padding: var(--space-3); }
+    .eim-footer { padding-block: var(--space-2); }
+  }
+}
+
+:root[data-platform='macos'] :is(.agent-settings-dialog, .delete-account-dialog, .orcid-disconnect-dialog, .following-unfollow-dialog) {
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-3);
+  padding: var(--space-5);
+  overflow-wrap: anywhere;
+
+  [data-slot='dialog-title'] { margin-right: var(--space-6); }
+  [data-slot='input'] { height: 2rem; min-height: 2rem; }
+  :is(.agent-settings-dialog-actions, .orcid-disconnect-actions, .delete-account-actions, .following-unfollow-actions) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+
+    button { min-height: 2rem; height: auto; font: 525 .8125rem/1.4 var(--font-body); padding: 6px var(--space-3); }
+  }
+
+  @media (max-height: 30rem) {
+    padding: var(--space-4);
+  }
+}
+
+:root[data-shell='sidebar'] .settings-heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+:root[data-shell='sidebar'] .settings-layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+:root[data-shell='sidebar'] :is(.settings-index, .settings-switcher) {
+  display: none;
 }

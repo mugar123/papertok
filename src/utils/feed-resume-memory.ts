@@ -16,8 +16,9 @@ type FeedResume = { scrollTop: number; index: number; paperId: string | null };
  *
  * sessionStorage, not localStorage: the place belongs to this tab and to this
  * visit. A new tab starts at the top; a reload of this one does not. The
- * write happens once per settled scroll (`persist`), never per scroll event,
- * and only the paper id and the index are stored — a pixel offset is only
+ * write happens when the initial card is restored and once per settled scroll
+ * (`persist`), never per scroll event. Only the paper id and index are stored;
+ * a pixel offset is only
  * meaningful against the viewport that produced it, so a restored place
  * carries a token offset that says "somewhere to go back to" and nothing more.
  */

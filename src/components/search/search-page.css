@@ -499,3 +499,184 @@
     transform: translateY(12px);
   }
 }
+
+/* Keep the query in the window title bar as the landing page becomes
+   a set of results. An embedded search without a slot owns its field. */
+:root[data-platform='macos'] .dt-field {
+  width: 100%;
+  -webkit-app-region: no-drag;
+
+  .search-input-wrapper {
+    height: var(--title-control-height);
+    min-width: 0;
+    background: var(--bg-glass);
+    padding-inline: 9px 3px;
+  }
+  .search-input-wrapper:focus-within { border-color: var(--focus-ring); }
+  .search-input-wrapper .search-input {
+    font: var(--caption);
+    height: 24px;
+    background: transparent;
+  }
+  .search-input { color: var(--text-primary); }
+  .search-input::placeholder, .search-icon { color: var(--text-secondary); }
+  .search-clear-btn { width: 24px; min-width: 24px; height: 24px; }
+  @media (max-width: 480px) { .search-icon { display: none; } }
+  @media (max-width: 260px) {
+    .search-input-wrapper { padding-inline: 3px 0; gap: 0; }
+    .search-clear-btn { margin: 0; }
+  }
+}
+
+:root[data-platform='macos'] .search-page-container {
+  container: search / inline-size;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  background: var(--panel);
+  height: calc(100dvh - var(--nav-total) - var(--space-2));
+  .search-head, .search-results-list {
+    width: min(100%, 80rem);
+    padding-inline: var(--edge);
+    margin-inline: auto;
+  }
+  .search-head { padding-top: var(--space-6); }
+  .search-head > .search-input-wrapper { width: min(100%, 40rem); margin-bottom: var(--space-5); }
+  .search-head[data-landing] {
+    flex: 1;
+    overflow-y: auto;
+    padding-bottom: var(--space-5);
+  }
+  .search-results { padding: var(--space-5) 0 0; overscroll-behavior: contain; scrollbar-width: thin; }
+  .search-results::-webkit-scrollbar { display: block; }
+  .search-summary {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding-inline: 10px;
+    margin-bottom: 10px;
+  }
+  .search-summary h2 {
+    margin: 0;
+    font: 575 1.25rem/1.2 var(--font-body);
+    letter-spacing: -.025em;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .search-summary span, .search-choice small {
+    flex: none;
+    display: block;
+    font: var(--caption);
+    color: var(--text-secondary);
+  }
+  .search-tabs { overflow-x: auto; padding: 3px 8px; scrollbar-width: thin; }
+  .search-tabs [data-slot='tabs-list'] { max-width: none; }
+  .search-tabs [data-slot='tabs-trigger'] {
+    padding-inline: 9px;
+    transition: none;
+    &[data-disabled] { opacity: .5; cursor: default; }
+    span { color: var(--text-secondary); font-weight: 400; }
+  }
+  .search-section-title {
+    text-transform: none;
+    color: var(--text-secondary);
+    font: 600 .78125rem/1.5 var(--font-body);
+    letter-spacing: 0;
+    margin: 0 10px 6px;
+  }
+  .search-section .search-section-title { margin-bottom: 0; }
+  .search-landing, .search-filtered-results { display: grid; align-items: start; gap: 22px; grid-template-columns: minmax(0, 1fr); }
+  .search-column { display: grid; gap: var(--space-4); min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  @container search (min-width: 48rem) {
+    .search-landing,
+    .search-filtered-results:has(> .search-column + .search-column) { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+  }
+  .search-recent { display: flex; align-items: center; }
+  .search-recent, .search-choice { border-radius: var(--radius-lg); background: var(--row); }
+  .search-recent .search-choice { background: none; }
+  .search-recent .search-visual { color: var(--text-secondary); }
+  .search-choice {
+    justify-content: flex-start;
+    gap: var(--space-4);
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    padding: 9px 12px;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font: 550 .84375rem/1.3 var(--font-body);
+    letter-spacing: -.015em;
+    color: var(--text-primary);
+    transition: none;
+  }
+  .search-choice small { letter-spacing: 0; }
+  .search-remove { margin-right: 12px; color: var(--text-secondary); transition: none; }
+  @media (hover: hover) and (pointer: fine) {
+    .search-choice:hover, .search-recent:hover {
+      --inset: color-mix(in srgb, var(--text-primary) 5%, var(--row-hover));
+      background: var(--row-hover);
+    }
+    .search-recent:not(:hover, :focus-within) .search-remove { opacity: 0; }
+  }
+  .search-visual, .ee-author-icon {
+    flex: none;
+    grid-row: 1 / 3;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    background: var(--inset);
+    color: var(--tint-blue-fg);
+  }
+  .ee-author-icon img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+  .search-visual svg { width: 18px; height: 18px; color: inherit; }
+  .search-loading-line { animation: none; }
+  .search-section .list-row { padding: 9px 12px; border-radius: var(--radius-lg); }
+  .search-section .list-row-title { font-size: .84375rem; }
+  .search-section :is(.list-row-byline, .list-row-byline-btn) { font: var(--caption); }
+  .search-section, .search-loading-state { gap: 4px; }
+  .search-empty { font: var(--body); color: var(--text-secondary); overflow-wrap: anywhere; min-height: min(300px, 52dvh); }
+  .search-service-state { flex-wrap: wrap; }
+  .search-section[data-section='papers'] {
+    .list-row-content {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+    }
+    .list-row-head { display: contents; }
+    .list-row-title { grid-area: 1 / 1 / 2 / 3; }
+    .list-row-meta { grid-area: 2 / 1; margin-right: 7px; }
+    .list-row-aside { grid-area: 1 / 3 / 3; margin-left: 12px; white-space: nowrap; font: var(--caption); }
+    .list-row-byline-btn { grid-area: 2 / 2; min-width: 0; }
+    .list-row-authors-list { grid-column: 1 / -1; }
+    @container search (max-width: 28rem) {
+      .list-row-aside { grid-area: 3 / 1 / 4 / -1; margin-left: 0; }
+    }
+  }
+  .search-section .list-row-title-btn {
+    display: block;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    border-radius: var(--radius-sm);
+  }
+  .search-section .list-row-title-btn:focus-visible { outline-offset: 1px; }
+  .search-section .list-row-byline { margin-block: 0; }
+  @container search (max-width: 660px) {
+    .search-section .list-row, .search-choice { gap: 9px; }
+    .search-section .follow-toggle { min-width: 32px; width: 32px; padding-inline: 0; font-size: 0; gap: 0; }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='macos'] .search-filtered-results[data-fade] {
+    animation: search-content-in 160ms var(--ease-out);
+  }
+}
+
+@keyframes search-content-in {
+  from { opacity: 0; }
+}

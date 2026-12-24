@@ -1,7 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Check, Plus, X } from '@phosphor-icons/react';
+import { Check, Hash, Lightbulb, MagnifyingGlass, Plus, SquaresFour, Tag, User, X } from '@phosphor-icons/react';
+import { ProfileMark } from '../explorer/profile-mark.tsx';
+import { isDesktop } from '../../services/desktop.ts';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { Input } from '../ui/input.tsx';
+import { CATEGORIES } from '../../data/category-taxonomy.ts';
 import { searchAuthors, searchConcepts, searchJournals, searchLocalTopics } from '../../services/open-alex-service.ts';
 import type { OpenAlexAuthor, OpenAlexJournal, OpenAlexTopic } from '../../services/adapters/open-alex-types.ts';
 import { ingredientKey, ingredientLabel, type FeedIngredient } from '../../utils/custom-feeds.ts';
@@ -10,6 +15,7 @@ import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S, MOTION_FAST_S, animateSize, pulse
 
 const SEARCH_DELAY_MS = 320;
 const TOPIC_LIMIT = 6;
+const AREAS: FeedIngredient[] = Object.keys(CATEGORIES).map(id => ({ kind: 'area', id }));
 
 const COPY = {
   label: 'What goes in it',
@@ -90,7 +96,30 @@ function useRemoteResults(term: string) {
 /** A search result, and the line under its name: an author's institution, a journal's publisher, or what a keyword does. */
 type ResultItem = { ingredient: FeedIngredient; hint?: string };
 
+function useIngredientMenu() {
+  const menu = useDesktopMenu();
+  return (ingredient: FeedIngredient, chosen: boolean) => menu('Ingredient actions', (row, afterClose) => (
+    <>
+      <ContextMenuItem
+        aria-keyshortcuts={chosen ? 'Meta+Backspace' : 'Meta+Enter'}
+        onClick={() => afterClose(() => row.querySelector('button')?.click())}
+      >
+        {chosen ? <><X size={15} />Remove from feed</> : <><Plus size={15} />Add to feed</>}
+      </ContextMenuItem>
+      <ContextMenuCopy value={ingredientLabel(ingredient)}>{ingredient.kind === 'keyword' ? 'Copy query' : 'Copy name'}</ContextMenuCopy>
+    </>
+  ));
+}
+
+function SourceIcon({ ingredient }: { ingredient: FeedIngredient }) {
+  if (ingredient.kind === 'journal') return <ProfileMark type="journal" id={ingredient.id} size={24} iconSize={15} cachedOnly />;
+  const Icon = { area: SquaresFour, category: Tag, topic: Lightbulb, author: User, keyword: Hash }[ingredient.kind];
+  return <Icon size={15} aria-hidden="true" />;
+}
+
 function IngredientButton({ ingredient, chosen, onToggle, hint }: ResultItem & { chosen: boolean; onToggle: (ingredient: FeedIngredient) => void }) {
+  const menu = useIngredientMenu();
+  const desktop = isDesktop();
   const label = ingredient.kind === 'keyword' ? `“${ingredient.query}”` : ingredientLabel(ingredient);
   // The mark gives under the press the way Follow's icon does, once the
   // window has taken the ingredient in or out; a refused one does not move.
@@ -103,14 +132,15 @@ function IngredientButton({ ingredient, chosen, onToggle, hint }: ResultItem & {
     if (!reducedMotion) pulseIcon(markRef.current, chosen);
   }, [chosen, reducedMotion]);
   return (
-    <li>
+    <li {...menu(ingredient, chosen)}>
       <button type="button" className="feed-result" aria-pressed={chosen} onClick={() => onToggle(ingredient)}>
+        {desktop && <span className="feed-source-icon" aria-hidden="true"><SourceIcon ingredient={ingredient} /></span>}
         <span className="feed-result-mark" aria-hidden="true" ref={markRef}>{chosen ? <Check size={14} weight="bold" /> : <Plus size={14} />}</span>
         <span className="feed-result-text">
           <span className="feed-result-label">{label}</span>
           {hint && <span className="feed-result-hint">{hint}</span>}
         </span>
-        <span className="feed-kind">{KIND[ingredient.kind]}</span>
+        <span className={desktop ? 'visually-hidden' : 'feed-kind'}>{KIND[ingredient.kind]}</span>
       </button>
     </li>
   );
@@ -148,6 +178,10 @@ export default function IngredientPicker({ ingredients, suggestions, notice, onT
   onToggle: (ingredient: FeedIngredient) => void;
   onRemove: (key: string) => void;
 }) {
+  const menu = useIngredientMenu();
+  const desktop = isDesktop();
+  const browseAreas = desktop && !suggestions.length;
+  const startingPoints = browseAreas ? AREAS : suggestions;
   const labelId = useId();
   const hintId = useId();
   const noticeId = useId();
@@ -167,7 +201,7 @@ export default function IngredientPicker({ ingredients, suggestions, notice, onT
   // Reduced motion keeps the fade and drops the rise; MotionConfig only
   // stills framer's own transform values, not a `transform` string.
   const reducedMotion = useReducedMotion();
-  const chipOffset = reducedMotion ? 'none' : 'translateY(8px)';
+  const chipOffset = reducedMotion ? 'none' : desktop ? 'translateY(4px)' : 'translateY(8px)';
   // The chips close up only once a removed one has left. Without a
   // dependency framer measures them on every render, and the window, centred
   // and as tall as its content, would carry them on a slide of their own
@@ -182,6 +216,14 @@ export default function IngredientPicker({ ingredients, suggestions, notice, onT
   // it leaves.
   const chipsRef = useRef<HTMLUListElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const previousCount = useRef(ingredients.length);
+  useLayoutEffect(() => {
+    const list = chipsRef.current;
+    if (desktop && list && ingredients.length > previousCount.current) {
+      list.scrollTop = list.scrollHeight;
+    }
+    previousCount.current = ingredients.length;
+  }, [desktop, ingredients.length]);
 
   // The list travels to the height its chips leave it: a row gained by a new
   // chip, or lost once a removed one has left. The window is as tall as its
@@ -193,7 +235,7 @@ export default function IngredientPicker({ ingredients, suggestions, notice, onT
   // on the one the remaining chips move on.
   const heightBefore = useRef<number | null>(null);
   const noteHeight = () => {
-    heightBefore.current = chipsRef.current?.offsetHeight ?? null;
+    if (!desktop) heightBefore.current = chipsRef.current?.offsetHeight ?? null;
   };
   useLayoutEffect(() => {
     const list = chipsRef.current;
@@ -219,109 +261,127 @@ export default function IngredientPicker({ ingredients, suggestions, notice, onT
     (button || searchRef.current)?.focus();
   }, [ingredients]);
 
-  return (
-    <div className="feed-field" role="group" aria-labelledby={labelId} aria-describedby={hintId}>
-      <span id={labelId} className="feed-field-label">{COPY.label}</span>
-      {/* A chip rises into the list as its result is pressed and sinks out
-          when removed; the chips after it then close up. Two beats, as in
-          Following, so two chips never share a place; the leave is the short
-          one, so the list closes as soon as the chip can no longer be seen.
-          The list stays mounted, with no height while empty, so the last
-          chip can leave too. */}
-      <ul className="feed-chips" ref={chipsRef}>
-        <AnimatePresence
-          initial={false}
-          onExitComplete={() => {
-            noteHeight();
-            setDepartures(n => n + 1);
-          }}
-        >
-          {ingredients.map((ingredient, index) => {
-            const label = ingredientLabel(ingredient);
-            return (
-              <motion.li
-                key={ingredientKey(ingredient)}
-                data-ingredient={ingredientKey(ingredient)}
-                className="feed-chip"
-                layout="position"
-                layoutDependency={departures}
-                initial={{ opacity: 0, transform: chipOffset }}
-                animate={{ opacity: 1, transform: 'none' }}
-                exit={{ opacity: 0, transform: chipOffset, transition: { duration: MOTION_FAST_S, ease: EASE_OUT } }}
-                transition={{ duration: MOTION_BASE_S, ease: EASE_OUT, layout: { duration: MOTION_BASE_S, ease: EASE_IN_OUT } }}
-              >
-                <span className="feed-kind">{KIND[ingredient.kind]}</span>
-                <span className="feed-chip-label">{label}</span>
-                <button
-                  type="button"
-                  className="feed-chip-remove"
-                  aria-label={COPY.remove(label)}
-                  onClick={() => {
-                    focusAfterRemove.current = index;
-                    onRemove(ingredientKey(ingredient));
-                  }}
-                >
-                  <X size={12} weight="bold" aria-hidden="true" />
-                </button>
-              </motion.li>
-            );
-          })}
-        </AnimatePresence>
-      </ul>
-      <p id={hintId} className="feed-field-hint">{COPY.hint}</p>
-      <Input
-        ref={searchRef}
-        type="search"
-        className="feed-input"
-        placeholder={COPY.search}
-        aria-label={COPY.search}
-        aria-describedby={notice ? noticeId : undefined}
-        autoComplete="off"
-        spellCheck={false}
-        value={query}
-        onChange={event => setQuery(event.target.value)}
-        // Escape with text in the field clears it here, in place of the
-        // browser's own clearing, and the window stays open (FeedDialog's
-        // onOpenChange). With the field empty, Escape closes the window.
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing || query === '') return;
-          event.preventDefault();
-          setQuery('');
+  const chips = (
+    <ul className="feed-chips" ref={chipsRef}>
+      <AnimatePresence
+        initial={false}
+        onExitComplete={() => {
+          if (desktop) return;
+          noteHeight();
+          setDepartures(n => n + 1);
         }}
-      />
-      {notice && <p key={notice.n} id={noticeId} className="feed-notice" role="alert">{notice.text}</p>}
-      <span className="visually-hidden" role="status">{term ? (remote.pending ? COPY.searching : [COPY.count(count), failure].filter(Boolean).join('. ')) : ''}</span>
-      {/* Until every source has answered, rows of the results' shape stand
-          in for them, so the list arrives once instead of growing under the
-          reader's pointer. */}
-      {term && remote.pending ? (
-        <ul className="feed-results-list" aria-hidden="true">
-          {[0, 1, 2, 3].map(index => (
-            <li key={index} className="feed-skeleton-row">
-              <span className="feed-skeleton-mark" />
-              <span className="feed-skeleton-text"><span className="feed-skeleton-label" /><span className="feed-skeleton-hint" /></span>
-              <span className="feed-skeleton-kind" />
-            </li>
+      >
+        {ingredients.map((ingredient, index) => {
+          const label = ingredientLabel(ingredient);
+          return (
+            <motion.li
+              {...menu(ingredient, true)}
+              key={ingredientKey(ingredient)}
+              data-ingredient={ingredientKey(ingredient)}
+              className="feed-chip"
+              layout={desktop ? false : 'position'}
+              layoutDependency={departures}
+              initial={{ opacity: 0, transform: chipOffset }}
+              animate={{ opacity: 1, transform: 'none' }}
+              exit={{ opacity: 0, transform: chipOffset, transition: { duration: MOTION_FAST_S, ease: EASE_OUT } }}
+              transition={{ duration: MOTION_BASE_S, ease: EASE_OUT, layout: { duration: MOTION_BASE_S, ease: EASE_IN_OUT } }}
+            >
+              {desktop ? <span className="feed-chip-icon" aria-hidden="true"><SourceIcon ingredient={ingredient} /></span>
+                : <span className="feed-kind">{KIND[ingredient.kind]}</span>}
+              <span className="feed-chip-label">{label}</span>
+              <button
+                type="button"
+                className="feed-chip-remove"
+                aria-label={COPY.remove(label)}
+                title={desktop ? KIND[ingredient.kind] : undefined}
+                onClick={() => {
+                  focusAfterRemove.current = index;
+                  onRemove(ingredientKey(ingredient));
+                }}
+              >
+                <X size={12} weight="bold" aria-hidden="true" />
+              </button>
+            </motion.li>
+          );
+        })}
+      </AnimatePresence>
+    </ul>
+  );
+  const search = (
+    <Input
+      ref={searchRef}
+      type="search"
+      className="feed-input"
+      placeholder={COPY.search}
+      aria-label={COPY.search}
+      aria-describedby={notice ? noticeId : undefined}
+      autoComplete="off"
+      spellCheck={false}
+      value={query}
+      onChange={event => setQuery(event.target.value)}
+      // Escape with text in the field clears it here, in place of the
+      // browser's own clearing, and the window stays open (FeedDialog's
+      // onOpenChange). With the field empty, Escape closes the window.
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing || query === '') return;
+        event.preventDefault();
+        setQuery('');
+      }}
+    />
+  );
+  const choices = term && remote.pending ? (
+      <ul className="feed-results-list" aria-hidden="true">
+        {[0, 1, 2, 3].map(index => (
+          <li key={index} className="feed-skeleton-row">
+            <span className="feed-skeleton-mark" />
+            <span className="feed-skeleton-text"><span className="feed-skeleton-label" /><span className="feed-skeleton-hint" /></span>
+            <span className="feed-skeleton-kind" />
+          </li>
+        ))}
+      </ul>
+    ) : term ? (
+      <div className="feed-results">
+        <ResultGroup title={COPY.topics} items={results.topics.map(ingredient => ({ ingredient }))} chosen={chosen} onToggle={toggle} />
+        <ResultGroup title={COPY.authors} items={results.authors.map(({ ingredient, institution }) => ({ ingredient, hint: institution ?? undefined }))} chosen={chosen} onToggle={toggle} />
+        <ResultGroup title={COPY.journals} items={results.journals.map(({ ingredient, publisher }) => ({ ingredient, hint: publisher ?? undefined }))} chosen={chosen} onToggle={toggle} />
+        <ResultGroup title={COPY.keyword} items={results.keyword ? [{ ingredient: results.keyword, hint: COPY.keywordHint }] : []} chosen={chosen} onToggle={toggle} />
+        {failure && <p className="feed-notice">{failure}</p>}
+      </div>
+    ) : startingPoints.length > 0 && (
+      <div className="feed-results-group" role="group" aria-labelledby={suggestionsId}>
+        <span id={suggestionsId} className="feed-section-label">{browseAreas ? 'Browse areas' : desktop ? 'Your topics' : COPY.suggestions}</span>
+        <ul className="feed-results-list">
+          {startingPoints.map(ingredient => (
+            <IngredientButton key={ingredientKey(ingredient)} ingredient={ingredient} chosen={chosen.has(ingredientKey(ingredient))} onToggle={toggle} />
           ))}
         </ul>
-      ) : term ? (
-        <div className="feed-results">
-          <ResultGroup title={COPY.topics} items={results.topics.map(ingredient => ({ ingredient }))} chosen={chosen} onToggle={toggle} />
-          <ResultGroup title={COPY.authors} items={results.authors.map(({ ingredient, institution }) => ({ ingredient, hint: institution ?? undefined }))} chosen={chosen} onToggle={toggle} />
-          <ResultGroup title={COPY.journals} items={results.journals.map(({ ingredient, publisher }) => ({ ingredient, hint: publisher ?? undefined }))} chosen={chosen} onToggle={toggle} />
-          <ResultGroup title={COPY.keyword} items={results.keyword ? [{ ingredient: results.keyword, hint: COPY.keywordHint }] : []} chosen={chosen} onToggle={toggle} />
-          {failure && <p className="feed-notice">{failure}</p>}
-        </div>
-      ) : suggestions.length > 0 && (
-        <div className="feed-results-group" role="group" aria-labelledby={suggestionsId}>
-          <span id={suggestionsId} className="feed-section-label">{COPY.suggestions}</span>
-          <ul className="feed-results-list">
-            {suggestions.map(ingredient => (
-              <IngredientButton key={ingredientKey(ingredient)} ingredient={ingredient} chosen={chosen.has(ingredientKey(ingredient))} onToggle={toggle} />
-            ))}
-          </ul>
-        </div>
+      </div>
+    );
+  return (
+    <div className={desktop ? 'feed-field feed-sources' : 'feed-field'} role="group" aria-labelledby={labelId} aria-describedby={hintId}>
+      {desktop ? (
+        <>
+          <div className="feed-source-label">
+            <span id={labelId} className="feed-field-label">Sources</span>
+            <span id={hintId} className="feed-field-hint">Papers can match any source</span>
+          </div>
+          <div className="feed-source-search">
+            <MagnifyingGlass size={15} aria-hidden="true" />
+            {search}
+          </div>
+          {chips}
+        </>
+      ) : (
+        <>
+          <span id={labelId} className="feed-field-label">{COPY.label}</span>
+          {chips}
+          <p id={hintId} className="feed-field-hint">{COPY.hint}</p>
+          {search}
+        </>
       )}
+      {notice && <p key={notice.n} id={noticeId} className="feed-notice" role="alert">{notice.text}</p>}
+      <span className="visually-hidden" role="status">{term ? (remote.pending ? COPY.searching : [COPY.count(count), failure].filter(Boolean).join('. ')) : ''}</span>
+      {desktop ? <div className="feed-choices" key={term}>{choices}</div> : choices}
     </div>
   );
 }

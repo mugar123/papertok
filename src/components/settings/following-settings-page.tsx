@@ -1,28 +1,34 @@
-import type { FollowEntity } from '../../utils/following.ts';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createFollowKey, type FollowEntity } from '../../utils/following.ts';
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { toast } from 'sonner';
-import { EASE_OUT } from '../../utils/motion-curves.ts';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { isDesktop } from '../../services/desktop.ts';
+import { EASE_OUT, MOTION_FAST_S } from '../../utils/motion-curves.ts';
 import {
   ArrowLeft,
+  BookOpenText,
   Briefcase,
-  Buildings,
   CircleNotch,
   Tag,
   User,
+  UserCirclePlus,
   UserMinus,
 } from '@phosphor-icons/react';
+import { InstitutionIcon } from '../ui/institution-icon.ts';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { ProfileMark } from '../explorer/profile-mark.tsx';
+import { OpenEntityItems } from '../explorer/entity-menu-items.tsx';
+import { ContextMenuItem } from '../ui/context-menu.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
+import { useUnfollowHover } from '../following/use-unfollow-hover.ts';
 import { useFollowing } from '../../context/following-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import { getFollowedEntityPath } from '../../utils/following-navigation.ts';
+import { fadingEdges, revealScrollLeft } from '../../utils/scroll-line.ts';
 import { openingFollowType } from './opening-follow-type.ts';
-import type { FollowRefusal, RefusalLine } from '../following/follow-refused-toast.ts';
-import { followRefusal, refusalShownTo, sayFollowRefused } from '../following/follow-refused-toast.ts';
-import type { ActionStart } from '../ui/toast.ts';
-import { afterOverlaysSince, sameAccount } from '../ui/toast.ts';
-import { followsListPress, unfollowOnLeave } from './follows-list-press.ts';
+import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
+import { actionStart, type ActionStart } from '../ui/toast.ts';
+import { unfollowOnLeave } from './follows-list-press.ts';
 import { focusAfterUnfollow, focusLeftByQuestion } from './focus-after-unfollow.ts';
 import { getFollowDisplayName } from '../../utils/follow-display-name.ts';
 import { Button } from '../ui/button.tsx';
@@ -34,7 +40,8 @@ import {
   AlertDialogTitle,
 } from '../ui/alert-dialog.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
-import { Drawer, DrawerClose, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
+import { SettingsSheet } from './settings-sheet.tsx';
+import { Drawer, DrawerClose, DrawerTitle } from '../ui/drawer.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '../ui/select.tsx';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx';
@@ -46,12 +53,18 @@ import './following-settings-page.css';
 const FOLLOW_TABS = [
   { type: 'author', label: { en: 'Authors' }, Icon: User },
   { type: 'topic', label: { en: 'Topics' }, Icon: Tag },
-  { type: 'institution', label: { en: 'Institutions' }, Icon: Buildings },
+  { type: 'institution', label: { en: 'Institutions' }, Icon: InstitutionIcon },
   { type: 'project', label: { en: 'Projects' }, Icon: Briefcase },
 ];
-const FOLLOW_TAB_TYPES = FOLLOW_TABS.map(tab => tab.type);
+const DESKTOP_FOLLOW_TABS = [
+  ...FOLLOW_TABS,
+  { type: 'journal', label: { en: 'Journals' }, Icon: BookOpenText },
+];
+const JOURNAL_NOTE = 'Journal follows are saved only on this device.';
 
 function getRowKey(entity: FollowEntity) {
+  // Match a local restore to the row that came from the account snapshot.
+  if (isDesktop()) return createFollowKey(entity.type, entity.canonicalId);
   return entity.followKey || `${entity.type}:${entity.canonicalId}`;
 }
 
@@ -68,29 +81,37 @@ function getInitials(name: string) {
 // drifting off while the drawer goes (petri.css, petriBalloonAway).
 const RELEASE_MS = 280;
 
-/**
- * What the page, the phone sheet and the dialog share: the type on show, its follows in
- * order, and an unfollow that asks first. Confirming lets go of Petri's
- * balloon, closes the question, and unfollows once it has gone, so the row
- * leaves in sight of the list it returns to. A toast offers Undo, or a line
- * above the list in the dialog (`undoInList`).
- */
-function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolean; undoInList?: boolean } = {}) {
+// The notification can outlive Settings. Read the current follows where
+// Sonner renders the button, so Undo cannot remove a follow restored elsewhere.
+function UndoUnfollow({ entity, claim }: { entity: FollowEntity; claim: () => boolean }) {
+  const follows = useFollowing();
+  const undo = () => {
+    if (!claim() || follows.isFollowing(entity)) return;
+    void toggleFollowWithNotice(follows, entity);
+  };
+  return (
+    <button
+      type="button"
+      data-button
+      data-action
+      onClick={undo}
+      title={isDesktop() ? `Undo unfollowing ${getFollowDisplayName(entity)}` : undefined}
+    >
+      Undo
+    </button>
+  );
+}
+
+function useFollowedView() {
+  const uid = useAuth().user?.uid;
+  // Keep the row a reader just unfollowed until this visit ends. Only the
+  // account's live follows count towards the badges and recommendations.
+  const [unfollowed, setUnfollowed] = useState<{ uid: string | undefined; rows: FollowEntity[] } | null>(null);
+  if (unfollowed && unfollowed.uid !== uid) setUnfollowed(null);
   const { language, locale } = useLanguage();
   const following = useFollowing();
-  const { followedByType } = following;
+  const { followedByType, isFollowing } = following;
   const [selectedType, setSelectedType] = useState<string | null>(null);
-  const uid = useAuth().user?.uid;
-  // Kept with the account that pressed, and hidden once another is signed in.
-  const [errorLine, setErrorLine] = useState<RefusalLine<string> | null>(null);
-  const actionError = refusalShownTo(errorLine, uid) ?? '';
-  const setActionError = (message: string) => setErrorLine(message ? { uid, refused: message } : null);
-  // The last unfollow's Undo, said in the list rather than in a toast where
-  // the list is a dialog (`undoInList`): the toast sits outside the dialog's
-  // focus trap, where a keyboard cannot reach it before it leaves. Kept with
-  // the account that unfollowed, like the error line.
-  const [undoLine, setUndoLine] = useState<RefusalLine<{ entity: FollowEntity; name: string; startedAt: ActionStart }> | null>(null);
-  const lastUnfollow = refusalShownTo(undoLine, uid);
   const [unfollowing, setUnfollowing] = useState<FollowEntity | null>(null);
   const [unfollowOpen, setUnfollowOpen] = useState(false);
   // When Unfollow was pressed in the question, which lets go of the balloon.
@@ -98,36 +119,9 @@ function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolea
   const released = confirmedAt !== null;
   const releaseTimer = useRef<number | undefined>(undefined);
   const reduceMotion = useReducedMotion();
-  // Undo runs renders later, when this render's toggleFollow and isFollowing
-  // close over follows that no longer hold.
-  const latest = useRef(following);
-  // Whether the list, and so its status line, is on screen: the page until
-  // the route leaves it (it stays mounted through its exit transition), the
-  // phone sheet or the dialog while it is open. A write can settle after the
-  // reader has left any of them.
-  const present = useIsPresent();
-  const inView = useRef(false);
-  useEffect(() => {
-    latest.current = following;
-    inView.current = (sheetOpen ?? true) && present;
-  });
-  useEffect(() => () => {
-    clearTimeout(releaseTimer.current);
-    inView.current = false;
-  }, []);
-  // Where focus goes once a confirmed unfollow's question has left: from the
-  // row it asked about to the row whose Unfollow button takes it, or to null
-  // for the type control (the page's current tab, the sheet's select). The
-  // row's own button, where the question would return it, leaves with the
-  // row, so a confirmed question returns no focus (finalFocus is false from
-  // the press) and the effect below moves it instead, in the commit that
-  // follows finishUnfollow. It moves focus only while focus is still where the
-  // question leaves it, never off a control the reader moved to during the
-  // close, and goes to the type control if the chosen row's button has gone
-  // or been disabled since. A cancelled question keeps Base UI's own return,
-  // which also leaves moved focus alone. toggleFollow takes the row out
-  // before its first await, so when the opening tab empties and the page
-  // switches tabs, the tab it switches to is the one that takes focus.
+  useEffect(() => () => { clearTimeout(releaseTimer.current); }, []);
+  // The desktop row stays mounted. On the web the next row or the active tab
+  // takes focus. In both cases respect focus moved elsewhere during dismissal.
   const unfollowFocus = useRef<{ from: string; to: string | null } | undefined>(undefined);
   const unfollowButtons = useRef(new Map<string, HTMLButtonElement>());
   const typeControl = useRef<HTMLButtonElement | null>(null);
@@ -142,73 +136,22 @@ function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolea
     (nextRow && !nextRow.disabled ? nextRow : typeControl.current)?.focus();
   });
 
-  const pressStart = (press: 'unfollow' | 'undo') => followsListPress({ press, inOpenSheet: sheetOpen !== undefined && inView.current });
-  const sayRefused = (refused: FollowRefusal, startedAt: ActionStart) => {
-    sayFollowRefused(refused, {
-      inView: () => inView.current,
-      inOverlay: sheetOpen !== undefined,
-      showInLine: ({ message }) => setActionError(message),
-      startedAt,
-    });
-  };
-
-  const activeType = selectedType || openingFollowType(FOLLOW_TAB_TYPES, followedByType);
-  const activeTab = FOLLOW_TABS.find(tab => tab.type === activeType) || FOLLOW_TABS[0];
-  const visibleEntities = useMemo(
-    () => [...(followedByType[activeType] || [])]
-      .sort((left, right) => (
-        getFollowDisplayName(left)
-          .localeCompare(getFollowDisplayName(right), locale)
-      )),
-    [activeType, followedByType, locale],
-  );
-
-  const undoUnfollow = (entity: FollowEntity, displayName: string, startedAt: ActionStart) => {
-    // The account change puts the toast and the line away; a press as they
-    // leave would still follow for whoever signed in since.
-    if (!sameAccount(startedAt) || latest.current.isFollowing(entity)) return;
-    // A refused Undo is said in the list's status line while the list is on
-    // screen, as the palette does: the list is a sheet or a dialog, and a
-    // toast would sit over it outside its focus trap. The toast outlives the
-    // list, though, so an Undo pressed after it closed is answered in a toast.
-    setActionError('');
-    const undoStartedAt = pressStart('undo');
-    latest.current.toggleFollow(entity).catch((error: unknown) => {
-      sayRefused(followRefusal(error, { name: displayName, following: false }), undoStartedAt);
-    });
-  };
-  const handleUnfollow = async (entity: FollowEntity, startedAt: ActionStart) => {
-    setActionError('');
-    const displayName = getFollowDisplayName(entity);
-    try {
-      await latest.current.toggleFollow(entity);
-    } catch {
-      sayRefused({ message: `Could not unfollow ${displayName}.` }, startedAt);
-      return;
+  const tabs = isDesktop() ? DESKTOP_FOLLOW_TABS : FOLLOW_TABS;
+  const activeType = selectedType || unfollowed?.rows[0]?.type || openingFollowType(tabs.map(tab => tab.type), followedByType);
+  const activeTab = tabs.find(tab => tab.type === activeType) || tabs[0];
+  const { visibleEntities, removedRows } = useMemo(() => {
+    const rows = [...(followedByType[activeType] || [])];
+    // The subscribed rows are already followed. Only the local Undo rows
+    // need an identity check against the live account.
+    const removedRows = new Set<FollowEntity>();
+    for (const entity of unfollowed?.rows ?? []) {
+      if (entity.type !== activeType || isFollowing(entity)) continue;
+      removedRows.add(entity);
+      rows.push(entity);
     }
-    // Its Undo, pressed by whoever signed in since, would follow in their account.
-    if (!sameAccount(startedAt)) return;
-    // A dialog closed while the write settled has no list to say it in. The
-    // line waits, as a refusal does, for an overlay opened since the press:
-    // under one it would change unseen and unannounced.
-    if (undoInList && inView.current) {
-      afterOverlaysSince(startedAt, () => setUndoLine({ uid, refused: { entity, name: displayName, startedAt } }), { inOverlay: true });
-      return;
-    }
-    toast(`Unfollowed ${displayName}`, {
-      action: { label: 'Undo', onClick: () => undoUnfollow(entity, displayName, startedAt) },
-    });
-  };
-
-  // The line's Undo leaves with the line. Focus goes to the type control: the
-  // row it brings back waits for its write, its Unfollow disabled until then.
-  const undoLastUnfollow = () => {
-    if (!lastUnfollow) return;
-    setUndoLine(null);
-    const key = getRowKey(lastUnfollow.entity);
-    unfollowFocus.current = { from: key, to: key };
-    undoUnfollow(lastUnfollow.entity, lastUnfollow.name, lastUnfollow.startedAt);
-  };
+    rows.sort((a, b) => getFollowDisplayName(a).localeCompare(getFollowDisplayName(b), locale));
+    return { visibleEntities: rows, removedRows };
+  }, [activeType, followedByType, isFollowing, locale, unfollowed]);
 
   const askUnfollow = (entity: FollowEntity) => {
     setUnfollowing(entity);
@@ -216,7 +159,8 @@ function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolea
   };
   const confirmUnfollow = () => {
     if (released) return;
-    setConfirmedAt(pressStart('unfollow'));
+    // Another overlay may open between confirmation and the write.
+    setConfirmedAt(actionStart({ leaving: 1 }));
     releaseTimer.current = window.setTimeout(() => setUnfollowOpen(false), reduceMotion ? 0 : RELEASE_MS);
   };
   const finishUnfollow = (isOpen: boolean) => {
@@ -224,9 +168,24 @@ function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolea
     const unfollow = unfollowOnLeave({ confirmedAt, unfollowing });
     if (unfollow) {
       const from = getRowKey(unfollow.entity);
-      const pendingKeys = new Set(visibleEntities.filter(entity => following.isFollowPending(entity)).map(getRowKey));
-      unfollowFocus.current = { from, to: focusAfterUnfollow(visibleEntities.map(getRowKey), from, pendingKeys) };
-      void handleUnfollow(unfollow.entity, unfollow.startedAt);
+      if (isDesktop()) {
+        unfollowFocus.current = { from, to: from };
+        if (isFollowing(unfollow.entity)) {
+          setUnfollowed(current => {
+            const rows = current?.rows ?? [];
+            return rows.some(row => getRowKey(row) === from) ? current : { uid, rows: [...rows, unfollow.entity] };
+          });
+        }
+      } else {
+        const pendingKeys = new Set(visibleEntities.filter(entity => following.isFollowPending(entity)).map(getRowKey));
+        unfollowFocus.current = { from, to: focusAfterUnfollow(visibleEntities.map(getRowKey), from, pendingKeys) };
+      }
+      if (isFollowing(unfollow.entity)) {
+        void toggleFollowWithNotice(following, unfollow.entity, {
+          startedAt: unfollow.startedAt,
+          undo: claim => <UndoUnfollow entity={unfollow.entity} claim={claim} />,
+        });
+      }
     } else if (released && unfollowing) {
       // Confirmed, but the account changed during the leave and the row
       // stays: its own button takes focus back, which the question did not.
@@ -239,19 +198,16 @@ function useFollowedView({ sheetOpen, undoInList = false }: { sheetOpen?: boolea
 
   return {
     ...following,
+    skipMotion: isDesktop() && Boolean(reduceMotion),
     language,
+    tabs,
     activeType,
     activeTab,
+    selectedType,
     setSelectedType,
     visibleEntities,
-    actionError,
-    lastUnfollow,
-    undoLastUnfollow,
-    // A line left from this visit would greet the next one as news.
-    clearActionError: () => {
-      setActionError('');
-      setUndoLine(null);
-    },
+    removedRows,
+    clearUnfollowed: () => setUnfollowed(null),
     askUnfollow,
     unfollowing,
     unfollowOpen,
@@ -272,18 +228,72 @@ function followSummary({ loading, followedEntities }: FollowedView) {
   return `${followedEntities.length} ${followedEntities.length === 1 ? 'follow influences' : 'follows influence'} your recommendations.`;
 }
 
+type FollowedListProps = {
+  view: FollowedView;
+  onExplore: () => void;
+  onOpenEntity?: (path: string) => void;
+};
+
+// Only the button under the pointer rerenders when previewing Unfollow.
+function FollowedButton({ rowKey, displayName, follow, pending, unfollowButtons, toggle }: {
+  rowKey: string;
+  displayName: string;
+  follow: boolean;
+  pending: boolean;
+  unfollowButtons: FollowedView['unfollowButtons'];
+  toggle: () => void;
+}) {
+  const desktop = isDesktop();
+  const hover = useUnfollowHover();
+  const { preview, events, resetPreview } = hover(rowKey, desktop && !follow && !pending);
+  return (
+    <Button
+      ref={(button: HTMLButtonElement | null) => {
+        if (!button) return;
+        unfollowButtons.current.set(rowKey, button);
+        return () => { unfollowButtons.current.delete(rowKey); };
+      }}
+      variant="ghost"
+      size={desktop ? "sm" : "icon-sm"}
+      className="following-settings-unfollow"
+      disabled={pending}
+      focusableWhenDisabled={desktop}
+      data-follow={follow ? '' : undefined}
+      {...(desktop && events)}
+      aria-busy={desktop && pending || undefined}
+      onClick={() => {
+        if (desktop) resetPreview();
+        toggle();
+      }}
+      aria-label={follow ? `Follow ${displayName}` : desktop ? `Following ${displayName}. Unfollow` : `Unfollow ${displayName}`}
+      aria-haspopup={desktop && !follow ? 'dialog' : undefined}
+      title={follow ? 'Follow' : 'Unfollow'}
+    >
+      {desktop ? (
+        <>
+          {follow && <UserCirclePlus size={16} aria-hidden="true" />}
+          <span>{follow ? 'Follow' : preview ? 'Unfollow' : 'Following'}</span>
+        </>
+      ) : pending ? <CircleNotch size={16} aria-hidden="true" /> : <UserMinus size={16} aria-hidden="true" />}
+    </Button>
+  );
+}
+
 /** The follows of the type on show, or its loading or empty state. */
-function FollowedList({ view, onExplore, onOpenEntity, withUndoLine = false }: { view: FollowedView; onExplore: () => void; onOpenEntity?: (path: string) => void; withUndoLine?: boolean }) {
-  const { activeType, activeTab, language, loading, followedEntities, visibleEntities, isFollowPending, askUnfollow, actionError, unfollowButtons, lastUnfollow, undoLastUnfollow } = view;
+function FollowedList({ view, onExplore, onOpenEntity }: FollowedListProps) {
+  const menu = useDesktopMenu();
+  const navigate = useNavigate();
+  const { activeType, activeTab, language, loading, accountFollows, visibleEntities, isFollowPending, askUnfollow, unfollowButtons } = view;
+  const desktop = isDesktop();
+  const localJournals = desktop && activeType === 'journal';
+  const duration = view.skipMotion ? 0 : desktop ? 0.16 : 0.24;
+  const enter = { duration, delay: desktop ? duration : 0.2, ease: EASE_OUT };
+  const exit = desktop
+    ? { opacity: 0, transition: { duration: view.skipMotion ? 0 : MOTION_FAST_S, ease: EASE_OUT } }
+    : { opacity: 0, transform: 'translateX(32px)' };
   return (
     <>
-      {withUndoLine && (
-        <div className="following-settings-undo">
-          <p role="status">{lastUnfollow ? `Unfollowed ${lastUnfollow.name}.` : ''}</p>
-          {lastUnfollow && <Button variant="outline" size="sm" onClick={undoLastUnfollow}>{'Undo'}</Button>}
-        </div>
-      )}
-      {loading && followedEntities.length === 0 ? (
+      {loading && !localJournals && accountFollows.length === 0 ? (
         <div className="following-settings-loading" role="status">
           <CircleNotch size={24} />
           <span>
@@ -296,26 +306,51 @@ function FollowedList({ view, onExplore, onOpenEntity, withUndoLine = false }: {
           className="following-settings-list"
           aria-label={activeTab.label[language]}
         >
-          {/* Two beats, never two rows in one place: a row leaves where it
-              stands and the list then closes up; one that comes back (Undo)
-              waits for the list to open its place. */}
+          {localJournals && <p className="following-journal-note">{JOURNAL_NOTE}</p>}
+          {/* Keep the same article and focus through Follow, Undo and a failed write. */}
           <AnimatePresence initial={false}>
             {visibleEntities.map((entity) => {
               const pending = isFollowPending(entity);
               const displayName = getFollowDisplayName(entity);
               const entityPath = getFollowedEntityPath(entity);
               const rowKey = getRowKey(entity);
+              const follow = desktop && view.removedRows.has(entity);
+              const toggle = () => {
+                if (pending) return;
+                if (follow) void toggleFollowWithNotice(view, entity);
+                else askUnfollow(entity);
+              };
+              const actions = menu('Followed item actions', trigger => (
+                <>
+                  <OpenEntityItems name={displayName} type={entity.type} open={() => {
+                    if (!trigger.isConnected) return;
+                    if (onOpenEntity) onOpenEntity(entityPath);
+                    else void navigate(entityPath);
+                  }} />
+                  <ContextMenuItem aria-keyshortcuts="Shift+Meta+F" disabled={pending}
+                    onClick={() => {
+                      if (!trigger.isConnected) return;
+                      // An Undo can update this row while its menu is open.
+                      const button = unfollowButtons.current.get(rowKey);
+                      if (button && button.hasAttribute('data-follow') === follow) button.click();
+                    }}>
+                    {follow ? <><UserCirclePlus size={15} />Follow</> : <><UserMinus size={15} />Unfollow</>}
+                  </ContextMenuItem>
+                </>
+              ));
               return (
                 <motion.article
-                  layout
+                  {...actions}
+                  layout={!view.skipMotion}
                   key={rowKey}
                   className="following-settings-item"
-                  initial={{ opacity: 0, transform: 'translateX(32px)' }}
-                  animate={{ opacity: 1, transform: 'translateX(0px)', transition: { duration: 0.24, delay: 0.2, ease: EASE_OUT } }}
-                  exit={{ opacity: 0, transform: 'translateX(32px)' }}
-                  transition={{ duration: 0.24, ease: EASE_OUT }}
+                  initial={view.skipMotion ? false : { opacity: 0, transform: desktop ? 'translateX(6px)' : 'translateX(32px)' }}
+                  animate={{ opacity: 1, transform: 'translateX(0px)', transition: enter }}
+                  exit={exit}
+                  transition={{ duration, ease: EASE_OUT }}
                 >
                   <Link
+                    {...actions}
                     to={entityPath}
                     className="following-settings-link"
                     onClick={onOpenEntity && ((event) => {
@@ -325,28 +360,14 @@ function FollowedList({ view, onExplore, onOpenEntity, withUndoLine = false }: {
                     })}
                   >
                     <span className={`following-settings-initials is-${entity.type}`} aria-hidden="true">
-                      {getInitials(displayName)}
+                      {desktop && (entity.type === 'journal' || entity.type === 'institution')
+                        ? <ProfileMark type={entity.type} id={entity.canonicalId} size={36} iconSize={20} />
+                        : desktop ? <activeTab.Icon size={20} /> : getInitials(displayName)}
                     </span>
                     <span className="following-settings-entity-name">{displayName}</span>
                   </Link>
-                  <Button
-                    ref={(button: HTMLButtonElement | null) => {
-                      if (!button) return;
-                      unfollowButtons.current.set(rowKey, button);
-                      return () => { unfollowButtons.current.delete(rowKey); };
-                    }}
-                    variant="ghost"
-                    size="icon-sm"
-                    className="following-settings-unfollow"
-                    disabled={pending}
-                    onClick={() => askUnfollow(entity)}
-                    aria-label={`${'Unfollow'} ${displayName}`}
-                    title={'Unfollow'}
-                  >
-                    {pending
-                      ? <CircleNotch size={16} aria-hidden="true" />
-                      : <UserMinus size={16} aria-hidden="true" />}
-                  </Button>
+                  <FollowedButton rowKey={rowKey} displayName={displayName} follow={follow}
+                    pending={pending} unfollowButtons={unfollowButtons} toggle={toggle} />
                 </motion.article>
               );
             })}
@@ -363,13 +384,12 @@ function FollowedList({ view, onExplore, onOpenEntity, withUndoLine = false }: {
               </Button>
             )}
           >
-            {'What you follow shows up here and shapes your feed.'}
+            {localJournals
+              ? `Open a journal from the Reader and choose Follow. ${JOURNAL_NOTE}`
+              : 'What you follow shows up here and shapes your feed.'}
           </EmptyState>
         </section>
       )}
-      <p className="following-settings-feedback" role="status" aria-live="polite">
-        {actionError}
-      </p>
     </>
   );
 }
@@ -382,6 +402,7 @@ function FollowedList({ view, onExplore, onOpenEntity, withUndoLine = false }: {
 function UnfollowConfirm({ view }: { view: FollowedView }) {
   const { unfollowing, unfollowOpen, setUnfollowOpen, released, confirmUnfollow, finishUnfollow, question } = view;
   const isPhone = useIsPhone();
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
   const unfollowName = unfollowing ? getFollowDisplayName(unfollowing) : '';
   const unfollowTitle = unfollowing ? `Unfollow "${unfollowName}"?` : 'Unfollow?';
   const unfollowDescription = `${unfollowing?.type === 'author' ? 'Their' : 'Its'} papers will stop shaping your recommendations. You can follow again at any time.`;
@@ -400,18 +421,17 @@ function UnfollowConfirm({ view }: { view: FollowedView }) {
       onOpenChange={setUnfollowOpen}
       onOpenChangeComplete={finishUnfollow}
     >
-      <DrawerContent ref={question} className="pc-share-sheet following-unfollow-drawer" finalFocus={!released}>
-        <DrawerHandle />
+      <SettingsSheet ref={question} desktopInitialFocus={cancelRef} showClose={false} className="pc-share-sheet following-unfollow-drawer" finalFocus={!released}>
         <div className="following-unfollow-sheet">
           {petri}
           <DrawerTitle render={<h3 />} className="following-unfollow-title">{unfollowTitle}</DrawerTitle>
           <p className="following-unfollow-description">{unfollowDescription}</p>
           <div className="following-unfollow-actions">
-            <DrawerClose render={<Button variant="outline" />}>{'Cancel'}</DrawerClose>
+            <DrawerClose ref={cancelRef} render={<Button variant="outline" />}>{'Cancel'}</DrawerClose>
             <Button onClick={confirmUnfollow}>{'Unfollow'}</Button>
           </div>
         </div>
-      </DrawerContent>
+      </SettingsSheet>
     </Drawer>
   ) : (
     <AlertDialog
@@ -419,16 +439,129 @@ function UnfollowConfirm({ view }: { view: FollowedView }) {
       onOpenChange={setUnfollowOpen}
       onOpenChangeComplete={finishUnfollow}
     >
-      <AlertDialogContent ref={question} className="following-unfollow-dialog" finalFocus={!released}>
+      <AlertDialogContent ref={question} desktopInitialFocus={cancelRef} className="following-unfollow-dialog" finalFocus={!released}>
         {petri}
         <AlertDialogTitle>{unfollowTitle}</AlertDialogTitle>
         <AlertDialogDescription>{unfollowDescription}</AlertDialogDescription>
         <div className="following-unfollow-actions">
-          <AlertDialogCancel>{'Cancel'}</AlertDialogCancel>
+          <AlertDialogCancel ref={cancelRef}>{'Cancel'}</AlertDialogCancel>
           <Button onClick={confirmUnfollow}>{'Unfollow'}</Button>
         </div>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+// Retain the former vertical shortcuts alongside the tab list's native
+// Left, Right, Home and End handling. Focus selects the tab on desktop.
+function moveFollowTab(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.defaultPrevented || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  const current = tabs.findIndex(tab => tab === event.target);
+  if (current < 0) return;
+  event.preventDefault();
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  tabs[(current + step + tabs.length) % tabs.length].focus();
+}
+
+function FollowTabs(props: FollowedListProps & { sheet?: boolean }) {
+  const { language, tabs, followedByType, activeType, selectedType, setSelectedType, typeControl } = props.view;
+  const desktop = isDesktop();
+  const panel = useRef<HTMLDivElement>(null);
+  const contents = useRef<HTMLDivElement>(null);
+  const tabStrip = useRef<HTMLDivElement>(null);
+  // The dialog focuses the opening tab automatically. Only an explicit choice
+  // or entering its panel should keep a late account snapshot from replacing it.
+  const keepActiveTab = desktop && !selectedType ? () => setSelectedType(activeType) : undefined;
+
+  // The dialog and sheet follow the list's natural height up to the scroll limit.
+  // Measure the inner list so resizing the panel never changes the reading.
+  useLayoutEffect(() => {
+    const box = panel.current;
+    const list = contents.current;
+    if (!box || !list || typeof ResizeObserver === 'undefined') return;
+    const measure = () => box.style.setProperty('--follow-list-height', String(list.offsetHeight) + 'px');
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (desktop && panel.current) panel.current.scrollTop = 0;
+  }, [activeType, desktop]);
+  // Keep the selected tab visible when the window narrows or a count changes.
+  // Scroll only the tab strip so the page behind the dialog stays in place.
+  useLayoutEffect(() => {
+    const tab = typeControl.current;
+    const strip = tabStrip.current;
+    if (!desktop || !tab || !strip) return;
+    // When the opening tab changes before a choice, its initial focus must
+    // move with it or the old tab can scroll out of sight while still focused.
+    if (!selectedType && document.activeElement !== tab && strip.contains(document.activeElement)) {
+      tab.focus({ preventScroll: true });
+    }
+    const edges = () => {
+      const { start, end } = fadingEdges(strip.scrollLeft, strip.scrollWidth, strip.clientWidth);
+      strip.toggleAttribute('data-fade-start', start);
+      strip.toggleAttribute('data-fade-end', end);
+    };
+    const reveal = () => {
+      const padding = parseFloat(getComputedStyle(strip).scrollPaddingInlineStart) || 0;
+      strip.scrollLeft = revealScrollLeft(tab.offsetLeft, tab.offsetWidth, strip.scrollLeft, strip.clientWidth, padding);
+      edges();
+    };
+    reveal();
+    strip.addEventListener('scroll', edges, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
+    observer?.observe(strip);
+    strip.querySelectorAll('[role="tab"]').forEach(item => observer?.observe(item));
+    return () => {
+      strip.removeEventListener('scroll', edges);
+      observer?.disconnect();
+    };
+  }, [activeType, desktop, selectedType, typeControl]);
+
+  return (
+    <Tabs
+      value={activeType}
+      onValueChange={value => setSelectedType(value as string)}
+      orientation={desktop ? 'horizontal' : 'vertical'}
+      className="following-dialog-body"
+    >
+      <TabsList
+        ref={tabStrip}
+        variant="pill"
+        className={props.onOpenEntity ? 'following-dialog-rail' : 'following-dialog-rail following-settings-tabs'}
+        aria-label="Types of followed content"
+        activateOnFocus={desktop}
+        onKeyDown={desktop ? moveFollowTab : undefined}
+        data-base-ui-swipe-ignore={props.sheet ? '' : undefined}
+      >
+        {tabs.map(({ type, label, Icon }) => (
+          <TabsTrigger key={type} ref={type === activeType ? typeControl : undefined} value={type} className="following-dialog-tab"
+            onClick={type === activeType ? keepActiveTab : undefined}
+            onFocus={!props.onOpenEntity && type === activeType ? keepActiveTab : undefined}
+            aria-label={desktop ? `${label[language]} ${followedByType[type]?.length || 0}` : undefined}>
+            {!desktop && <Icon size={18} weight={type === activeType ? 'fill' : 'regular'} aria-hidden="true" />}
+            <span className="following-dialog-tab-label">{label[language]}</span>{desktop && ' '}
+            <small>{followedByType[type]?.length || 0}</small>
+          </TabsTrigger>
+        ))}
+      </TabsList>
+      <TabsContent
+        ref={panel}
+        value={activeType}
+        className="following-dialog-panel"
+        onFocusCapture={keepActiveTab}
+        onPointerDownCapture={keepActiveTab}
+        data-base-ui-swipe-ignore={props.sheet ? '' : undefined}
+      >
+        {desktop && props.onOpenEntity
+          ? <div ref={contents}><FollowedList {...props} /></div>
+          : <FollowedList {...props} />}
+      </TabsContent>
+    </Tabs>
   );
 }
 
@@ -462,30 +595,36 @@ export default function FollowingSettingsPage() {
           <p>{followSummary(view)}</p>
         </header>
         <div className="following-settings-layout">
-          <nav className="following-settings-tabs" aria-label={'Types of followed content'}>
-            {FOLLOW_TABS.map(({ type, label, Icon }) => {
-              const count = followedByType[type]?.length || 0;
-              const active = activeType === type;
-              return (
-                <button
-                  key={type}
-                  ref={active ? typeControl : undefined}
-                  type="button"
-                  className={active ? 'is-active' : ''}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => setSelectedType(type)}
-                >
-                  <Icon size={18} weight={active ? 'fill' : 'regular'} aria-hidden="true" />
-                  <span>{label[language]}</span>
-                  <small>{count}</small>
-                </button>
-              );
-            })}
-          </nav>
+          {isDesktop() ? (
+            <FollowTabs view={view} onExplore={() => { void navigate('/search'); }} />
+          ) : (
+            <>
+              <nav className="following-settings-tabs" aria-label={'Types of followed content'}>
+                {FOLLOW_TABS.map(({ type, label, Icon }) => {
+                  const count = followedByType[type]?.length || 0;
+                  const active = activeType === type;
+                  return (
+                    <button
+                      key={type}
+                      ref={active ? typeControl : undefined}
+                      type="button"
+                      className={active ? 'is-active' : ''}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setSelectedType(type)}
+                    >
+                      <Icon size={18} weight={active ? 'fill' : 'regular'} aria-hidden="true" />
+                      <span>{label[language]}</span>
+                      <small>{count}</small>
+                    </button>
+                  );
+                })}
+              </nav>
 
-          <div className="following-settings-content">
-            <FollowedList view={view} onExplore={() => { void navigate('/search'); }} />
-          </div>
+              <div className="following-settings-content">
+                <FollowedList view={view} onExplore={() => { void navigate('/search'); }} />
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -496,13 +635,13 @@ export default function FollowingSettingsPage() {
 
 /**
  * The same follows, opened from Settings on a phone: a sheet like the
- * interests editor, whose type is a select above the list. SettingsPage keeps
+ * interests editor. SettingsPage keeps
  * it mounted and drives `open`.
  */
 export function FollowingSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate();
-  const view = useFollowedView({ sheetOpen: open });
-  const { language, followedByType, activeType, activeTab, setSelectedType, unfollowOpen, unfollowing, clearActionError, typeControl } = view;
+  const view = useFollowedView();
+  const { language, followedByType, activeType, activeTab, setSelectedType, unfollowOpen, unfollowing, typeControl } = view;
   const countOf = (type: string) => followedByType[type]?.length || 0;
   const returning = !unfollowOpen && unfollowing !== null;
   // A page opened from the sheet waits for the sheet to close; the sheet
@@ -519,49 +658,53 @@ export function FollowingSheet({ open, onOpenChange }: { open: boolean; onOpenCh
       onOpenChange={onOpenChange}
       onOpenChangeComplete={(isOpen) => {
         if (isOpen) return;
-        // A line left from this visit would greet the next one as news.
-        clearActionError();
+        view.clearUnfollowed();
         if (!pendingPath) return;
         setPendingPath(null);
         void navigate(pendingPath);
       }}
     >
-      <DrawerContent className={`settings-sheet is-tall${returning ? ' is-returning' : ''}`} overlayClassName="settings-sheet-backdrop">
-        <DrawerHandle />
+      <SettingsSheet desktopInitialFocus={typeControl} className={`settings-sheet ${isDesktop() ? 'following-sheet' : 'is-tall'}${returning ? ' is-returning' : ''}`} overlayClassName="settings-sheet-backdrop">
         <div className="settings-sheet-head">
           <DrawerTitle render={<h2 />}>{'Follows'}</DrawerTitle>
           <p>{followSummary(view)}</p>
-          <Select value={activeType} onValueChange={value => setSelectedType(value)}>
-            <SelectTrigger ref={typeControl} aria-label={'Type of followed content'} className="settings-sheet-switcher">
-              <span className="settings-sheet-switcher-icon"><activeTab.Icon size={18} weight="fill" aria-hidden="true" /></span>
-              <span className="settings-sheet-switcher-copy">
-                <small>{'Type'}</small>
-                <strong>{`${activeTab.label[language]} · ${countOf(activeType)}`}</strong>
-              </span>
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false} sideOffset={6}>
-              {FOLLOW_TABS.map(({ type, label, Icon }) => (
-                <SelectItem key={type} value={type} className="settings-sheet-option">
-                  <Icon size={18} weight={type === activeType ? 'fill' : 'regular'} aria-hidden="true" />
-                  <span>{label[language]}</span>
-                  <small>{countOf(type)}</small>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {!isDesktop() && (
+            <Select value={activeType} onValueChange={value => setSelectedType(value)}>
+              <SelectTrigger ref={typeControl} aria-label={'Type of followed content'} className="settings-sheet-switcher">
+                <span className="settings-sheet-switcher-icon"><activeTab.Icon size={18} weight="fill" aria-hidden="true" /></span>
+                <span className="settings-sheet-switcher-copy">
+                  <small>{'Type'}</small>
+                  <strong>{`${activeTab.label[language]} · ${countOf(activeType)}`}</strong>
+                </span>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false} sideOffset={6}>
+                {FOLLOW_TABS.map(({ type, label, Icon }) => (
+                  <SelectItem key={type} value={type} className="settings-sheet-option">
+                    <Icon size={18} weight={type === activeType ? 'fill' : 'regular'} aria-hidden="true" />
+                    <span>{label[language]}</span>
+                    <small>{countOf(type)}</small>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
-        <div className="settings-sheet-body" data-base-ui-swipe-ignore="">
-          <FollowedList view={view} onExplore={() => navigateAfterClose('/search')} onOpenEntity={navigateAfterClose} />
-        </div>
+        {isDesktop() ? (
+          <FollowTabs sheet view={view} onExplore={() => navigateAfterClose('/search')} onOpenEntity={navigateAfterClose} />
+        ) : (
+          <div className="settings-sheet-body" data-base-ui-swipe-ignore="">
+            <FollowedList view={view} onExplore={() => navigateAfterClose('/search')} onOpenEntity={navigateAfterClose} />
+          </div>
+        )}
         <UnfollowConfirm view={view} />
-      </DrawerContent>
+      </SettingsSheet>
     </Drawer>
   );
 }
 
 /**
  * The same follows wider than a phone: a dialog over Settings, like the
- * interests editor, with the types down a rail beside the list.
+ * interests editor. Desktop places the types above the list.
  * /settings/following opens it over the Discovery page, which drives `open`
  * from the route. Closing it goes back to where it was opened from, and a
  * page opened from the list waits for the dialog to leave first, as the
@@ -597,9 +740,8 @@ export function FollowingDialog({ open }: { open: boolean }) {
     const { activeElement, body } = document;
     if (activeElement === body || activeElement?.id === 'main-content') control.focus();
   }, [open]);
-  const view = useFollowedView({ sheetOpen: shown, undoInList: true });
-  const { language, followedByType, activeType, setSelectedType, clearActionError, typeControl, unfollowing, setUnfollowOpen, finishUnfollow } = view;
-  const countOf = (type: string) => followedByType[type]?.length || 0;
+  const view = useFollowedView();
+  const { typeControl, unfollowing, setUnfollowOpen, finishUnfollow } = view;
 
   return (
     <Dialog
@@ -607,8 +749,6 @@ export function FollowingDialog({ open }: { open: boolean }) {
       onOpenChange={(nextOpen) => { if (!nextOpen) setLeaving({ to: null }); }}
       onOpenChangeComplete={(isOpen) => {
         if (isOpen) return;
-        // A line left from this visit would greet the next one as news.
-        clearActionError();
         // Browser Back closes the dialog with the unfollow question still
         // open, and the question then unmounts without reporting its leave:
         // it is settled here, writing an unfollow already confirmed, so that
@@ -617,6 +757,7 @@ export function FollowingDialog({ open }: { open: boolean }) {
           setUnfollowOpen(false);
           finishUnfollow(false);
         }
+        view.clearUnfollowed();
         if (!leaving) return;
         if (leaving.to) void navigate(leaving.to);
         // An entry before this one in the tab's history is PaperTok's; on the
@@ -626,30 +767,16 @@ export function FollowingDialog({ open }: { open: boolean }) {
       }}
       modal
     >
-      <DialogContent className="following-dialog" overlayClassName="following-dialog-overlay" closeLabel={'Close'}>
+      <DialogContent desktopInitialFocus={typeControl} className="following-dialog" overlayClassName="following-dialog-overlay" closeLabel={'Close'}>
         <header className="following-dialog-header">
           <DialogTitle>{'Follows'}</DialogTitle>
           <DialogDescription>{followSummary(view)}</DialogDescription>
         </header>
-        <Tabs value={activeType} onValueChange={value => setSelectedType(value as string)} orientation="vertical" className="following-dialog-body">
-          <TabsList variant="pill" className="following-dialog-rail" aria-label={'Types of followed content'}>
-            {FOLLOW_TABS.map(({ type, label, Icon }) => (
-              <TabsTrigger key={type} ref={type === activeType ? typeControl : undefined} value={type} className="following-dialog-tab">
-                <Icon size={18} weight={type === activeType ? 'fill' : 'regular'} aria-hidden="true" />
-                <span className="following-dialog-tab-label">{label[language]}</span>
-                <small>{countOf(type)}</small>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <TabsContent value={activeType} className="following-dialog-panel">
-            <FollowedList
-              view={view}
-              onExplore={() => setLeaving({ to: '/search' })}
-              onOpenEntity={path => setLeaving({ to: path })}
-              withUndoLine
-            />
-          </TabsContent>
-        </Tabs>
+        <FollowTabs
+          view={view}
+          onExplore={() => setLeaving({ to: '/search' })}
+          onOpenEntity={path => setLeaving({ to: path })}
+        />
         <UnfollowConfirm view={view} />
       </DialogContent>
     </Dialog>

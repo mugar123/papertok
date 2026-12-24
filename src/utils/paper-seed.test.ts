@@ -7,6 +7,7 @@ import { LEGACY_STORED_SUMMARY_CAP, STORED_AUTHOR_CAP, STORED_SUMMARY_CAP, abstr
 import { paperLegacyAdapter } from '../models/paper.ts';
 import { buildSavedPaperPayload } from './saved-paper-payload.ts';
 import { listPaper } from './list-paper-copies.ts';
+import { authorExplorerPath } from './explorer-paths.ts';
 
 test('a handed-over copy paints only when it carries a title and a real abstract', () => {
   assert.equal(seedPaintsWhole({ title: 'T', abstract: 'Despite growing interest in open access…' }), true);
@@ -56,6 +57,15 @@ const provider = {
   institutions: [{ displayName: 'Harvard' }],
   sources: { primary: 'openalex', enrichedBy: [] },
 };
+
+test('opening a paper preserves known institutions when fresh metadata has none', () => {
+  const institutions = [{ id: 'https://openalex.org/I97018004', displayName: 'Stanford University' }];
+  for (const missing of [undefined, []]) {
+    const paper = hydrateSeededPaper({ ...seed, institutions }, { ...provider, institutions: missing });
+    assert.deepEqual(paper?.institutions, institutions);
+  }
+  assert.deepEqual(hydrateSeededPaper({ ...seed, institutions }, provider)?.institutions, provider.institutions);
+});
 
 test('the hydrated paper is the provider\'s, keyed and filed as the copy was', () => {
   const paper = hydrateSeededPaper(seed, provider);
@@ -137,6 +147,17 @@ test('the stored authors stay unless the copy was cut and the provider knows mor
   assert.equal(hydratedAuthors(capped, all), all);
   assert.equal(hydratedAuthors(capped, capped.slice(0, 5)), capped, 'the provider knowing fewer is no reason to drop any');
   assert.equal(hydratedAuthors([], more), more);
+});
+
+test('hydration preserves printed author names while keeping the provider\'s verified identities', () => {
+  const paper = hydrateSeededPaper(seed, provider)!;
+  assert.equal(authorExplorerPath(paper.authors![0], paper),
+    '/explorer/author/A1?name=Ha%2C%20Sieu%20D.');
+  const ambiguous = hydratedAuthors([{ name: 'J. Smith' }], [
+    { name: 'John Smith', id: 'https://openalex.org/A2' },
+    { name: 'Jane Smith', id: 'https://openalex.org/A3' },
+  ]);
+  assert.deepEqual(ambiguous, [{ name: 'J. Smith' }]);
 });
 
 

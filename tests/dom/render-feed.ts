@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { cleanup, render } from '@testing-library/react';
 import type { writeFeedSnapshot as WriteFeedSnapshot } from '../../src/context/feed-snapshot.ts';
 import type { Paper } from '../../src/models/paper.ts';
+import { fileURLToPath } from 'node:url';
 import { startAppModules } from './app-modules.ts';
 import { stubWorker } from './worker-stub.ts';
 
@@ -30,6 +31,7 @@ interface FeedView {
   papers: Array<{ id: string }>;
   refreshFeed: () => Promise<void>;
   markNotInterested: (paper: Paper) => Promise<void>;
+  savedMarksPending: boolean;
 }
 
 interface TestSource { papers: Paper[]; loading: boolean; error: unknown; takeFailureReport: () => boolean }
@@ -39,8 +41,15 @@ interface TestSource { papers: Paper[]; loading: boolean; error: unknown; takeFa
  * as the cards on screen. `container` also mounts the feed screen; without it,
  * `showContainer` mounts it later, into the state the feed has reached.
  */
-export async function renderFeed({ container = false, cards = [], source }: { container?: boolean; cards?: Paper[]; source?: TestSource } = {}) {
-  const app = await startAppModules();
+const PROFILE_LOADER_STUB = fileURLToPath(new URL('./interaction-profile-loader-stub.ts', import.meta.url)).replaceAll('\\', '/');
+
+/** `profile`: how the reader's interaction profile loads; by default it fails, as Firestore refuses every read here. */
+export async function renderFeed({ container = false, cards = [], source, profile }: {
+  container?: boolean; cards?: Paper[]; source?: TestSource; profile?: () => Promise<unknown>;
+} = {}) {
+  const app = await startAppModules({
+    aliases: profile ? [{ find: /^\.\.\/utils\/interaction-profile-loader\.ts$/, replacement: PROFILE_LOADER_STUB }] : [],
+  });
   const worker = stubWorker();
   // The corpus is the one Worker route a feed load needs; a test answers it.
   const corpus = worker.hold('/store/papers');
@@ -55,6 +64,10 @@ export async function renderFeed({ container = false, cards = [], source }: { co
   };
   // A setup that throws still releases the Vite server, `fetch` and `console`.
   try {
+    if (profile) {
+      const stub = await app.load<{ profileLoads: { next: (() => Promise<unknown>) | null } }>(PROFILE_LOADER_STUB);
+      stub.profileLoads.next = profile;
+    }
     const firebase = await app.firebase();
     firebase.auth.currentUser = USER;
     const contexts = await app.load<Record<'AuthContext' | 'FollowingContext' | 'AnalyticsContext' | 'SimilarFeedContext', Context<unknown>>>('/src/context/contexts.ts');

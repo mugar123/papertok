@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmOnboardingWrite, profileReadOutcome } from './profile-load.ts';
+import { confirmOnboardingWrite, profileReadOutcome, readAccountProfile } from './profile-load.ts';
 
 const snapshot = { id: 'account-a' };
 
@@ -42,4 +42,98 @@ test('an onboarding write that does not settle in time throws ONBOARDING_WRITE_T
 test('a refused onboarding write is rethrown as itself', async () => {
   const refusal = Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
   await assert.rejects(confirmOnboardingWrite(Promise.reject(refusal), 1_000), error => error === refusal);
+});
+
+const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(yes => { resolve = yes; });
+  return { promise, resolve };
+}
+
+test('the feed can use a server profile at 200ms even when the local cache takes its full 800ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const steps: Array<[string, number]> = [];
+  const ready = readAccountProfile({
+    readCached: () => { steps.push(['cache', Date.now()]); return new Promise<never>(() => {}); },
+    readRemote: () => {
+      steps.push(['server', Date.now()]);
+      return new Promise<typeof snapshot>(resolve => setTimeout(() => { resolve(snapshot); }, 200));
+    },
+    applyCached: () => { assert.fail('the blocked cache cannot hydrate the account'); },
+    cacheTimeoutMs: 800,
+    remoteTimeoutMs: 7_000,
+  }).then(result => { steps.push(['ready', Date.now()]); return result; });
+  assert.deepEqual(steps, [['cache', 0], ['server', 0]], 'both reads start together');
+  t.mock.timers.tick(200);
+  await nextTurn();
+  assert.deepEqual(steps, [['cache', 0], ['server', 0], ['ready', 200]]);
+  assert.deepEqual(await ready, { remote: { status: 'fulfilled', value: snapshot }, hydratedFromCache: false });
+});
+
+test('a cache that answers after the server cannot replace its newer profile', async () => {
+  const cached = deferred<typeof snapshot>();
+  const applied: typeof snapshot[] = [];
+  const result = await readAccountProfile({
+    readCached: () => cached.promise,
+    readRemote: async () => snapshot,
+    applyCached: value => { applied.push(value); return true; },
+    cacheTimeoutMs: 800, remoteTimeoutMs: 7_000,
+  });
+  cached.resolve({ id: 'stale-account-profile' });
+  await nextTurn();
+  assert.deepEqual(applied, []);
+  assert.deepEqual(profileReadOutcome(result.remote, result.hydratedFromCache), { kind: 'apply', snapshot });
+});
+
+test('a cached profile paints while the server reads, then the server remains authoritative even for a missing document', async () => {
+  const remote = deferred<typeof snapshot | null>();
+  const applied: Array<typeof snapshot | null> = [];
+  const ready = readAccountProfile({
+    readCached: async () => snapshot,
+    readRemote: () => remote.promise,
+    applyCached: value => { applied.push(value); return true; },
+    cacheTimeoutMs: 800, remoteTimeoutMs: 7_000,
+  });
+  await nextTurn();
+  assert.deepEqual(applied, [snapshot]);
+  remote.resolve(null);
+  const result = await ready;
+  assert.deepEqual(profileReadOutcome(result.remote, result.hydratedFromCache), { kind: 'apply', snapshot: null });
+});
+
+test('a failed server still waits for a usable cache before reporting an account error', async () => {
+  const cached = deferred<typeof snapshot>();
+  const applied: typeof snapshot[] = [];
+  const ready = readAccountProfile({
+    readCached: () => cached.promise,
+    readRemote: async () => { throw new Error('unavailable'); },
+    applyCached: value => { applied.push(value); return true; },
+    cacheTimeoutMs: 800, remoteTimeoutMs: 7_000,
+  });
+  await nextTurn();
+  cached.resolve(snapshot);
+  const result = await ready;
+  assert.deepEqual(applied, [snapshot]);
+  assert.deepEqual(profileReadOutcome(result.remote, result.hydratedFromCache), { kind: 'keep-cached' });
+});
+
+test('a refused cache cannot prevent a valid server profile from loading', async () => {
+  const result = await readAccountProfile({
+    readCached: async () => { throw new Error('cache unavailable'); },
+    readRemote: async () => snapshot,
+    applyCached: () => { assert.fail('an unavailable cache supplies no profile'); },
+    cacheTimeoutMs: 800, remoteTimeoutMs: 7_000,
+  });
+  assert.deepEqual(profileReadOutcome(result.remote, result.hydratedFromCache), { kind: 'apply', snapshot });
+});
+
+test('a pending or superseded cached profile does not hide a server failure', async () => {
+  const result = await readAccountProfile({
+    readCached: async () => snapshot,
+    readRemote: async () => { throw new Error('unavailable'); },
+    applyCached: () => false,
+    cacheTimeoutMs: 800, remoteTimeoutMs: 7_000,
+  });
+  assert.deepEqual(profileReadOutcome(result.remote, result.hydratedFromCache), { kind: 'failed', code: 'PROFILE_LOAD_FAILED' });
 });

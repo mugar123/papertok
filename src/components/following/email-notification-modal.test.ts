@@ -1,52 +1,155 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
-import { test, type TestContext } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { createElement } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { loadDigestReactivation } from '../../../tests/dom/digest-reactivation.ts';
+import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
+import { loadAccountForms } from '../../../tests/dom/component-modules.ts';
 
-// The dialog reads the stored preferences again as it opens: another tab or
-// device may have turned the email on or off since this tab last read it.
-async function openEmailSettings(t: TestContext, reading: { refreshing?: boolean; refreshPreferences?: () => Promise<void> }) {
-  const modules = await loadDigestReactivation();
-  t.after(() => modules.close());
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ enabled: false, revision: 1 }));
-  const view = render(createElement(modules.ReminderSettings, { reading }));
-  t.after(() => view.unmount());
-  return within(await screen.findByRole('dialog'));
+let app: Awaited<ReturnType<typeof loadAccountForms>>;
+before(async () => { app = await loadAccountForms(); });
+after(async () => app.close());
+afterEach(() => { cleanup(); toast.dismiss(); });
+
+const preferences = {
+  email: 'reader@example.org', enabled: true, maxPapers: 5, language: 'en', frequency: 'weekly',
+  lastSentAt: null, lastTestAt: null,
+};
+const notifications = () => toast.getToasts().flatMap(item => 'title' in item ? [item.title] : []);
+
+function emailForm(actions: object) {
+  const { EmailNotificationModal, AuthContext, LanguageContext, FollowingContext, EmailNotificationsContext } = app;
+  const user = { uid: 'reader' };
+  app.forgetAccountToasts(user.uid);
+  const value = { preferences, health: { available: true }, notificationDataReady: true, digestCovered: true, digestSendReady: true, ...actions };
+  const form = (saving: boolean) => createElement(MemoryRouter, null,
+    createElement(AuthContext.Provider, { value: { user } },
+      createElement(LanguageContext.Provider, { value: { language: 'en' } },
+        createElement(FollowingContext.Provider, { value: { followedEntities: [] } },
+          createElement(EmailNotificationsContext.Provider, { value: { ...value, saving } },
+            createElement(EmailNotificationModal, { isOpen: true, onClose: () => {} }))))));
+  const view = render(form(false));
+  return { ...view, saving: (pending: boolean) => view.rerender(form(pending)) };
 }
 
-test('while the email settings are read again on opening, the switch keeps focus but cannot be changed, Save and Send test wait, and the wait is announced', async (t) => {
-  const dialog = await openEmailSettings(t, { refreshing: true, refreshPreferences: () => new Promise<void>(() => {}) });
-
-  const toggle = dialog.getByRole('switch', { name: /Enable email updates/ });
-  assert.equal(toggle.getAttribute('aria-checked'), 'true');
-  assert.equal(toggle.hasAttribute('disabled'), false, 'a disabled switch would drop the focus the dialog gives it');
-  assert.equal(toggle.getAttribute('aria-readonly'), 'true');
-  assert.equal(toggle.getAttribute('aria-busy'), 'true');
-  fireEvent.click(toggle);
-  assert.equal(toggle.getAttribute('aria-checked'), 'true', 'the switch changed during the read');
-
-  assert.equal(dialog.getByRole('button', { name: 'Save changes' }).hasAttribute('disabled'), true);
-  assert.equal(dialog.getByRole('button', { name: /Send test/ }).hasAttribute('disabled'), true);
-  const announced = dialog.getAllByRole('status').map(status => status.textContent ?? '');
-  assert.ok(announced.some(text => text.includes('Checking your email settings')), announced.join(' | '));
+test('saving email settings confirms the saved choice through Sonner and leaves the form open', async () => {
+  emailForm({ savePreferences: async () => preferences });
+  assert.ok(await screen.findByRole('switch', { name: 'Enable email updates', description: 'They will be sent to reader@example.org' }));
+  assert.ok(screen.getByRole('combobox', { name: 'Maximum per email', description: /PaperTok will send fewer/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+  await waitFor(() => assert.deepEqual(notifications(), ['Email updates enabled.']));
+  assert.ok(screen.getByRole('dialog'));
+  assert.ok(!screen.queryByText('Email updates enabled.'));
 });
 
-test('once the read on opening is done, the settings can be changed and saved', async (t) => {
-  const dialog = await openEmailSettings(t, { refreshing: false, refreshPreferences: async () => {} });
-
-  const toggle = dialog.getByRole('switch', { name: /Enable email updates/ });
-  assert.notEqual(toggle.getAttribute('aria-readonly'), 'true');
-  fireEvent.click(toggle);
-  assert.equal(toggle.getAttribute('aria-checked'), 'false');
-  assert.equal(dialog.getByRole('button', { name: 'Save changes' }).hasAttribute('disabled'), false);
-  assert.equal(dialog.queryByText(/Checking your email settings/), null);
+test('a malformed save reports one error and keeps the selected email choice available for retry', async t => {
+  app.auth.currentUser = { uid: 'reader', getIdToken: async () => 'test' };
+  t.after(() => { app.auth.currentUser = null; });
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ preferences: ++attempts === 1 ? {} : preferences }));
+  emailForm({ preferences: { ...preferences, enabled: false }, savePreferences: app.emailService.saveEmailNotificationPreferences });
+  const enable = await screen.findByRole('switch', { name: 'Enable email updates' });
+  fireEvent.click(enable);
+  const save = screen.getByRole('button', { name: 'Save changes' });
+  save.focus();
+  await act(async () => { fireEvent.click(save); });
+  assert.deepEqual(notifications(), ['The email service is not available right now.']);
+  assert.equal(enable.getAttribute('aria-checked'), 'true');
+  assert.equal(document.activeElement, save);
+  await act(async () => { fireEvent.click(save); });
+  assert.deepEqual(notifications(), ['Email updates enabled.']);
+  assert.equal(attempts, 2);
+  assert.equal(document.activeElement, save);
 });
 
-test('a read that fails on opening says the settings shown may be out of date', async (t) => {
-  const dialog = await openEmailSettings(t, { refreshPreferences: async () => { throw new Error('offline'); } });
+for (const succeeds of [true, false]) {
+  test(`an email save keeps focus, blocks duplicate presses and recovers after ${succeeds ? 'success' : 'failure'}`, async t => {
+    let finish: () => void;
+    const request = new Promise<typeof preferences>((resolve, reject) => {
+      finish = () => succeeds ? resolve(preferences) : reject(new Error('offline'));
+    });
+    const save = t.mock.fn(() => request);
+    const view = emailForm({ savePreferences: save });
+    const button = await screen.findByRole('button', { name: 'Save changes' });
+    button.focus();
+    fireEvent.click(button);
+    view.saving(true);
+    assert.equal(button.hasAttribute('disabled'), false);
+    assert.equal(button.getAttribute('aria-disabled'), 'true');
+    assert.equal(button.getAttribute('aria-busy'), 'true');
+    assert.equal(document.activeElement, button);
+    fireEvent.click(button);
+    assert.equal(save.mock.callCount(), 1);
+    await act(async () => { finish(); });
+    view.saving(false);
+    assert.equal(document.activeElement, button);
+    assert.equal(screen.getByRole('button', { name: 'Save changes' }), button);
+    assert.notEqual(button.getAttribute('aria-disabled'), 'true');
+    assert.equal(fireEvent.keyDown(button, { key: 'Enter', repeat: true }), false);
+    assert.deepEqual(notifications(), [succeeds ? 'Email updates enabled.' : 'The email service is not available right now.']);
+  });
+}
 
-  const line = await dialog.findByText("We couldn't check your email settings, so what you see may be out of date.");
-  assert.ok(line.closest('[role="status"]'), 'the message is outside the announced line');
+test('a refused test email explains the retry in Notifications and keeps the button available', async () => {
+  emailForm({ sendTest: async () => { throw Object.assign(new Error(), { code: 'EMAIL_TEST_RATE_LIMIT' }); } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Send test' }));
+  await waitFor(() => assert.deepEqual(notifications(), ['Wait one minute before sending another test.']));
+  assert.ok(!screen.queryByText('Wait one minute before sending another test.'));
+  assert.equal((await screen.findByRole('button', { name: 'Send test' })).hasAttribute('disabled'), false);
+});
+
+test('the test email confirmation with its recipient disappears on account change', async t => {
+  const send = t.mock.fn(async () => ({ preferences }));
+  emailForm({ sendTest: send });
+  const button = await screen.findByRole('button', { name: 'Send test' });
+  button.focus();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await act(async () => { fireEvent.click(button); });
+  assert.equal(document.activeElement, button);
+  await act(async () => { t.mock.timers.tick(1000); });
+  assert.deepEqual(notifications(), ['Test email sent to reader@example.org.']);
+  assert.equal(button.getAttribute('aria-disabled'), 'true');
+  assert.equal(document.activeElement, button);
+  fireEvent.click(button);
+  assert.equal(send.mock.callCount(), 1);
+  app.forgetAccountToasts('next-reader');
+  assert.deepEqual(notifications(), []);
+});
+
+for (const reason of ['sign-out', 'closing the form']) {
+  test(`a save finishing after ${reason} posts no notification`, async () => {
+    let complete: (result: typeof preferences) => void;
+    const pending = new Promise<typeof preferences>(resolve => { complete = resolve; });
+    const form = emailForm({ savePreferences: () => pending });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    if (reason === 'sign-out') app.forgetAccountToasts(null);
+    else form.unmount();
+    await act(async () => { complete(preferences); await pending; });
+    assert.deepEqual(notifications(), []);
+  });
+}
+
+test('a successful retry in the same form replaces its old failure and preserves unrelated notices', async () => {
+  let attempts = 0;
+  emailForm({ savePreferences: async () => {
+    if (++attempts === 1) throw Object.assign(new Error(), { code: 'EMAIL_TEST_RATE_LIMIT' });
+    return preferences;
+  } });
+  const button = await screen.findByRole('button', { name: 'Save changes' });
+  toast.error('An unrelated list error', { duration: Infinity });
+  await act(async () => { fireEvent.click(button); });
+  assert.deepEqual(notifications(), ['An unrelated list error', 'Wait one minute before sending another test.']);
+  await act(async () => { fireEvent.click(button); });
+  assert.deepEqual(notifications(), ['An unrelated list error', 'Email updates enabled.']);
+});
+
+test('retrying a test email clears only the earlier test error and closing discards it', async () => {
+  const view = emailForm({ sendTest: async () => { throw Object.assign(new Error(), { code: 'EMAIL_TEST_RATE_LIMIT' }); } });
+  const button = await screen.findByRole('button', { name: 'Send test' });
+  await act(async () => { fireEvent.click(button); });
+  await act(async () => { fireEvent.click(button); });
+  assert.deepEqual(notifications(), ['Wait one minute before sending another test.']);
+  view.unmount();
+  assert.deepEqual(notifications(), []);
 });

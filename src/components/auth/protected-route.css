@@ -1,0 +1,30 @@
+.profile-load-error,
+.profile-loading {
+  box-sizing: border-box;
+  min-height: 100dvh;
+  padding-top: var(--inset-top);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+}
+
+.profile-loading {
+  gap: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.profile-loading > .petri {
+  width: 80px;
+  height: 80px;
+  margin: 0;
+}
+
+:root[data-platform='macos'] :is(.profile-loading, .profile-load-error) {
+  padding: calc(var(--inset-top) + var(--space-4)) var(--space-4) var(--space-4);
+  background: var(--panel);
+  font: var(--body);
+  gap: var(--space-2);
+
+  .empty-state-actions button { min-height: 2rem; height: auto; font: var(--section); }
+}

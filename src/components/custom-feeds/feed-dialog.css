@@ -367,3 +367,172 @@
     animation: none;
   }
 }
+
+/* A desktop feed keeps its name, order and search in place. Only the matching
+   sources scroll in a full-size window, with a second route to every field
+   in a short one through the dialog body. */
+:root[data-platform='macos'] .feed-dialog {
+  width: min(36rem, calc(100vw - var(--space-6)));
+  height: min(36rem, 92dvh);
+  max-height: calc(100dvh - var(--space-6));
+  padding-top: var(--space-4);
+  border-radius: var(--radius-xl);
+
+  .feed-dialog-head, .feed-dialog-foot { flex: none; }
+  .feed-dialog-head { padding-bottom: var(--space-2); }
+  .feed-dialog-body {
+    display: flex;
+    flex-direction: column;
+    padding-block: var(--space-2) var(--space-1);
+    gap: var(--space-4);
+    scroll-padding-block: var(--space-2);
+    scrollbar-width: thin;
+    overflow-wrap: anywhere;
+  }
+  .feed-setup {
+    display: grid;
+    flex: none;
+    grid-template-columns: minmax(0, 1fr) 14rem;
+    gap: var(--space-4);
+  }
+  .feed-field { gap: 6px; min-width: 0; margin: 0; }
+  .feed-field-label, .feed-section-label {
+    color: var(--text-primary);
+    font: var(--section);
+    text-transform: none;
+  }
+  .feed-section-label, .feed-kind, .feed-field-hint, .feed-notice {
+    font: var(--caption);
+    text-transform: none;
+  }
+  .feed-section-label { color: var(--text-secondary); font-weight: var(--fw-medium); }
+  .feed-input {
+    border: 1px solid var(--border-default);
+    background-color: var(--window);
+    border-radius: var(--radius-md);
+    height: 34px;
+    font: var(--body);
+  }
+  .feed-orders {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: var(--row);
+    border-radius: var(--radius-lg);
+    padding: 3px;
+    gap: 2px;
+  }
+  .feed-order {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    height: 28px;
+    padding: 0 var(--space-2);
+    background: transparent;
+    color: var(--text-secondary);
+  }
+  .feed-order-title { display: flex; align-items: center; gap: 6px; font: var(--control); }
+  .feed-order-title svg { flex: none; width: 13px; }
+  .feed-order:not([data-checked]) svg { display: none; }
+  .feed-order[data-checked] {
+    background: var(--selected);
+    color: var(--text-primary);
+    box-shadow: none;
+  }
+  /* The chips and results leave room around their buttons for the focus ring. */
+  .feed-sources {
+    flex: 1 0 auto;
+    gap: var(--space-2);
+    padding-inline: var(--space-1);
+    margin-inline: calc(-1 * var(--space-1));
+  }
+  .feed-source-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--space-2); }
+  .feed-field-hint { margin-left: auto; }
+  .feed-source-search { position: relative; }
+  .feed-source-search > svg {
+    position: absolute;
+    top: 50%;
+    left: 10px;
+    translate: 0 -50%;
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+  .feed-source-search .feed-input { padding-inline-start: 32px; }
+  .feed-choices {
+    flex: 1 1 0;
+    min-height: min(12rem, 32dvh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scroll-padding-block: 4px;
+    padding: 4px;
+    margin: -4px;
+  }
+  .feed-chips {
+    gap: 4px;
+    flex: none;
+    max-height: 68px;
+    overflow-y: auto;
+    padding: 4px;
+    margin: -4px;
+    scrollbar-width: thin;
+  }
+  .feed-chips:empty { display: none; }
+  .feed-chip {
+    margin: 0;
+    gap: 4px;
+    min-height: 28px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: var(--selected);
+  }
+  .feed-chip-icon { display: inline-flex; color: var(--text-secondary); }
+  .feed-chip-label { font: var(--control); }
+  .feed-chip-remove, .feed-result-mark { border: 0; border-radius: var(--radius-sm); }
+  .feed-results-group { gap: 6px; }
+  .feed-results-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .feed-result, .feed-skeleton-row {
+    min-height: 40px;
+    padding: 6px 10px;
+    gap: 10px;
+    border: 0;
+    background: var(--row);
+    border-radius: var(--radius-lg);
+  }
+  .feed-source-icon {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-md);
+    background: var(--inset);
+    color: var(--tint-blue-fg);
+  }
+  .feed-result-label { font: var(--body); white-space: normal; overflow-wrap: anywhere; }
+  .feed-result-hint { font: var(--caption); }
+  .feed-result-mark { order: 1; background: transparent; }
+  .feed-result[aria-pressed='true'] { background: var(--selected); }
+  .feed-result[aria-pressed='true'] .feed-result-mark { color: var(--ink-follow); background: var(--tint-follow); }
+  .feed-dialog-foot { padding-block: var(--space-3) var(--space-4); border: 0; }
+  .feed-dialog-actions button { min-height: 32px; height: auto; font: var(--control); }
+  @media (hover: hover) {
+    .feed-result:hover, .feed-order:not([data-checked]):hover { background: var(--row-hover); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .feed-results { animation: none; }
+  }
+  @media (max-width: 31rem) {
+    .feed-setup { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+    .feed-source-label { flex-direction: column; }
+    .feed-field-hint { margin-left: 0; }
+    .feed-order { padding-inline: 4px; }
+    .feed-dialog-body { gap: var(--space-3); }
+  }
+  @media (max-width: 520px), (max-height: 580px) {
+    height: min(36rem, calc(100dvh - var(--space-6)));
+    padding-top: var(--space-3);
+    .feed-dialog-head, .feed-dialog-foot, .feed-dialog-body { padding-inline: var(--space-4); }
+    .feed-dialog-head { padding-bottom: var(--space-1); }
+    .feed-dialog-foot { padding-block: var(--space-3); }
+  }
+}

@@ -1,0 +1,43 @@
+:root[data-platform='macos'] [data-slot='context-menu-content'] {
+  min-width: 11rem;
+  max-width: min(22rem, calc(100vw - 1rem));
+  padding: var(--space-1);
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 120ms var(--ease-out-expo);
+}
+:root[data-platform='macos'] [data-slot='context-menu-content'][data-ending-style] {
+  transition-duration: 80ms;
+}
+:root[data-platform='macos'] [data-slot='context-menu-item'] {
+  min-height: 1.9rem;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  font-weight: var(--fw-medium);
+}
+:root[data-platform='macos'] [data-slot='context-menu-item'][data-highlighted]:not([data-disabled]) {
+  background: var(--bg-secondary);
+}
+:root[data-platform='macos'] [data-slot='context-menu-item'][data-disabled] {
+  color: var(--text-tertiary);
+  opacity: 0.65;
+}
+:root[data-platform='macos'] [data-slot='context-menu-content'] [role='separator'] {
+  margin: var(--space-1) var(--space-2);
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='macos'] [data-slot='context-menu-content'][data-text-actions] {
+    transition: opacity 160ms var(--ease-out-cubic);
+  }
+  :root[data-platform='macos'] [data-slot='context-menu-content'][data-text-actions][data-ending-style] {
+    transition: opacity 100ms var(--ease-out-cubic);
+  }
+}

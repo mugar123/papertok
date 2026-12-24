@@ -8,7 +8,7 @@ export const EASE_OUT_QUAD = Object.freeze([0.25, 0.46, 0.45, 0.94] as const); /
 
 // The CSS duration tokens, in seconds for framer-motion.
 export const MOTION_BASE_S = 0.2; // --motion-base
-export const MOTION_SHEET_S = 0.3; // --motion-sheet
+export const MOTION_SHEET_S = 0.24; // --motion-sheet
 // The 120ms of --transition-fast, for a leave that should not hold up what follows it.
 export const MOTION_FAST_S = 0.12;
 
@@ -19,7 +19,7 @@ export const MOTION_FAST_S = 0.12;
 export function animateSize(element: Pick<HTMLElement, 'offsetWidth' | 'offsetHeight' | 'animate'>, property: string, from: number, duration: number, ease: readonly [number, number, number, number], extra: Keyframe = {}) {
   const to = property === 'width' ? element.offsetWidth : element.offsetHeight;
   if (Math.abs(to - from) < 2) return;
-  element.animate(
+  return element.animate(
     [{ [property]: `${from}px`, ...extra }, { [property]: `${to}px`, ...extra }],
     { duration, easing: `cubic-bezier(${ease.join(', ')})` },
   );

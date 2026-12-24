@@ -2,13 +2,16 @@ import type { Variants } from 'framer-motion';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { PaperCardProps } from '../feed/paper-card.tsx';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ToolbarSlotContext } from '../../context/contexts.ts';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowClockwise, ArrowLeft, House } from '@phosphor-icons/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/auth-context.tsx';
 import { auth } from '../../services/firebase.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import { rememberListPapers } from '../../utils/profile-session-caches.ts';
+import { openedPapers } from '../../utils/opened-papers.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import useQuickSave from '../../hooks/use-quick-save.ts';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
@@ -22,6 +25,7 @@ import { paperLegacyAdapter } from '../../models/paper.ts';
 import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import { hydrateSeededPaper, seedPaintsWhole } from '../../utils/paper-seed.ts';
 import { publicPaperMetadata, readShareSeed } from '../../utils/share-seed.ts';
+import { cachedReferencePaper, loadReferencePaper } from '../pdf/use-reference-paper.ts';
 import PaperCard from '../feed/paper-card.tsx';
 import SkeletonCard from '../feed/skeleton-card.tsx';
 import { Button } from '../ui/button.tsx';
@@ -62,15 +66,21 @@ export default function PublicPaperPage({
   onOpenPdf,
   onSaveToList,
   isAuthenticated = false,
+  fromReader = false,
 }: Pick<PaperCardProps, 'onAuthRequired'> & {
-  onOpenPdf?: (paper: Paper, menu: ReaderMenu) => void;
+  onOpenPdf?: (paper: Paper, menu: ReaderMenu, fromReference?: boolean) => void;
   onSaveToList?: (paper: Paper) => void;
   isAuthenticated?: boolean;
+  fromReader?: boolean;
 }) {
   const { paperKey = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const toolbar = useContext(ToolbarSlotContext);
   const { user } = useAuth();
+  const fromLibrary = Boolean(isAuthenticated && toolbar && location.state?.fromLibrary && location.state?.storedBy === user?.uid);
+  const titlebarBack = Boolean(isAuthenticated && toolbar);
+  const showImmediately = fromReader || Boolean(toolbar);
   const {
     likedPaperIds,
     savedPaperIds,
@@ -85,12 +95,22 @@ export default function PublicPaperPage({
     trackViewTime,
     trackSkip,
     trackPdfOpened,
+    savedMarksPending,
   } = useFeed();
   const handleSaveToList = useQuickSave(onSaveToList!, 'other');
-  const [result, setResult] = useState<{ requestKey: string; paper: Partial<Paper> | null; status: string }>({ requestKey: '', paper: null, status: 'loading' });
+  const [result, setResult] = useState<{ requestKey: string; paper: Partial<Paper> | null; status: string }>(() => {
+    const cached = fromReader ? cachedReferencePaper(paperKey) : undefined;
+    return cached === undefined ? { requestKey: '', paper: null, status: 'loading' }
+      : { requestKey: `${paperKey}:0`, paper: cached, status: cached ? 'ready' : 'not-found' };
+  });
   const [attempt, setAttempt] = useState(0);
   const requestIdRef = useRef(0);
   const identity = useMemo(() => parsePaperKey(paperKey), [paperKey]);
+
+  // Back can revisit a Mac library entry after signing out or changing
+  // accounts. The stored copy and any lookup that used it belong together.
+  const accountId = user?.uid;
+  const allowCopy = !isDesktop() || !location.state?.storedBy || location.state.storedBy === accountId;
 
   // A paper handed over by an in-app link (a list, the search palette) renders
   // immediately, and the network load below becomes an upgrade instead of a
@@ -99,7 +119,12 @@ export default function PublicPaperPage({
   // The key check pins the seed to this URL, so stale navigation state can
   // never dress one paper up as another.
   const seededPaper = useMemo(() => {
-    const candidate = location.state?.paper;
+    if (!allowCopy) return null;
+    // Recent links carry only the identity. The paper already shown is
+    // available offline during this account's session, outside history.state.
+    const candidate = location.state?.recentId && accountId && location.state.storedBy === accountId
+      ? openedPapers(accountId).get(location.state.recentId)?.paper
+      : location.state?.paper;
     if (!candidate || typeof candidate !== 'object') return null;
     try {
       const adapted = paperLegacyAdapter(candidate);
@@ -107,7 +132,7 @@ export default function PublicPaperPage({
     } catch {
       return null;
     }
-  }, [location.state, paperKey]);
+  }, [allowCopy, location.state, paperKey, accountId]);
 
   // A copy that carries its abstract is the page until the network upgrades
   // it — when it is the paper itself, as the search palette hands over. A
@@ -132,7 +157,7 @@ export default function PublicPaperPage({
     }
   }, [paperKey]);
   const sharePainted = !seedPainted && seedPaintsWhole(shareSeed);
-  const requestKey = `${paperKey}:${attempt}`;
+  const requestKey = `${paperKey}:${attempt}${allowCopy ? '' : ':public'}`;
   const hasCurrentResult = result.requestKey === requestKey;
   const loadedPaper = hasCurrentResult ? result.paper : (seedPainted ? seededPaper : (sharePainted ? shareSeed : null));
   // A link that brought no copy of its own — a shared link, a bookmark — is
@@ -204,14 +229,14 @@ export default function PublicPaperPage({
   // bridge. Without this it went up anyway and sat over a finished page until
   // the card's own animation reported in: a skeleton on top of the paper it
   // was standing in for.
-  const [seededOnArrival] = useState(() => seedPainted || sharePainted);
+  const [seededOnArrival] = useState(() => seedPainted || sharePainted || (fromReader && hasCurrentResult && result.status === 'ready'));
   useEffect(() => {
-    if (status !== 'ready' || cardRevealed) return undefined;
+    if (showImmediately || status !== 'ready' || cardRevealed) return undefined;
     // Belt and braces: if the animation's completion callback never lands,
     // the cover still lifts rather than hiding the paper for good.
     const timer = setTimeout(() => setCardRevealed(true), 1200);
     return () => clearTimeout(timer);
-  }, [status, cardRevealed]);
+  }, [status, cardRevealed, showImmediately]);
 
   const canonicalRoute = identity
     ? getPublicPaperPath(identity.type, identity.value)
@@ -230,7 +255,8 @@ export default function PublicPaperPage({
     // hiccup, not as proof the paper stopped existing.
     const fallback = seededPaper || shareSeed;
 
-    loadPaperByIdentity(identity)
+    const request = fromReader ? loadReferencePaper(paperKey, { retryMissing: attempt > 0 }) : loadPaperByIdentity(identity);
+    request
       .then((loadedPaper) => {
         if (requestId !== requestIdRef.current) return;
         if (!loadedPaper) {
@@ -253,7 +279,7 @@ export default function PublicPaperPage({
     return () => {
       requestIdRef.current += 1;
     };
-  }, [identity, requestKey, seededPaper, shareSeed]);
+  }, [attempt, fromReader, identity, paperKey, requestKey, seededPaper, shareSeed]);
 
   const goBack = useCallback(() => {
     const historyIndex = typeof window !== 'undefined' ? window.history.state?.idx : null;
@@ -270,19 +296,19 @@ export default function PublicPaperPage({
   const marks = paper && isAuthenticated ? getInteractionState(paper) : null;
   const handleOpenPdf = useCallback((candidate: Paper, _surface: string | undefined, menu: ReaderMenu) => {
     if (isAuthenticated) void trackPdfOpened(candidate);
-    onOpenPdf?.(candidate, menu);
-  }, [isAuthenticated, onOpenPdf, trackPdfOpened]);
+    onOpenPdf?.(candidate, menu, fromReader && candidate.id === paper?.id);
+  }, [fromReader, isAuthenticated, onOpenPdf, paper?.id, trackPdfOpened]);
 
   return (
-    <main className={`public-paper-page${isAuthenticated ? ' public-paper-page--app' : ''}`}>
-      {isAuthenticated ? (
+    <main data-library={fromLibrary || undefined} className={`public-paper-page${isAuthenticated ? ' public-paper-page--app' : ''}`}>
+      {titlebarBack ? null : isAuthenticated ? (
         // Signed in, the app navbar owns the top of the screen (app.tsx keeps
         // it mounted on this route), so the page adds only a way back. The
         // standalone chrome below is for shared links opened without session.
         <Button
           variant="ghost"
           size="icon"
-          className="public-paper-back-floating"
+          className="public-paper-back-floating paper-back"
           onClick={goBack}
           aria-label={text(COPY.back)}
           title={text(COPY.back)}
@@ -314,7 +340,7 @@ export default function PublicPaperPage({
           black screen — whether the wait is the network or the card warming
           up. */}
       <AnimatePresence>
-        {!seededOnArrival && (status === 'loading' || (status === 'ready' && !cardRevealed)) && (
+        {!seededOnArrival && (status === 'loading' || (!showImmediately && status === 'ready' && !cardRevealed)) && (
           <motion.div
             key="paper-skeleton"
             className="public-paper-skeleton"
@@ -323,7 +349,7 @@ export default function PublicPaperPage({
             initial={{ opacity: 1 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: prefersReducedMotion ? 0.1 : 0.3, ease: 'easeOut' }}
+            transition={{ duration: fromLibrary ? (prefersReducedMotion ? 0 : 0.12) : showImmediately ? (prefersReducedMotion ? 0 : 0.18) : (prefersReducedMotion ? 0.1 : 0.3), ease: 'easeOut' }}
           >
             {/* Real text, not just an aria-label: an empty region whose only
                 text is its own label is never announced as a status change. */}
@@ -338,15 +364,14 @@ export default function PublicPaperPage({
           className="public-paper-card"
           aria-label={paper.title}
           variants={cardVariants}
-          initial="hidden"
+          initial={showImmediately ? false : 'hidden'}
           animate={cardPhase}
           onAnimationComplete={() => setCardRevealed(true)}
         >
           <PaperCard
             paper={paper as Paper}
-            isLiked={marks?.isLiked ?? false}
-            isSaved={marks?.isSaved ?? false}
-            isRead={marks?.isRead ?? false}
+            {...marks}
+            marksUnknown={savedMarksPending}
             onLike={toggleLike}
             onNotInterested={markNotInterested}
             onMarkAsRead={markAsRead}
@@ -379,9 +404,9 @@ export default function PublicPaperPage({
                   <ArrowClockwise size={16} aria-hidden="true" /> {text(COPY.retry)}
                 </Button>
               )}
-              <Button variant="outline" onClick={goBack}>
+              {!titlebarBack && <Button variant="outline" onClick={goBack}>
                 <ArrowLeft size={16} aria-hidden="true" /> {text(COPY.back)}
-              </Button>
+              </Button>}
               <Button variant="outline" onClick={() => { void navigate('/feed'); }}>
                 <House size={16} aria-hidden="true" /> {text(COPY.home)}
               </Button>

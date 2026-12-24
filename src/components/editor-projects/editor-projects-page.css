@@ -1,0 +1,116 @@
+/* The Mac editor index uses the library rows with each edit time above the title. */
+:root[data-platform='macos'] .edp-page {
+  container: editor-index / inline-size;
+  width: 100%;
+  max-width: 80rem;
+  /* Cover the departing page even for an empty list. */
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: calc(var(--title-height) + 4px + var(--space-6)) var(--edge) var(--space-16);
+  background: var(--panel);
+
+  .edp-header { margin-bottom: var(--space-8); }
+  .edp-header h1 { margin: 0; font: var(--display); letter-spacing: -.03em; }
+  .edp-header p { margin: var(--space-2) 0 0; color: var(--text-secondary); font: var(--body); }
+
+  .edp-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+  .edp-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 16rem;
+    min-width: 0;
+    color: var(--text-secondary);
+  }
+  .edp-field > svg { position: absolute; left: 10px; pointer-events: none; }
+  .edp-field kbd {
+    position: absolute;
+    right: var(--space-2);
+    padding: 0 var(--space-1);
+    border: var(--seam);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    font: 500 .6875rem/1rem var(--font-body);
+    pointer-events: none;
+  }
+  .edp-field button { position: absolute; right: var(--space-1); width: 24px; height: 24px; }
+  .edp-search {
+    height: 32px;
+    padding-inline: var(--space-8) var(--space-12);
+    font: var(--body);
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+  }
+  .edp-search::-webkit-search-cancel-button { display: none; }
+  .edp-search::placeholder { color: var(--text-secondary); }
+  .edp-search:focus { border-color: var(--focus-ring); }
+  .edp-field:focus-within > svg { color: var(--accent-secondary); }
+  .edp-field:focus-within kbd { visibility: hidden; }
+  .edp-order { flex: none; height: 32px; font: var(--control); }
+  @media (hover: hover) and (pointer: fine) {
+    .edp-search:not(:focus):hover { border-color: var(--border-strong); }
+  }
+
+  .edp-day { margin-top: var(--space-6); }
+  .edp-day + .edp-day { margin-top: var(--space-8); }
+  .edp-day-label {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+    margin: 0;
+    padding-bottom: var(--space-2);
+    font: var(--section);
+    color: var(--text-secondary);
+  }
+  .edp-day-count {
+    color: var(--text-tertiary);
+    font-weight: var(--fw-regular);
+    font-variant-numeric: tabular-nums;
+  }
+  .edp-list { margin: 0; padding: 0; list-style: none; }
+  .edp-list > li + li { margin-top: var(--space-2); }
+  .edp-row { padding-inline: 26px 14px; }
+  .edp-row::before {
+    content: '';
+    position: absolute;
+    inset: var(--space-4) auto var(--space-4) var(--space-3);
+    width: 2px;
+    background: var(--area-accent, var(--border-strong));
+    border-radius: 2px;
+  }
+  .edp-row .list-row-title-btn { scroll-margin-block: calc(var(--title-height) + var(--space-6)) var(--space-5); }
+  .edp-row-time { font: var(--caption); color: var(--text-secondary); white-space: nowrap; }
+
+  @container editor-index (width < 27rem) {
+    .edp-field { flex-basis: 100%; }
+    .edp-field kbd { display: none; }
+    .edp-search { padding-right: var(--space-8); }
+    .edp-row .list-row-head { flex-wrap: wrap; }
+    .edp-row .list-row-title-btn { -webkit-line-clamp: 3; }
+  }
+
+  .edp-loading, .edp-notice, > .empty-state { margin-top: var(--space-6); }
+  .edp-loading { color: var(--text-secondary); font: var(--body); }
+  .edp-notice {
+    margin-bottom: var(--space-4);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    color: var(--tint-red-fg);
+    background: var(--tint-red-bg);
+    border-radius: var(--radius-xl);
+    font: var(--body);
+  }
+  .edp-notice p { margin: 0; overflow-wrap: anywhere; }
+}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mockDesktop } from '../../tests/dom/desktop.ts';
 import {
   dribblingFetch,
   settleWithin,
@@ -7,9 +8,11 @@ import {
 } from '../test-support/deadline-harness.ts';
 import {
   fetchJson,
+  matchRorAffiliation,
   mergeInstitutionWithRor,
   normalizeRorId,
   normalizeRorInstitution,
+  searchRorCandidates,
   searchRorInstitutions,
 } from './ror-service.ts';
 
@@ -42,6 +45,28 @@ test('normalizes ROR v2 institutional metadata', () => {
   assert.equal(institution!.geo!.city, 'Salamanca');
   assert.equal(institution!.relationships![0].rorId, '04rxrdv16');
   assert.equal(institution!.rorVerified, true);
+});
+
+test('desktop resolves the current institutional identity from ROR, including when OpenAlex is unavailable', t => {
+  // Synthetic v2 records, including a merger and an ambiguous historical mapping.
+  const record = (all: string[], preferred: string | null = null) => normalizeRorInstitution({
+    ...ROR_RECORD, external_ids: [{ type: 'wikidata', all, preferred }],
+  });
+  assert.equal(record(['Q120'])?.ids, undefined);
+  mockDesktop(() => null);
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  assert.equal(record(['Q120'])?.ids?.wikidata, 'Q120');
+  assert.equal(record(['Q120', 'Q220'])?.ids, undefined);
+  assert.equal(record(['Q120', 'Q220'], 'not an id')?.ids, undefined);
+  assert.equal(record(['Q120', 'Q220'], 'Q320')?.ids, undefined);
+  const current = record(['Q120', 'Q220'], 'Q220');
+  assert.equal(current?.ids?.wikidata, 'Q220');
+  const legacy = { ...current, id: 'https://openalex.org/I120', ids: {
+    wikidata: 'Q120', wikipedia: 'https://en.wikipedia.org/wiki/University_of_Salamanca',
+  } };
+  assert.deepEqual(mergeInstitutionWithRor(legacy, current)?.ids, { ...legacy.ids, wikidata: 'Q220' });
+  const unrelated = { ...legacy, ror: 'https://ror.org/04rxrdv16', display_name: 'Other institution' };
+  assert.deepEqual(mergeInstitutionWithRor(unrelated, current), unrelated);
 });
 
 // ROR guarda los enlaces tal como los declaró la institución, y una parte de
@@ -106,6 +131,39 @@ test('caches repeated institution searches in memory', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('quoted organization queries do not reuse a broader unquoted search page', async () => {
+  const queries: string[] = [];
+  await withStubbedFetch(async input => {
+    const query = new URL(String(input)).searchParams.get('query')!;
+    queries.push(query);
+    return Response.json({ items: query.startsWith('"') ? [ROR_RECORD] : [] });
+  }, async () => {
+    assert.deepEqual(await searchRorCandidates('Exact Phrase University'), []);
+    assert.equal((await searchRorCandidates('"Exact Phrase University"')).length, 1);
+    assert.equal((await searchRorCandidates('"Exact Phrase University"')).length, 1);
+  });
+  assert.deepEqual(queries, ['Exact Phrase University', '"Exact Phrase University"']);
+});
+
+test('the affiliation matcher sends the whole string and returns ROR’s proposals as normalized records', async () => {
+  const affiliation = 'Departamento de Física, Universidad de Salamanca, 37008 Salamanca, Spain';
+  const requested: URL[] = [];
+  // Synthetic, in the shape of ROR's `?affiliation=` response: one usable item and a record without an id.
+  await withStubbedFetch(async input => {
+    requested.push(new URL(String(input)));
+    return Response.json({ number_of_results: 2, items: [
+      { chosen: true, score: 1, matching_type: 'SINGLE SEARCH', substring: affiliation, organization: ROR_RECORD },
+      { chosen: false, score: 0.8, matching_type: 'SINGLE SEARCH', substring: affiliation, organization: { ...ROR_RECORD, id: undefined } },
+    ] });
+  }, async () => {
+    const matches = await matchRorAffiliation(affiliation);
+    assert.deepEqual(matches.map(match => [match.display_name, match.geo!.city]), [['Universidad de Salamanca', 'Salamanca']]);
+  });
+  assert.equal(requested.length, 1);
+  assert.equal(requested[0].origin + requested[0].pathname, 'https://api.ror.org/v2/organizations');
+  assert.deepEqual([...requested[0].searchParams], [['affiliation', affiliation]]);
 });
 
 test('searches in other scripts do not share one cache entry', async () => {

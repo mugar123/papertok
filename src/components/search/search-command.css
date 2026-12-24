@@ -100,17 +100,6 @@
   color: var(--tint-amber-fg);
 }
 
-/* A refused Follow (search-command.tsx), above the list rather than inside
-   its padding, so it needs none of the warning's negative margin. */
-.sc-refusal {
-  margin: 0;
-}
-
-.sc-refusal > [role='status'] {
-  flex: 1;
-  min-width: 0;
-}
-
 /* The way out on a phone (search-command.tsx). Off everywhere else: on a wide
    viewport the scrim and Escape close the palette, and the field's row is the
    field's alone. */
@@ -178,44 +167,20 @@
     margin-right: calc(-1 * var(--space-2));
   }
 
-  /* A row with two lines: the icon, the label and the follow action on the
-     first, the meta under the label on the second. Nothing spans the two
-     rows on purpose, so that a row with no meta line — a suggestion, a
-     project with no funder — is one centred line, and a row with one is two;
-     the icon and the action sit on the title's line either way. */
   .sc-sheet [cmdk-item][data-selected='true'] {
     box-shadow: inset 3px 0 0 var(--focus-ring);
   }
 
   .sc-sheet [cmdk-item] {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    /* Two content-sized rows, the pair centred in the 52px: a row with no
-       meta line then has an empty second track and its label sits in the
-       middle, instead of in the top half with nothing under it. */
-    grid-template-rows: auto auto;
-    align-content: center;
-    column-gap: var(--space-3);
-    /* Explicitly, because the utility `gap-3` on the row sets both axes and a
-       12px row gap is paid even into an empty second track. */
-    row-gap: 0;
-    align-items: center;
     min-height: 52px;
     padding: var(--space-2) var(--space-3);
     font-size: var(--fs-sm);
   }
 
-  .sc-sheet [cmdk-item] > .sc-icon {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
   /* Two lines of title rather than forty characters and an ellipsis: on a
      phone the ellipsis fell exactly where two derivative papers stop being
      distinguishable ("Segment anything model for medical image ana…", twice). */
-  .sc-sheet [cmdk-item] > .sc-label {
-    grid-column: 2;
-    grid-row: 1;
+  .sc-sheet [cmdk-item] > [role='gridcell'] > .sc-label {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -227,22 +192,11 @@
   /* The gap between the two lines lives on the meta, not on the grid: a
      `row-gap` is paid even when the second track is empty, which pushed a
      meta-less label above the middle of its row (measured). */
-  .sc-sheet [cmdk-item] > .sc-meta {
-    grid-column: 2;
-    grid-row: 2;
-    max-width: none;
+  .sc-sheet [cmdk-item] .sc-meta {
     margin-top: 2px;
   }
 
-  /* An empty meta span — a topic with no works count, a project with no
-     funder — takes no row, so the label sits centred on its own. */
-  .sc-sheet [cmdk-item] > .sc-meta:empty {
-    display: none;
-  }
-
-  .sc-sheet [cmdk-item] > .sc-follow {
-    grid-column: 3;
-    grid-row: 1;
+  .sc-sheet [cmdk-item] .sc-follow {
     min-height: 32px;
     padding: 6px 10px;
     font-size: 0.75rem;
@@ -590,13 +544,7 @@
   }
 }
 
-/* The row cmdk picks on its own is not marked until the reader moves to a row. */
-.sc-sheet.sc-sheet--untouched [cmdk-item][data-selected='true'] {
-  background: none;
-  box-shadow: none;
-}
-
-.sc-sheet:not(.sc-sheet--untouched) [cmdk-item][data-selected='true'] > .sc-icon {
+.sc-sheet [cmdk-item][data-selected='true'] .sc-icon {
   color: var(--focus-ring);
   stroke: currentColor;
   stroke-width: 10px;
@@ -698,18 +646,18 @@
 .sc-panel { grid-column: 1 / -1; grid-row: 3; min-height: 0; }
 .sc-footer { grid-column: 1 / -1; grid-row: 4; flex-wrap: wrap; }
 
-.sc-sheet [cmdk-item] {
+.sc-sheet [cmdk-item] > [role='gridcell']:first-child {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--space-3);
   row-gap: 0;
+  align-items: center;
 }
-.sc-sheet [cmdk-item] > .sc-icon { grid-column: 1; grid-row: 1; }
-.sc-sheet [cmdk-item] > .sc-label { grid-column: 2; grid-row: 1; }
-.sc-sheet [cmdk-item] > .sc-meta { grid-column: 2; grid-row: 2; max-width: none; }
-.sc-sheet [cmdk-item] > .sc-meta:empty { display: none; }
-.sc-sheet [cmdk-item] > .sc-follow { grid-column: 3; grid-row: 1 / 3; }
-.sc-suggestion-type, .sc-remove { grid-column: 3; grid-row: 1; }
+.sc-sheet [cmdk-item] .sc-icon { grid-column: 1; grid-row: 1; }
+.sc-sheet [cmdk-item] .sc-label { grid-column: 2; grid-row: 1; }
+.sc-sheet [cmdk-item] .sc-meta { grid-column: 2; grid-row: 2; max-width: none; }
+.sc-sheet [cmdk-item] .sc-meta:empty { display: none; }
+.sc-suggestion-type { grid-column: 3; grid-row: 1; }
 .sc-remove { margin-block: -6px; }
 .sc-paper-text { grid-column: 2; grid-row: 1 / 3; min-width: 0; }
 .sc-paper-text > .sc-label { display: block; }
@@ -718,7 +666,7 @@
 .sc-paper-numbers { font: var(--mono-label); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-tertiary); }
 .sc-paper-numbers--desktop { grid-column: 3; grid-row: 1 / 3; }
 .sc-paper-numbers--mobile { display: none; }
-.sc-show-all > span { grid-column: 2 / -1; display: inline-flex; align-items: center; gap: var(--space-2); }
+.sc-show-all [role='gridcell'] > span { grid-column: 2 / -1; display: inline-flex; align-items: center; gap: var(--space-2); }
 
 @media (max-width: 640px) {
   .sc-index { flex: 1; min-height: 0; }
@@ -735,4 +683,131 @@
   .sc-paper-detail { flex-wrap: wrap; column-gap: var(--space-2); row-gap: 0; }
   .sc-paper-numbers--desktop { display: none; }
   .sc-paper-numbers--mobile { display: inline; }
+}
+
+:root[data-platform='macos'] .sc-scrim {
+  background: color-mix(in srgb, var(--scrim) 58%, transparent);
+}
+
+:root[data-platform='macos'] .sc-sheet {
+  --sheet-width: min(calc(100vw - 1rem), 43rem);
+  --edge-center: calc(var(--sheet-width) / 2 + .5rem);
+  top: calc(var(--title-height) + 4px);
+  left: 50%;
+  @supports (left: anchor(--quick-search center)) {
+    left: clamp(var(--edge-center), anchor(--quick-search center, 50%), calc(100vw - var(--edge-center)));
+  }
+  translate: -50% 0;
+  transform-origin: top center;
+  width: var(--sheet-width);
+  max-width: none;
+  height: auto;
+  max-height: calc(100dvh - var(--title-height) - 12px);
+  display: flex;
+  flex-direction: column;
+  border: var(--seam);
+  background: var(--panel);
+  box-shadow: var(--shadow-floating);
+  [cmdk-root] { height: auto; min-height: 0; background: var(--panel); }
+  .sc-panel { display: flex; flex-direction: column; }
+  [cmdk-list] { min-height: 0; max-height: 60svh; }
+  .sc-input-row, .sc-clear-slot, .sc-cancel-slot { border-color: var(--border-subtle); }
+  .sc-input { font: .9375rem/1.45 var(--font-body); }
+  .sc-types[data-slot] { margin: 6px 10px; max-width: calc(100% - 20px); }
+  .sc-heading, .sc-result-count, .sc-suggestion-type {
+    font: var(--control);
+    color: var(--text-secondary);
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .sc-label { color: var(--text-primary); font: var(--body); }
+  .sc-paper-numbers { font: var(--caption); color: var(--text-secondary); }
+  .sc-follow {
+    min-width: 5.875rem;
+    justify-content: center;
+    font: var(--control);
+    letter-spacing: normal;
+    border-radius: var(--radius-md);
+    border-color: transparent;
+    background: var(--tint-follow);
+    color: var(--ink-follow);
+  }
+  .sc-follow.is-following { background: transparent; border: var(--seam); color: var(--text-secondary); }
+  .sc-meta { font: var(--caption); }
+  .sc-icon { color: var(--text-secondary); }
+  .sc-footer {
+    min-height: 40px;
+    padding-block: 4px;
+    background: var(--inspector);
+    border-top: var(--seam);
+    font: var(--caption);
+  }
+  .sc-more {
+    margin-left: auto;
+    color: var(--text-primary);
+    font: var(--control);
+  }
+  [cmdk-item] { border-radius: var(--radius-md); }
+  [cmdk-item][data-selected='true'] { background: var(--selected); color: var(--text-primary); }
+  [cmdk-item][data-selected='true'] .sc-icon { color: var(--text-primary); }
+  [cmdk-item] .sc-count { border-radius: var(--radius-sm); }
+  @media (max-width: 640px) {
+    right: auto;
+    bottom: auto;
+    .sc-input-row { height: 44px; }
+    .sc-types [role='tab'] { min-height: 28px; }
+    .sc-label { overflow-wrap: anywhere; }
+    .sc-footer:has(.sc-more) { display: flex; }
+    .sc-footer > span { display: none; }
+  }
+  @media (max-width: 430px) {
+    .sc-result-count { display: none; }
+    .sc-clear { margin-right: 0; }
+    .sc-cancel { padding-inline: var(--space-2); }
+    .sc-input-row { padding-inline: var(--space-2) 0; gap: 0; }
+  }
+  @media (max-width: 300px) {
+    [cmdk-item] { flex-wrap: wrap; gap: var(--space-1); }
+    [cmdk-item] > [role='gridcell']:first-child { flex-basis: 100%; }
+    [cmdk-item] > [role='gridcell']:nth-child(2) { margin-left: auto; }
+    .sc-suggestion-type { display: none; }
+  }
+  @media (max-height: 280px) {
+    .sc-index { overflow-y: auto; }
+    .sc-input-row, .sc-input, .sc-clear, .sc-cancel { min-height: 28px; height: 30px; }
+    .sc-types[data-slot] { margin-block: 0; }
+    .sc-types [role='tab'] { min-height: 28px; }
+    .sc-panel { min-height: 38px; }
+    .sc-footer { min-height: 28px; padding: 1px var(--space-2); }
+  }
+}
+
+/* The Mac app's palette is opened and typed into all day, so nothing in it
+   arrives twice: the answer, its counts and the list's height change at once.
+   The sheet and its scrim fade on transitions, which a reversal continues
+   from where it stands instead of restarting. desktop.css makes an open or
+   close from the keyboard immediate. The classes are repeated to outrank the
+   web rules above, whose own doubling answers the shared overlay. */
+:root[data-platform='macos'] {
+  .sc-group [cmdk-group-heading],
+  .sc-group [cmdk-item],
+  .sc-sheet [cmdk-empty],
+  .sc-status--warn,
+  .sc-result-count,
+  .sc-count--arrived { animation: none; }
+  .sc-sheet [cmdk-list] { box-sizing: border-box; height: auto; transition: none; }
+  .sc-sheet.sc-sheet, .sc-scrim.sc-scrim.sc-scrim {
+    animation: none;
+    transition: opacity 150ms var(--ease-out);
+    &:is([data-starting-style], [data-ending-style]) { opacity: 0; }
+    &[data-ending-style] { transition-duration: 100ms; }
+    @starting-style { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .sc-sheet.sc-sheet {
+      transition-property: opacity, scale;
+      &:is([data-starting-style], [data-ending-style]):not(.sc-sheet--select) { scale: .97; }
+      @starting-style { scale: .97; }
+    }
+  }
 }

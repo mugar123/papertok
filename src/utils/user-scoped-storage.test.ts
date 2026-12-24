@@ -1,13 +1,19 @@
 import test from 'node:test';
+import { readEditorDrafts, writeEditorDrafts } from '../components/editor/editor-drafts.ts';
 import assert from 'node:assert/strict';
 
 import {
   clearUserScopedStorage,
   getLocalHiddenStorageKey,
+  getListOrderKey,
   getOnboardingStorageKey,
   getOwnListsStorageKey,
   getSeenPapersStorageKey,
+  readListRows,
+  saveListRows,
   readSeenPaperIds,
+  readStoredCustomFeeds,
+  saveStoredCustomFeeds,
   readStoredLists,
   readStoredOnboarding,
   removeLegacySeenPaperIds,
@@ -56,6 +62,53 @@ test('legacy shared history is removed without deleting scoped histories', () =>
 
   assert.equal(storage.getItem('papertok_seenIds'), null);
   assert.deepEqual([...readSeenPaperIds('user-a', storage)], ['private-paper']);
+});
+
+test('sign-out forgets only this account’s folder and paper order on the Mac', () => {
+  const storage = createStorage();
+  storage.setItem(getListOrderKey('user-a', 'folder'), '["paper-a"]');
+  storage.setItem(getListOrderKey('user-a:folder'), '["other"]');
+  storage.setItem(getListOrderKey('user-b', 'folder'), '["paper-b"]');
+  storage.setItem(getListOrderKey('user-a'), '["folder-a"]');
+  storage.setItem(getListOrderKey('user-b'), '["folder-b"]');
+
+  clearUserScopedStorage('user-a', storage);
+
+  assert.equal(storage.getItem(getListOrderKey('user-a')), null);
+  assert.equal(storage.getItem(getListOrderKey('user-a', 'folder')), null);
+  assert.equal(storage.getItem(getListOrderKey('user-a:folder')), '["other"]');
+  assert.equal(storage.getItem(getListOrderKey('user-b', 'folder')), '["paper-b"]');
+  assert.equal(storage.getItem(getListOrderKey('user-b')), '["folder-b"]');
+});
+
+test('My lists restores the selected view per account across sign-out', () => {
+  const storage = createStorage();
+  assert.equal(readListRows('a/b', storage), false);
+  saveListRows('a/b', true, storage);
+  saveListRows('a%2Fb', false, storage);
+  clearUserScopedStorage('a/b', storage);
+  assert.equal(readListRows('a/b', storage), true);
+  assert.equal(readListRows('a%2Fb', storage), false);
+  saveListRows('a/b', false, storage);
+  assert.equal(readListRows('a/b', storage), false);
+});
+
+test('My lists keeps its default view if the preference is unknown or unavailable', () => {
+  const blocked = () => { throw new Error('Storage disabled'); };
+  assert.equal(readListRows('reader', { getItem: () => 'unexpected' }), false);
+  assert.equal(readListRows('reader', { getItem: blocked }), false);
+  assert.doesNotThrow(() => saveListRows('reader', true, { setItem: blocked }));
+});
+
+test('sign-out retains each account’s saved Editor fold choice', () => {
+  const storage = createStorage();
+  storage.setItem('papertok_sidebarEditorOpen:user-a', '0');
+  storage.setItem('papertok_sidebarEditorOpen:user-b', '1');
+
+  clearUserScopedStorage('user-a', storage);
+
+  assert.equal(storage.getItem('papertok_sidebarEditorOpen:user-a'), '0');
+  assert.equal(storage.getItem('papertok_sidebarEditorOpen:user-b'), '1');
 });
 
 test('logout removes only the current user personal caches', () => {
@@ -207,7 +260,7 @@ test('the budget drops whole lists, never half of one', () => {
   }
 });
 
-test('an empty answer clears the key instead of leaving the old one standing', () => {
+test('deleting the final list clears its web seed and preserves confirmed emptiness on Mac', t => {
   const storage = listStore();
   saveStoredLists('uid-l4', [aList('a')], storage);
   assert.ok(readStoredLists('uid-l4', storage));
@@ -215,6 +268,16 @@ test('an empty answer clears the key instead of leaving the old one standing', (
   // The owner deleted their last list. The seed must not resurrect it.
   saveStoredLists('uid-l4', [], storage);
   assert.equal(readStoredLists('uid-l4', storage), null);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'paperTokDesktop');
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'paperTokDesktop', previous);
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+  });
+  saveStoredLists('uid-l4', [], storage);
+  assert.deepEqual(readStoredLists('uid-l4', storage), []);
+  saveStoredLists('uid-l4', [aList('too-big', 70)], storage, 5);
+  assert.equal(readStoredLists('uid-l4', storage), null, 'a page that did not fit was never confirmed empty');
 });
 
 test('storage that throws is survivable', () => {
@@ -366,6 +429,20 @@ test('paper metadata keeps its journal across device storage', async () => {
   assert.equal(readStoredListPapers('journal-cache', storage).p.journal, 'Nature');
 });
 
+test('paper cache retains work institutions and rejects malformed institution entries', async () => {
+  const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
+  const storage = createStorage();
+  const institutions = [{ id: 'https://openalex.org/I123', displayName: 'University', ror: null }, { display_name: 'NASA' }];
+  saveStoredListPapers('institutions-cache', { p: { title: 'Paper', institutions } }, storage);
+  assert.deepEqual(readStoredListPapers('institutions-cache', storage).p.institutions, institutions);
+  const key = 'papertok_listPapers:institutions-cache';
+  const valid = JSON.parse(storage.getItem(key)!);
+  for (const invalid of [null, {}, 'NASA', [null], ['NASA'], [{ id: 123 }], [{ displayName: [] }], [{ display_name: {} }], [{ ror: 123 }]]) {
+    storage.setItem(key, JSON.stringify({ ...valid, papers: [{ ...valid.papers[0], institutions: invalid }] }));
+    assert.deepEqual(readStoredListPapers('institutions-cache', storage), {}, `rejects ${JSON.stringify(invalid)}`);
+  }
+});
+
 test('paper cache preserves canonical author identities across reload', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
   const { authorExplorerPath } = await import('./explorer-paths.ts');
@@ -374,4 +451,44 @@ test('paper cache preserves canonical author identities across reload', async ()
   const restored = readStoredListPapers('author-cache', storage).p;
   assert.deepEqual(restored.authors, [{ name: 'John Smith', id: 'https://openalex.org/A123', orcid: '0000-0002-1825-0097' }]);
   assert.equal(authorExplorerPath(restored.authors[0], restored), '/explorer/author/A123?name=John%20Smith');
+});
+
+
+test('stored custom feeds restore only their account and sign-out clears that account', () => {
+  const storage = createStorage();
+  saveStoredCustomFeeds('a', [{ id: 'feed0001', name: 'Physics', order: 'newest', ingredients: [] }], storage);
+  saveStoredCustomFeeds('b', [{ id: 'feed0002', name: 'Biology', order: 'best', ingredients: [] }], storage);
+  assert.deepEqual(readStoredCustomFeeds('a', storage)?.map(feed => feed.name), ['Physics']);
+  assert.equal(readStoredCustomFeeds('unknown', storage), null);
+  clearUserScopedStorage('a', storage);
+  assert.equal(readStoredCustomFeeds('a', storage), null);
+  assert.deepEqual(readStoredCustomFeeds('b', storage)?.map(feed => feed.name), ['Biology']);
+  saveStoredCustomFeeds('b', [], storage);
+  assert.deepEqual(readStoredCustomFeeds('b', storage), []);
+});
+
+test('invalid, oversized and inaccessible custom-feed snapshots wait for the real answer', () => {
+  const storage = createStorage();
+  for (const raw of ['{', '{}', '[{"id":"invalid"}]', ' '.repeat(140_000)]) {
+    storage.setItem('papertok_customFeeds:a', raw);
+    assert.equal(readStoredCustomFeeds('a', storage), null);
+  }
+  const blocked = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('full'); }, removeItem() {} };
+  assert.equal(readStoredCustomFeeds('a', blocked), null);
+  assert.doesNotThrow(() => saveStoredCustomFeeds('a', [], blocked));
+});
+
+test('sign-out keeps the account’s unsaved editor drafts for when it signs in again, readable by it alone', () => {
+  const storage = createStorage();
+  const drafts = { 'main.tex': { revision: 'r1', text: 'unsaved', asides: [] } };
+  writeEditorDrafts('user-a', 'arxiv:1', 'p1', drafts, storage);
+
+  clearUserScopedStorage('user-a', storage);
+
+  assert.deepEqual(readEditorDrafts('user-a', 'arxiv:1', 'p1', storage), drafts, 'signed in again, the edits are there');
+  assert.deepEqual(readEditorDrafts('user-b', 'arxiv:1', 'p1', storage), {}, 'another account on this Mac reads none');
+  const pending = { 'main.tex': { revision: 'r1', text: 'latest edit before closing', asides: [] } };
+  const flush = () => writeEditorDrafts('user-a', 'arxiv:1', 'p1', pending, storage);
+  assert.equal(flush(), true, 'the closing workspace may still keep recovery after ordinary sign-out');
+  assert.deepEqual(readEditorDrafts('user-a', 'arxiv:1', 'p1', storage), pending);
 });

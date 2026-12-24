@@ -2,7 +2,8 @@ import type { LinkedInstitution } from '../../services/institution-service.ts';
 type ServicesAnswer = Awaited<ReturnType<typeof findInstitutionServices>>;
 type InstitutionPlatform = NonNullable<ServicesAnswer>['services'][number];
 import { Collapsible } from '@base-ui/react/collapsible';
-import { CaretDownIcon, ArrowUpRightIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { groupInstitutionServices } from './institution-service-groups.ts';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
@@ -107,7 +108,7 @@ function ServiceGroup({ group }: { group: ReturnType<typeof groupInstitutionServ
                         {!service.platformId && 'Platform or publication sample · '}{subtitleFor(service)}
                       </span>
                     </span>
-                    <ArrowUpRightIcon size={16} aria-hidden="true" />
+                    <ExternalLinkIcon diagonal size={16} aria-hidden="true" />
                     <span className="sr-only">{COPY.newTab}</span>
                   </a>
                 ) : (

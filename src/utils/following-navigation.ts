@@ -1,5 +1,7 @@
 import type { PaperFollowMatch } from '../models/paper.ts';
+import { isDesktop } from '../services/desktop.ts';
 import { getFollowDisplayName } from './follow-display-name.ts';
+import { journalFollowId } from './following.ts';
 
 const FOLLOW_PATH_TYPES = new Set(['author', 'topic', 'institution', 'project']);
 
@@ -15,6 +17,10 @@ function getNavigationId(entity: Partial<PaperFollowMatch>) {
 }
 
 export function getFollowedEntityPath(entity: Partial<PaperFollowMatch>) {
+  if (entity?.type === 'journal' && isDesktop()) {
+    const id = journalFollowId(entity.canonicalId);
+    return id ? `/explorer/source/${id}` : '/settings/following';
+  }
   if (!FOLLOW_PATH_TYPES.has(entity?.type as string)) return '/settings/following';
 
   const navigationId = getNavigationId(entity);

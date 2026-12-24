@@ -14,14 +14,11 @@ import {
   ARXIV_SEARCH_TIMEOUT_MS,
   DEFAULT_PAPER_SEARCH_PROVIDERS,
   arxivIdFromSearchText,
-  arxivSearchMiss,
-  doiFromSearchText,
-  doiSearchMiss,
+  findCitedPaper,
   openReviewSearchPapers,
   searchPapersAcrossSources,
 } from './paper-search-service.ts';
 import { OPENALEX_SEARCH_TYPES } from '../utils/open-alex-work.ts';
-import { openAlexClient } from './open-alex-client.ts';
 import type { OpenReviewNote } from './open-review-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
 
@@ -413,6 +410,47 @@ test('an OpenReview that cannot be reached for a pasted link rejects and names i
   );
 });
 
+// The entry the reader's parser gives for a conference paper cited with no identifier.
+const lstm = { title: 'Long short-term memory', authors: ['Sepp Hochreiter', 'Jürgen Schmidhuber'], year: '1997', text: '' };
+const lstmPaper = openAlexPaper('W2064675550', 'Long Short-Term Memory', { year: 1997, authors: [{ name: 'Sepp Hochreiter' }, { name: 'Jürgen Schmidhuber' }] });
+
+test('a reference with no identifier names the work with its title, an author and its year', async () => {
+  const asked: string[] = [];
+  const namesake = openAlexPaper('W1', 'Long short-term memory', { year: 2016, authors: [{ name: 'Someone Else' }] });
+  const found = await findCitedPaper(lstm, { searchOpenAlex: async (query) => { asked.push(query); return { papers: [namesake, lstmPaper] }; } });
+  assert.deepEqual(asked, ['Long short term memory'], 'only the words of the title are sent');
+  assert.equal(found?.id, 'openalex:W2064675550', 'the namesake by other authors is passed over');
+});
+
+test('a title alone does not name a paper', async () => {
+  const answer = (papers: Paper[]) => ({ searchOpenAlex: async () => ({ papers }) });
+  assert.equal(await findCitedPaper(lstm, answer([openAlexPaper('W2', 'Long short-term memory networks', { year: 1997, authors: lstmPaper.authors })])), null, 'a longer title is another paper');
+  assert.equal(await findCitedPaper(lstm, answer([{ ...lstmPaper, year: 2005 }])), null, 'published eight years apart');
+  assert.equal(await findCitedPaper({ ...lstm, year: '1996' }, answer([lstmPaper]))?.then(paper => paper?.id), 'openalex:W2064675550', 'a preprint a year before its journal is the same paper');
+  assert.equal(await findCitedPaper({ ...lstm, authors: [] }, answer([lstmPaper])), null, 'an entry that names nobody is not matched on its title');
+  assert.equal((await findCitedPaper({ title: lstm.title, authors: [], text: 'S. Hochreiter and J. Schmidhuber. “Long short-term memory,” Neural computation, 1997.' }, answer([lstmPaper])))?.id, 'openalex:W2064675550', 'an entry the parser left whole names its authors in its text');
+});
+
+test('a namesake that shares a co-author is still another work', async () => {
+  const book = { title: 'Deep learning', authors: ['I. Goodfellow', 'Y. Bengio', 'A. Courville'], year: '2016', text: '' };
+  const review = openAlexPaper('W2919115771', 'Deep learning', { year: 2015, authors: [{ name: 'Yann LeCun' }, { name: 'Yoshua Bengio' }, { name: 'Geoffrey E. Hinton' }] });
+  assert.equal(await findCitedPaper(book, { searchOpenAlex: async () => ({ papers: [review] }) }), null);
+  // An entry the parser left whole: a word of its title is nobody's name.
+  const whole = { title: 'An empirical study of long documents', authors: [], text: 'J. Smith. “An empirical study of long documents,” in ACL, 2019.' };
+  const byLong = openAlexPaper('W3', 'An empirical study of long documents', { year: 2019, authors: [{ name: 'Mingsheng Long' }] });
+  assert.equal(await findCitedPaper(whole, { searchOpenAlex: async () => ({ papers: [byLong] }) }), null);
+});
+
+test('a title with no letter the search can read asks nobody', async () => {
+  let asked = 0;
+  assert.equal(await findCitedPaper({ title: '深度学习', authors: ['张伟'], text: '' }, { searchOpenAlex: async () => { asked += 1; return { papers: [] }; } }), null);
+  assert.equal(asked, 0);
+});
+
+test('a failed search for a cited paper rejects instead of saying it does not exist', async () => {
+  await assert.rejects(findCitedPaper(lstm, { searchOpenAlex: async () => { throw new Error('Could not reach OpenAlex'); } }), /OpenAlex/);
+});
+
 test('an arXiv link or id names its paper, whatever page of arXiv it was copied from', () => {
   const cases: Array<[string, string]> = [
     ['https://arxiv.org/abs/2307.09288', '2307.09288'],
@@ -434,38 +472,6 @@ test('an arXiv link or id names its paper, whatever page of arXiv it was copied 
     ['cond-mat/0703001', 'cond-mat/0703001'],
     ['hep-th/9108001', 'hep-th/9108001'],
     ['math-ph/0601001', 'math-ph/0601001'],
-    ['arxiv.org/abs/2307.09288', '2307.09288'],
-    ['www.arxiv.org/pdf/2307.09288v2', '2307.09288v2'],
-    ['https://arxiv.org/pdf/hep-th/9901001v1.pdf', 'hep-th/9901001v1'],
-    ['arXiv:hep-th/9901001', 'hep-th/9901001'],
-    ['arXiv: 2307.09288v2', '2307.09288v2'],
-    // The DOI arXiv registers for each paper, bare, as doi: and as a link.
-    ['10.48550/arXiv.2307.09288', '2307.09288'],
-    ['doi:10.48550/arxiv.2307.09288', '2307.09288'],
-    ['https://doi.org/10.48550/arXiv.2307.09288', '2307.09288'],
-    ['http://dx.doi.org/10.48550/ARXIV.1412.6980', '1412.6980'],
-    ['doi.org/10.48550/arXiv.hep-th/9901001', 'hep-th/9901001'],
-    ['https://doi.org/10.48550/arXiv.2307.09288?via=scholar', '2307.09288'],
-    // arXiv's "Cite as" line, and an id copied with the end of its reference.
-    ['arXiv:2307.09288 [cs.CL]', '2307.09288'],
-    ['arXiv:hep-th/9901001 [hep-th]', 'hep-th/9901001'],
-    ['arXiv:2307.09288.', '2307.09288'],
-    ['https://arxiv.org/abs/2307.09288v2),', '2307.09288v2'],
-    ['10.48550/arXiv.2307.09288.', '2307.09288'],
-    // A DOI copied with the slash that ends a link, with or without a query after it.
-    ['10.48550/arXiv.2307.09288/', '2307.09288'],
-    ['doi:10.48550/arXiv.2307.09288/', '2307.09288'],
-    ['https://doi.org/10.48550/arXiv.2307.09288/', '2307.09288'],
-    ['http://dx.doi.org/10.48550/arXiv.2307.09288/', '2307.09288'],
-    ['https://doi.org/10.48550/arXiv.hep-th/9901001/', 'hep-th/9901001'],
-    ['10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
-    ['doi:10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
-    ['https://doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
-    ['http://dx.doi.org/10.48550/arXiv.2307.09288/?via=scholar', '2307.09288'],
-    ['https://doi.org/10.48550/arXiv.2307.09288/.', '2307.09288'],
-    ['https://arxiv.org/abs/2307.09288/.', '2307.09288'],
-    // A BibTeX url field's link, with arXiv: inside it.
-    ['https://arxiv.org/abs/arXiv:2307.09288', '2307.09288'],
   ];
   for (const [text, id] of cases) assert.equal(arxivIdFromSearchText(text), id, text);
 });
@@ -491,10 +497,7 @@ test('text that only looks like an arXiv id is searched as text', () => {
     'https://arxiv.org/list/cs.CL/recent',
     'https://notarxiv.org/abs/2307.09288',
     'https://arxiv.org/abs/2307.09288 llama',
-    '10.48550/arXiv.2399.12345', // arXiv's DOI for an id it could not have issued
-    '10.1000/arXiv.2307.09288', // another registrant's DOI
-    'https://doi.org/10.48550/arXiv.2307.09288 llama',
-    'arXiv:2307.09288 [cs.CL] llama',
+    '10.48550/arXiv.2307.09288',
   ]) assert.equal(arxivIdFromSearchText(text), '', text);
 });
 
@@ -512,65 +515,6 @@ test('a pasted arXiv link is looked up by its id, and nobody is asked to match i
   assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
   assert.deepEqual(await searchPapersAcrossSources('arXiv:2401.99999', { providers }), []);
   assert.deepEqual(asked, ['arxiv 2307.09288v2', 'arxiv 2401.99999']);
-});
-
-test('arXiv\'s DOI for a paper is looked up by its id, like a link, and nobody is asked to match its text', async () => {
-  const asked: string[] = [];
-  const providers = {
-    searchOpenAlex: async () => { asked.push('openalex'); return { papers: [openAlexPaper('W1', 'Unrelated')] }; },
-    searchArxiv: async () => { asked.push('arxiv search'); return []; },
-    findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return id === '2307.09288' ? llama2() : null; },
-  };
-  const found = await searchPapersAcrossSources('https://doi.org/10.48550/arXiv.2307.09288', { providers });
-  assert.deepEqual(found.map(paper => paper.arxivId), ['2307.09288']);
-  const slashed = await searchPapersAcrossSources('https://doi.org/10.48550/arXiv.2307.09288/', { providers });
-  assert.deepEqual(slashed.map(paper => paper.arxivId), ['2307.09288']);
-  assert.deepEqual(await searchPapersAcrossSources('10.48550/arXiv.2401.99999', { providers }), []);
-  assert.deepEqual(asked, ['arxiv 2307.09288', 'arxiv 2307.09288', 'arxiv 2401.99999']);
-});
-
-test('an empty answer for a search that names an arXiv paper says arXiv has no paper with that id', () => {
-  const cases: Array<[string, string]> = [
-    // arXiv's API answered id_list=2401.99999 with totalResults 0 on 2026-12-13.
-    ['https://arxiv.org/abs/2401.99999v2', 'arXiv has no paper with the id 2401.99999v2.'],
-    ['arXiv:2401.99999', 'arXiv has no paper with the id 2401.99999.'],
-    ['2401.99999', 'arXiv has no paper with the id 2401.99999.'],
-    ['https://doi.org/10.48550/arXiv.2401.99999', 'arXiv has no paper with the id 2401.99999.'],
-    ['math.AG/0601999', 'arXiv has no paper with the id math/0601999.'],
-  ];
-  for (const [text, message] of cases) assert.equal(arxivSearchMiss(text), message, text);
-});
-
-test('a link, arXiv: or DOI whose id arXiv could not have issued says it is not an arXiv id', () => {
-  const cases: Array<[string, string]> = [
-    ['https://arxiv.org/abs/2399.12345', '2399.12345'],
-    ['arXiv:2307.0928', '2307.0928'],
-    ['https://arxiv.org/abs/foo/0601001', 'foo/0601001'],
-    ['10.48550/arXiv.2399.12345', '2399.12345'],
-    ['https://doi.org/10.48550/arXiv.2399.12345/', '2399.12345'],
-  ];
-  for (const [text, id] of cases) {
-    assert.equal(arxivSearchMiss(text), `${id} is not an arXiv id. arXiv ids look like 2307.09288 or hep-th/9901001.`, text);
-  }
-});
-
-test('a search that names no arXiv paper keeps the ordinary empty state', () => {
-  for (const text of [
-    'llama 2', '2307.0928', '10.1000/example', 'https://arxiv.org/list/cs.CL/recent', '',
-    // An arXiv: or link with no id after it: punctuation, a subject class, an archive, no digit.
-    'arXiv:.', 'arXiv:)', 'https://arxiv.org/abs/.', 'arXiv: [cs.CL]',
-    'arXiv:a', 'arXiv:cs.CL]', 'https://arxiv.org/abs/cs.CL', 'arXiv:hep-th/',
-    // Or with characters no arXiv id has.
-    'arXiv:2307.09288[cs.CL]', 'arXiv:2307.09288?', 'arXiv:(2307.09288)',
-  ]) {
-    assert.equal(arxivSearchMiss(text), null, text);
-  }
-});
-
-test('the arXiv explanation is for the papers and all scopes only', () => {
-  assert.equal(arxivSearchMiss('arXiv:2401.99999', 'papers'), 'arXiv has no paper with the id 2401.99999.');
-  assert.equal(arxivSearchMiss('arXiv:2401.99999', 'all'), 'arXiv has no paper with the id 2401.99999.');
-  for (const scope of ['authors', 'topics', 'institutions', 'projects']) assert.equal(arxivSearchMiss('arXiv:2401.99999', scope), null, scope);
 });
 
 test('a bare arXiv id is looked up beside the text search, and its paper leads once', async () => {
@@ -676,261 +620,4 @@ test('a bare id whose lookup arXiv refused, with no text match either, rejects a
     }),
     (error: Error & { searchSource?: string }) => /429/.test(error.message) && error.searchSource === 'arxiv',
   );
-});
-
-// As text, OpenAlex matched 10.1038/nature14539 against titles and abstracts,
-// 22,398 works; `works/doi:10.1038/nature14539` is the paper (2026-12-14).
-const deepLearning = () => openAlexPaper('W1931339843', 'Deep learning', { doi: '10.1038/nature14539', year: 2015 });
-
-test('a DOI is read from the forms it is pasted in, without the punctuation a reference leaves around it', () => {
-  const cases: Array<[string, string]> = [
-    ['10.1038/nature14539', '10.1038/nature14539'],
-    ['  10.1038/NATURE14539 ', '10.1038/nature14539'],
-    ['doi:10.1038/nature14539', '10.1038/nature14539'],
-    ['DOI: 10.1038/nature14539', '10.1038/nature14539'],
-    ['https://doi.org/10.1038/nature14539', '10.1038/nature14539'],
-    ['http://dx.doi.org/10.1038/nature14539', '10.1038/nature14539'],
-    ['doi.org/10.1038/nature14539', '10.1038/nature14539'],
-    ['HTTPS://DOI.ORG/10.1038/nature14539/', '10.1038/nature14539'],
-    ['https://www.doi.org/10.1038/nature14539', '10.1038/nature14539'],
-    // Closing punctuation and quotes.
-    ['10.1038/nature14539.', '10.1038/nature14539'],
-    ['10.1038/nature14539,', '10.1038/nature14539'],
-    ['10.1038/nature14539;', '10.1038/nature14539'],
-    ['10.1038/nature14539)', '10.1038/nature14539'],
-    ['10.1038/nature14539).', '10.1038/nature14539'],
-    ['"10.1038/nature14539"', '10.1038/nature14539'],
-    ['“https://doi.org/10.1038/nature14539”', '10.1038/nature14539'],
-    ["'doi:10.1038/nature14539'", '10.1038/nature14539'],
-    // Brackets around it, and a colon after it.
-    ['(10.1038/nature14539)', '10.1038/nature14539'],
-    ['[10.1038/nature14539]', '10.1038/nature14539'],
-    ['<https://doi.org/10.1038/nature14539>', '10.1038/nature14539'],
-    ['10.1038/nature14539:', '10.1038/nature14539'],
-    // DOIs that hold punctuation of their own keep it.
-    ['10.1016/S0140-6736(20)30183-5', '10.1016/s0140-6736(20)30183-5'],
-    ['10.1016/S0140-6736(20)30183-5).', '10.1016/s0140-6736(20)30183-5'],
-    ['(10.1016/S0140-6736(20)30183-5)', '10.1016/s0140-6736(20)30183-5'],
-    ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
-    ['https://doi.org/10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9;', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
-    ['<10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-9>', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-9'],
-    // A link's query and fragment are not the DOI, and its path may be encoded.
-    ['https://doi.org/10.1038/nature14539?via=ihub', '10.1038/nature14539'],
-    ['https://doi.org/10.1038/nature14539#abstract', '10.1038/nature14539'],
-    ['https://doi.org/10.1016%2FS0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
-    ['https://doi.org/10.1016/S0140-6736%2820%2930183-5', '10.1016/s0140-6736(20)30183-5'],
-    // What a link encodes is the DOI's own, kept as it is.
-    ['https://doi.org/10.1000/x%3A', '10.1000/x:'],
-    ['https://doi.org/10.1000/x%29.', '10.1000/x)'],
-    // Copied from a PDF or a page with zero-width characters, wherever they
-    // fall, before closing punctuation too.
-    ['10.1038/nature14539\u200B', '10.1038/nature14539'],
-    ['\uFEFF10.1038/nature14539 \u200B', '10.1038/nature14539'],
-    ['https://doi.org/10.1038/nature14539\u200D', '10.1038/nature14539'],
-    ['\u200B10.1038/nature14539\u200B.', '10.1038/nature14539'],
-    ['10.1038/nature14539\u2060', '10.1038/nature14539'],
-    ['10.1038/\u200Bnature14539', '10.1038/nature14539'],
-    // One closing `.` is the sentence's; two are a link's own when encoded.
-    ['(10.1038/nature14539).', '10.1038/nature14539'],
-    ['10.1038/nature14539./', '10.1038/nature14539'],
-    ['https://doi.org/10.1000/x%2E%2E', '10.1000/x..'],
-    // A SICI DOI may end in `#`; only a link has a fragment.
-    ['10.1002/(SICI)1097-4571(199009)41:6<391::AID-ASI1>3.0.CO;2-#', '10.1002/(sici)1097-4571(199009)41:6<391::aid-asi1>3.0.co;2-#'],
-  ];
-  for (const [text, doi] of cases) assert.equal(doiFromSearchText(text), doi, text);
-});
-
-test('text that only looks like a DOI, or holds one among other words, is not one', () => {
-  for (const text of [
-    '', 'deep learning', '10.1038/', '10.5', '10.1038', 'doi:', 'https://doi.org/', 'https://doi.org/10.1038/',
-    'see 10.1038/nature14539', '10.1038/nature14539 deep learning',
-    // Encoding is read only in a doi.org link, and only a doi.org link is one.
-    '10.1038%2Fnature14539', 'https://doi.org/10.1038%2', 'https://example.org/10.1038/nature14539',
-    // arXiv's DOIs are arXiv's to look up (`parseArxivSearch`).
-    '10.48550/arXiv.2307.09288', 'https://doi.org/10.48550/arXiv.2401.99999', '10.48550/arXiv.2399.12345',
-    // A DOI that trails off was cut short, and what is left can name another
-    // work (`10.5281/zenodo.12` is a real record).
-    '10.1038/nature14539\u2026', '(10.1038/nature14539)\u2026', '(10.1038/nature14539\u2026)',
-    '10.5281/zenodo.12...', '10.5281/zenodo.12..', '"10.5281/zenodo.12..."', '10.5281/zenodo.12...,',
-    'https://doi.org/10.5281/zenodo.12\u2026', 'https://doi.org/10.5281/zenodo.12...',
-    // Whatever closes it, a sentence's `.` or a link's `/` included.
-    '10.5281/zenodo.12.../', '"10.5281/zenodo.12\u2026".', '(10.1038/nature14539\u2026).', '10.1038/nature14539\u2026.',
-    'https://doi.org/10.5281/zenodo.12.../', 'https://doi.org/10.5281/zenodo.12\u2026/',
-  ]) {
-    assert.equal(doiFromSearchText(text), '', text);
-  }
-});
-
-test('a pasted DOI is looked up, its paper is the whole answer, and nobody is asked to match its text', async () => {
-  const asked: string[] = [];
-  const providers = {
-    searchOpenAlex: async () => { asked.push('openalex search'); return { papers: [openAlexPaper('W1', 'Unrelated')] }; },
-    searchArxiv: async () => { asked.push('arxiv search'); return []; },
-    searchOpenReview: async () => { asked.push('openreview search'); return []; },
-    findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return null; },
-    findDoiPaper: async (doi: string) => { asked.push(`doi ${doi}`); return doi === '10.1038/nature14539' ? deepLearning() : null; },
-  };
-  for (const text of ['10.1038/nature14539', 'doi:10.1038/NATURE14539', 'https://doi.org/10.1038/nature14539?via=ihub']) {
-    asked.length = 0;
-    const found = await searchPapersAcrossSources(text, { providers });
-    assert.deepEqual(found.map(paper => paper.title), ['Deep learning'], text);
-    assert.deepEqual(asked, ['doi 10.1038/nature14539'], text);
-  }
-  asked.length = 0;
-  assert.deepEqual(await searchPapersAcrossSources('10.1000/no-such-paper', { providers }), []);
-  assert.deepEqual(asked, ['doi 10.1000/no-such-paper'], 'a DOI nobody holds is not searched as text either');
-});
-
-test('a search that is not a DOI asks the providers it asked before DOIs were looked up', async () => {
-  // Recorded against the search before this lookup existed.
-  const cases: Array<[string, string[]]> = [
-    ['deep learning', ['arxiv search', 'openalex search', 'openreview search']],
-    ['10.1038/', ['arxiv search', 'openalex search', 'openreview search']],
-    ['10.5', ['arxiv search', 'openalex search', 'openreview search']],
-    ['see 10.1038/nature14539', ['arxiv search', 'openalex search', 'openreview search']],
-    ['10.1038%2Fnature14539', ['arxiv search', 'openalex search', 'openreview search']],
-    ['2307.09288', ['arxiv 2307.09288', 'arxiv search', 'openalex search']],
-    ['10.48550/arXiv.2307.09288', ['arxiv 2307.09288']],
-    ['https://doi.org/10.48550/arXiv.2401.99999', ['arxiv 2401.99999']],
-    ['10.48550/arXiv.2399.12345', ['arxiv search', 'openalex search']],
-  ];
-  for (const [text, expected] of cases) {
-    const asked: string[] = [];
-    await searchPapersAcrossSources(text, {
-      providers: {
-        searchOpenAlex: async () => { asked.push('openalex search'); return { papers: [] }; },
-        searchArxiv: async () => { asked.push('arxiv search'); return []; },
-        searchOpenReview: async () => { asked.push('openreview search'); return []; },
-        findArxivPaper: async (id: string) => { asked.push(`arxiv ${id}`); return null; },
-        findDoiPaper: async (doi: string) => { asked.push(`doi ${doi}`); return deepLearning(); },
-      },
-    });
-    assert.deepEqual(asked.sort(), expected, text);
-  }
-});
-
-test('an empty answer for a search that is a DOI says OpenAlex has no paper with it, in the papers and all scopes', () => {
-  assert.equal(doiSearchMiss('https://doi.org/10.1000/No-Such-Paper.'), 'OpenAlex has no paper with the DOI 10.1000/no-such-paper.');
-  assert.equal(doiSearchMiss('doi:10.1000/no-such-paper', 'papers'), 'OpenAlex has no paper with the DOI 10.1000/no-such-paper.');
-  for (const scope of ['authors', 'topics', 'institutions', 'projects']) assert.equal(doiSearchMiss('10.1000/no-such-paper', scope), null, scope);
-  for (const text of ['deep learning', '10.1038/', 'see 10.1038/nature14539', '10.48550/arXiv.2401.99999', '10.48550/arXiv.2399.12345']) {
-    assert.equal(doiSearchMiss(text), null, text);
-  }
-});
-
-test('an OpenAlex that cannot be reached for a pasted DOI rejects and names itself as the provider', async () => {
-  const refused = Object.assign(new Error('OpenAlex returned 429'), { status: 429 });
-  await assert.rejects(
-    searchPapersAcrossSources('10.1038/nature14539', {
-      providers: { ...providersWith({ openAlex: [deepLearning()] }), findDoiPaper: async () => { throw refused; } },
-    }),
-    (error: Error & { searchSource?: string; status?: number }) => error === refused && error.searchSource === 'openalex' && error.status === 429,
-  );
-  let lookupSignal: AbortSignal | undefined;
-  await assert.rejects(
-    searchPapersAcrossSources('10.1038/nature14539', {
-      openAlexTimeoutMs: 5,
-      providers: {
-        ...providersWith({ openAlex: [deepLearning()] }),
-        findDoiPaper: (_doi: string, { signal }: { signal?: AbortSignal } = {}) => { lookupSignal = signal; return new Promise<null>(() => {}); },
-      },
-    }),
-    (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'openalex',
-  );
-  assert.equal(lookupSignal?.aborted, true, 'the late lookup is cancelled');
-});
-
-test('a cancelled search for a pasted DOI rejects with the cancellation, not an OpenAlex outage', async () => {
-  const controller = new AbortController();
-  let asked = false;
-  const searching = searchPapersAcrossSources('10.1038/nature14539', {
-    signal: controller.signal,
-    providers: {
-      ...providersWith(),
-      findDoiPaper: (_doi: string, { signal }: { signal?: AbortSignal } = {}) => new Promise<null>((_resolve, reject) => {
-        asked = true;
-        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-      }),
-    },
-  });
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.ok(asked);
-  const startedAt = Date.now();
-  controller.abort();
-  await assert.rejects(searching, (error: Error & { searchSource?: string }) => error.name === 'AbortError' && error.searchSource === undefined);
-  assert.ok(Date.now() - startedAt < 1_000, 'the cancellation ends the wait, not the search deadline');
-});
-
-// Synthetic, shaped like the OpenAlex work for `10.1038/nature14539`.
-const deepLearningWork = { id: 'https://openalex.org/W1931339843', doi: 'https://doi.org/10.1038/nature14539', title: 'Deep learning', publication_date: '2015-05-27', authorships: [], concepts: [] };
-
-test('with the default providers, a pasted DOI is one request: the work by its DOI', async t => {
-  const realFetch = openAlexClient.fetchImpl;
-  const realBase = openAlexClient.apiBase;
-  const realGlobalFetch = globalThis.fetch;
-  t.after(() => {
-    openAlexClient.fetchImpl = realFetch;
-    openAlexClient.apiBase = realBase;
-    openAlexClient.clearMemoryCache();
-    globalThis.fetch = realGlobalFetch;
-  });
-  const sent: string[] = [];
-  const answer = async (input: RequestInfo | URL) => {
-    const url = new URL(String(input));
-    sent.push(`${url.origin}${url.pathname}`);
-    return url.pathname.endsWith('/works/doi:10.1038/nature14539')
-      ? Response.json(deepLearningWork)
-      : Response.json({ error: 'Not found' }, { status: 404 });
-  };
-  openAlexClient.apiBase = 'https://api.papertok.app';
-  openAlexClient.clearMemoryCache();
-  openAlexClient.fetchImpl = answer;
-  // arXiv and OpenReview would be asked through the global fetch.
-  globalThis.fetch = answer;
-
-  const found = await searchPapersAcrossSources('https://doi.org/10.1038/nature14539');
-  assert.deepEqual(found.map(paper => paper.title), ['Deep learning']);
-  assert.deepEqual(sent, ['https://api.papertok.app/openalex/works/doi:10.1038/nature14539']);
-});
-
-test('a retry after a DOI lookup timed out sends a new request instead of joining the one it cancels', async t => {
-  const realFetch = openAlexClient.fetchImpl;
-  const realBase = openAlexClient.apiBase;
-  const held: Array<() => void> = [];
-  const pending: Array<Promise<unknown>> = [];
-  t.after(async () => {
-    // Nothing left waiting may reach the real fetch once that is restored.
-    openAlexClient.fetchImpl = async () => Response.json({ error: 'Not found' }, { status: 404 });
-    held.splice(0).forEach(release => release());
-    await Promise.allSettled(pending);
-    openAlexClient.fetchImpl = realFetch;
-    openAlexClient.apiBase = realBase;
-    openAlexClient.clearMemoryCache();
-  });
-  const sent: string[] = [];
-  let slow = true;
-  openAlexClient.apiBase = 'https://api.papertok.app';
-  openAlexClient.clearMemoryCache();
-  openAlexClient.fetchImpl = async (input, init) => {
-    sent.push(new URL(String(input)).pathname);
-    if (!slow) return Response.json(deepLearningWork);
-    return new Promise<Response>((resolve, reject) => {
-      held.push(() => resolve(Response.json(deepLearningWork)));
-      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-    });
-  };
-
-  const first = new AbortController();
-  const timedOut = searchPapersAcrossSources('10.1038/nature14539', { signal: first.signal, openAlexTimeoutMs: 20 });
-  pending.push(timedOut);
-  await assert.rejects(timedOut, (error: Error & { searchSource?: string }) => error.name === 'TimeoutError' && error.searchSource === 'openalex');
-  slow = false;
-  // The reader presses Retry, a later task. It cancels the search it
-  // replaces, then starts the next in the same task.
-  await new Promise(resolve => setTimeout(resolve, 0));
-  first.abort();
-  const retried = searchPapersAcrossSources('10.1038/nature14539', { signal: new AbortController().signal });
-  pending.push(retried);
-  assert.deepEqual((await retried).map(paper => paper.title), ['Deep learning']);
-  assert.deepEqual(sent, ['/openalex/works/doi:10.1038/nature14539', '/openalex/works/doi:10.1038/nature14539']);
 });

@@ -1,4 +1,7 @@
-import type { KeyboardEvent, MouseEvent } from 'react';
+import type { SessionCache } from '../../utils/session-cache.ts';
+import { isDesktop } from '../../services/desktop.ts';
+import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
+import type { ComponentProps, KeyboardEvent, MouseEvent } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from '../../services/adapters/open-alex-types.ts';
@@ -9,26 +12,45 @@ import type { HandoverEntity } from '../../utils/explorer-handover.ts';
 import type { ProjectParticipant } from '../../utils/entity-metadata.ts';
 import type { FollowInput } from '../../utils/following.ts';
 
-type ExplorerEntity = Partial<OpenAlexAuthor & OpenAlexInstitution & OpenAlexTopic & Project> & {
+type ExplorerEntity = Partial<OpenAlexAuthor & OpenAlexInstitution & OpenAlexTopic & Project> & JournalPublication & {
   _queryTopic?: boolean; _detailsPending?: boolean; query?: string;
   metadata?: { localizedNames?: Record<string, string>; query?: string; source?: string; categoryIds?: string[] };
   ids?: { wikidata?: string; wikipedia?: string; orcid?: string };
   image_thumbnail_url?: string | null;
   categories?: string[]; primaryCategory?: string;
 };
-interface VisitRecord {
+export interface PublicationPage { papers: Paper[]; hasMore: boolean; freshUntil: number; error: string | null }
+interface PublicationView {
+  sortBy: string;
+  searchQuery: string;
+  filters: { category: string; peerReviewed: boolean; dateRange: string; year: number | null };
+  position: React.RefObject<number>;
+  rowBudget: number;
+  areaCounts: Record<string, number> | null;
+  lastRow?: string;
+  more?: { papers: Paper[]; page: number; hasMore: boolean; error: string | null };
+}
+export interface ExplorerVisit {
+  publications?: PublicationView;
+  inspector?: InspectorVisit;
+  entity: ExplorerEntity | null;
+  orcidInfo: Awaited<ReturnType<typeof getOrcidRecord>>;
+  answeredAuthorsKey: string | null;
+  authorOrder?: string;
   activeTab: string; authorsOpened: boolean; authorsSearch: string; entityAuthors: OpenAlexAuthor[];
   authorsPage: number; hasMoreAuthors: boolean;
   wikiInfo: (WikiInfo & { _requestKey: string }) | null;
   settledWikiRequestKey: string; loadedWikiImageUrl: string;
   recentImpact: RecentImpact | null;
 }
-import { useState, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useCallback } from 'react';
+import { createRef, startTransition, useId, useState, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
+  Bank,
+  BookOpenText,
+  Info,
   ArrowsClockwise,
-  ArrowSquareOut,
   Briefcase,
   Buildings,
   CaretDown,
@@ -41,13 +63,18 @@ import {
   MagnifyingGlass,
   MapPin,
   Plus,
+  BookmarkSimple,
+  Check,
   SealCheck,
   ShareNetwork,
+  Export,
+  SortDescending,
   SlidersHorizontal,
   Users,
   X,
 } from '@phosphor-icons/react';
-import { getEntityById, peekEntity, getWorksByEntity, getAuthorsByEntity, enrichPapersBatch, fetchPapersByDois, getAuthorProfileExact, getAuthorProfileByOrcid, findInstitution, getEntityRecentImpact, getLocalTopicEntity, enrichAuthorInstitutionLocalization } from '../../services/open-alex-service.ts';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
+import { ENTITY_SCREEN_BUDGET_MS, getEntityById, peekEntity, getWorksByEntity, getAuthorsByEntity, enrichPapersBatch, fetchPapersByDois, getAuthorProfileExact, getAuthorProfileByOrcid, findInstitution, getEntityRecentImpact, getLocalTopicEntity, enrichAuthorInstitutionLocalization } from '../../services/open-alex-service.ts';
 import { isOpenAlexBudgetRefusal, isOpenAlexRateLimitError } from '../../services/open-alex-client.ts';
 import { fetchPapersByIds, getAuthorPapers } from '../../services/arxiv-service.ts';
 import { isScopusEnabled, PubmedAdapter, ScopusAdapter, SemanticScholarAdapter } from '../../services/adapters/index.ts';
@@ -58,7 +85,10 @@ import {
   EXPLORER_AUTO_PAGES,
   EXPLORER_ROW_CHUNK,
   authorIdentityVerified,
+  explorerArrivalSteps,
+  explorerLandingRowBudget,
   explorerListErrorCode,
+  explorerShownBefore,
   explorerListState,
   explorerPageAllowance,
   entityPapersRequestKey,
@@ -66,6 +96,8 @@ import {
   getPaperCitationCount,
   guestGateTotal,
   countPapersByArea,
+  filterByDateRange,
+  filterByYear,
   guestPreviewRows,
   hasKnownPaperCitationCount,
   nextExplorerRowBudget,
@@ -75,16 +107,22 @@ import {
 } from '../../utils/entity-explorer.ts';
 import { toast } from 'sonner';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { EASE_OUT_EXPO } from '../../utils/motion-curves.ts';
+import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { useHeightSettle } from '../../hooks/use-height-settle.ts';
-import { useIsPageArriving, useAfterPageArrival } from '../../hooks/use-page-arrival.ts';
-import { useOverlayHistory } from '../../hooks/use-overlay-history.ts';
+import { useIsPageArriving, useAfterPageArrival, useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
+import { useOverlayHistory, useOverlayState } from '../../hooks/use-overlay-history.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { areaAccentForCategory as getAreaGradient } from '../../utils/area-accent.ts';
 import { explorerSkeletonShape, hasAuthorsTab } from '../../utils/explorer-skeleton-shape.ts';
 import { handedEntityFor, handoverFromSearchRow } from '../../utils/explorer-handover.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.tsx';
 import OrcidStamp from './orcid-stamp.tsx';
+import { ProfileMark } from './profile-mark.tsx';
+import ProfilePhoto from '../profile/profile-photo.tsx';
+import { InstitutionIcon } from '../ui/institution-icon.ts';
 import CareerTimeline from './career-timeline.tsx';
+import { DesktopInspector, type InspectorVisit } from './desktop-inspector.tsx';
 import OrcidLinks from './orcid-links.tsx';
 import { foldMotion } from './explorer-fold.ts';
 import OrcidBiography from './orcid-biography.tsx';
@@ -97,19 +135,24 @@ import { Label } from '../ui/label.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle, DrawerTrigger } from '../ui/drawer.tsx';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import useQuickSave from '../../hooks/use-quick-save.ts';
+import { useDesktopPaperNotes } from '../../hooks/use-desktop-paper-notes.ts';
+import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import useClipTooltip from '../../hooks/use-clip-tooltip.ts';
 import { Switch } from '../ui/switch.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.tsx';
 import { FollowToggle } from '../ui/follow-toggle.tsx';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.tsx';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
+import { FollowMenuItem, OpenEntityItems } from './entity-menu-items.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import { newFeedId } from '../../services/custom-feeds-store.ts';
 import { CustomFeedError, feedShortcutPlan, ingredientFromFollow } from '../../utils/custom-feeds.ts';
 import { customFeedPath } from '../../utils/feed-tabs.ts';
-import { createFollowEntity } from '../../utils/following.ts';
-import { toastFollowRefused } from '../following/follow-refused-toast.ts';
-import { actionStart } from '../ui/toast.ts';
+import { createFollowEntity, journalFollowId } from '../../utils/following.ts';
+import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
+import { actionStart, sameAccount, toastError } from '../ui/toast.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import PaperCard from '../feed/paper-card.tsx';
@@ -126,7 +169,9 @@ import ExplorerGuestGate from './explorer-guest-gate.tsx';
 import { pickEmptyVariant } from './explorer-empty-variant.ts';
 import { explorerAuthorIdentityUnverified, explorerFollowEntity, explorerJournalIngredient } from './explorer-follow-entity.ts';
 import { projectEntityFromLookup, projectLookupFunder } from './explorer-project-entity.ts';
-import { authorsSentinelMounted, papersFootReport, papersSentinelMounted } from './explorer-list-foot.ts';
+import { authorsSentinelMounted, papersFootReport, papersPartialNoticeShown, papersSentinelMounted } from './explorer-list-foot.ts';
+import { ExplorerAuthorSkeletonCard, ExplorerListFoot, ExplorerSkeletonRow } from './explorer-list-skeleton.tsx';
+import { useRowArrival } from './use-row-arrival.ts';
 import { isOpaqueQueryTopicText, resolveQueryTopicRoute } from '../../utils/topic-navigation.ts';
 import { scoreQueryTopicPaper } from '../../utils/query-topic-search.ts';
 import { settleWithin } from '../../utils/async-timing.ts';
@@ -134,18 +179,29 @@ import { fetchTopicPapers } from '../../services/topic-retrieval-service.ts';
 import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
 import { getLocalizedInstitutionName } from '../../utils/institution-localization.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
-import { safeExternalUrl, wikimediaImage } from '../../utils/external-url.ts';
-import { institutionIconUrl } from '../../utils/institution-icon.ts';
+import { safeCatalogUrl, safeExternalUrl, wikimediaImage } from '../../utils/external-url.ts';
+import { AuthorPortraitEditor } from './author-portrait-editor.tsx';
+import { portraitImageStatus, recordPortraitImage } from '../../services/author-portrait-service.ts';
+import { useAuthorPortrait } from '../../hooks/use-author-portrait.ts';
+import { useInstitutionImage } from '../../hooks/use-institution-image.ts';
+import { sharpLogoSize } from '../../services/institution-image-service.ts';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
-import { DEFAULT_SHARE_IMAGE, getPublicEntityPath, getPublicEntityUrl, getShareImage } from '../../utils/public-navigation.ts';
+import { DEFAULT_SHARE_IMAGE, getPublicEntityPath, getPublicEntityUrl, getPublicPaperPath, getShareImage } from '../../utils/public-navigation.ts';
 import { nameInitials } from '../../utils/name-initials.ts';
 import 'katex/dist/katex.min.css';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/popover.tsx';
+import { AuthorPortrait } from './directory-author.tsx';
+import { directoryOrder } from './directory-order.ts';
+import { desktopPublication } from '../feed/desktop-publication.ts';
 import './entity-explorer.css';
-import { EASE_OUT_EXPO } from '../../utils/motion-curves.ts';
+import './desktop-explorer.css';
+import AuthorYearChart from './author-year-chart.tsx';
+import { journalPublication, journalTopics, journalYears, type JournalPublication } from './journal-profile.ts';
+import { activityYears } from '../../utils/author-activity.ts';
 import { formatProjectAmount } from '../../utils/format-project-amount.ts';
 
-const ENTITY_PRIMARY_RENDER_BUDGET_MS = 7000;
+const ENTITY_PROJECT_LOOKUP_BUDGET_MS = 7000;
 const ENTITY_SUPPLEMENT_RENDER_BUDGET_MS = 3500;
 
 // The Privacy trigger at Share's 40px (`.ehc-share`), so the bar's icon buttons match.
@@ -162,21 +218,28 @@ function ParticipantName({ name }: { name: string }) {
   );
 }
 
-// The last ten years of an author's output, from OpenAlex's per-year counts,
-// ending this year, always as ten slots so a short career draws its bars at
-// the size a long one does. Inside the span OpenAlex reports, a missing year
-// is a year with none; before its earliest year nothing is known, so that
-// slot stays empty, marked with a dash rather than a zero. This year is still
-// running: its bar is lighter.
-const ACTIVITY_YEARS = 10;
+/**
+ * A row of the papers list that rises into place when it mounts, or stays
+ * still with a `null` step (`useRowArrival`).
+ */
+function ArrivingPaperRow({ arrivalStep, style, ...props }: ComponentProps<typeof PaperListRow> & { arrivalStep: number | null }) {
+  const arrival = useRowArrival(arrivalStep, style);
+  return <PaperListRow {...props} {...arrival} />;
+}
+
+/** A card of the authors list that arrives the way the papers' rows do. */
+function ArrivingAuthorCard({ arrivalStep, style, ...props }: ComponentProps<'div'> & { arrivalStep: number | null }) {
+  const arrival = useRowArrival(arrivalStep, style);
+  return <div {...props} {...arrival} />;
+}
+
+// An author's output per year (`activityYears` says which years and why some
+// are unknown), with the count under each bar. This year is still running:
+// its bar is lighter. The Mac app draws `AuthorYearChart` instead.
 function AuthorActivity({ counts }: { counts: Array<{ year: number; works_count: number }> }) {
   const [currentYear] = useState(() => new Date().getFullYear());
-  const byYear = new Map(counts.map(count => [count.year, count.works_count]));
   const lastYear = currentYear;
-  const firstSlot = lastYear - ACTIVITY_YEARS + 1;
-  const firstKnown = Math.max(firstSlot, Math.min(...counts.map(count => count.year)));
-  const years = Array.from({ length: ACTIVITY_YEARS }, (_, i) => firstSlot + i);
-  const values = years.map(year => (year < firstKnown ? null : byYear.get(year) ?? 0));
+  const { years, values, firstKnown } = activityYears(counts, currentYear);
   const max = Math.max(...values.map(value => value ?? 0), 1);
   const summary = years.flatMap((year, i) => (values[i] === null ? [] : [`${year}: ${values[i]}`])).join(', ');
   return (
@@ -207,7 +270,7 @@ const PARTICIPANTS_SHOWN = 3;
 // Where a project stands between its dates. With no published end there is
 // nothing to measure today against, so the line runs dashed from the start
 // and no point is placed for today.
-function ProjectTimeline({ startDate, endDate }: { startDate: string; endDate?: string }) {
+function ProjectTimeline({ startDate, endDate, desktop }: { startDate: string; endDate?: string; desktop: boolean }) {
   const [now] = useState(Date.now);
   const start = Date.parse(startDate);
   const end = endDate ? Date.parse(endDate) : NaN;
@@ -216,48 +279,41 @@ function ProjectTimeline({ startDate, endDate }: { startDate: string; endDate?: 
   const endYear = endDate?.split('-')[0];
   const hasEnd = Number.isFinite(end) && end > start;
   const ended = hasEnd && now >= end;
+  const upcoming = desktop && now < start;
   const progress = hasEnd ? Math.min(1, Math.max(0, (now - start) / (end - start))) : 0;
   return (
     <div
       className="ehc-timeline"
       style={{ '--timeline-progress': progress }}
       role="img"
-      aria-label={`Started ${startYear}; ${ended ? `ended ${endYear}` : hasEnd ? `ends ${endYear}` : 'no end date published'}`}
+      aria-label={`${upcoming ? 'Starts' : 'Started'} ${startYear}; ${ended ? `ended ${endYear}` : hasEnd ? `ends ${endYear}` : 'no end date published'}`}
     >
       <span className="ehc-timeline-title" aria-hidden="true">{'Duration'}</span>
       <div className="ehc-timeline-track" aria-hidden="true">
         <span className="ehc-timeline-done" />
         {!ended && <span className={`ehc-timeline-rest${hasEnd ? '' : ' is-open'}`} />}
         <span className="ehc-timeline-dot" />
-        {hasEnd && !ended && <span className="ehc-timeline-dot ehc-timeline-dot--now" />}
+        {hasEnd && !ended && !upcoming && <span className="ehc-timeline-dot ehc-timeline-dot--now" />}
         {hasEnd && <span className={`ehc-timeline-dot ehc-timeline-dot--end${ended ? ' is-reached' : ''}`} />}
       </div>
       <div className="ehc-timeline-labels" aria-hidden="true">
-        <span>{`Start ${startYear}`}</span>
+        <span>{desktop ? startYear : `Start ${startYear}`}</span>
         {hasEnd && !ended && progress > 0.2 && progress < 0.8 && <span className="ehc-timeline-now">{'Today'}</span>}
-        <span>{ended ? `Ended ${endYear}` : hasEnd ? `Ends ${endYear}` : 'No end date'}</span>
+        <span>{desktop && hasEnd ? endYear : ended ? `Ended ${endYear}` : hasEnd ? `Ends ${endYear}` : 'No end date'}</span>
       </div>
     </div>
   );
 }
 
-/**
- * The project's summary box before the grant has answered. The live box is
- * three clamped lines of serif at 0.9375rem/1.6 and a show-more toggle, in a
- * box padded 16/16/10 — the same line box `.ehc-wiki-skeleton` already
- * reserves for the Wikipedia paragraph, so it borrows those rows: three of
- * prose and one for the toggle, 16 + 96 + 10 = 122px, which is what landed
- * (measured at 390px). Unreserved, the summary was 122 of the 276px a project
- * hero grew by at the handover.
- */
+// Match the summary's three prose lines and its separate Read more line.
 const ProjectSummarySkeleton = () => (
   <div className="project-summary-box project-summary-box--reserved" aria-hidden="true">
     <div className="ehc-wiki-skeleton">
       <span />
       <span />
       <span />
-      <span className="ehc-wiki-skeleton-toggle" />
     </div>
+    <span className="project-summary-toggle"><span className="ex-skel" /></span>
   </div>
 );
 
@@ -277,108 +333,103 @@ const ROR_RELATION_LABELS = {
   },
 };
 
-/**
- * What a visit leaves behind for the next mount of the same entity, by
- * `type:id`: the tab, the authors list it had opened, the Wikipedia block
- * and the recent-impact figure. The route is keyed by pathname, so stepping
- * back to an institution mounts it afresh — and, measured 2026-09-18
- * (production build, signed in, author -> back): it came back on Papers
- * when it had been left on Authors, with its hero at 148.8px because the
- * Wikipedia block was being asked for again, and grew to 320.2 in a settle
- * that started only once the reveal had finished — everything under the
- * hero dropping 171px on a page the reader had just watched arrive. Seeded
- * from here, the page paints as it was left in its first frame and nothing
- * moves afterwards; the fetches still run and only upgrade. Bounded, so a
- * long session does not keep every page it ever opened.
- */
-const VISIT_MEMORY_MAX = 24;
-const visitMemory = new Map<string, VisitRecord>();
-function rememberVisit(key: string, record: VisitRecord) {
-  visitMemory.delete(key);
-  visitMemory.set(key, record);
-  if (visitMemory.size > VISIT_MEMORY_MAX) visitMemory.delete(visitMemory.keys().next().value!);
-}
+const pdfTarget = new DesktopOverlayTarget<{ paper: Paper; menu: ReaderMenu }>();
 
 export default function EntityExplorer({
   onSaveToList = () => {},
+  onOpenPdf, returnedPaper,
   publicMode = false,
+  visits, publicationPages,
   onAuthRequired = () => {},
   // Under the app's own bar — app.tsx decides, the same way it decides to
   // render the bar — the page starts below it instead of at the top edge.
   appChrome = false,
-}: { onSaveToList?: (paper: Paper) => void; publicMode?: boolean; onAuthRequired?: (reason?: string) => void; appChrome?: boolean }) {
+}: { onOpenPdf?: (paper: Paper, menu: ReaderMenu) => void; returnedPaper?: Paper; visits: SessionCache<ExplorerVisit>; publicationPages?: SessionCache<PublicationPage>; onSaveToList?: (paper: Paper) => void; publicMode?: boolean; onAuthRequired?: (reason?: string) => void; appChrome?: boolean }) {
   const { type, id } = useParams() as { type: string; id: string };
-  // The visit this page resumes, if it was here before (`visitMemory`).
-  // Read once per mount: the seeds below take it into state, and the two
-  // refs let the effects that would otherwise clear or refetch that state
-  // stand down exactly once.
-  const visitKey = `${type}:${id}`;
-  const resumed = useMemo(() => visitMemory.get(visitKey) || null, [visitKey]);
-  const resumedEntityRef = useRef(Boolean(resumed));
-  const resumedAuthorsRef = useRef(Boolean(resumed?.authorsOpened && !resumed?.authorsSearch));
-  const appChromeClass = appChrome ? ' explorer--app' : '';
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  // Two visits to one profile can have different filters and scroll positions.
+  const visitKey = JSON.stringify([type, id, searchParams.toString(), publicationPages && location.key]);
+  const { resumed, factsPosition } = useMemo(() => {
+    const visit = visits.get(visitKey) || null;
+    return { resumed: visit, factsPosition: visit?.inspector?.position ?? createRef<number>() };
+  }, [visitKey, visits]);
+  const desktop = isDesktop();
+  const navigation = usePageTransitionCustomValue();
+  const [skipEntrance] = useState(() => Boolean(resumed || navigation.still || navigation.historyDirection === -1));
+  const surfaceClass = appChrome ? ' explorer--app' : '';
+  const [factsOpen, setFactsOpen] = useState(resumed?.inspector?.open ?? false);
+  const [authorOrder, setAuthorOrder] = useState(() => resumed?.authorOrder ?? (type === 'source' ? 'publications' : 'citations'));
   const navigate = useNavigate();
+  const menu = useDesktopMenu();
+  const entityMenu = (type: string, name?: string | null) => menu('Related item actions', trigger => (
+    <OpenEntityItems type={type} name={name} disabled={trigger.matches(':disabled')}
+      open={() => { if (trigger.isConnected) trigger.click(); }} />
+  ));
   const prefersReducedMotion = useReducedMotion();
   const isPhone = useIsPhone();
   // While the route transition is still moving this page, the settle stands
   // down: see the measurement in use-page-arrival.ts.
   const isPageArriving = useIsPageArriving();
+  const isPageLeaving = useIsPageLeaving();
   const afterPageArrival = useAfterPageArrival();
   const { language, locale } = useLanguage();
   const { trackEvent } = useAnalyticsConsent();
-  const [searchParams] = useSearchParams();
-  const { isFollowing, isFollowPending, toggleFollow } = useFollowing();
+  const follows = useFollowing();
   const { feeds: customFeeds, status: customFeedsStatus, createFeed, openFeedEditor } = useCustomFeeds();
   const handleSaveToList = useQuickSave(onSaveToList, 'explorer');
   const {
-    likedPaperIds, savedPaperIds, readPaperIds,
+    likedPaperIds, savedPaperIds, readPaperIds, savedMarksPending, personalLibrary, desktopNotes,
     interactionIdFor, toggleLike, markNotInterested, markAsRead, unmarkAsRead, trackViewTime, trackSkip,
   } = useFeed();
 
-  // A page can be born live three ways: with the entity a search row handed
-  // over in router state (`explorer-handover.ts` — measured before this, an
-  // author picked from the palette arrived as a skeleton and collapsed 113px,
-  // 156px on a phone while the page was still sliding in); as a local topic,
-  // resolved from CATEGORIES; or as a free-text topic, resolved from the
-  // route. None has a fetch behind it. Born loading instead, the page painted
-  // the skeleton for a frame and settled from its height to the real one — a
-  // wait that never happened, animated. The effect below still fetches the
-  // full record; for a handed entity that is an upgrade, never a wait.
-  const location = useLocation();
+  // Read only the cache shared with the organizer. Mounting a list should
+  // never launch one lookup per article to populate its overflow menu.
+  const organizer = useDesktopPaperNotes(desktopNotes, undefined, false);
+
+  // Navigation, local topics and project links can already provide the first
+  // paint. A provider answer upgrades that content in place.
   const handedEntity = useMemo(() => handedEntityFor(type, id, location.state), [id, location.state, type]);
   const localTopic = useMemo(
     () => (type === 'topic' || type === 'concept' ? getLocalTopicEntity(id) : null),
     [id, type],
   );
-  // The fourth way to be born live (2026-09-09): the record is already in the
-  // persistent cache. Measured on a warm institution, born loading instead:
-  // the skeleton for 30 ms — two frames — then the hero replacing it, which
-  // reads as a flash rather than as a wait. The handed entity still wins when
-  // both exist; it is the fresher of the two. The load effect below runs
-  // either way and upgrades the record.
   const cachedEntity = useMemo(() => peekEntity(type, id), [id, type]);
-  const bornResolved = Boolean(handedEntity) || Boolean(localTopic) || Boolean(cachedEntity) || (type === 'topic' && isOpaqueQueryTopicText(id));
-  const [entity, setEntity] = useState<ExplorerEntity | null>(() => (bornResolved ? (handedEntity || localTopic || cachedEntity || resolveQueryTopicRoute(id, searchParams)) : null));
+  const seededProject = useMemo<ExplorerEntity | null>(() => {
+    const name = searchParams.get('name');
+    return type === 'project' && name
+      ? { id, display_name: name, type: 'project', funder: projectLookupFunder(searchParams.get('funder')), _detailsPending: true }
+      : null;
+  }, [id, searchParams, type]);
+  // Projects have no synchronous provider cache; a visit already holds their resolved sheet.
+  const initialRecord: ExplorerEntity | null = isDesktop() || type === 'project'
+    ? resumed?.entity ?? cachedEntity ?? handedEntity ?? seededProject
+    : handedEntity ?? cachedEntity;
+  const bornResolved = Boolean(initialRecord) || Boolean(localTopic) || (type === 'topic' && isOpaqueQueryTopicText(id));
+  const [entity, setEntity] = useState<ExplorerEntity | null>(() => (bornResolved ? (initialRecord || localTopic || resolveQueryTopicRoute(id, searchParams)) : null));
   const [entityError, setEntityError] = useState<string | null>(null);
   // Whether the entity on screen is the answer for this route, not a search row or a cached copy it upgrades.
   const [isEntityFetched, setIsEntityFetched] = useState(false);
   const [entityReloadKey, setEntityReloadKey] = useState(0);
-  const [papers, setPapers] = useState<Paper[]>([]);
   const [isLoadingEntity, setIsLoadingEntity] = useState(() => !bornResolved);
   const [heroOpening] = useState(() => (bornResolved ? ' is-born-resolved' : ''));
-  // True from the start, and re-armed by every entity load: the live page's
-  // first frame comes before the effect that requests the papers, and with
-  // this false that frame showed the empty-state copy — "no results matched"
-  // — between the hero landing and the rows' shapes taking over.
-  const [isLoadingPapers, setIsLoadingPapers] = useState(true);
-  const [papersError, setPapersError] = useState<string | null>(null);
   const [papersReloadKey, setPapersReloadKey] = useState(0);
-  const [sortBy, setSortBy] = useState('cited_by_count:desc');
+  const previousList = resumed?.publications;
+  const listPosition = useRef(previousList?.position.current ?? 0);
+  const [lastRow, setLastRow] = useState<string>();
+  const [sortBy, setSortBy] = useState(previousList?.sortBy ?? 'cited_by_count:desc');
   
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(previousList?.searchQuery ?? '');
 
-  const [selectedPaper, setSelectedPaper] = useState<Paper | null>(null);
-  const [pdfOpen, setPdfOpen] = useState<{ paper: Paper; menu: ReaderMenu } | null>(null);
+  const [selectedPaper, setSelectedPaper] = useState<Paper | null>(() => returnedPaper ?? null);
+  // A restored card opens after its retained reader closes; mounting its modal now would hide the reader.
+  const [readerReturn, setReaderReturn] = useState({ paper: returnedPaper, deferred: Boolean(returnedPaper) });
+  if (returnedPaper !== readerReturn.paper) {
+    setReaderReturn({ paper: returnedPaper, deferred: Boolean(returnedPaper) && (readerReturn.deferred || !selectedPaper) });
+    if (returnedPaper) setSelectedPaper(returnedPaper);
+  }
+  const restorePdfCard = useCallback(({ paper }: { paper: Paper }) => setSelectedPaper(paper), [setSelectedPaper]);
+  const [pdfOpen, setPdfOpen, reopen] = useOverlayState(pdfTarget, restorePdfCard);
   const pdfPaperToView = pdfOpen?.paper ?? null;
   // Back closes this PDF viewer instead of leaving PaperTok: see use-overlay-history.ts.
   // Through the viewer's own close, the one the X uses — it owns `open` and
@@ -390,9 +441,25 @@ export default function EntityExplorer({
   const requestPdfClose = useCallback(() => {
     if (pdfCloseRef.current) pdfCloseRef.current();
     else setPdfOpen(null);
-  }, []);
-  useOverlayHistory(Boolean(pdfPaperToView), requestPdfClose, 'pdf');
-  const closeSelectedPaper = useCallback(() => setSelectedPaper(null), []);
+  }, [setPdfOpen]);
+  useOverlayHistory(Boolean(pdfPaperToView), requestPdfClose, 'pdf', reopen);
+  function isInReadLater(paper: Paper) {
+    const id = interactionIdFor(paper) ?? paper.id;
+    const known = desktopNotes?.knownPaper(paper, id)?.organizer;
+    const savedId = interactionIdFor(paper, 'saved') ?? id;
+    return Boolean((known && organizer?.notes.get(known.readLaterId)?.readLater)
+      || personalLibrary[known?.readLaterId ?? savedId]?.readLater || personalLibrary[id]?.readLater);
+  }
+  function openPublication(paper: Paper) {
+    const path = desktop && !publicMode && getPublicPaperPath(paper);
+    if (path) {
+      setLastRow(paper.id);
+      void navigate(path, { state: { paper } });
+      return;
+    }
+    setSelectedPaper(paper);
+  }
+  const closeSelectedPaper = useCallback(() => setSelectedPaper(null), [setSelectedPaper]);
 
   // The paper the overlay is SHOWING, which outlives the one selected. Closing
   // sets `selectedPaper` to null to start the leave; if the card went with it,
@@ -410,19 +477,13 @@ export default function EntityExplorer({
   const [wikiInfo, setWikiInfo] = useState(() => resumed?.wikiInfo ?? null);
   const [settledWikiRequestKey, setSettledWikiRequestKey] = useState(() => resumed?.settledWikiRequestKey ?? '');
   const [loadedWikiImageUrl, setLoadedWikiImageUrl] = useState(() => resumed?.loadedWikiImageUrl ?? '');
-  const [refusedIcon, setRefusedIcon] = useState('');
-  const [orcidInfo, setOrcidInfo] = useState<Awaited<ReturnType<typeof getOrcidRecord>>>(null);
+  const [orcidInfo, setOrcidInfo] = useState(() => resumed?.orcidInfo ?? null);
   const career = useMemo(() => (orcidInfo ? careerStops(orcidInfo) : []), [orcidInfo]);
   const orcidLinks = useMemo(() => (orcidInfo?.researcherUrls ?? []).flatMap((link) => {
     const url = safeExternalUrl(link.url);
     return url ? [{ name: link.name, url }] : [];
   }), [orcidInfo]);
-  // A known ORCID reserves its slot on the very first live frame. Waiting for
-  // the entity refresh to raise this flag would remove and reinsert the slot.
-  const [isLoadingOrcid, setIsLoadingOrcid] = useState(() => type === 'author' && Boolean(entity?.orcid || extractOrcid(id)));
-
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(previousList?.more?.page ?? 1);
   const [isFetchingMore, setIsFetchingMore] = useState(false);
   // True once a fresh-page load has run past 4s with nothing on screen but
   // the skeleton rows — a project's first page can take close to 17s
@@ -430,10 +491,11 @@ export default function EntityExplorer({
   // reader gets a word for what is being waited on instead of a silent wait.
   // How many rows of the list are mounted (utils/entity-explorer.ts says why
   // it is not all of them at once).
-  const [rowBudget, setRowBudget] = useState(EXPLORER_ROW_CHUNK);
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [rowBudget, setRowBudget] = useState(previousList?.rowBudget ?? EXPLORER_ROW_CHUNK);
+  const [debouncedSearch, setDebouncedSearch] = useState(previousList?.searchQuery ?? '');
   const observerRef = useRef<HTMLDivElement | null>(null);
-  const papersRequestRef = useRef<{ key: string; cancelled: boolean } | null>(null);
+  const papersRequestRef = useRef<{ key: string; cancelled: boolean; done: boolean } | null>(null);
+  const loadedEntityKeyRef = useRef<string | null>(null);
   // The pages the list may still ask for on its own (`explorerPageAllowance`),
   // and whether the foot of the list has been off screen since the last page
   // landed: if it has, the next time it shows the reader scrolled to it.
@@ -456,45 +518,72 @@ export default function EntityExplorer({
   }, []);
 
   const [activeTab, setActiveTab] = useState(() => resumed?.activeTab ?? 'papers');
-  const [rowsResolving, setRowsResolving] = useState(false);
-  const [rowsSeen, setRowsSeen] = useState({ loading: isLoadingPapers, tab: activeTab });
-  if (rowsSeen.loading !== isLoadingPapers || rowsSeen.tab !== activeTab) {
-    setRowsSeen({ loading: isLoadingPapers, tab: activeTab });
-    setRowsResolving(rowsSeen.tab === activeTab && rowsSeen.loading && !isLoadingPapers);
-  }
   // Whether the Authors tab has been opened on this entity. The list is
   // requested then and kept from then on; `activeTab` no longer drives the
   // fetch, so leaving the tab does not cancel it and coming back does not
   // repeat it.
   const [authorsOpened, setAuthorsOpened] = useState(() => Boolean(resumed?.authorsOpened));
-  const [expandedSummary, setExpandedSummary] = useState(false);
-  const [expandedBiography, setExpandedBiography] = useState(false);
-  const [participantsExpanded, setParticipantsExpanded] = useState(false);
+  const [expandedSummary, setExpandedSummary] = useState(resumed?.inspector?.summary ?? false);
+  const [expandedBiography, setExpandedBiography] = useState(resumed?.inspector?.biography ?? false);
+  const [participantsExpanded, setParticipantsExpanded] = useState(resumed?.inspector?.participants ?? false);
   const [projectSummaryExpandedHeight, setProjectSummaryExpandedHeight] = useState(0);
-  const [isProjectSummaryExpandable, setIsProjectSummaryExpandable] = useState(false);
+  // Restore the toggle before the inspector sets its scroll position.
+  const [isProjectSummaryExpandable, setIsProjectSummaryExpandable] = useState(resumed?.inspector?.summaryExpandable ?? false);
   const [resolvingParticipant, setResolvingParticipant] = useState<string | undefined | null>(null);
   const [isResolvingAuthorInstitution, setIsResolvingAuthorInstitution] = useState(false);
-  const [authorInstitutionNavigationError, setAuthorInstitutionNavigationError] = useState('');
   const [recentImpact, setRecentImpact] = useState(() => resumed?.recentImpact ?? null);
-  const [isLoadingRecentImpact, setIsLoadingRecentImpact] = useState(false);
+  const [isLoadingRecentImpact, setIsLoadingRecentImpact] = useState(() =>
+    !resumed?.recentImpact && ['author', 'institution'].includes(type)
+      && authorIdentityVerified({ type, routeId: id, entity: initialRecord }),
+  );
   const [recentImpactError, setRecentImpactError] = useState<string | null>(null);
   
   const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState({
+  const [filters, setFilters] = useState(previousList?.filters ?? {
     category: '',
     peerReviewed: false,
-    dateRange: ''
+    dateRange: '',
+    // One year of an author's output, chosen on the Mac app's chart.
+    year: null as number | null,
   });
 
-  const [entityAuthors, setEntityAuthors] = useState(() => (resumed && !resumed.authorsSearch ? resumed.entityAuthors : []));
+  const restoringAuthors = useRef(true);
+  const restoredAuthors = resumed?.authorsSearch === debouncedSearch ? resumed : null;
+  const [answeredAuthorsKey, setAnsweredAuthorsKey] = useState(resumed?.answeredAuthorsKey ?? null);
+  const [entityAuthors, setEntityAuthors] = useState(() => restoredAuthors?.entityAuthors ?? []);
   const [isLoadingAuthors, setIsLoadingAuthors] = useState(false);
   const [authorsError, setAuthorsError] = useState<string | null>(null);
   const [authorsReloadKey, setAuthorsReloadKey] = useState(0);
   const [isFetchingMoreAuthors, setIsFetchingMoreAuthors] = useState(false);
-  const [authorsPage, setAuthorsPage] = useState(() => (resumed && !resumed.authorsSearch ? resumed.authorsPage : 1));
-  const [hasMoreAuthors, setHasMoreAuthors] = useState(() => Boolean(resumed && !resumed.authorsSearch && resumed.hasMoreAuthors));
+  const [authorsPage, setAuthorsPage] = useState(restoredAuthors?.authorsPage ?? 1);
+  const [hasMoreAuthors, setHasMoreAuthors] = useState(() => Boolean(restoredAuthors?.hasMoreAuthors));
   const observerAuthorsRef = useRef<HTMLDivElement | null>(null);
+  const listToolbarRef = useRef<HTMLDivElement | null>(null);
+  const listContent = useRef<HTMLDivElement | null>(null);
+  const scrollKey = JSON.stringify([activeTab, authorOrder, sortBy, filters.category, filters.peerReviewed,
+    filters.dateRange, filters.year, debouncedSearch]);
+  const previousScrollKey = useRef(scrollKey);
+  useLayoutEffect(() => {
+    const list = listContent.current;
+    if (!desktop || !list) return;
+    if (previousScrollKey.current !== scrollKey) listPosition.current = 0;
+    previousScrollKey.current = scrollKey;
+    list.scrollTop = listPosition.current;
+  }, [desktop, isLoadingEntity, scrollKey]);
+  useEffect(() => {
+    if (!previousList?.lastRow) return;
+    let cancelled = false;
+    async function restoreFocus() {
+      await afterPageArrival();
+      if (!cancelled && document.activeElement?.id === 'main-content') {
+        listContent.current?.querySelector<HTMLElement>('[data-return-row] .list-row-title-btn, .ee-author-card[data-return-row]')?.focus({ preventScroll: true });
+      }
+    }
+    void restoreFocus();
+    return () => { cancelled = true; };
+  }, [previousList, afterPageArrival]);
   const viewedEntityRef = useRef('');
+  const projectSummaryId = useId();
   const projectSummaryTextRef = useRef<HTMLParagraphElement | null>(null);
   const localizedTopicEntity = useMemo(
     () => entity?._localTopic ? getLocalTopicEntity(entity.id || id) : null,
@@ -504,6 +593,19 @@ export default function EntityExplorer({
   const entityDisplayName = type === 'institution'
     ? getLocalizedInstitutionName(entity)
     : entityOfficialName;
+  const listKey = entityPapersRequestKey({
+    type, id, entity, entityDisplayName, sortBy, page, searchQuery: debouncedSearch,
+    filters, searchParams: searchParams.toString(),
+    projectFunder: type === 'project' ? projectLookupFunder(searchParams.get('funder'), entity?.funder) : undefined,
+  });
+  const requestKey = JSON.stringify([listKey, papersReloadKey, entityReloadKey]);
+  const warmPage = useMemo(() => publicationPages?.get(listKey), [publicationPages, listKey]);
+  const initialPage = previousList?.more ?? warmPage;
+  const [areaCounts, setAreaCounts] = useState<Record<string, number> | null>(previousList?.areaCounts ?? null);
+  const [papersError, setPapersError] = useState<string | null>(() => initialPage?.error ?? null);
+  const [papers, setPapers] = useState<Paper[]>(() => initialPage?.papers ?? []);
+  const [isLoadingPapers, setIsLoadingPapers] = useState(!initialPage);
+  const [hasMore, setHasMore] = useState(initialPage?.hasMore ?? false);
   const publicEntityPath = useMemo(
     () => entity ? getPublicEntityPath(type, id) : null,
     [entity, id, type],
@@ -520,6 +622,7 @@ export default function EntityExplorer({
   // An author page reached by a name that neither an id nor the paper could
   // confirm (utils/entity-explorer.ts): its results may be several people's.
   const authorIdentityUnverified = explorerAuthorIdentityUnverified({ type, routeId: id, entity });
+  const canShowOrcidProfile = !authorIdentityUnverified || Boolean(extractOrcid(id));
   const metadataConfig = useMemo(() => {
     if (!entity || !entityDisplayName || !publicEntityPath) return { noIndex: true };
     const typeLabel = {
@@ -559,15 +662,16 @@ export default function EntityExplorer({
   // institution -> author from the Authors tab, production build: the
   // author page slid in as grey rows, its name landed at 600ms, and its hero
   // settled twice, 131 -> 238 and then 238 -> 393.
-  const navigateToEntity = useCallback((nextType: string, nextId: string, handover: HandoverEntity | null = null) => {
+  const navigateToEntity = useCallback((nextType: string, nextId: string, handover: HandoverEntity | null = null, name = '') => {
     if (publicMode) {
-      const publicPath = getPublicEntityPath(nextType, nextId);
+      const publicPath = getPublicEntityPath(nextType, nextId, { includeName: Boolean(name), name });
       if (publicPath) void navigate(publicPath);
       return;
     }
+    if (nextType === 'author' && handover) setLastRow(nextId);
     const entityForNext = handover ? handoverFromSearchRow(nextType, handover) : null;
     void navigate(
-      `/explorer/${nextType}/${encodeURIComponent(nextId)}`,
+      `/explorer/${nextType}/${encodeURIComponent(nextId)}${name ? `?name=${encodeURIComponent(name)}` : ''}`,
       entityForNext ? { state: { entity: entityForNext, entityType: nextType } } : undefined,
     );
   }, [navigate, publicMode]);
@@ -599,20 +703,29 @@ export default function EntityExplorer({
       setIsLoadingAuthors(true);
     }
   }, [authorsOpened]);
-  const authorInstitution = type === 'author'
+  const authorInstitution: Partial<OpenAlexInstitution> | null = type === 'author' && !authorIdentityUnverified
     ? entity?.institutionData || entity?.last_known_institutions?.[0] || (entity?.institution ? { display_name: entity.institution } : null)
     : null;
   const authorInstitutionDisplayName = getLocalizedInstitutionName(authorInstitution);
-  const wikiRequestKey = `${entityReloadKey}:${language}:${type}:${entityDisplayName}`;
-  const visibleWikiInfo = wikiInfo?._requestKey === wikiRequestKey ? wikiInfo : null;
+  const wikiRequestKey = `${entityReloadKey}:${language}:${type}:${id}:${entityDisplayName}`;
+  const visibleWikiInfo = !authorIdentityUnverified && wikiInfo?._requestKey === wikiRequestKey ? wikiInfo : null;
   // Wikipedia only lends a free image, so a non-free logo leaves it empty; the
   // Wikimedia thumbnail OpenAlex links stands in once Wikipedia has answered.
-  const openAlexImage = wikimediaImage(entity?.image_thumbnail_url);
-  // An institution shows its site icon, which the Worker relays, before a photo; an
-  // icon the site lacks, or one too small to draw sharp, gives way to the photo.
-  const institutionIcon = type === 'institution' ? institutionIconUrl(entity?.homepage_url) : '';
-  const siteIcon = institutionIcon !== refusedIcon ? institutionIcon : '';
-  const heroImage = siteIcon || visibleWikiInfo?.thumbnail || (settledWikiRequestKey === wikiRequestKey ? openAlexImage : '');
+  const openAlexImage = type === 'author' || authorIdentityUnverified ? '' : wikimediaImage(entity?.image_thumbnail_url);
+  const journalId = desktop && type === 'source' && entity?.type === 'journal' ? journalFollowId(entity.id) : null;
+  const hasLogo = type === 'institution' || Boolean(journalId);
+  // A handed-off search row or an older cache entry may still name the
+  // institution that preceded a merger. Keep its slot until ROR answers.
+  const logoReady = !desktop || isEntityFetched || (resumed?.entity === entity && !entityReloadKey);
+  const logo = useInstitutionImage(hasLogo && logoReady ? entity : null, (desktop ? 80 : 72) * (globalThis.devicePixelRatio || 1),
+    { settledFor: hasLogo && !desktop ? entity?.id ?? id : undefined });
+  const authorPortraitIdentity = authorIdentityUnverified && extractOrcid(id)
+    ? { orcid: extractOrcid(id) } : entity || (extractOrcid(id) ? { orcid: extractOrcid(id) } : { id });
+  const authorPortrait = useAuthorPortrait(type === 'author' && canShowOrcidProfile ? authorPortraitIdentity : {}, type === 'author' && canShowOrcidProfile).portrait;
+  const siteIcon = logo.image?.icon ? logo.image.url : '';
+  const heroImage = hasLogo ? logo.image?.url || ''
+    : (type === 'author' ? authorPortrait?.imageUrl : visibleWikiInfo?.thumbnail) || (settledWikiRequestKey === wikiRequestKey ? openAlexImage : '');
+  const imageSourceUrl = hasLogo ? logo.image?.sourceUrl : type === 'author' ? authorPortrait?.sourceUrl : visibleWikiInfo?.imageSourceUrl;
   const safeRorUrl = safeExternalUrl(entity?.ror);
   const safeProjectWebsiteUrl = safeExternalUrl(entity?.websiteUrl);
   const safeHomepageUrl = safeExternalUrl(entity?.homepage_url);
@@ -621,10 +734,10 @@ export default function EntityExplorer({
   const isOpenAlexTopic = type === 'topic' && Boolean(entity) && !entity?._localTopic && !entity?._queryTopic;
   const usesSheet = type === 'project' || type === 'institution' || isOpenAlexTopic;
   const heroLinks = [
-    ...(safeHomepageUrl ? [{ label: 'Official website', href: safeHomepageUrl }] : []),
+    ...(safeHomepageUrl && !journalId ? [{ label: 'Official website', href: safeHomepageUrl }] : []),
   ];
   const canLoadWikiInfo = Boolean(
-    entityDisplayName && ['author', 'institution', 'concept', 'topic', 'source'].includes(type),
+    !authorIdentityUnverified && !journalId && entityDisplayName && ['author', 'institution', 'concept', 'topic', 'source'].includes(type),
   );
   // Only what the Wikipedia block is looked up by. The entity object is
   // replaced whenever a later answer is folded into it, and the lookup must
@@ -633,15 +746,26 @@ export default function EntityExplorer({
   const entityIsLocalTopic = Boolean(entity?._localTopic);
   const entityWikidataId = entity?.ids?.wikidata || '';
   const entityWikipediaUrl = entity?.ids?.wikipedia || '';
-  // An author has no Wikidata id in OpenAlex; its ORCID finds the Wikidata item instead.
+  // Authors resolve a Wikidata identity through their ORCID, OpenAlex ID, or
+  // exact name plus shared institutional ROR.
   const entityOrcid = entity?.ids?.orcid || entity?.orcid || '';
+  const wikiEntityId = entity?.id;
+  const authorRorSignature = type === 'author'
+    ? [...new Set([
+      ...(entity?.last_known_institutions || []).map(item => item?.ror).filter((ror): ror is string => Boolean(ror)),
+      ...(entity?.affiliations || []).map(item => item?.institution?.ror).filter((ror): ror is string => Boolean(ror)),
+    ])].sort().join('|')
+    : '';
   const wikiEntity = useMemo(() => ({
+    id: wikiEntityId,
+    display_name: type === 'author' ? entityDisplayName : undefined,
     _queryTopic: entityIsQueryTopic,
     _localTopic: entityIsLocalTopic,
     ids: { wikidata: entityWikidataId, wikipedia: entityWikipediaUrl, orcid: entityOrcid },
-  }), [entityIsLocalTopic, entityIsQueryTopic, entityOrcid, entityWikidataId, entityWikipediaUrl]);
+    ...(authorRorSignature ? { last_known_institutions: authorRorSignature.split('|').map(ror => ({ ror })) } : {}),
+  }), [authorRorSignature, entityDisplayName, entityIsLocalTopic, entityIsQueryTopic, entityOrcid, entityWikidataId, entityWikipediaUrl, type, wikiEntityId]);
   const hasLoadedWikiImage = Boolean(
-    heroImage && loadedWikiImageUrl === heroImage,
+    heroImage && (loadedWikiImageUrl === heroImage || (type === 'author' && portraitImageStatus(heroImage) === 'ready')),
   );
 
   // The hero's body settles between its sizes instead of snapping. What it
@@ -664,7 +788,7 @@ export default function EntityExplorer({
   useHeightSettle(
     heroBodyRef,
     // Everything that changes this box's height and is worth a movement.
-    [isLoadingEntity, entity, orcidInfo, isLoadingOrcid, recentImpact, hasLoadedWikiImage, expandedBiography],
+    [isLoadingEntity, entity, orcidInfo, recentImpact, visibleWikiInfo, hasLoadedWikiImage, expandedBiography],
     // A gentle ease-in-out rather than the hook's expo-out default. What
     // travels here is everything under the hero — the tab strip, the list —
     // and on a phone a 268px ORCID arrival on the expo-out spent 70px of it
@@ -674,15 +798,29 @@ export default function EntityExplorer({
     // same displacement, on a different clock. Measured stepping back from an
     // author to its institution: four settles in 76ms, each restarting a full
     // 360ms, and the tab strip dipping 16px instead of being where it was left.
-    { enabled: !prefersReducedMotion, suspended: isPageArriving, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', duration: 280 },
+    { enabled: !desktop && !prefersReducedMotion, suspended: isPageArriving, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', duration: 280 },
   );
 
-  // What the next mount of this entity resumes with (`visitMemory`).
+  // Seed the next mount before its route transition starts.
   useEffect(() => {
-    rememberVisit(visitKey, {
+    visits.set(visitKey, {
+      inspector: desktop ? {
+        position: factsPosition, open: factsOpen,
+        summary: expandedSummary, summaryExpandable: isProjectSummaryExpandable,
+        biography: expandedBiography, participants: participantsExpanded,
+      } : undefined,
+      publications: publicationPages ? {
+        position: listPosition, sortBy, searchQuery: debouncedSearch, filters, rowBudget, areaCounts, lastRow,
+        // The shared page cache already holds the first page.
+        more: page > 1 ? { papers, page: isFetchingMore ? page - 1 : page, hasMore, error: papersError } : undefined,
+      } : undefined,
+      entity: isEntityFetched && !entityError ? entity : resumed?.entity ?? null,
+      orcidInfo,
       activeTab,
+      authorOrder,
       authorsOpened,
       authorsSearch: debouncedSearch,
+      answeredAuthorsKey,
       entityAuthors,
       authorsPage,
       hasMoreAuthors,
@@ -691,13 +829,11 @@ export default function EntityExplorer({
       loadedWikiImageUrl,
       recentImpact,
     });
-  }, [activeTab, authorsOpened, authorsPage, debouncedSearch, entityAuthors, hasMoreAuthors, loadedWikiImageUrl, recentImpact, settledWikiRequestKey, visitKey, wikiInfo]);
+  }, [visits, desktop, factsPosition, factsOpen, expandedSummary, isProjectSummaryExpandable, expandedBiography, participantsExpanded, publicationPages, sortBy, filters, rowBudget, areaCounts, lastRow, page, papers, isFetchingMore, hasMore, papersError, resumed, answeredAuthorsKey, entity, entityError, isEntityFetched, orcidInfo, activeTab, authorOrder, authorsOpened, authorsPage, debouncedSearch, entityAuthors, hasMoreAuthors, loadedWikiImageUrl, recentImpact, settledWikiRequestKey, visitKey, wikiInfo]);
 
-  const getInteractionState = useCallback((paper: Paper) => ({
-    isLiked: likedPaperIds.has(paper.id),
-    isSaved: savedPaperIds.has(paper.id),
-    isRead: readPaperIds.has(interactionIdFor(paper)!),
-  }), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
+  const getInteractionState = useCallback((paper: Paper) => interactionMarksOf(
+    paper, { liked: likedPaperIds, saved: savedPaperIds, read: readPaperIds }, interactionIdFor,
+  ), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
 
   useEffect(() => {
     if (!entity) return;
@@ -724,20 +860,52 @@ export default function EntityExplorer({
       ? { en: 'this topic' }
       : type === 'project'
         ? { en: 'this project' }
-        : { en: 'this person' };
-  const activeFilterCount = [filters?.category, filters?.peerReviewed, filters?.dateRange].filter(Boolean).length;
+        : type === 'source' && isDesktop()
+          ? { en: entity?.type === 'journal' ? 'this journal' : 'this source' }
+          : { en: 'this person' };
+  const activeFilterCount = [filters?.category, filters?.peerReviewed, filters?.dateRange, filters?.year].filter(Boolean).length;
   const sortItems = [{ value: 'cited_by_count:desc', label: 'Most cited' }, { value: 'publication_date:desc', label: 'Most recent' }];
-  const dateItems = [{ value: 'any', label: 'Any time' }, { value: 'last_year', label: 'Last year' }, { value: 'last_5_years', label: 'Last 5 years' }];
+  // While the chart holds the list to one year, "Published" names that year
+  // rather than "Any time"; any of its own choices replaces it.
+  const dateItems = [
+    { value: 'any', label: 'Any time' }, { value: 'last_year', label: 'Last year' }, { value: 'last_5_years', label: 'Last 5 years' },
+    ...(filters.year === null ? [] : [{ value: 'year', label: String(filters.year) }]),
+  ];
+  const dateValue = filters.year === null ? filters.dateRange || 'any' : 'year';
   const activeFilterChips = [
     filters.category && { key: 'category', label: CATEGORIES[filters.category as keyof typeof CATEGORIES]?.label || filters.category, clear: () => setFilters({ ...filters, category: '' }) },
     filters.dateRange && { key: 'date', label: dateItems.find(item => item.value === filters.dateRange)?.label ?? filters.dateRange, clear: () => setFilters({ ...filters, dateRange: '' }) },
     filters.peerReviewed && { key: 'peer', label: 'Peer-reviewed', clear: () => setFilters({ ...filters, peerReviewed: false }) },
+    filters.year !== null && { key: 'year', label: String(filters.year), clear: () => setFilters({ ...filters, year: null }) },
   ].filter((chip): chip is { key: string; label: string; clear: () => void } => Boolean(chip));
-  const guestSearchLabel = `Search ${guestSearchScope.en} · needs an account`;
+  // A phone's filters live in a sheet, so each one shows as a chip. A desktop's
+  // are the lists of its filter bar, except the year, which only the chart sets.
+  const shownFilterChips = isPhone || desktop ? activeFilterChips : activeFilterChips.filter(chip => chip.key === 'year');
+  // A visitor's list is a preview, so the chart asks for an account as the
+  // search does.
+  // The list sits under the career and the biography, often below the fold, so
+  // a pointer's choice brings it up; a key press leaves the page, and the
+  // focus, where they are.
+  const selectYear = (year: number | null, byKeyboard: boolean) => {
+    if (publicMode) {
+      requestAccount('explorer_search');
+      return;
+    }
+    setFilters(filterByYear(filters, year));
+    const toolbar = listToolbarRef.current;
+    if (year !== null && !byKeyboard && toolbar && toolbar.getBoundingClientRect().top > window.innerHeight * 0.6) {
+      toolbar.scrollIntoView({ block: 'start', behavior: prefersReducedMotion ? 'auto' : 'smooth' });
+    }
+  };
+  const guestSearchLabel = desktop ? `Search ${guestSearchScope.en}` : `Search ${guestSearchScope.en} · needs an account`;
 
   const measureExpandableDescriptions = useCallback(() => {
     const measure = (element: HTMLElement | null, setHeight: (height: number) => void, setExpandable: (expandable: boolean) => void) => {
-      if (!element) return;
+      if (!element) {
+        setHeight(0);
+        setExpandable(false);
+        return;
+      }
       const lineHeight = Number.parseFloat(window.getComputedStyle(element).lineHeight);
       const collapsedHeight = Number.isFinite(lineHeight) ? lineHeight * 3 : element.clientHeight;
       setHeight(element.scrollHeight);
@@ -747,38 +915,53 @@ export default function EntityExplorer({
     measure(projectSummaryTextRef.current, setProjectSummaryExpandedHeight, setIsProjectSummaryExpandable);
   }, []);
 
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(measureExpandableDescriptions);
-    return () => window.cancelAnimationFrame(frame);
-  }, [entity?.summary, measureExpandableDescriptions]);
+  useLayoutEffect(() => {
+    // On a narrow window the summary has no layout until Project details opens.
+    measureExpandableDescriptions();
+  }, [entity?.summary, factsOpen, measureExpandableDescriptions]);
 
   // `resize` fires repeatedly on mobile — as the URL bar collapses while
   // scrolling, and again when the soft keyboard opens — and the unthrottled
   // handler forced a synchronous layout (getComputedStyle + scrollHeight) on
   // every single event. Debounced to the trailing edge: each event just
   // reschedules the timer, so only the resize that actually settles pays for
-  // a measurement, and the read still lands inside a rAF. `measureExpandableDescriptions`
-  // is a stable callback ([] deps), so this effect subscribes once for the
-  // component's life rather than resubscribing on every render.
+  // a measurement, and the read still lands inside a rAF. In the desktop
+  // shell, opening the sidebar can change the width without a window resize.
   useEffect(() => {
+    const summary = projectSummaryTextRef.current;
+    if (!summary) return undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onResize = () => {
       clearTimeout(timer!);
       timer = setTimeout(() => requestAnimationFrame(measureExpandableDescriptions), 150);
     };
+    if (desktop && typeof ResizeObserver !== 'undefined') {
+      let width = summary.clientWidth;
+      const observer = new ResizeObserver(() => {
+        if (width === summary.clientWidth) return;
+        width = summary.clientWidth;
+        onResize();
+      });
+      observer.observe(summary);
+      return () => {
+        observer.disconnect();
+        clearTimeout(timer!);
+      };
+    }
     window.addEventListener('resize', onResize);
     return () => {
       clearTimeout(timer!);
       window.removeEventListener('resize', onResize);
     };
-  }, [measureExpandableDescriptions]);
+  }, [desktop, entity?.summary, measureExpandableDescriptions]);
 
+  const canFollowJournals = desktop && !publicMode;
   const followEntity = useMemo<FollowInput | null>(() => explorerFollowEntity({
-    type, routeId: id, entity, authorIdentityUnverified,
+    type, routeId: id, entity, authorIdentityUnverified, desktop: canFollowJournals,
     officialName: entityOfficialName, displayName: entityDisplayName,
-  }), [authorIdentityUnverified, entity, entityDisplayName, entityOfficialName, id, type]);
-  const entityIsFollowing = Boolean(!publicMode && followEntity && isFollowing(followEntity));
-  const entityFollowPending = Boolean(!publicMode && followEntity && isFollowPending(followEntity));
+  }), [authorIdentityUnverified, canFollowJournals, entity, entityDisplayName, entityOfficialName, id, type]);
+  const entityIsFollowing = Boolean(!publicMode && followEntity && follows.isFollowing(followEntity));
+  const entityFollowPending = Boolean(!publicMode && followEntity && follows.isFollowPending(followEntity));
   // What "Make it a feed" puts in the feed, and the feed's name: null on pages
   // no feed can be made of (institutions, projects, an author without an
   // OpenAlex id, and the sources other than journals).
@@ -818,74 +1001,73 @@ export default function EntityExplorer({
       setSelectedPaper(null);
       setPdfOpen(null);
       setActiveTab('papers');
+      setAuthorOrder(type === 'source' ? 'publications' : 'citations');
+      setFactsOpen(resumed?.inspector?.open ?? false);
       setAuthorsOpened(false);
-      setExpandedSummary(false);
-      setExpandedBiography(false);
-      setParticipantsExpanded(false);
+      setExpandedSummary(resumed?.inspector?.summary ?? false);
+      setExpandedBiography(resumed?.inspector?.biography ?? false);
+      setParticipantsExpanded(resumed?.inspector?.participants ?? false);
     }, 0);
     return () => clearTimeout(timer);
-  }, [type, id, visitKey]);
+  }, [type, id, visitKey, setPdfOpen, resumed]);
 
   useEffect(() => {
+    if (searchQuery === debouncedSearch) return;
     const handler = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setPage(1);
       setAuthorsPage(1);
     }, 600);
     return () => clearTimeout(handler);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
+
+  const [listOrder, setListOrder] = useState({ visitKey, sortBy, filters });
+  if (listOrder.visitKey !== visitKey || listOrder.sortBy !== sortBy || listOrder.filters !== filters) {
+    setListOrder({ visitKey, sortBy, filters });
+    setPage(1);
+  }
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setPage(1);
-      setAuthorsPage(1);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [type, id, sortBy, filters]);
-
-  useEffect(() => {
+    const entityLoadKey = JSON.stringify([type, id, searchParams.toString(), entityReloadKey]);
+    if (loadedEntityKeyRef.current === entityLoadKey) return undefined;
     let isCancelled = false;
 
     async function loadEntity() {
+      loadedEntityKeyRef.current = null;
       setEntityError(null);
       setIsEntityFetched(false);
-      const bornWith: ExplorerEntity | null = handedEntity || cachedEntity;
-      if (bornWith) {
-        setEntity(bornWith);
+      if (initialRecord) {
+        setEntity(initialRecord);
         setIsLoadingEntity(false);
       } else {
         setIsLoadingEntity(true);
         setEntity(null);
       }
-      setPapers([]);
-      setIsLoadingPapers(true);
-      setSearchQuery('');
+      if (!resumed?.publications || entityReloadKey) setSearchQuery('');
       // A resumed visit keeps its authors, its Wikipedia lookup and its
       // impact figure: they are what the reader left, and the fetches
       // below only upgrade them. Once, for the mount that resumed.
-      const resuming = resumedEntityRef.current;
-      resumedEntityRef.current = false;
+      const resuming = resumed && entityReloadKey === 0;
       if (!resuming) {
         setEntityAuthors([]);
         setWikiInfo(null);
+        setExpandedSummary(false);
+        setExpandedBiography(false);
+        setRecentImpact(null);
       }
-      setOrcidInfo(null);
-      setIsLoadingOrcid(type === 'author' && Boolean(bornWith?.orcid || extractOrcid(id)));
-      setExpandedSummary(false);
-      setExpandedBiography(false);
-      setIsProjectSummaryExpandable(false);
+      setOrcidInfo(resumed?.orcidInfo ?? null);
       setResolvingParticipant(null);
-      if (!resuming) setRecentImpact(null);
-      setIsLoadingRecentImpact(false);
+      setIsLoadingRecentImpact(!(resuming && resumed.recentImpact) && ['author', 'institution'].includes(type)
+        && authorIdentityVerified({ type, routeId: id, entity: initialRecord }));
       setRecentImpactError(null);
       setShowFilters(false);
-      setPapersError(null);
       setAuthorsError(null);
 
       if (type === 'topic' && isOpaqueQueryTopicText(id)) {
         setEntity(resolveQueryTopicRoute(id, searchParams));
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
 
@@ -897,6 +1079,7 @@ export default function EntityExplorer({
         setEntity(local);
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
 
@@ -904,16 +1087,10 @@ export default function EntityExplorer({
         const name = searchParams.get('name') || '';
         const funder = projectLookupFunder(searchParams.get('funder'));
 
-        if (name) {
-          // The pill already knows the project's name and funder: paint the
-          // hero now, and let it reserve the summary and two stat cells,
-          // inside itself, until OpenAIRE answers.
-          setEntity({ id, display_name: name, type: 'project', funder, _detailsPending: true });
-          setIsLoadingEntity(false);
-        }
-
         // Fetch detailed info
         const details = await getProjectDetails(id, { funder });
+        const arrival = afterPageArrival();
+        if (arrival) await arrival;
         if (isCancelled) return;
         // A failed lookup (bad response, parse miss, or thrown error) still
         // lands an entity with no _detailsPending, so the reserved summary and
@@ -923,6 +1100,7 @@ export default function EntityExplorer({
         setEntity(projectEntityFromLookup({ routeId: id, name, funder, details }));
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
       
@@ -961,34 +1139,27 @@ export default function EntityExplorer({
         // papers and older links.
         data = await getAuthorProfileExact(id, searchParams.get('paper') || searchParams.get('arxivId'));
       } else {
-        data = await getEntityById(type, id);
+        data = await getEntityById(type, id, { priority: true });
       }
 
       if (isCancelled) return;
 
-      if (type === 'author' && data) {
-        data = await enrichAuthorInstitutionLocalization(data as OpenAlexAuthor);
+      if (isDesktop() && (initialRecord || type === 'author' || type === 'institution')) {
+        const arrival = afterPageArrival();
+        if (arrival) await arrival;
         if (isCancelled) return;
       }
-      
-      setEntity(data || handedEntity || cachedEntity);
+      setEntity(data || initialRecord);
       setIsLoadingEntity(false);
       setIsEntityFetched(true);
 
-      // Both follow-up requests declare themselves before either starts, in
-      // the same batch as the entity, so the live hero mounts with the ORCID
-      // card's skeleton and the impact stat's "calculating" already in place.
-      // They used to run one after the other, with the ORCID flag raised only
-      // once the impact score had answered: the card's reserved space
-      // collapsed the frame the hero landed, reopened seconds later, and
-      // filled after that — two jumps for the list under it, on every author.
-      const wantsRecentImpact = ['institution', 'author'].includes(type) && Boolean(data);
-      const wantsOrcid = Boolean(data?.display_name) && type === 'author' && Boolean(data!.orcid);
-      if (wantsRecentImpact) {
-        setIsLoadingRecentImpact(true);
-        setRecentImpactError(null);
-      }
-      setIsLoadingOrcid(wantsOrcid);
+      const confirmedIdentity = authorIdentityVerified({ type, routeId: id, entity: data });
+      const wantsRecentImpact = confirmedIdentity && ['institution', 'author'].includes(type) && Boolean(data);
+      const profileOrcid = orcidId || extractOrcid(data?.orcid || '');
+      const wantsOrcid = (confirmedIdentity || Boolean(orcidId)) && Boolean(data?.display_name) && type === 'author' && Boolean(profileOrcid);
+      setIsLoadingRecentImpact(wantsRecentImpact);
+      setRecentImpactError(data ? null : 'unavailable');
+      if (!wantsOrcid || resumed?.orcidInfo?.orcid !== profileOrcid) setOrcidInfo(null);
 
       const loadRecentImpact = async () => {
         try {
@@ -1015,24 +1186,38 @@ export default function EntityExplorer({
       };
       const loadOrcid = async () => {
         try {
-          const record = prefetchedOrcid || await getOrcidRecord(data!.orcid!);
+          const record = prefetchedOrcid || await getOrcidRecord(profileOrcid!);
           if (!isCancelled) setOrcidInfo(record);
         } catch (e) {
           if (!isCancelled) console.error("Error loading ORCID", e);
-        } finally {
-          if (!isCancelled) setIsLoadingOrcid(false);
+        }
+      };
+      const loadAuthorInstitution = async () => {
+        try {
+          const localized = await enrichAuthorInstitutionLocalization(data as OpenAlexAuthor);
+          if (!isCancelled) {
+            setEntity(current => current?.id === localized.id ? {
+              ...current,
+              institutionData: localized.institutionData,
+              last_known_institutions: localized.last_known_institutions,
+            } : current);
+          }
+        } catch (error) {
+          if (!isCancelled) console.error('Failed to localize the author institution', error);
         }
       };
       await Promise.all([
         wantsRecentImpact ? loadRecentImpact() : null,
         wantsOrcid ? loadOrcid() : null,
+        confirmedIdentity && type === 'author' && data ? loadAuthorInstitution() : null,
       ]);
+      if (!isCancelled) loadedEntityKeyRef.current = entityLoadKey;
     }
     loadEntity().catch(error => {
       if (isCancelled) return;
       console.error('Failed to load entity', error);
       // Keep the hero the palette already painted instead of nulling it out
-      // — mirrors the success exit above (`setEntity(data || handedEntity)`).
+      // — mirrors the success exit above (`setEntity(data || initialRecord)`).
       // `getEntityById` can throw with no network at all (its ROR path
       // does), well after the handed entity is already on screen; the
       // render gate below only shows the full-viewport `.explorer-error`
@@ -1046,16 +1231,17 @@ export default function EntityExplorer({
       // `null` would be silently pretending the upgrade succeeded. It stays
       // the true record of the failure for `retryEntity`, and for whatever
       // inline notice or telemetry reads it next.
-      setEntity(handedEntity || cachedEntity || null);
+      setEntity(initialRecord);
       setEntityError('ENTITY_LOAD_FAILED');
+      setIsLoadingRecentImpact(false);
+      setRecentImpactError('unavailable');
       setIsLoadingEntity(false);
       setIsEntityFetched(true);
-      setIsLoadingOrcid(false);
     });
     return () => {
       isCancelled = true;
     };
-  }, [type, id, searchParams, entityReloadKey, handedEntity, cachedEntity]);
+  }, [type, id, searchParams, entityReloadKey, initialRecord, resumed, afterPageArrival]);
 
   useEffect(() => {
     // Looked up once, by the fetched entity's identifiers: a lookup by the
@@ -1066,10 +1252,12 @@ export default function EntityExplorer({
 
     let isActive = true;
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 5_000);
+    // Author lookups have a shared queue and deadline in the image service.
+    const timeout = type === 'author' ? undefined : window.setTimeout(() => controller.abort(), 5_000);
 
     loadEntityWikiInfo({
       entity: wikiEntity,
+      textOnly: desktop && type === 'institution',
       title: entityDisplayName,
       signal: controller.signal,
     }).then(async info => {
@@ -1104,6 +1292,7 @@ export default function EntityExplorer({
   }, [
     afterPageArrival,
     canLoadWikiInfo,
+    desktop,
     entityDisplayName,
     isEntityFetched,
     language,
@@ -1113,6 +1302,7 @@ export default function EntityExplorer({
     wikiRequestKey,
   ]);
 
+  const restoredRequest = useRef(previousList ? requestKey : null);
   useEffect(() => {
     if (!entity) return;
     // What this request depends on, so a re-render can be told from a new
@@ -1122,32 +1312,35 @@ export default function EntityExplorer({
     // second round trip for rows that had already been read. A project paid
     // it once more on its own: its optimistic entity started the request and
     // its details, landing on the same grant code, cancelled and repeated it.
-    const requestKey = entityPapersRequestKey({
-      type,
-      id,
-      entity,
-      entityDisplayName,
-      sortBy,
-      page,
-      searchQuery: debouncedSearch,
-      filters,
-      searchParams: searchParams.toString(),
-      reloadKey: papersReloadKey,
-      entityReloadKey,
-    });
     if (papersRequestRef.current?.key === requestKey && !papersRequestRef.current.cancelled) return;
     if (papersRequestRef.current) papersRequestRef.current.cancelled = true;
-    const request = { key: requestKey, cancelled: false };
+    const request = { key: requestKey, cancelled: false, done: false };
     papersRequestRef.current = request;
+    if (restoredRequest.current !== requestKey) restoredRequest.current = null;
+    const restoring = restoredRequest.current !== null;
+    if (restoring && page > 1) return;
+    const saved = page === 1 ? publicationPages?.get(listKey) : undefined;
     async function loadPapers() {
       if (page === 1) {
-        setIsLoadingPapers(true);
-        setPapersError(null);
-        setRowBudget(EXPLORER_ROW_CHUNK);
+        setIsLoadingPapers(!saved);
+        // A filter or a sort changed past page 1 first starts that page with
+        // the new query, and the reset to page 1 cancels it before it can
+        // clear its own flag. Left set, it kept the old rows on screen in
+        // place of the skeleton.
+        setIsFetchingMore(false);
+        setPapersError(saved?.error ?? null);
+        if (!restoring) setRowBudget(EXPLORER_ROW_CHUNK);
         // A new list is the reader's request.
         papersAutoPagesRef.current = EXPLORER_AUTO_PAGES;
         papersFootHiddenRef.current = false;
         setPapersAwaitReader(false);
+        if (saved) {
+          setPapers(saved.papers);
+          const fresh = saved.freshUntil > Date.now() && !papersReloadKey && !entityReloadKey;
+          setHasMore(fresh && saved.hasMore);
+          setIsFetchingMore(false);
+          if (fresh) return;
+        }
       }
       else setIsFetchingMore(true);
       let continuing = false;
@@ -1158,6 +1351,7 @@ export default function EntityExplorer({
         let total = 0;
         let fetchedPapers: Paper[] = [];
         let topicProviderFailure = false;
+        let completePage = true;
         // A project's two counts, kept apart because they answer different
         // questions. `projectUsableIds` is how many identifiers OpenAIRE
         // returned for this page; `projectResolvedRows` is how many of them
@@ -1201,10 +1395,10 @@ export default function EntityExplorer({
               ]
               : [Promise.resolve({ papers: [] }), Promise.resolve({ papers: [] }), Promise.resolve({ papers: [] })];
             const primaryPromise = !resolvedId.startsWith('stub-')
-              ? getWorksByEntity(type, resolvedId, sortBy, page, debouncedSearch, filters, entity!.display_name)
+              ? getWorksByEntity(type, resolvedId, sortBy, page, debouncedSearch, filters, entity!.display_name, { priority: true })
               : getAuthorPapers(entity!.display_name!, 30);
             const [primaryResult, supplementalResults] = await Promise.all([
-              settleWithin<Awaited<typeof primaryPromise>>(primaryPromise, ENTITY_PRIMARY_RENDER_BUDGET_MS),
+              settleWithin<Awaited<typeof primaryPromise>>(primaryPromise, ENTITY_SCREEN_BUDGET_MS),
               Promise.all(supplementalPromises.map(sourcePromise => (
                 settleWithin<Awaited<typeof sourcePromise>>(sourcePromise, ENTITY_SUPPLEMENT_RENDER_BUDGET_MS)
               ))),
@@ -1226,6 +1420,7 @@ export default function EntityExplorer({
             fetchedPapers.push(...papersFromOA, ...arxPapersFromNative, ...semanticScholar, ...pub, ...scopus);
 
             const supplementalError = supplementalResults.find(result => result.status === 'rejected')?.reason;
+            completePage = !primaryError && supplementalResults.every(result => result.status === 'fulfilled');
             if (fetchedPapers.length === 0 && (primaryError || supplementalError)) {
               throw primaryError || supplementalError;
             }
@@ -1255,8 +1450,8 @@ export default function EntityExplorer({
               : (page - 1) * 30 + fetchedPapers.length;
          } else {
             const primaryResult = await settleWithin(
-              getWorksByEntity(type, resolvedId, sortBy, page, debouncedSearch, filters, entity!.display_name),
-              ENTITY_PRIMARY_RENDER_BUDGET_MS,
+              getWorksByEntity(type, resolvedId, sortBy, page, debouncedSearch, filters, entity!.display_name, { priority: true }),
+              ENTITY_SCREEN_BUDGET_MS,
             );
             if (primaryResult.status !== 'fulfilled') {
               throw primaryResult.reason || new Error('The main source took too long to respond.');
@@ -1271,7 +1466,7 @@ export default function EntityExplorer({
         const arxivPapersPromise = arxivIds.length > 0
           ? Promise.all([
               fetchPapersByIds(arxivIds),
-              enrichPapersBatch(arxivIds, { timeoutMs: ENTITY_PRIMARY_RENDER_BUDGET_MS }),
+              enrichPapersBatch(arxivIds, { timeoutMs: ENTITY_PROJECT_LOOKUP_BUDGET_MS }),
             ]).then(([rawPapers, enrichmentMap]) => rawPapers.map(paper => {
               const enriched = enrichmentMap[paper.id];
               if (!enriched) return paper;
@@ -1282,9 +1477,10 @@ export default function EntityExplorer({
           : Promise.resolve([]);
         const doiPapersPromise = dois.length > 0 ? fetchPapersByDois(dois) : Promise.resolve([]);
         const [arxivResult, doiResult] = await Promise.all([
-          settleWithin(arxivPapersPromise, ENTITY_PRIMARY_RENDER_BUDGET_MS),
-          settleWithin(doiPapersPromise, ENTITY_PRIMARY_RENDER_BUDGET_MS),
+          settleWithin(arxivPapersPromise, ENTITY_PROJECT_LOOKUP_BUDGET_MS),
+          settleWithin(doiPapersPromise, ENTITY_PROJECT_LOOKUP_BUDGET_MS),
         ]);
+        completePage &&= arxivResult.status === 'fulfilled' && doiResult.status === 'fulfilled';
         if (arxivResult.status === 'fulfilled') fetchedPapers.push(...arxivResult.value);
         if (doiResult.status === 'fulfilled') fetchedPapers.push(...doiResult.value);
         
@@ -1324,6 +1520,7 @@ export default function EntityExplorer({
                    fetchedPapers.unshift(sourcePaperReq[0]);
                  }
                } catch (e) {
+                 completePage = false;
                  console.error("Failed to fetch source paper failsafe", e);
                }
              }
@@ -1353,12 +1550,11 @@ export default function EntityExplorer({
         // instead of the empty state, which is the right shape there.)
         if (type === 'project' && (projectUsableIds === 0 || projectResolvedRows === 0)) {
           total = page * 30;
-          if (projectUsableIds > 0) setPapersError('PUBLICATIONS_LOAD_FAILED');
+          if (projectUsableIds > 0) throw new Error('Project publications could not be resolved');
         }
 
-        if (topicProviderFailure && fetchedPapers.length > 0) {
-          setPapersError('PARTIAL_PUBLICATIONS_LOAD_FAILED');
-        }
+        const pageError = topicProviderFailure && fetchedPapers.length ? 'PARTIAL_PUBLICATIONS_LOAD_FAILED' : null;
+        if (page === 1 || pageError) setPapersError(pageError);
 
         if (page === 1) {
           // A warm cache answers inside the frames the page is still
@@ -1371,6 +1567,12 @@ export default function EntityExplorer({
           const arriving = afterPageArrival();
           if (arriving) await arriving;
           if (request.cancelled) return;
+          if (fetchedPapers.length || (completePage && !topicProviderFailure && total <= 30)) {
+            publicationPages?.set(listKey, {
+              papers: fetchedPapers, hasMore: total > 30, error: pageError,
+              freshUntil: completePage && !topicProviderFailure ? Date.now() + 60_000 : 0,
+            });
+          }
           setPapers(fetchedPapers);
         } else {
           setPapers(prev => {
@@ -1390,48 +1592,51 @@ export default function EntityExplorer({
       } catch (err) {
         console.error("Failed to load papers for entity", err);
         if (request.cancelled) return;
-        if (page === 1) setPapers([]);
-        setPapersError(explorerListErrorCode(err, 'PUBLICATIONS_LOAD_FAILED'));
+        if (page === 1 && !saved) setPapers([]);
+        const error = explorerListErrorCode(err, 'PUBLICATIONS_LOAD_FAILED');
+        if (saved) publicationPages?.set(listKey, { ...saved, error, freshUntil: 0 });
+        setPapersError(error);
         setHasMore(false); // Stop infinite looping on errors
       }
       if (request.cancelled) return;
+      request.done = true;
       setIsLoadingPapers(false);
       setIsFetchingMore(continuing);
     }
     void loadPapers();
     // No cleanup: a request is superseded by key, above, and cancelled on
     // unmount, below — not by the next render of the same request.
-  }, [afterPageArrival, type, id, entity, entityDisplayName, sortBy, page, debouncedSearch, filters, searchParams, papersReloadKey, entityReloadKey, publicMode, requestNextPapersPage]);
+  }, [afterPageArrival, requestKey, listKey, publicationPages, type, id, entity, entityDisplayName, sortBy, page, debouncedSearch, filters, searchParams, papersReloadKey, entityReloadKey, publicMode, requestNextPapersPage]);
 
   useEffect(() => () => {
-    if (papersRequestRef.current) papersRequestRef.current.cancelled = true;
+    if (papersRequestRef.current && !papersRequestRef.current.done) papersRequestRef.current.cancelled = true;
   }, []);
 
+  const authorsEntityId = entity && !entity._localTopic && !entity._queryTopic ? entity.id || id : null;
+  const authorsEntityName = entity?.display_name;
+  const authorsKey = JSON.stringify([type, authorsEntityId, authorsEntityName, authorsPage, debouncedSearch]);
   useEffect(() => {
     let isCancelled = false;
     async function loadAuthors() {
-      if (!entity || type === 'author' || entity._localTopic || entity._queryTopic || !authorsOpened) return;
-      // The list a resumed visit came back with is the list: fetching it
-      // again would put the skeleton rows over it for the frames the cache
-      // takes to answer. Once, for the mount that resumed.
-      if (resumedAuthorsRef.current) {
-        resumedAuthorsRef.current = false;
-        return;
-      }
+      if (!authorsEntityId || type === 'author' || !authorsOpened) return;
+      if (restoringAuthors.current && resumed?.answeredAuthorsKey === authorsKey) return;
+      restoringAuthors.current = false;
       if (authorsPage === 1) {
         setIsLoadingAuthors(true);
+        setIsFetchingMoreAuthors(false);
+        setAnsweredAuthorsKey(null);
         setAuthorsError(null);
       }
       else setIsFetchingMoreAuthors(true);
       
       try {
-        const resolvedId = entity.id || id;
         const { authors, total } = await getAuthorsByEntity(
           type,
-          resolvedId,
+          authorsEntityId,
           authorsPage,
           debouncedSearch,
-          entity.display_name,
+          authorsEntityName,
+          { priority: true },
         );
         
         if (isCancelled) return;
@@ -1444,6 +1649,7 @@ export default function EntityExplorer({
             return [...prev, ...newAuthors];
           });
         }
+        setAnsweredAuthorsKey(authorsKey);
         setHasMoreAuthors(authorsPage * 30 < total);
       } catch (err) {
         console.error("Failed to load authors for entity", err);
@@ -1458,7 +1664,7 @@ export default function EntityExplorer({
     }
     void loadAuthors();
     return () => { isCancelled = true; };
-  }, [type, id, entity, authorsPage, debouncedSearch, authorsOpened, authorsReloadKey]);
+  }, [type, authorsEntityId, authorsEntityName, authorsKey, resumed, authorsPage, debouncedSearch, authorsOpened, authorsReloadKey]);
 
 
   const filteredPapers = useMemo(() => {
@@ -1471,7 +1677,6 @@ export default function EntityExplorer({
   // Per-area counts for the filter panel, over the papers loaded with no area
   // chosen. Once an area is chosen the source returns that area alone, so the
   // last whole-list counts stand until the area is cleared again.
-  const [areaCounts, setAreaCounts] = useState<Record<string, number> | null>(null);
   const [countedPapers, setCountedPapers] = useState<typeof papers | null>(null);
   if (!filters.category && !isLoadingPapers && countedPapers !== papers) {
     setCountedPapers(papers);
@@ -1485,7 +1690,7 @@ export default function EntityExplorer({
   // The entity's own total while the list is unfiltered; once a search or a
   // filter narrows it, what is loaded and matches, with a "+" while more pages
   // remain. Nothing while the first page is still on its way.
-  const papersCountLabel = !searchQuery && activeFilterCount === 0 && typeof entity?.works_count === 'number'
+  const papersCountLabel = !authorIdentityUnverified && !searchQuery && activeFilterCount === 0 && typeof entity?.works_count === 'number'
     ? entity.works_count.toLocaleString(locale)
     : isLoadingPapers ? '' : `${filteredPapers.length.toLocaleString(locale)}${hasMore ? '+' : ''}`;
 
@@ -1505,10 +1710,21 @@ export default function EntityExplorer({
     const pill = seg?.querySelector<HTMLElement>('.ee-seg-pill');
     const active = seg?.querySelector<HTMLElement>('[data-pressed]');
     if (!seg || !pill || !active) return;
-    pill.style.width = `${active.offsetWidth}px`;
-    pill.style.transform = `translateX(${active.offsetLeft}px)`;
-    if (!seg.hasAttribute('data-ready')) requestAnimationFrame(() => seg.setAttribute('data-ready', ''));
-  }, [activeTab, shownCountLabel, entity]);
+    const measure = () => {
+      pill.style.width = `${active.offsetWidth}px`;
+      pill.style.transform = `translateX(${active.offsetLeft}px)`;
+    };
+    measure();
+    const frame = !seg.hasAttribute('data-ready') ? requestAnimationFrame(() => seg.setAttribute('data-ready', '')) : undefined;
+    // Both the counter and the other button can change the active tab's offset.
+    const observer = desktop && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(seg);
+    observer?.observe(active);
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [activeTab, shownCountLabel, entity, desktop]);
 
   // The rows on screen now, and the ones still to come in idle chunks. The
   // "load more" sentinel waits for the whole page to be in, or it would sit
@@ -1519,7 +1735,70 @@ export default function EntityExplorer({
   // arrives whole and is what the entity's own numbers are drawn from; what
   // the cut does prevent is page 2, by taking the sentinel off the page.
   const visiblePapers = useMemo(() => guestPreviewRows(mountedPapers, { publicMode }), [mountedPapers, publicMode]);
-  const visibleAuthors = useMemo(() => guestPreviewRows(entityAuthors, { publicMode }), [entityAuthors, publicMode]);
+  const listedTopics = useMemo(() => journalId ? journalTopics(journalId, visiblePapers) : [], [journalId, visiblePapers]);
+  const authorDirectory = useMemo(() => isDesktop() && !publicMode
+    ? directoryOrder(entityAuthors, authorOrder, locale, hasMoreAuthors || authorsPage > 1, type === 'source' ? 'journal-papers' : 'citations')
+    : null, [publicMode, entityAuthors, authorOrder, locale, hasMoreAuthors, authorsPage, type]);
+  const visibleAuthors = useMemo(() => authorDirectory?.rows ?? guestPreviewRows(entityAuthors, { publicMode }),
+    [authorDirectory, entityAuthors, publicMode]);
+  // A new list loading behind the skeleton: no row of the papers list is on screen.
+  const papersReloading = isLoadingPapers && !isFetchingMore;
+  // The papers already shown, which do not arrive again
+  // (`explorerShownBefore`), and the step each other row enters on. What was
+  // on screen is read from the state this render replaces, not from the flags
+  // of this one: a first page the filters emptied lands in the same render
+  // that asks for the next one.
+  const [rowArrival, setRowArrival] = useState<{ firstBatch: boolean; list: Paper[]; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
+    // A list the Mac app restored from its session cache was shown on the
+    // earlier visit and comes back still, like the rest of a revisited profile.
+    () => ({ firstBatch: desktop && !skipEntrance, list: filteredPapers, tab: activeTab, reloading: papersReloading, shownBefore: new Set(filteredPapers.map(paper => paper.id)) }),
+  );
+  if (rowArrival.list !== filteredPapers || rowArrival.tab !== activeTab || rowArrival.reloading !== papersReloading) {
+    setRowArrival({
+      firstBatch: rowArrival.firstBatch && activeTab === 'papers' && (rowArrival.reloading || !rowArrival.list.length),
+      list: filteredPapers,
+      tab: activeTab,
+      reloading: papersReloading,
+      shownBefore: explorerShownBefore({
+        shownBefore: rowArrival.shownBefore,
+        previousRows: guestPreviewRows(rowArrival.list.slice(0, rowBudget), { publicMode }).map(paper => paper.id),
+        previousRowsOnScreen: rowArrival.tab === 'papers' && !rowArrival.reloading,
+        reloading: papersReloading,
+      }),
+    });
+    if (page > 1) {
+      setRowBudget(budget => explorerLandingRowBudget({ budget, previousLength: rowArrival.list.length, length: filteredPapers.length }));
+    }
+  }
+  // The authors list's cards arrive the same way: only those not shown before.
+  const authorsReloading = isLoadingAuthors && !isFetchingMoreAuthors;
+  const [authorArrival, setAuthorArrival] = useState<{ list: typeof entityAuthors; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
+    () => ({ list: entityAuthors, tab: activeTab, reloading: authorsReloading, shownBefore: new Set(entityAuthors.map(author => author.id)) }),
+  );
+  if (authorArrival.list !== entityAuthors || authorArrival.tab !== activeTab || authorArrival.reloading !== authorsReloading) {
+    setAuthorArrival({
+      list: entityAuthors,
+      tab: activeTab,
+      reloading: authorsReloading,
+      shownBefore: explorerShownBefore({
+        shownBefore: authorArrival.shownBefore,
+        previousRows: guestPreviewRows(authorArrival.list, { publicMode }).map(author => author.id),
+        previousRowsOnScreen: authorArrival.tab === 'authors' && !authorArrival.reloading,
+        reloading: authorsReloading,
+      }),
+    });
+  }
+  const authorsFootMounted = !authorsReloading && authorsSentinelMounted({
+    publicMode, hasMore: hasMoreAuthors, rows: entityAuthors.length, isFetchingMore: isFetchingMoreAuthors,
+  });
+  const authorArrivalSteps = useMemo(
+    () => explorerArrivalSteps(visibleAuthors.map(author => author.id), authorArrival.shownBefore),
+    [visibleAuthors, authorArrival.shownBefore],
+  );
+  const arrivalSteps = useMemo(
+    () => explorerArrivalSteps(visiblePapers.map(paper => paper.id), rowArrival.shownBefore),
+    [visiblePapers, rowArrival.shownBefore],
+  );
   const papersGateOpen = shouldShowGuestGate({
     publicMode,
     loaded: filteredPapers.length,
@@ -1533,34 +1812,65 @@ export default function EntityExplorer({
     isLoading: isLoadingAuthors,
   });
   const rowsSettled = rowBudget >= filteredPapers.length;
+  // Not for a visitor: the sentinel IS the request for page 2, so leaving it
+  // on the page would make the two-row preview a coat of paint over a list
+  // that kept loading itself. The wall takes its place. Nor under the skeleton
+  // of a new list, whose rows and `hasMore` are still the old list's.
+  const papersFootMounted = !papersReloading && papersSentinelMounted({
+    publicMode, awaitingReader: papersAwaitReader, hasMore, rowsSettled, rows: filteredPapers.length, isFetchingMore,
+  });
   // What the foot of the list says once it waits for "Keep looking", and what
   // each press found. Nothing before that: the pages the list asks for on its
-  // own have the sentinel's spinner. A failed page under rows is said here
-  // too, because the error strip is inserted with its text already in it and
-  // a screen reader may not announce it. With no rows the error state is an
-  // alert and says it.
+  // own have the skeleton at the foot and its status. A failed page under
+  // rows is said here too, because the error strip is inserted with its text
+  // already in it and a screen reader may not announce it. With no rows the
+  // error state is an alert and says it.
   let papersMoreStatus: string | null = null;
   if (papersAwaitReader) {
     if (isFetchingMore) papersMoreStatus = 'Checking more publications…';
     else if (hasMore && filteredPapers.length === 0) papersMoreStatus = 'No matches yet. More publications remain to check.';
     else if (hasMore) papersMoreStatus = `${filteredPapers.length.toLocaleString(locale)} listed so far. More publications remain to check.`;
     else if (!papersError) papersMoreStatus = 'No more publications to check.';
+    // An earlier page that came back without one of its sources is not a check
+    // that failed; the strip above says so too, which a screen reader may miss.
+    else if (papersError === 'PARTIAL_PUBLICATIONS_LOAD_FAILED') papersMoreStatus = 'No more publications to check. Some could not be loaded.';
     else if (filteredPapers.length > 0) papersMoreStatus = 'More publications could not be checked.';
   }
+  // Not while a new list loads behind the skeleton: the rows counted are the
+  // old list's, so the budget grew back to its length and the new list then
+  // mounted in one commit, with the foot under the skeleton.
   useEffect(() => {
-    if (rowsSettled) return undefined;
+    if (rowsSettled || papersReloading) return undefined;
     const schedule = typeof window.requestIdleCallback === 'function'
       ? (fn: () => void) => window.requestIdleCallback(fn, { timeout: 400 })
       : (fn: () => void) => setTimeout(fn, 32);
     const cancel = typeof window.cancelIdleCallback === 'function'
       ? (id: number) => window.cancelIdleCallback(id)
       : (id: number) => clearTimeout(id);
-    const handle = schedule(() => setRowBudget((budget) => nextExplorerRowBudget(budget, filteredPapers.length)));
-    return () => cancel(handle);
-  }, [rowsSettled, rowBudget, filteredPapers.length]);
+    let cancelled = false;
+    let handle: number | undefined;
+    const addChunk = (): void => {
+      if (cancelled) return;
+      handle = schedule(() => {
+        // Not on the frames of this page's own leave (Back, or a step elsewhere): it waits, and goes
+        // on if the page comes back. A transition, so a step that is rendering yields to the step away.
+        if (isPageLeaving()) addChunk();
+        else startTransition(() => setRowBudget((budget) => nextExplorerRowBudget(budget, filteredPapers.length)));
+      });
+    };
+    const arrival = warmPage && afterPageArrival();
+    if (arrival) void arrival.then(addChunk);
+    else addChunk();
+    return () => {
+      cancelled = true;
+      if (handle !== undefined) cancel(handle);
+    };
+  }, [rowsSettled, papersReloading, rowBudget, filteredPapers.length, warmPage, afterPageArrival, isPageLeaving]);
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
+        // A page on its way out asks for no more: its foot can cross the view as it leaves.
+        if (isPageLeaving()) return;
         if (activeTab === 'papers') {
           // On whose behalf the foot asks: explorer-list-foot.ts.
           const report = papersFootReport({
@@ -1578,9 +1888,9 @@ export default function EntityExplorer({
     if (activeTab === 'papers' && observerRef.current) observer.observe(observerRef.current);
     if (activeTab === 'authors' && observerAuthorsRef.current) observer.observe(observerAuthorsRef.current);
     return () => observer.disconnect();
-  }, [hasMore, isLoadingPapers, isFetchingMore, hasMoreAuthors, isLoadingAuthors, isFetchingMoreAuthors, activeTab, rowsSettled, papersAwaitReader, requestNextPapersPage]);
+  }, [hasMore, isLoadingPapers, isFetchingMore, hasMoreAuthors, isLoadingAuthors, isFetchingMoreAuthors, activeTab, rowsSettled, papersAwaitReader, requestNextPapersPage, isPageLeaving]);
 
-  const handleFollow = (event: MouseEvent) => {
+  const handleFollow = (event: MouseEvent, current = follows) => {
     event.stopPropagation();
     if (!followEntity) return;
 
@@ -1588,14 +1898,7 @@ export default function EntityExplorer({
       requestAccount();
       return;
     }
-    // Said aloud too: the toast region is a live region. It waits for an
-    // overlay opened before the write settles, such as the search palette.
-    const startedAt = actionStart();
-    toggleFollow(followEntity).catch((error: unknown) => toastFollowRefused(error, {
-      name: entityDisplayName,
-      following: entityIsFollowing,
-      startedAt,
-    }));
+    void toggleFollowWithNotice(current, followEntity, { name: entityDisplayName });
   };
 
   const creatingFeed = creatingFeedFor === visitKey;
@@ -1636,37 +1939,61 @@ export default function EntityExplorer({
     }
   };
 
-  const heroActions = (followEntity || publicEntityUrl || heroLinks.length > 0) && (
-    <div className="ehc-actions">
-      {followEntity && (
+  const heroMenu = entityDisplayName ? menu('Profile actions', trigger => (
+    <>
+      {!publicMode && followEntity && (
+        <FollowMenuItem entity={followEntity} onClick={(event, current) => {
+          if (trigger.isConnected && liveVisitRef.current === visitKey) handleFollow(event, current);
+        }} />
+      )}
+      {!publicMode && feedSource && (
+        <ContextMenuItem aria-keyshortcuts="Shift+Meta+N" disabled={creatingFeed || feedsPending} onClick={() => {
+          if (trigger.isConnected && liveVisitRef.current === visitKey) void handleMakeFeed();
+        }}>
+          <Plus size={15} />Make it a feed
+        </ContextMenuItem>
+      )}
+      <ContextMenuCopy value={entityDisplayName}>Copy name</ContextMenuCopy>
+      {publicEntityUrl && <ContextMenuCopy value={publicEntityUrl} link>Copy link</ContextMenuCopy>}
+    </>
+  )) : undefined;
+
+  const followButton = followEntity && (
         <FollowToggle
+          {...heroMenu}
+          showLabel={desktop}
           pressed={entityIsFollowing}
           onClick={handleFollow}
           pending={entityFollowPending}
           followLabel={'Follow'}
           followingLabel={'Following'}
         />
-      )}
+  );
+  const heroActions = (followEntity || publicEntityUrl || heroLinks.length > 0) && (
+    <div className="ehc-actions">
+      {!desktop && followButton}
       {publicEntityUrl && (
         <SharePanel
           title={entityDisplayName || 'PaperTok'}
           url={publicEntityUrl}
-              side="bottom"
-          align="start"
+          side="bottom"
+          align={desktop ? "end" : "start"}
           links={usesSheet ? [] : heroLinks}
           onShared={(method) => { void trackEvent('share', { method, content_type: analyticsEntityType, surface: 'explorer' }); }}
           trigger={(
             <Button variant="ghost" size="icon-sm" className="ehc-share" aria-label="Share" title="Share">
-              <ShareNetwork size={20} aria-hidden="true" />
+              {desktop ? <Export size={17} aria-hidden="true" /> : <ShareNetwork size={20} aria-hidden="true" />}
             </Button>
           )}
         />
       )}
+      {desktop && followButton}
       {feedSource && (
         <>
           {/* Disabled but focusable while the feed is written, so focus
               stays on it; the status beside it says so aloud. */}
           <Button
+            {...heroMenu}
             variant="outline"
             size="sm"
             disabled={creatingFeed || feedsPending}
@@ -1686,7 +2013,7 @@ export default function EntityExplorer({
         <div className="ehc-links">
           {heroLinks.map(({ label, href }) => (
             <a key={href} href={href} target="_blank" rel="noopener noreferrer" className="ehc-link">
-              {label} <ArrowSquareOut size={14} aria-hidden="true" />
+              {label} <ExternalLinkIcon size={14} aria-hidden="true" />
             </a>
           ))}
         </div>
@@ -1717,38 +2044,41 @@ export default function EntityExplorer({
   };
 
   const openParticipantInstitution = async (participant: ProjectParticipant) => {
+    const startedAt = actionStart();
     setResolvingParticipant(participant.name);
     try {
       const institution = await findInstitution({
         name: participant.searchName || participant.name,
         aliases: [participant.name!],
       });
+      if (liveVisitRef.current !== visitKey || !sameAccount(startedAt)) return;
       if (institution) {
-        navigateToEntity('institution', institution.id);
+        navigateToEntity('institution', institution.id, null, institution.display_name || participant.name);
       } else {
-        toast.error(`We could not find an institution profile for ${participant.name}.`);
+        toastError(`We could not find an institution profile for ${participant.name}.`, { startedAt });
       }
     } catch (error) {
+      if (liveVisitRef.current !== visitKey) return;
       console.error('Failed to resolve project participant', error);
-      toast.error(`We could not open ${participant.name}. Try again.`);
+      toastError(`We could not open ${participant.name}. Try again.`, { startedAt });
     } finally {
       setResolvingParticipant(null);
     }
   };
 
   const openAuthorInstitution = async () => {
-    const knownInstitution = entity?.last_known_institutions?.[0];
-    const institutionName = entity?.institution || knownInstitution?.display_name;
+    const knownInstitution = desktop ? authorInstitution : entity?.last_known_institutions?.[0];
+    const institutionName = desktop ? authorInstitutionDisplayName : entity?.institution || knownInstitution?.display_name;
     const institutionId = knownInstitution?.id?.split('/').pop();
     const rorId = knownInstitution?.ror?.split('/').pop();
 
     if ((!institutionName && !institutionId && !rorId) || isResolvingAuthorInstitution) return;
 
+    const startedAt = actionStart();
     setIsResolvingAuthorInstitution(true);
-    setAuthorInstitutionNavigationError('');
     try {
       if (institutionId || rorId) {
-        navigateToEntity('institution', (institutionId || rorId)!);
+        navigateToEntity('institution', (institutionId || rorId)!, null, institutionName);
         return;
       }
 
@@ -1757,122 +2087,111 @@ export default function EntityExplorer({
         aliases: [knownInstitution?.display_name, entity?.institution].filter(Boolean) as string[],
       });
 
+      if (liveVisitRef.current !== visitKey || !sameAccount(startedAt)) return;
       if (institution?.id) {
-        navigateToEntity('institution', institution.id.split('/').pop()!);
+        navigateToEntity('institution', institution.id.split('/').pop()!, null, institution.display_name || institutionName);
       } else {
-        setAuthorInstitutionNavigationError('We could not find this institution profile.');
+        toastError('We could not find this institution profile.', { startedAt });
       }
     } catch (error) {
+      if (liveVisitRef.current !== visitKey) return;
       console.error('Failed to resolve author institution', error);
-      setAuthorInstitutionNavigationError('We could not open this institution. Try again.');
+      toastError('We could not open this institution. Try again.', { startedAt });
     } finally {
       setIsResolvingAuthorInstitution(false);
     }
   };
 
+  const showFilterBar = activeTab === 'papers' && !publicMode && (desktop || !isPhone);
+
   // The wait was silent to a screen reader: shapes carry nothing, so someone
   // not looking at them heard an empty page until the data landed.
   if (isLoadingEntity) {
-    /* Which page is coming is decided by the route, not by the fetch — `type`
-       is in the URL — and the three pages this stands in for are not the same
-       page. One skeleton served all of them: two tabs always, and nothing at
-       all reserved between the stats and the tab strip. On an author that was
-       a second tab the page would never render and a 177px drop when the real
-       header arrived; on an institution, 242px. */
     const shape = explorerSkeletonShape(type);
+    const skeletonStats = (
+      <div className="ehc-stats-grid">
+        {Array.from({ length: shape.stats }, (_, i) => {
+          const isImpact = shape.impact && i === shape.stats - 1;
+          return (
+            <div key={i} className={`ehc-stat-box${isImpact ? ' ehc-stat-box--impact' : ''}`}>
+              {isImpact
+                ? <span className="ehc-stat-top"><span className="ex-skel ex-skel-stat-value" /></span>
+                : <span className="ex-skel ex-skel-stat-value" />}
+              <span className="ex-skel ex-skel-stat-label" />
+            </div>
+          );
+        })}
+      </div>
+    );
     return (
       <div
-        className={`explorer-container explorer-skeleton explorer-skeleton--${type || 'entity'}${appChromeClass}`}
+        className={`explorer-container explorer-skeleton explorer-skeleton--${type || 'entity'}${surfaceClass}`}
         role="status"
         aria-busy="true"
-        aria-label={'Loading'}
+        aria-label="Loading"
       >
-        {/* Not `aria-hidden` on the whole hero: the real, working Back button
-            lives inside it, and hiding its container would hide a focusable
-            control from assistive technology while leaving it reachable by
-            Tab (axe's `aria-hidden-focus`). Each decorative placeholder is
-            hidden on its own instead, so the Back button is the one thing in
-            here a screen reader still announces. */}
-        {/* `.explorer-hero` stays this root's first child, and the bar its
-            first child: that position is what keeps an open Privacy popover
-            mounted when the hero or the error page replaces the skeleton. */}
+        {/* Keep the working Back button outside the decorative placeholders. */}
         <div className="explorer-hero">
           <ExplorerHeroTop onBack={handleBack} privacy={explorerPrivacy} />
-
-          {/* The live hero's own nesting, copied rather than approximated:
-              header wraps main and aside, and the stats sit inside the aside.
-              Flattening it let `.ehc-main` stretch down the whole hero and
-              pushed the stats to the floor, with a screen of nothing between. */}
-          <div className="explorer-hero-content is-skeleton" ref={heroBodyRef} aria-hidden="true">
-            <div className="ehc-header">
-              <div className="ehc-main">
-                <div className="ehc-visual-slot">
-                  <div className="ehc-icon ex-skel"></div>
-                </div>
-                <div className="ehc-info">
-                  {/* The name the link already knew — an author's, a project's —
-                      is painted the moment the page opens, in the live hero's
-                      own element, so the masthead reads while the profile is
-                      on its way. Only a page that opens on nothing but an id
-                      shows the bar. */}
-                  {seedName
-                    ? <h1 className="ehc-name" style={{ margin: 0 }}>{seedName}</h1>
-                    : <div className="ex-skel ex-skel-name"></div>}
-                  {shape.identity !== 'meta' && <div className="ex-skel ex-skel-type"></div>}
-                  {/* The metadata line every type puts under the name: an
-                      author's institution, an institution's city, a project's
-                      funder. It lives inside `.ehc-info` on the live page, and
-                      the standalone `.ehc-meta` block that used to stand in for
-                      it down here was counting the same line twice. */}
-                  <div className="ex-skel ex-skel-sub ex-skel-sub--medium"></div>
-
-                  {shape.identity === 'none' && (
-                    <div className="ex-skel ex-skel-sub ex-skel-sub--short"></div>
+          <div className="explorer-hero-content is-skeleton" ref={heroBodyRef} aria-hidden={seedName ? undefined : true}>
+            <div className={`ehc-layout${shape.sheet ? ' ehc-layout--sheet' : ''}`}>
+              <div className="ehc-layout-main">
+                <div className="ehc-header">
+                  <div className="ehc-main">
+                    {(desktop || type !== 'project') && (
+                      <div className="ehc-visual-slot"><div className="ehc-icon ex-skel" /></div>
+                    )}
+                    <div className="ehc-info">
+                      {seedName
+                        ? <h1 className="ehc-name" style={{ margin: 0 }}>{seedName}</h1>
+                        : <div className="ex-skel ex-skel-name" />}
+                      {type === 'author' || type === 'institution'
+                        ? <div className="ex-skel ex-skel-sub ex-skel-sub--medium" />
+                        : <div className="ex-skel ex-skel-type" />}
+                    </div>
+                  </div>
+                  {!desktop && !shape.sheet && (
+                    <div className="ehc-hero-aside">
+                      {skeletonStats}
+                      {type === 'author' && (
+                        <div className="ehc-activity">
+                          <div className="ehc-activity-head"><span className="ex-skel ex-skel-stat-label" /></div>
+                          <div className="ex-skel ex-skel-plot" />
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
+                {!desktop && shape.aside === 'summary' && <ProjectSummarySkeleton />}
               </div>
-
-              <div className="ehc-hero-aside">
-                <div className="ehc-stats-grid">
-                  {Array.from({ length: shape.stats }, (_, i) => {
-                    // The last cell IS the recent-impact one on the pages that
-                    // carry it, so it takes that cell's class: the stylesheet
-                    // pins the grid's width through it.
-                    const isImpact = shape.impact && i === shape.stats - 1;
-                    return (
-                      <div key={i} className={`ehc-stat-box${isImpact ? ' ehc-stat-box--impact' : ''}`}>
-                        <span className="ex-skel ex-skel-stat-value"></span>
-                        <span className="ex-skel ex-skel-stat-label"></span>
-                      </div>
-                    );
-                  })}
-                </div>
-                {/* Every entity the Explorer serves can be followed, so the
-                    button belongs to the spine. Leaving it out took 32px out
-                    of the hero on all three. */}
-                {shape.follow && <div className="ex-skel ex-skel-follow"></div>}
-              </div>
+              {!desktop && shape.sheet && (
+                <aside className="ehc-project-aside">
+                  <div className="ehc-project-sheet">{skeletonStats}</div>
+                </aside>
+              )}
             </div>
-
-            {/* The block beside the header, and the clearest tell of which page
-                is loading: an author's ORCID card, a project's summary box.
-                The Wikipedia block is not reserved: it arrives under the
-                settle once its lookup settles (explorer-skeleton-shape.ts says
-                why a reservation and an arrival cannot both be right). Placed
-                here, inside `.explorer-hero-content`, because that is where
-                the live ones are: hung off `.explorer-hero` instead it missed
-                the container's 16px gap and measured against the wrong
-                parent. */}
-            {shape.aside === 'summary' && <ProjectSummarySkeleton />}
           </div>
-
         </div>
 
-        {/* The search toolbar is not part of the hero, and was missing too. */}
-        <div className="explorer-toolbar-wrapper">
-          <div className="explorer-toolbar">
-            <div className={`ex-skel ex-skel-seg${shape.tabs > 1 ? '' : ' ex-skel-seg--one'}`}></div>
-            <div className="ex-skel ex-skel-search"></div>
+        {desktop && (
+          <aside className="explorer-inspector" aria-hidden="true">
+            <div className="ee-overview"><div className="ex-skel ex-skel-stat-label" />{skeletonStats}</div>
+          </aside>
+        )}
+        <div className="explorer-toolbar-wrapper" aria-hidden="true">
+          <div className="explorer-toolbar explorer-toolbar--list">
+            <div className="ex-skel ex-skel-search" />
+            {desktop && showFilterBar && <><div className="ex-skel ex-skel-filter" /><div className="ex-skel ex-skel-filter" /></>}
+            {!desktop && showFilterBar && <div className="ee-filter-bar">
+              <div className="ex-skel ex-skel-filter" />
+              <div className="ex-skel ex-skel-filter" />
+              <div className="ex-skel ex-skel-filter" />
+              <span className="ee-toggle-label ex-skel ex-skel-filter-label">
+                <Switch disabled />
+                <span>Peer-reviewed only</span>
+              </span>
+            </div>}
+            <div className={`ee-seg ex-skel ex-skel-seg${shape.tabs > 1 ? '' : ' ex-skel-seg--one'}`} />
           </div>
         </div>
 
@@ -1881,14 +2200,7 @@ export default function EntityExplorer({
             when the words arrive. */}
         <div className="explorer-content" aria-hidden="true">
           <div className="explorer-grid">
-            {[1, 2, 3, 4, 5].map(i => (
-              <div key={i} className="list-row ex-skel-row">
-                <div className="ex-skel ex-skel-kicker"></div>
-                <div className="ex-skel ex-skel-title"></div>
-                <div className="ex-skel ex-skel-title"></div>
-                <div className="ex-skel ex-skel-dots"></div>
-              </div>
-            ))}
+            {[1, 2, 3, 4, 5].map(i => <ExplorerSkeletonRow key={i} />)}
           </div>
         </div>
       </div>
@@ -1897,7 +2209,7 @@ export default function EntityExplorer({
 
   if (!entity) {
     return (
-      <div className={`explorer-error${appChromeClass}`}>
+      <div className={`explorer-error${surfaceClass}`}>
         {/* A dead or failing shared link is a visitor's first page too. The
             bar is the skeleton's `.explorer-hero > ExplorerHeroTop` path, so
             Privacy opened while the entity was coming stays open when it
@@ -1935,10 +2247,11 @@ export default function EntityExplorer({
   const authorInitials = nameInitials(entityDisplayName || '');
 
   const renderIcon = () => {
-    if (type === 'institution') return <Buildings size={36} />;
-    if (type === 'concept' || type === 'topic') return <Lightbulb size={36} />;
+    if (type === 'institution') return <InstitutionIcon size={desktop ? 42 : 36} aria-hidden="true" />;
+    if (type === 'concept' || type === 'topic') return <Lightbulb size={desktop ? 42 : 36} />;
+    if (journalId) return <BookOpenText size={42} aria-hidden="true" />;
     if (type === 'source') return <FileText size={36} />;
-    if (type === 'project') return <Briefcase size={36} />;
+    if (type === 'project') return <Briefcase size={desktop ? 42 : 36} aria-hidden="true" />;
     if (type === 'author' && authorInitials) return <span className="ehc-initials">{authorInitials}</span>;
     return <Users size={36} />;
   };
@@ -1948,14 +2261,14 @@ export default function EntityExplorer({
     : type === 'institution'
       ? ('University / Institution')
       : type === 'source'
-        ? ('Journal')
+        ? (desktop && !journalId ? 'Source' : 'Journal')
         : type === 'project'
           ? ('Research project')
           : ('Topic');
   const topConcepts = entity.x_concepts ? entity.x_concepts.slice(0, 4) : [];
 
   const projectTimeline = type === 'project' && entity.startDate && (
-    <ProjectTimeline startDate={entity.startDate} endDate={entity.endDate} />
+    <ProjectTimeline desktop={desktop} startDate={entity.startDate} endDate={entity.endDate} />
   );
 
   const sheetLinks = type === 'project' ? [
@@ -2004,27 +2317,37 @@ export default function EntityExplorer({
       note: 'Works, keywords and related topics',
     },
   ] : [];
-  const sheetLinksSection = sheetLinks.length > 0 && (
+  const wikiCredit = type === 'institution' && visibleWikiInfo?.source === 'wikipedia'
+    ? safeExternalUrl(visibleWikiInfo.url)
+    : null;
+  const sheetLinksSection = (sheetLinks.length > 0 || (desktop && wikiCredit)) && (
     <div className="project-links-menu">
-      <h4 className="project-section-title"><Globe size={14} /> {'Links'}</h4>
+      {!desktop && <h4 className="project-section-title"><Globe size={14} /> {'Links'}</h4>}
       <ul className="project-links-list">
         {sheetLinks.map(({ href, rel, Icon, title, note }) => (
           <li key={title}>
-            <a className="project-links-option" href={href} target="_blank" rel={rel}>
+            <a className="project-links-option external-action" href={href} target="_blank" rel={rel}>
               <span className="project-links-option-icon"><Icon size={16} /></span>
               <span>
                 <strong>{title}</strong>
                 <small>{note}</small>
               </span>
-              <ArrowSquareOut size={14} aria-hidden="true" />
+              <ExternalLinkIcon size={14} aria-hidden="true" />
             </a>
           </li>
         ))}
+        {desktop && wikiCredit && (
+          <li>
+            <a className="project-links-option ehc-about-source external-action" href={wikiCredit} target="_blank" rel="noopener noreferrer">
+              From Wikipedia <ExternalLinkIcon diagonal size={12} aria-hidden="true" />
+            </a>
+          </li>
+        )}
       </ul>
     </div>
   );
 
-  const statsGrid = (
+  const statsGrid = !authorIdentityUnverified && (
     <div className="ehc-stats-grid">
       {entity?.works_count != null && (
         <div className="ehc-stat-box">
@@ -2040,14 +2363,16 @@ export default function EntityExplorer({
       )}
       {(entity?.summary_stats?.h_index != null || entity?.h_index != null) && (
         <div className="ehc-stat-box">
-          <span className="ehc-stat-value">{entity?.summary_stats?.h_index ?? entity?.h_index}</span>
-          <span className="ehc-stat-label">{type === 'source' ? ('Type') : 'H-Index'}</span>
+          <span className="ehc-stat-value">{desktop
+            ? (entity.summary_stats?.h_index ?? entity.h_index)?.toLocaleString(locale)
+            : entity.summary_stats?.h_index ?? entity.h_index}</span>
+          <span className="ehc-stat-label">{desktop ? 'H-index' : type === 'source' ? 'Type' : 'H-Index'}</span>
         </div>
       )}
-      {['institution', 'author'].includes(type) && (
+      {['institution', 'author'].includes(type) && (!desktop || recentImpact?.available || recentImpactError) && (
         <RecentImpactStat
           impact={recentImpact}
-          isLoading={isLoadingRecentImpact}
+          isLoading={isLoadingRecentImpact && !recentImpact}
           error={recentImpactError}
          
         />
@@ -2058,6 +2383,12 @@ export default function EntityExplorer({
           <span className="ex-skel ex-skel-stat-label"></span>
         </div>
       ))}
+      {desktop && type === 'project' && entity.code && !entity.code.includes('::') && (
+        <div className="ehc-stat-box">
+          <span className="ehc-stat-value">{entity.code}</span>
+          <span className="ehc-stat-label">Grant ID</span>
+        </div>
+      )}
       {type === 'project' && (entity.budget as number) > 0 && (
         <div className="ehc-stat-box">
           <span className="ehc-stat-value">
@@ -2088,20 +2419,22 @@ export default function EntityExplorer({
       key={`${p.name}-${p.country || i}`}
       type="button"
       className="project-participant-card"
+      {...entityMenu('institution', p.name)}
       onClick={() => { void openParticipantInstitution(p); }}
       disabled={resolvingParticipant === p.name}
       aria-label={`${'Open institution profile for'} ${p.name}`}
     >
+      {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" entity={{ homepage_url: safeCatalogUrl(p.website) }} size={32} /></span>}
       <span className="project-participant-info">
         <ParticipantName name={p.name || ''} />
-        {p.country && <span className="project-participant-country"><MapPin size={11} /> {p.country}</span>}
+        {p.country && <span className="project-participant-country">{!desktop && <MapPin size={11} />} {p.country}</span>}
       </span>
       {resolvingParticipant === p.name
         ? <CircleNotch size={15} className="ehc-spinner" aria-hidden="true" />
         : <CaretRight size={15} className="project-participant-arrow" aria-hidden="true" />}
     </button>
   );
-  const projectParticipants = type === 'project' && (entity.participants?.length as number) > 0 && (isPhone ? (
+  const projectParticipants = type === 'project' && (entity.participants?.length as number) > 0 && (isPhone && !desktop ? (
     <Drawer>
       <DrawerTrigger render={<Button variant="ghost" className="project-participants-trigger" />}>
         <Buildings size={16} aria-hidden="true" />
@@ -2118,6 +2451,7 @@ export default function EntityExplorer({
               <button
                 type="button"
                 className="pc-share-row"
+                {...entityMenu('institution', p.name)}
                 onClick={() => { void openParticipantInstitution(p); }}
                 disabled={resolvingParticipant === p.name}
                 aria-label={`${'Open institution profile for'} ${p.name}`}
@@ -2137,7 +2471,7 @@ export default function EntityExplorer({
     </Drawer>
   ) : (
       <div className="project-participants">
-        <h4 className="project-section-title"><Buildings size={14} /> {'Participating organizations'}</h4>
+        {desktop ? <h2>Participating organizations</h2> : <h4 className="project-section-title"><Buildings size={14} /> {'Participating organizations'}</h4>}
         <div id="project-participants-list" className="project-participants-grid">
           {entity.participants!.slice(0, PARTICIPANTS_SHOWN).map(renderParticipant)}
           <AnimatePresence initial={false}>
@@ -2169,7 +2503,7 @@ export default function EntityExplorer({
 
   const institutionRelations = type === 'institution' && (entity.relationships?.length as number) > 0 && (
     <div className="project-participants">
-      <h4 className="project-section-title"><Buildings size={14} /> {'Related institutions'}</h4>
+      {desktop ? <h2>Related institutions</h2> : <h4 className="project-section-title"><Buildings size={14} /> {'Related institutions'}</h4>}
       <div className="project-participants-grid">
         {entity.relationships!.slice(0, 4).map((relationship) => {
           const label = ROR_RELATION_LABELS[language][relationship.type as keyof typeof ROR_RELATION_LABELS.en] || ROR_RELATION_LABELS[language].related;
@@ -2178,12 +2512,14 @@ export default function EntityExplorer({
               key={`${relationship.type}-${relationship.rorId}`}
               type="button"
               className="project-participant-card"
-              onClick={() => navigateToEntity('institution', relationship.rorId)}
+              {...entityMenu('institution', relationship.label)}
+              onClick={() => navigateToEntity('institution', relationship.rorId, null, relationship.label)}
               aria-label={`${label}: ${relationship.label}`}
             >
+              {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" id={relationship.rorId} size={32} /></span>}
               <span className="project-participant-info">
                 <ParticipantName name={relationship.label || ''} />
-                <span className="project-participant-country">{label}</span>
+                {!desktop && <span className="project-participant-country">{label}</span>}
               </span>
               <CaretRight size={15} className="project-participant-arrow" aria-hidden="true" />
             </button>
@@ -2193,18 +2529,21 @@ export default function EntityExplorer({
     </div>
   );
 
-  const topicRelations = isOpenAlexTopic && (entity.siblings?.length as number) > 0 && (
+  const relatedTopics = journalId ? listedTopics : isOpenAlexTopic ? entity.siblings ?? [] : [];
+  const topicRelations = relatedTopics.length > 0 && (
     <div className="project-participants">
-      <h4 className="project-section-title"><Lightbulb size={14} /> {'Related topics'}</h4>
+      {desktop ? <h2>{journalId ? 'Topics in these papers' : 'Related topics'}</h2> : <h4 className="project-section-title"><Lightbulb size={14} /> {'Related topics'}</h4>}
       <div className="project-participants-grid">
-        {entity.siblings!.slice(0, 3).map(sibling => (
+        {relatedTopics.slice(0, desktop ? 4 : 3).map(sibling => (
           <button
             key={sibling.id}
             type="button"
             className="project-participant-card"
+            {...entityMenu('topic', sibling.display_name)}
             onClick={() => navigateToEntity('topic', String(sibling.id).split('/').pop()!)}
             aria-label={`Open topic ${sibling.display_name}`}
           >
+            {desktop && <span className="ee-relation-icon"><Lightbulb size={17} aria-hidden="true" /></span>}
             <span className="project-participant-info">
               <ParticipantName name={sibling.display_name} />
             </span>
@@ -2224,6 +2563,204 @@ export default function EntityExplorer({
         {sheetLinksSection}
       </div>
     </aside>
+  );
+
+  const institutionAbout = type === 'institution' && visibleWikiInfo?.source === 'wikipedia' && (
+    <div className="ehc-about" data-arriving={visibleWikiInfo._requestKey !== resumed?.wikiInfo?._requestKey || undefined}>
+      <p className="ehc-about-text" lang={visibleWikiInfo.language}>{visibleWikiInfo.extract}</p>
+      {!desktop && wikiCredit && (
+        <a className="ehc-about-source" href={wikiCredit} target="_blank" rel="noopener noreferrer">From Wikipedia <ExternalLinkIcon size={11} aria-hidden="true" /></a>
+      )}
+    </div>
+  );
+  const topicAbout = isOpenAlexTopic && entity.description && (
+    <div className="ehc-topic-about">
+      <p className="ehc-topic-description">{entity.description}</p>
+      {!desktop && <span className="ehc-topic-source">{'Description from OpenAlex'}</span>}
+    </div>
+  );
+  const imageLink = {
+    href: hasLoadedWikiImage ? imageSourceUrl : undefined,
+    'aria-hidden': !hasLoadedWikiImage,
+    tabIndex: hasLoadedWikiImage ? undefined : -1,
+    title: type === 'author' ? authorPortrait?.credit : undefined,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'aria-label': imageSourceUrl ? `Image source for ${entityDisplayName}` : undefined,
+  };
+  const logoSize = hasLogo ? sharpLogoSize(logo.image) : undefined;
+  const imageProps = {
+    src: heroImage,
+    style: logoSize ? { '--logo-size': `${logoSize}px` } : undefined,
+    alt: entityDisplayName,
+    'data-logo': Boolean(journalId) || /\.svg\b/i.test(heroImage) || undefined,
+    referrerPolicy: journalId ? 'no-referrer' : undefined,
+    'data-icon': heroImage === siteIcon || undefined,
+    crossOrigin: heroImage === siteIcon ? 'anonymous' : undefined,
+    onLoad() {
+      if (type === 'author') recordPortraitImage(heroImage, 'ready');
+      setLoadedWikiImageUrl(heroImage);
+    },
+    onError() {
+      if (hasLogo) logo.onError();
+      if (type === 'author') recordPortraitImage(heroImage, 'failed');
+      setLoadedWikiImageUrl('');
+    },
+  } as const;
+  const imageTransition = prefersReducedMotion ? { duration: 0 } : { duration: 0.18, ease: EASE_OUT_EXPO };
+  const portraitCredit = type === 'author' && hasLoadedWikiImage && authorPortrait && (
+    <p className="ehc-photo-credit">
+      <a href={authorPortrait.sourceUrl} target="_blank" rel="noopener noreferrer">
+        {authorPortrait.credit ? `Photo: ${desktop ? authorPortrait.credit.replaceAll(' · ', ', ') : authorPortrait.credit}` : 'Photo source'}
+        <ExternalLinkIcon size={11} aria-hidden="true" />
+      </a>
+      {authorPortrait.licenseUrl && (
+        <a href={authorPortrait.licenseUrl} target="_blank" rel="noopener noreferrer">License</a>
+      )}
+    </p>
+  );
+  const authorDetails = type === 'author' && canShowOrcidProfile && orcidInfo && (career.length > 0 || orcidInfo.biography || orcidLinks.length > 0) && (
+    <div className="orcid-profile">
+      {career.length > 0 && (
+        <CareerTimeline
+          career={career}
+          institutions={desktop ? [
+            authorInstitution,
+            ...(entity.last_known_institutions ?? []),
+            ...(entity.affiliations?.map(entry => entry.institution) ?? []),
+          ] : undefined}
+          onHeightChange={remeasureHero}
+          onOrganization={(stop) => {
+            void findInstitution({ rorUrl: stop.ror, name: stop.organization }).then((inst) => {
+              if (inst) navigateToEntity('institution', inst.id, null, inst.display_name);
+            });
+          }}
+        />
+      )}
+      {orcidInfo.biography && (
+        <section>
+          <h2 className="project-section-title">About</h2>
+          <OrcidBiography text={orcidInfo.biography} expanded={expandedBiography} onToggle={() => setExpandedBiography((value) => !value)} />
+        </section>
+      )}
+      {orcidLinks.length > 0 && (
+        <section>
+          <h2 className="project-section-title">Links</h2>
+          <OrcidLinks key={orcidInfo.orcid} links={orcidLinks} />
+        </section>
+      )}
+    </div>
+  );
+  const projectSummary = type === 'project' && (entity._detailsPending || entity.summary) && (
+    <>
+      {/* Project Summary - expandable */}
+      {type === 'project' && entity._detailsPending && <ProjectSummarySkeleton />}
+      {type === 'project' && entity?.summary && (
+        <div
+          className={`project-summary-box ${expandedSummary ? 'is-expanded' : ''} ${isProjectSummaryExpandable ? 'is-expandable' : ''}`}
+          onClick={!desktop && isProjectSummaryExpandable ? () => setExpandedSummary(!expandedSummary) : undefined}
+          onKeyDown={!desktop && isProjectSummaryExpandable ? (event) => handleActivationKey(event, () => setExpandedSummary(!expandedSummary)) : undefined}
+          role={!desktop && isProjectSummaryExpandable ? 'button' : undefined}
+          tabIndex={!desktop && isProjectSummaryExpandable ? 0 : undefined}
+          aria-expanded={!desktop && isProjectSummaryExpandable ? expandedSummary : undefined}
+          aria-label={!desktop && isProjectSummaryExpandable
+            ? expandedSummary
+              ? ('Collapse project summary')
+              : ('Expand project summary')
+            : undefined}
+        >
+          <p
+            id={desktop ? projectSummaryId : undefined}
+            ref={projectSummaryTextRef}
+            className={expandedSummary ? 'expanded' : 'collapsed'}
+            style={projectSummaryExpandedHeight ? { '--project-summary-expanded-height': `${projectSummaryExpandedHeight}px` } : undefined}
+          >
+            {entity.summary}
+          </p>
+          {isProjectSummaryExpandable && (desktop ? (
+            <button type="button" className="project-summary-toggle" aria-controls={projectSummaryId} aria-expanded={expandedSummary}
+              onClick={() => setExpandedSummary(current => !current)}>
+              {expandedSummary ? 'Show less' : 'Read more'} <CaretDown size={12} aria-hidden="true" />
+            </button>
+          ) : (
+            <span className="project-summary-toggle">
+              <CaretDown size={14} /> {expandedSummary
+                ? ('Show less')
+                : ('Read more')}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
+  const institutePlace = [entity.geo?.city, entity.geo?.country].filter(Boolean).join(', ');
+  const topicField = entity.field?.display_name || entity.domain?.display_name;
+  const topicBranch = entity.subfield?.display_name;
+  const hasTopicPath = (type === 'topic' || type === 'concept') && (topicField || topicBranch);
+  const title = type === 'author' ? 'Author' : type === 'institution' ? 'Institution' : type === 'project' ? 'Project' : journalId ? 'Journal' : type === 'source' ? 'Source' : 'Topic';
+  const publication = journalId ? journalPublication(entity) : null;
+  const publicationYears = journalId ? journalYears(entity.counts_by_year, new Date().getFullYear()) : [];
+  const desktopInspector = desktop && (
+    <DesktopInspector title={title} open={factsOpen} onToggle={() => setFactsOpen(open => !open)} positionRef={factsPosition}>
+      <section className="ee-overview">
+        <h2>Overview</h2>
+        {statsGrid}
+        {projectTimeline}
+      </section>
+      {type === 'author' && !authorIdentityUnverified && Boolean(entity.counts_by_year?.length) && (
+        <AuthorYearChart counts={entity.counts_by_year!} selectedYear={filters.year} onSelectYear={selectYear} />
+      )}
+      {publication && (
+        <section className="ee-description ee-publication">
+          <h2>Publication details</h2>
+          <dl>
+            {publication.publisher && <div><dt>Publisher</dt><dd>{publication.publisher}</dd></div>}
+            {publication.linking && <div><dt>ISSN-L</dt><dd>{publication.linking}</dd></div>}
+            {publication.others.length > 0 && (
+              <div>
+                <dt>{publication.linking ? 'Other ' : ''}{publication.others.length === 1 ? 'ISSN' : 'ISSNs'}</dt>
+                <dd>{publication.others.map(value => <span key={value}>{value}</span>)}</dd>
+              </div>
+            )}
+          </dl>
+          <div className="project-links-list">
+            {safeHomepageUrl && (
+              <a className="project-links-option external-action" href={safeHomepageUrl} target="_blank" rel="noopener noreferrer">
+                Official website <ExternalLinkIcon diagonal size={12} aria-hidden="true" />
+              </a>
+            )}
+            <a className="project-links-option external-action" href={'https://openalex.org/' + journalId} target="_blank" rel="noopener noreferrer">
+              OpenAlex record <ExternalLinkIcon diagonal size={12} aria-hidden="true" />
+            </a>
+          </div>
+        </section>
+      )}
+      {publicationYears.length > 0 && (
+        <AuthorYearChart counts={publicationYears} reportedOnly selectedYear={filters.year} onSelectYear={selectYear} />
+      )}
+      {authorDetails}
+      {(institutionAbout || topicAbout || projectSummary || sheetLinksSection) && (
+        <section className="ee-description">
+          <h2>{institutionAbout || topicAbout || projectSummary ? 'About' : 'Links'}</h2>
+          {institutionAbout}
+          {topicAbout}
+          {projectSummary}
+          {sheetLinksSection}
+        </section>
+      )}
+      {projectParticipants}
+      {type === 'project' && Boolean(entity.subjects?.length) && (
+        <section className="ee-subjects">
+          <h2>Subjects</h2>
+          <div className="ehc-tag-row">
+            {entity.subjects!.map(subject => <span key={subject} className="ehc-type">{subject}</span>)}
+          </div>
+        </section>
+      )}
+      {institutionRelations}
+      {topicRelations}
+    </DesktopInspector>
   );
 
   // The type rides on the live container, the way the skeleton already carries
@@ -2279,9 +2816,9 @@ export default function EntityExplorer({
           variant="outline"
           className="ee-filter-chips"
           aria-label={'Published'}
-          value={[filters.dateRange || 'any']}
+          value={[dateValue]}
           onValueChange={([next]) => {
-            if (next !== undefined) setFilters({ ...filters, dateRange: next === 'any' ? '' : next });
+            if (next !== undefined && next !== 'year') setFilters(filterByDateRange(filters, next === 'any' ? '' : next));
           }}
         >
           {dateItems.map(item => <ToggleGroupItem key={item.value} value={item.value} className="ee-filter-chip">{item.label}</ToggleGroupItem>)}
@@ -2298,7 +2835,7 @@ export default function EntityExplorer({
       </div>
     </div>
     <div className="ee-filter-footer">
-      <Button variant="outline" className="ee-filter-reset" onClick={() => { setFilters({category:'', peerReviewed:false, dateRange:''}); setShowFilters(false); }}>
+      <Button variant="outline" className="ee-filter-reset" onClick={() => { setFilters({ category: '', peerReviewed: false, dateRange: '', year: null }); setShowFilters(false); }}>
         {'Reset'}
       </Button>
       <Button className="ee-filter-apply" onClick={() => setShowFilters(false)}>
@@ -2311,9 +2848,19 @@ export default function EntityExplorer({
   // On a desktop each filter is its own short list in the toolbar, applied as it is chosen;
   // a phone keeps the sheet above.
   const areaItems = [{ value: 'all', label: 'All areas' }, ...facetAreas.map(area => ({ value: area.key, label: area.label }))];
-  const showFilterBar = activeTab === 'papers' && !isPhone && !publicMode;
+  const paperSort = (
+    <Select items={sortItems} value={sortBy} onValueChange={(next) => { if (next) setSortBy(next); }}>
+      <SelectTrigger size="sm" className={desktop ? 'ee-author-order' : 'ee-filter-select'} aria-label="Sort by">
+        {desktop && <SortDescending size={14} aria-hidden="true" />}<SelectValue />
+      </SelectTrigger>
+      <SelectContent alignItemWithTrigger={false}>
+        {sortItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
   const filterBar = (
     <div className="ee-filter-bar" role="group" aria-label={'Filters'}>
+      {desktop && <span aria-hidden="true">Area</span>}
       <Select items={areaItems} value={filters.category || 'all'} onValueChange={(next) => { if (next) setFilters({ ...filters, category: next === 'all' ? '' : next }); }}>
         <SelectTrigger size="sm" className="ee-filter-select" aria-label={'Area'}><SelectValue /></SelectTrigger>
         <SelectContent alignItemWithTrigger={false} className="ee-area-list">
@@ -2327,13 +2874,9 @@ export default function EntityExplorer({
           ))}
         </SelectContent>
       </Select>
-      <Select items={sortItems} value={sortBy} onValueChange={(next) => { if (next) setSortBy(next); }}>
-        <SelectTrigger size="sm" className="ee-filter-select" aria-label={'Sort by'}><SelectValue /></SelectTrigger>
-        <SelectContent alignItemWithTrigger={false}>
-          {sortItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
-        </SelectContent>
-      </Select>
-      <Select items={dateItems} value={filters.dateRange || 'any'} onValueChange={(next) => { if (next) setFilters({ ...filters, dateRange: next === 'any' ? '' : next }); }}>
+      {!desktop && paperSort}
+      {desktop && <span aria-hidden="true">Published</span>}
+      <Select items={dateItems} value={dateValue} onValueChange={(next) => { if (next && next !== 'year') setFilters(filterByDateRange(filters, next === 'any' ? '' : next)); }}>
         <SelectTrigger size="sm" className="ee-filter-select" aria-label={'Published'}><SelectValue /></SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
           {dateItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
@@ -2346,10 +2889,12 @@ export default function EntityExplorer({
     </div>
   );
 
-  // One choice of two, so a single-select ToggleGroup: Base UI marks the pressed one and
-  // moves between them on the arrow keys. The open list cannot be un-chosen, so an empty
-  // value is ignored. It heads the list, under the search and the filters.
-  const listTabs = (
+  // A single dataset needs a heading, not a tab that cannot be changed.
+  const listTabs = desktop && !hasAuthorsTab(type, entity) ? (
+    <h2 className="ee-seg" data-single="">
+      Papers <span className="ee-list-count">{shownCountLabel || '–'}</span>
+    </h2>
+  ) : (
           <ToggleGroup
             ref={segRef}
             className="ee-seg"
@@ -2369,14 +2914,15 @@ export default function EntityExplorer({
   );
 
   return (
-    <div className={`explorer-container explorer-container--${type || 'entity'}${appChromeClass}${heroOpening || (seedName ? ' has-seed-name' : '')}`} style={{ '--area-accent': entityAccent }}>
+    <div data-skip-entrance={desktop && skipEntrance || undefined} data-resumed={Boolean((isDesktop() || type === 'project') && resumed?.entity) || undefined} className={`explorer-container explorer-container--${type || 'entity'}${surfaceClass}${heroOpening || (seedName ? ' has-seed-name' : '')}`} style={{ '--area-accent': entityAccent }}>
       {/* Immersive Hero. First child, with the bar its first child: the
           skeleton's position, which keeps an open Privacy popover mounted
           across the swap. */}
       <div className="explorer-hero">
         
         {/* Every page keeps its actions in the bar, across from the way
-            back, and leaves the header below to the entity itself. */}
+            back, and leaves the header below to the entity itself. Opened
+            from the reader too: Back returns to it. */}
         <ExplorerHeroTop onBack={handleBack} actions={heroActions} privacy={explorerPrivacy} />
         
         <div className="explorer-hero-content" ref={heroBodyRef}>
@@ -2384,58 +2930,48 @@ export default function EntityExplorer({
           <div className="ehc-layout-main">
           <div className="ehc-header">
           <div className="ehc-main">
-            {/* The tile and the photograph share one box and one clock.
-                Measured with 0.32s on the tile against 0.42s on the photo:
-                their opacities summed to 0.912 at the crossing point, so the
-                card showed through both for two frames and the slot flickered,
-                then sat 66ms with the tile gone and the photo not yet opaque.
-                On one duration the sum is exactly 1 at every instant — 1 − e(t)
-                and e(t) — whatever the curve. The scales still differ on
-                purpose: one shrinks away as the other grows in. */}
-            {type !== 'project' && (
+            {(desktop || type !== 'project') && (
             <div className="ehc-visual-slot">
-              <motion.div
-                className="ehc-icon"
-                initial={false}
-                animate={{ opacity: hasLoadedWikiImage ? 0 : 1, scale: hasLoadedWikiImage ? 0.96 : 1 }}
-                transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.28, ease: EASE_OUT_EXPO }}
-                aria-hidden={hasLoadedWikiImage}
-              >
-                {renderIcon()}
-              </motion.div>
-              <AnimatePresence>
-                {heroImage && (
-                  <motion.a
-                    key={heroImage}
-                    href={hasLoadedWikiImage && heroImage !== siteIcon ? visibleWikiInfo?.imageSourceUrl : undefined}
-                    aria-hidden={!hasLoadedWikiImage}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={visibleWikiInfo?.imageSourceUrl && heroImage !== siteIcon ? `Image source for ${entityDisplayName} on Wikimedia Commons` : undefined}
-                    initial={{ opacity: 0, scale: 0.96 }}
-                    animate={{ opacity: hasLoadedWikiImage ? 1 : 0, scale: hasLoadedWikiImage ? 1 : 0.96 }}
-                    exit={{ opacity: 0, scale: 0.97 }}
-                    transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.28, ease: EASE_OUT_EXPO }}
-                    className="ehc-wiki-image"
-                  >
-                    <img
-                      src={heroImage}
-                      alt={entityDisplayName}
-                      data-logo={/\.svg\b/i.test(heroImage) || undefined}
-                      data-icon={heroImage === siteIcon || undefined}
-                      crossOrigin={heroImage === siteIcon ? 'anonymous' : undefined}
-                      onLoad={(event) => {
-                        if (heroImage === siteIcon && event.currentTarget.naturalWidth < 48) setRefusedIcon(siteIcon);
-                        else setLoadedWikiImageUrl(heroImage);
-                      }}
-                      onError={() => {
-                        if (heroImage === siteIcon) setRefusedIcon(siteIcon);
-                        setLoadedWikiImageUrl('');
-                      }}
-                    />
-                  </motion.a>
-                )}
-              </AnimatePresence>
+              {desktop ? (
+                <>
+                  <div className="ehc-icon" aria-hidden={hasLoadedWikiImage}>{renderIcon()}</div>
+                  <a {...imageLink} className="ehc-wiki-image profile-photo-frame">
+                    <ProfilePhoto {...imageProps} />
+                  </a>
+                </>
+              ) : (
+                <>
+                  <motion.div className="ehc-icon" initial={false} aria-hidden={hasLoadedWikiImage}
+                    animate={{ opacity: hasLoadedWikiImage ? 0 : 1 }} transition={imageTransition}>
+                    {renderIcon()}
+                  </motion.div>
+                  <AnimatePresence initial={false}>
+                    {heroImage && (
+                      <motion.a key={heroImage} {...imageLink} className="ehc-wiki-image"
+                        initial={{ opacity: 0 }} animate={{ opacity: hasLoadedWikiImage ? 1 : 0 }}
+                        exit={{ opacity: 0 }} transition={imageTransition}>
+                        <img {...imageProps} />
+                      </motion.a>
+                    )}
+                  </AnimatePresence>
+                </>
+              )}
+              {desktop && type === 'author' && (portraitCredit || (canShowOrcidProfile && orcidInfo)) && (
+                <Popover>
+                  <PopoverTrigger className="ee-author-sources" aria-label="Author sources" title="Author sources">
+                    <Info size={16} aria-hidden="true" />
+                  </PopoverTrigger>
+                  <PopoverContent className="ee-author-credits" align="start">
+                    <PopoverTitle>Author sources</PopoverTitle>
+                    {canShowOrcidProfile && orcidInfo && (
+                      <a href={`https://orcid.org/${orcidInfo.orcid}`} target="_blank" rel="noopener noreferrer">
+                        <SealCheck size={16} aria-hidden="true" /> Verified ORCID profile <ExternalLinkIcon diagonal size={12} aria-hidden="true" />
+                      </a>
+                    )}
+                    {portraitCredit}
+                  </PopoverContent>
+                </Popover>
+              )}
             </div>
             )}
             <div className="ehc-info">
@@ -2446,31 +2982,45 @@ export default function EntityExplorer({
                     which is the follow identity; and being read on every
                     render it follows a language toggle without a remount. */}
                 <div className="ehc-name-line">
-                  <h1 className="ehc-name" style={{ margin: 0 }}>{entityDisplayName || entityTypeLabel}</h1>
-                  {type === 'author' && orcidInfo && !isLoadingOrcid && <OrcidStamp orcid={orcidInfo.orcid} />}
-                </div>
-              </div>
-              {type === 'institution' && (
-                <p className="ehc-meta">
-                  {[entity.geo?.city, entity.geo?.country].filter(Boolean).join(', ')}
-                </p>
-              )}
-              {/* The article the institution's Wikidata item names, the one its image comes from. */}
-              {type === 'institution' && visibleWikiInfo?.source === 'wikipedia' && (
-                <div className="ehc-about">
-                  <p className="ehc-about-text" lang={visibleWikiInfo.language}>{visibleWikiInfo.extract}</p>
-                  {safeExternalUrl(visibleWikiInfo.url) && (
-                    <a className="ehc-about-source" href={safeExternalUrl(visibleWikiInfo.url)} target="_blank" rel="noopener noreferrer">From Wikipedia <ArrowSquareOut size={11} aria-hidden="true" /></a>
+                  <h1 {...heroMenu} className="ehc-name" style={{ margin: 0 }}>{entityDisplayName || entityTypeLabel}</h1>
+                  {!desktop && type === 'author' && canShowOrcidProfile && (orcidInfo || extractOrcid(entity.orcid || id)) && (
+                    <span className="ehc-orcid-slot">
+                      {orcidInfo && <OrcidStamp orcid={orcidInfo.orcid} />}
+                    </span>
                   )}
                 </div>
+              </div>
+              {desktop && authorIdentityUnverified && (
+                <p className="ehc-identity-note">Found by name: these results may mix people who share it.</p>
               )}
-              {type === 'project' && (entity.subjects?.length as number) > 0 ? (
+              {type === 'institution' && (
+                <p className="ehc-meta">
+                  {desktop && institutePlace && <MapPin size={14} aria-hidden="true" />}{institutePlace}
+                </p>
+              )}
+              {!desktop && institutionAbout}
+              {desktop && type === 'project' ? (
+                <p className="ehc-meta ee-project-meta">
+                  {entity.funder ? (
+                    <>
+                      <span className="ee-relation-icon"><Bank size={15} aria-hidden="true" /></span>
+                      <span>Funded by {entity.funder}</span>
+                    </>
+                  ) : entityTypeLabel}
+                </p>
+              ) : type === 'project' && (entity.subjects?.length as number) > 0 ? (
                 <div className="ehc-tag-row">
                   <span className="ehc-type">{entityTypeLabel}</span>
                   {entity.subjects!.map((subject, i) => (
                     <span key={i} className="ehc-type ehc-type--subject">{subject}</span>
                   ))}
                 </div>
+              ) : desktop && hasTopicPath ? (
+                <p className="ehc-meta">
+                  {topicField}
+                  {topicField && topicBranch && <CaretRight size={10} aria-hidden="true" />}
+                  {topicBranch}
+                </p>
               ) : type !== 'author' && type !== 'institution' && (
                 <span className="ehc-type">{entityTypeLabel}</span>
               )}
@@ -2479,26 +3029,29 @@ export default function EntityExplorer({
                   <button
                     type="button"
                     className="ehc-author-institution"
+                    {...entityMenu('institution', authorInstitutionDisplayName)}
                     onClick={() => { void openAuthorInstitution(); }}
                     disabled={isResolvingAuthorInstitution}
                     title={'View institution'}
                   >
-                    {isResolvingAuthorInstitution ? <CircleNotch className="spinning" size={15} /> : <Buildings size={15} />}
+                    {isResolvingAuthorInstitution ? <CircleNotch className="spinning" size={15} /> : desktop
+                      ? <ProfileMark type="institution" entity={authorInstitution} size={20} iconSize={15} />
+                      : <Buildings size={15} />}
                     <span>{authorInstitutionDisplayName}</span>
+                    {desktop && <CaretRight size={11} aria-hidden="true" />}
                   </button>
-                  {authorInstitutionNavigationError && (
-                    <p className="ehc-author-institution-error" role="alert">{authorInstitutionNavigationError}</p>
-                  )}
                 </div>
               )}
-              {type === 'author' && !authorInstitutionDisplayName && (
+              {type === 'author' && !authorIdentityUnverified && !authorInstitutionDisplayName && (
                 <div className="ehc-author-institution-wrap">
                   <span className="ehc-author-institution ehc-author-institution--unknown">
-                    <Buildings size={15} aria-hidden="true" />
+                    <InstitutionIcon size={15} aria-hidden="true" />
                     <span>{'Unknown institution'}</span>
                   </span>
                 </div>
               )}
+              {type === 'author' && canShowOrcidProfile && <AuthorPortraitEditor identity={authorPortraitIdentity} name={entityDisplayName} />}
+              {!desktop && portraitCredit}
               {topConcepts.length > 0 && type !== 'author' && (
                 <div className="ehc-tags">
                   {topConcepts.map((c, i) => (
@@ -2511,7 +3064,7 @@ export default function EntityExplorer({
             </div>
           </div>
 
-          {!usesSheet && (
+          {!desktop && !usesSheet && (
             <div className="ehc-hero-aside">
             {statsGrid}
             {authorIdentityUnverified && (
@@ -2519,84 +3072,20 @@ export default function EntityExplorer({
                 {'Found by name: these results may mix people who share it.'}
               </p>
             )}
-            {type === 'author' && (entity.counts_by_year?.length as number) > 0 && (
+            {type === 'author' && !authorIdentityUnverified && (entity.counts_by_year?.length as number) > 0 && (
               <AuthorActivity counts={entity.counts_by_year!} />
             )}
             </div>
           )}
           </div>
 
-          {projectTimeline}
-          {institutionRelations}
-          {isOpenAlexTopic && entity.description && (
-            <div className="ehc-topic-about">
-              <p className="ehc-topic-description">{entity.description}</p>
-              <span className="ehc-topic-source">{'Description from OpenAlex'}</span>
-            </div>
-          )}
-
-          {type === 'author' && orcidInfo && !isLoadingOrcid && (career.length > 0 || orcidInfo.biography || orcidLinks.length > 0) && (
-            <div className="orcid-profile">
-              {career.length > 0 && (
-                <CareerTimeline
-                  career={career}
-                  onHeightChange={remeasureHero}
-                  onOrganization={(stop) => {
-                    void findInstitution({ rorUrl: stop.ror, name: stop.organization }).then((inst) => {
-                      if (inst) navigateToEntity('institution', inst.id);
-                    });
-                  }}
-                />
-              )}
-              {orcidInfo.biography && (
-                <section>
-                  <h2 className="project-section-title">About</h2>
-                  <OrcidBiography text={orcidInfo.biography} expanded={expandedBiography} onToggle={() => setExpandedBiography((value) => !value)} />
-                </section>
-              )}
-              {orcidLinks.length > 0 && (
-                <section>
-                  <h2 className="project-section-title">Links</h2>
-                  <OrcidLinks key={orcidInfo.orcid} links={orcidLinks} />
-                </section>
-              )}
-            </div>
-          )}
-
-          {/* Project Summary - expandable */}
-          {type === 'project' && entity._detailsPending && <ProjectSummarySkeleton />}
-          {type === 'project' && entity?.summary && (
-            <div
-              className={`project-summary-box ${expandedSummary ? 'is-expanded' : ''} ${isProjectSummaryExpandable ? 'is-expandable' : ''}`}
-              onClick={isProjectSummaryExpandable ? () => setExpandedSummary(!expandedSummary) : undefined}
-              onKeyDown={isProjectSummaryExpandable ? (event) => handleActivationKey(event, () => setExpandedSummary(!expandedSummary)) : undefined}
-              role={isProjectSummaryExpandable ? 'button' : undefined}
-              tabIndex={isProjectSummaryExpandable ? 0 : undefined}
-              aria-expanded={isProjectSummaryExpandable ? expandedSummary : undefined}
-              aria-label={isProjectSummaryExpandable
-                ? expandedSummary
-                  ? ('Collapse project summary')
-                  : ('Expand project summary')
-                : undefined}
-            >
-              <p
-                ref={projectSummaryTextRef}
-                className={expandedSummary ? 'expanded' : 'collapsed'}
-                style={projectSummaryExpandedHeight ? { '--project-summary-expanded-height': `${projectSummaryExpandedHeight}px` } : undefined}
-              >
-                {entity.summary}
-              </p>
-              {isProjectSummaryExpandable && (
-                <span className="project-summary-toggle">
-                  <CaretDown size={14} /> {expandedSummary
-                    ? ('Show less')
-                    : ('Read more')}
-                </span>
-              )}
-            </div>
-          )}
+          {!desktop && projectTimeline}
+          {!desktop && institutionRelations}
+          {!desktop && topicAbout}
+          {!desktop && authorDetails}
+          {!desktop && projectSummary}
           </div>
-          {entitySheet}
+          {!desktop && entitySheet}
           </div>
 
           
@@ -2605,9 +3094,12 @@ export default function EntityExplorer({
         
       </div>
 
+      {desktopInspector}
+
       {/* Sticky Toolbar Wrapper */}
-      <div className="explorer-toolbar-wrapper">
+      <div className="explorer-toolbar-wrapper" ref={listToolbarRef}>
         <div className="explorer-toolbar explorer-toolbar--list">
+          {desktop && listTabs}
           {/* A visitor sees the search — it is part of what an account opens —
               but searching two preview rows would answer "nothing matches" to
               almost everything. It used to be a read-only text field that
@@ -2630,10 +3122,10 @@ export default function EntityExplorer({
                 <Input
                   type="text"
                   className="explorer-search-input"
-                  placeholder={`Search ${activeTab === 'papers' ? 'papers' : 'authors'} from ${type === 'institution' ? 'this institution' : type === 'concept' || type === 'topic' ? 'this topic' : type === 'project' ? 'this project' : 'this person'}...`}
+                  placeholder={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'papers' : type === 'source' ? 'top 200 authors' : 'authors'} from ${guestSearchScope.en}...`}
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  aria-label={`Search ${activeTab === 'papers' ? 'publications' : 'authors'} in this entity`}
+                  aria-label={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'publications' : type === 'source' ? 'top 200 authors' : 'authors'} in this entity`}
                 />
                 {searchQuery && (
                   <Button variant="ghost" size="icon-sm" className="es-clear" onClick={() => setSearchQuery('')} aria-label={'Clear search'} title={'Clear search'}>
@@ -2642,7 +3134,7 @@ export default function EntityExplorer({
                 )}
               </>
             )}
-            {activeTab === 'papers' && (isPhone || publicMode) && (
+            {activeTab === 'papers' && ((!desktop && isPhone) || publicMode) && (
               <>
                 <span className="explorer-search-rule" aria-hidden="true" />
                 <Button
@@ -2652,95 +3144,119 @@ export default function EntityExplorer({
                   title={'Open filters'}
                 >
                   <Funnel size={16} aria-hidden="true" />
-                  <span className="explorer-filter-label">{activeFilterCount > 0 ? `Filters · ${activeFilterCount}` : 'Filters'}</span>
+                  <span className="explorer-filter-label">{activeFilterCount > 0 ? (desktop ? `Filters ${activeFilterCount}` : `Filters · ${activeFilterCount}`) : 'Filters'}</span>
                 </Button>
               </>
             )}
           </div>
-          {showFilterBar && filterBar}
-          {activeTab === 'papers' && isPhone && activeFilterChips.length > 0 && (
+          {showFilterBar && (desktop ? (
+            <div className="ee-paper-tools">
+              <Popover>
+                <PopoverTrigger render={<Button size="sm" variant="ghost" className="ee-filters" />}>
+                  <Funnel size={14} aria-hidden="true" />Filters{activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+                </PopoverTrigger>
+                <PopoverContent align="end" className="ee-filter-popup">
+                  <div className="ee-filter-heading">
+                    <PopoverTitle>Filters</PopoverTitle>
+                    <Button size="sm" variant="ghost" disabled={!activeFilterCount}
+                      onClick={() => setFilters({ category: '', peerReviewed: false, dateRange: '', year: null })}>Clear all</Button>
+                  </div>
+                  {filterBar}
+                </PopoverContent>
+              </Popover>
+              {paperSort}
+            </div>
+          ) : filterBar)}
+          {authorDirectory && activeTab === 'authors' && (
+            <Select items={authorDirectory.items} value={authorDirectory.value} disabled={isLoadingAuthors || !authorDirectory.rows.length}
+              onValueChange={next => { if (next) setAuthorOrder(next); }}>
+              <SelectTrigger size="sm" className="ee-author-order" aria-label="Sort authors">
+                <SortDescending size={14} aria-hidden="true" /><SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end" alignItemWithTrigger={false}>
+                {authorDirectory.items.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+          {activeTab === 'papers' && shownFilterChips.length > 0 && (
             <div className="ee-chips">
-              {activeFilterChips.map(chip => (
-                <Button key={chip.key} variant="outline" size="sm" className="ee-chip" onClick={chip.clear} aria-label={`Remove filter: ${chip.label}`}>
+              {shownFilterChips.map(chip => (
+                <Button key={chip.key} variant="outline" size="sm" className={chip.key === 'year' ? 'ee-chip ee-chip--year' : 'ee-chip'} onClick={chip.clear} aria-label={`Remove filter: ${chip.label}`}>
                   {chip.label}
                   <X size={12} aria-hidden="true" />
                 </Button>
               ))}
             </div>
           )}
-          {listTabs}
+          {!desktop && listTabs}
           </div>
         </div>
 
-      <div className="explorer-content">
+      <div className="explorer-content" ref={listContent}
+        tabIndex={desktop ? 0 : undefined} role={desktop ? 'region' : undefined}
+        aria-label={desktop ? (activeTab === 'papers' ? 'Papers' : 'Authors') : undefined}
+        onScroll={event => { if (desktop && !isPageLeaving()) listPosition.current = event.currentTarget.scrollTop; }}>
         {activeTab === 'papers' ? (
           <>
 
             
-            <div className={`explorer-grid${rowsResolving ? ' explorer-grid--resolving' : ''}`}>
+            <div className="explorer-grid">
               {(!isLoadingPapers || isFetchingMore) && visiblePapers.map((paper, idx) => (
-                <PaperListRow
-                  key={`${paper.id}-${idx}`}
+                <ArrivingPaperRow
+                  key={paper.id}
+                  arrivalStep={desktop ? (rowArrival.firstBatch && idx < 5 ? idx : null) : arrivalSteps[idx]}
                   paper={paper}
-                  onOpen={() => setSelectedPaper(paper)}
-                  aside={hasKnownPaperCitationCount(paper) && (
-                    `${getPaperCitationCount(paper).toLocaleString(locale)} ${getPaperCitationCount(paper) === 1 ? 'citation' : 'citations'}`
-                  )}
+                  data-return-row={previousList?.lastRow === paper.id || undefined}
+                  showField={!desktop}
+                  onOpen={() => openPublication(paper)}
+                  onOrganize={desktop && !publicMode && !savedMarksPending ? () => onSaveToList(desktopPublication(paper)) : undefined}
+                  aside={hasKnownPaperCitationCount(paper) && (desktop ? (
+                    <span><strong>{getPaperCitationCount(paper).toLocaleString(locale)}</strong> {getPaperCitationCount(paper) === 1 ? 'citation' : 'citations'}</span>
+                  ) : `${getPaperCitationCount(paper).toLocaleString(locale)} ${getPaperCitationCount(paper) === 1 ? 'citation' : 'citations'}`)}
+                  menuBeforeCopy={desktop && !publicMode ? () => {
+                    const readLater = isInReadLater(paper);
+                    return (
+                      <ContextMenuItem disabled={savedMarksPending || readLater}
+                        onClick={() => { void handleSaveToList(desktopPublication(paper), 'explorer', 'read-later'); }}>
+                        {readLater ? <Check size={15} /> : <BookmarkSimple size={15} />}
+                        {readLater ? 'Saved to Read later' : 'Save to Read later'}
+                      </ContextMenuItem>
+                    );
+                  } : undefined}
                 >
-                  {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
-                </PaperListRow>
+                  {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors byline={desktop} paper={paper} />}
+                </ArrivingPaperRow>
               ))}
 
               {isLoadingPapers && !isFetchingMore && [1, 2, 3, 4, 5].map((n) => (
-                  <div
-                    key={`skeleton-${n}`}
-                    className="list-row ex-skel-row"
-                    aria-hidden="true"
-                  >
-                    <div className="ex-skel ex-skel-kicker"></div>
-                    <div className="ex-skel ex-skel-title"></div>
-                    <div className="ex-skel ex-skel-title"></div>
-                    <div className="ex-skel ex-skel-dots"></div>
-                  </div>
+                  <ExplorerSkeletonRow key={`skeleton-${n}`} />
                 ))}
 
 
               {/* Infinite Scroll Sentinel — once every row of this page is in.
                   The box always mounts, because it IS the observer's target and
                   gating it on the fetch would leave nothing to observe. What is
-                  gated is the spinner and the claim: `hasMore` only says there
-                  is a next page, so an ungated `spin 1s infinite` sat at the
-                  foot of every list announcing a request that had not started.
-                  A spinner that spins when nothing is loading is the one kind
-                  of motion with no state to indicate. */}
-              {/* Before the sentinel, not after it. Measured 2026-09-12 on
-                  papertok.app: the strip rendered below the sentinel, so a
-                  reader at the foot of the list read "Loading more articles…"
-                  and, right under it, "Some publications could not be loaded" —
-                  two opposite claims stacked. In this order the page says what
-                  is missing from the list so far, and only then that more are
-                  on the way. Inside the grid as well, so it spans the rows
-                  rather than stopping 420px short of them. */}
-              {!isLoadingPapers && papersError && filteredPapers.length > 0 && (
+                  gated is the skeleton's light and its status: `hasMore` only
+                  says a next page exists, not that it is loading. */}
+              {/* Not while the list loads more on its own: its foot then says
+                  more are on the way, and the two read as opposite claims
+                  (`papersPartialNoticeShown`). Inside the grid, so it spans
+                  the rows rather than stopping 420px short of them. */}
+              {papersPartialNoticeShown({
+                isLoading: isLoadingPapers, isFetchingMore, hasError: Boolean(papersError), rows: filteredPapers.length,
+                hasMore, publicMode, awaitingReader: papersAwaitReader,
+              }) && (
                 <div className="explorer-inline-error" role="status">
                   <span>{getUiErrorMessage('PARTIAL_PUBLICATIONS_LOAD_FAILED')}</span>
                   <Button variant="ghost" size="sm" onClick={retryPapers}>{'Try again'}</Button>
                 </div>
               )}
 
-              {/* Not for a visitor: the sentinel IS the request for page 2, so
-                  leaving it on the page would make the two-row preview a coat
-                  of paint over a list that kept loading itself. The wall below
-                  takes its place. */}
-              {papersSentinelMounted({
-                publicMode, awaitingReader: papersAwaitReader, hasMore, rowsSettled, rows: filteredPapers.length, isFetchingMore,
-              }) && (
-                <div ref={observerRef} className="ehc-sentinel">
-                  <Petri pose="flask" className={isFetchingMore ? 'petri-loader' : undefined} />
-                  <span>{isFetchingMore
-                    ? ('Loading more articles…')
-                    : ('Scroll for more')}</span>
-                </div>
+              {papersFootMounted && <ExplorerListFoot list="papers" ref={observerRef} loading={isFetchingMore} />}
+              {/* The foot's voice, mounted before it has anything to say: a
+                  foot can mount with its page already loading. */}
+              {!publicMode && (
+                <span className="sr-only" role="status">{papersFootMounted && isFetchingMore ? 'Loading more articles…' : ''}</span>
               )}
 
               {/* The list stopped asking for pages on its own
@@ -2772,7 +3288,7 @@ export default function EntityExplorer({
               {papersGateOpen && (
                 <ExplorerGuestGate
                   kind="papers"
-                  total={guestGateTotal(entity)}
+                  total={guestGateTotal(authorIdentityUnverified ? null : entity)}
                   onSignUp={requestAccount}
                 />
               )}
@@ -2792,13 +3308,13 @@ export default function EntityExplorer({
               <ExplorerEmptyState
                 variant={pickEmptyVariant({
                   papersError,
-                  hasActiveFilters: Boolean(debouncedSearch) || Boolean(filters.category) || filters.peerReviewed || Boolean(filters.dateRange),
+                  hasActiveFilters: Boolean(debouncedSearch) || Boolean(filters.category) || filters.peerReviewed || Boolean(filters.dateRange) || filters.year !== null,
                   type,
                 })}
                
                 errorMessage={papersError ? getUiErrorMessage(papersError, 'PUBLICATIONS_LOAD_FAILED') : ''}
                 onRetry={retryPapers}
-                onClearFilters={() => { setSearchQuery(''); setFilters({ category: '', peerReviewed: false, dateRange: '' }); }}
+                onClearFilters={() => { setSearchQuery(''); setFilters({ category: '', peerReviewed: false, dateRange: '', year: null }); }}
                 openAireUrl={entity?.openaireId ? `https://explore.openaire.eu/search/project?projectId=${encodeURIComponent(entity.openaireId)}` : null}
               />
             )}
@@ -2806,44 +3322,49 @@ export default function EntityExplorer({
         ) : (
           <div className="ee-authors-grid">
             {(!isLoadingAuthors || isFetchingMoreAuthors) && visibleAuthors.map((author, idx) => (
-              <div 
-                key={author.id} 
-                className="ee-author-card staggerFadeUp" 
-                style={{ '--i': idx }}
+              <ArrivingAuthorCard
+                key={author.id}
+                arrivalStep={desktop ? null : authorArrivalSteps[idx]}
+                className="ee-author-card"
+                data-return-row={previousList?.lastRow === author.id || undefined}
+                {...entityMenu('author', author.display_name)}
                 onClick={() => navigateToEntity('author', author.id, author)}
-                onKeyDown={(event) => handleActivationKey(event, () => navigateToEntity('author', author.id, author))}
+                onKeyDownCapture={(event) => handleActivationKey(event, () => navigateToEntity('author', author.id, author))}
                 role="link"
                 tabIndex={0}
-                aria-label={`${'Open profile for'} ${author.display_name}`}
+                aria-label={desktop ? undefined : `Open profile for ${author.display_name}`}
               >
-                <div className="ee-author-icon"><Users size={24} /></div>
+                {desktop ? <AuthorPortrait author={author} /> : <div className="ee-author-icon"><Users size={24} /></div>}
                 <div className="ee-author-info">
-                  <h4>{author.display_name}</h4>
-                  <p className="ee-author-metrics">
+                  {desktop ? <span className="ee-author-name">{author.display_name}</span> : <h4>{author.display_name}</h4>}
+                  {!desktop && <p className="ee-author-metrics">
                     {author.source === 'crossref'
                       ? `${author.works_count!.toLocaleString(locale)} ${'matching publications'}`
                       : `H-Index: ${author.h_index} • ${author.cited_by_count!.toLocaleString(locale)} ${'citations'}`}
-                  </p>
+                  </p>}
                 </div>
-                <CaretRight size={18} className="ee-author-arrow" />
-              </div>
+                {desktop && (
+                  <div className="ee-measures">
+                    {author.source === 'crossref' ? (
+                      <span><strong>{author.works_count?.toLocaleString(locale) ?? '—'}</strong> {author.works_count === 1 ? 'matching publication' : 'matching publications'}</span>
+                    ) : (
+                      <>
+                        <span><strong>{(author.h_index ?? author.summary_stats?.h_index)?.toLocaleString(locale) ?? '—'}</strong> H-index</span>
+                        <span><strong>{author.cited_by_count?.toLocaleString(locale) ?? '—'}</strong> citations</span>
+                      </>
+                    )}
+                  </div>
+                )}
+                <CaretRight size={desktop ? 13 : 18} className="ee-author-arrow" aria-hidden="true" />
+              </ArrivingAuthorCard>
             ))}
             
             {isLoadingAuthors && !isFetchingMoreAuthors && [1, 2, 3, 4, 5, 6].map(n => (
-                <div
-                  key={`skel-author-${n}`}
-                  className="ee-author-card ex-skel-row"
-                  aria-hidden="true"
-                >
-                  <div className="ee-author-icon ex-skel ex-skel-avatar"></div>
-                  <div className="ee-author-info">
-                    <div className="ex-skel ex-skel-name-line"></div>
-                    <div className="ex-skel ex-skel-sub ex-skel-sub--short"></div>
-                  </div>
-                </div>
+                <ExplorerAuthorSkeletonCard key={`skel-author-${n}`} />
               ))}
             
-            {/* Same order as the publications strip above, for the same reason. */}
+            {/* A failed page ends the authors list (`hasMoreAuthors` goes
+                false), so this never shares the foot with the sentinel below. */}
             {!isLoadingAuthors && authorsError && entityAuthors.length > 0 && (
               <div className="explorer-inline-error" role="status">
                 <span>{getUiErrorMessage('PARTIAL_AUTHORS_LOAD_FAILED')}</span>
@@ -2852,15 +3373,9 @@ export default function EntityExplorer({
             )}
 
             {/* Same reason as the publications sentinel above. */}
-            {authorsSentinelMounted({
-              publicMode, hasMore: hasMoreAuthors, rows: entityAuthors.length, isFetchingMore: isFetchingMoreAuthors,
-            }) && (
-              <div ref={observerAuthorsRef} className="ehc-sentinel">
-                <Petri pose="flask" className={isFetchingMoreAuthors ? 'petri-loader' : undefined} />
-                <span>{isFetchingMoreAuthors
-                  ? ('Loading more authors…')
-                  : ('Scroll for more')}</span>
-              </div>
+            {authorsFootMounted && <ExplorerListFoot list="authors" ref={observerAuthorsRef} loading={isFetchingMoreAuthors} />}
+            {!publicMode && (
+              <span className="sr-only" role="status">{authorsFootMounted && isFetchingMoreAuthors ? 'Loading more authors…' : ''}</span>
             )}
 
             {authorsGateOpen && (
@@ -2879,7 +3394,7 @@ export default function EntityExplorer({
                   {getUiErrorMessage(authorsError, 'AUTHORS_LOAD_FAILED')}
                 </EmptyState>
               ) : (
-                <ExplorerEmptyState variant={debouncedSearch ? 'authors' : 'authors-none'} />
+                <ExplorerEmptyState variant={debouncedSearch ? (type === 'source' ? 'authors-journal' : 'authors') : 'authors-none'} />
               )
             )}
           </div>
@@ -2904,7 +3419,7 @@ export default function EntityExplorer({
       {/* Paper Card Overlay — the shared takeover, so the explorer and search
           open a paper the same way. */}
       <PaperOverlay
-        open={Boolean(selectedPaper)}
+        open={Boolean(selectedPaper) && !readerReturn.deferred}
         onClose={closeSelectedPaper}
         onExitComplete={() => setShownPaper(null)}
        
@@ -2913,14 +3428,16 @@ export default function EntityExplorer({
         {shownPaper && (
           <PaperCard
             paper={shownPaper}
-            isLiked={likedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isSaved={savedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isRead={readPaperIds.has(interactionIdFor(shownPaper)!)}
+            {...getInteractionState(shownPaper)}
+            marksUnknown={savedMarksPending}
             onLike={toggleLike}
             onNotInterested={(paper) => { void markNotInterested(paper); setSelectedPaper(null); }}
             onMarkAsRead={markAsRead}
             onUnmarkAsRead={unmarkAsRead}
-            onOpenPdf={(paper, _surface, menu) => setPdfOpen({ paper, menu })}
+            onOpenPdf={(paper, _surface, menu) => {
+              if (isDesktop() && onOpenPdf) onOpenPdf(paper, menu);
+              else setPdfOpen({ paper, menu });
+            }}
             onSaveToList={handleSaveToList}
             onPickList={onSaveToList}
             getInteractionState={getInteractionState}

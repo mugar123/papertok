@@ -1,8 +1,25 @@
 type OverlayHistory = Pick<History, 'pushState' | 'replaceState' | 'back'> & { state: ({ overlay?: unknown } & Record<string, unknown>) | null };
-import { useEffect, useRef } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import type { DesktopNavigation, DesktopOverlayTarget } from '../utils/desktop-navigation.ts';
+import { DesktopNavigationContext } from '../context/desktop-navigation-context.ts';
+
+export function useOverlayState<T>(target: DesktopOverlayTarget<T>, restoreUnderlay?: (value: T) => void) {
+  const [value, show] = useState<T | null>(null);
+  const navigation = useContext(DesktopNavigationContext);
+  const route = useLocation().key;
+  useLayoutEffect(() => {
+    if (navigation) return target.bind(navigation, route, restored => {
+      restoreUnderlay?.(restored);
+      show(restored);
+    });
+  }, [navigation, route, target, restoreUnderlay]);
+  const reopen = () => navigation !== null && value !== null && target.reopen(navigation, route, value);
+  return [value, show, reopen] as const;
+}
 
 /**
- * A reader or a PDF viewer is local component state rendered through a
+ * On the web, a reader or a PDF viewer is local component state rendered through a
  * portal, not a route — it pushes nothing onto session history. Pressing
  * Back while one is open therefore does not close it; it leaves PaperTok
  * entirely, straight to whatever the visitor had open before (the tester's
@@ -263,12 +280,36 @@ export function clearStaleOverlayMarker({ history, location }: { history: Pick<O
  * surviving, real mount ever touches history. A close within that single
  * frame is not reachable by a person; nothing here is slower for one.
  */
-export function useOverlayHistory(open: boolean, onClose: () => void, tag: string) {
-  const closeRef = useRef(onClose);
-  useEffect(() => { closeRef.current = onClose; });
+export function useOverlayHistory(open: boolean, onClose: () => void, tag: string, onReopen: () => boolean,
+  desktopLayer?: { identity: string; mounted: boolean }) {
+  const desktop = useContext(DesktopNavigationContext);
+  const armed = desktop ? desktopLayer?.mounted ?? open : open;
+  const identity = desktopLayer?.identity ?? tag;
+  const active = useRef<ReturnType<DesktopNavigation['openLayer']>>(undefined);
+  const latest = useRef({ identity, onReopen, onClose });
+  useEffect(() => {
+    const changed = latest.current.identity !== identity;
+    latest.current = { identity, onReopen, onClose };
+    if (changed && open) active.current?.retarget?.(onReopen);
+    if (!open) active.current?.dismiss?.();
+  }, [identity, open, onReopen, onClose]);
   const ctlRef = useRef<ReturnType<typeof createOverlayHistory> | null>(null);
   useEffect(() => {
-    if (!open) return undefined;
+    if (!armed) return undefined;
+    if (desktop) {
+      const entry = window.history.state as { idx?: unknown; key?: unknown } | null;
+      const frame = requestAnimationFrame(() => {
+        const current = window.history.state as { idx?: unknown; key?: unknown } | null;
+        // A second Back can leave a restored reader before its registration frame runs.
+        // Registering it on the new entry would reopen it there and erase the Forward history.
+        if (current?.idx !== entry?.idx || current?.key !== entry?.key) {
+          latest.current.onClose();
+          return;
+        }
+        active.current = desktop.openLayer(tag, () => latest.current.onClose(), latest.current.onReopen);
+      });
+      return () => { cancelAnimationFrame(frame); active.current?.release(); active.current = undefined; };
+    }
     if (!ctlRef.current) {
       ctlRef.current = createOverlayHistory({
         history: window.history,
@@ -277,10 +318,13 @@ export function useOverlayHistory(open: boolean, onClose: () => void, tag: strin
       });
     }
     const ctl = ctlRef.current;
-    const frame = requestAnimationFrame(() => ctl.arm(tag, () => closeRef.current()));
+    const frame = requestAnimationFrame(() => ctl.arm(tag, () => latest.current.onClose()));
     return () => {
       cancelAnimationFrame(frame);
       ctl.disarm();
     };
-  }, [open, tag]);
+  }, [armed, desktop, tag]);
+  // In the Mac app, a layer closed by a step to a page opened from it can wait under that page
+  // (desktop-navigation.ts, `park`). Answers whether it does; on the web it never does.
+  return useCallback((unpark: () => void, discard: () => void) => active.current?.park?.(unpark, discard) ?? false, []);
 }

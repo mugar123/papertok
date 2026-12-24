@@ -2672,3 +2672,22 @@ published claim's, a record loses its account ID, iD and connection date. When
 the image is not in R2 but its write may still land, the record keeps only the
 random key and is retried a day later. These records can outlive account
 deletion; they do not make an image public.
+
+## Desktop releases and Preview access
+
+`worker/desktop-releases.ts` serves the public Stable desktop update feed and
+the private developer routes used by `PaperTok Preview`.
+
+- **Public Stable feed (unauthenticated, cached 60 s, isolated from web `v*` tags):**
+  - `GET /desktop/stable/latest` redirects to the latest `desktop-v*` GitHub Release.
+  - `GET /desktop/stable/manifest/:platform` (`mac`, `mac-sig`, `win`, `linux`, `linux-arm64`) returns the manifest or macOS Ed25519 signature byte-for-byte from the latest `desktop-v*` release.
+  - `GET /desktop/stable/download/:asset` validates the asset filename and redirects to the GitHub Release download URL.
+- **Developer and Preview routes (`Cache-Control: no-store`, Firebase ID token verified with `allowCache: false`, and `uid` checked against `DESKTOP_DEVELOPER_UIDS`; an unset or empty list authorizes nobody):**
+  - `GET /desktop/developer/status` confirms whether the signed-in account may open `PaperTok Preview`.
+  - `GET /desktop/developer/overview` queries GitHub using `GITHUB_DESKTOP_TOKEN` and returns the latest and recent Stable releases, recent Preview builds, pending PRs and commits on `main`, `main` CI status, active and recent `desktop-release.yml` runs, and the last dispatch record.
+  - `POST /desktop/developer/releases/dispatch` validates SemVer, `confirmVersion === version`, release notes, an optional `headSha` match against `heads/main` (`409 main_advanced` when `main` moved), and a KV lock (`NOTIFICATION_STORE`), then dispatches `.github/workflows/desktop-release.yml` for `channel: stable`.
+  - `GET /desktop/preview/manifest/:platform` (`mac`, `mac-sig`, `win`, `linux`) and `GET /desktop/preview/download/:asset` serve Preview manifests and installers from `DESKTOP_PREVIEW_BUCKET` (when bound) or the private `GITHUB_PREVIEW_REPO` (`mugar123/papertok-preview-releases`, tag `desktop-preview`) without exposing `GITHUB_DESKTOP_TOKEN` or signed upstream URLs.
+
+Required Worker secrets for Preview and developer releases:
+- `DESKTOP_DEVELOPER_UIDS`: comma-separated Firebase UIDs allowed to use `PaperTok Preview` and dispatch public releases.
+- `GITHUB_DESKTOP_TOKEN`: fine-grained GitHub token with `Contents: Read`, `Pull requests: Read`, and `Actions: Read & Write` on `GITHUB_DESKTOP_REPO` (default `mugar123/papertok`), plus `Contents: Read` on `GITHUB_PREVIEW_REPO` (default `mugar123/papertok-preview-releases`).

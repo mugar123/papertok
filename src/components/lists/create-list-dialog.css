@@ -4,10 +4,8 @@
 
 /* A Base UI Dialog (ui/dialog.jsx): the primitive centres and portals the
    popup and marks it `data-open` on the way in, `data-closed` on the way out,
-   holding it in the document until the exit has played. Opened from the save
-   modal it is a nested dialog and draws no scrim of its own — the modal dims
-   itself instead (save-to-list-modal.css); from the lists page the scrim below
-   is the one that shows. */
+   holding it in the document until the exit has played. In the Mac app the save
+   modal opens it too, as a nested dialog with the same scrim over that modal. */
 
 .create-list-scrim {
   /* No `backdrop-filter`: this scrim fades in with `fadeIn`, and animating
@@ -247,7 +245,7 @@
   margin-top: 0;
 }
 
-/* The plain form: a view of its own (the save window's create view). */
+/* The plain form: a view of its own (the web save window's create view). */
 .create-list-plain {
   display: flex;
   flex-direction: column;

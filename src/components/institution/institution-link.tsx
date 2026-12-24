@@ -5,7 +5,7 @@ type InstitutionLinkProps = {
 } & ({ email: string; onEmailChange: (email: string) => void } | { email?: undefined; onEmailChange?: undefined });
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from '@phosphor-icons/react';
-import { toast } from 'sonner';
+import { actionStart, sameAccount, toastError, toastForAccount } from '../ui/toast.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 import { Button } from '../ui/button.tsx';
@@ -14,6 +14,7 @@ import { Label } from '../ui/label.tsx';
 import InstitutionPill from './institution-pill.tsx';
 import InstitutionServices from './institution-services.tsx';
 import { cancelInstitutionVerification, pendingInstitutionVerification, sendInstitutionVerification, needsUniversityProof } from '../../services/institution-service.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import './institution.css';
 
 const COPY = {
@@ -39,7 +40,7 @@ export default function InstitutionLink({
   onBusyChange,
   linkedNote,
 }: InstitutionLinkProps) {
-  const { institution, linkInstitution, unlinkInstitution } = useAuth();
+  const { institution, openInstitutionSettings, linkInstitution, unlinkInstitution } = useAuth();
   const [ownEmail, setOwnEmail] = useState('');
   const controlled = controlledEmail !== undefined;
   const email = controlled ? controlledEmail : ownEmail;
@@ -47,7 +48,7 @@ export default function InstitutionLink({
   const [busy, setOwnBusy] = useState(false);
   const setBusy = (next: boolean) => { setOwnBusy(next); onBusyChange?.(next); };
   const [pending, setPending] = useState(() => pendingInstitutionVerification());
-  const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'instruction' | 'error'; text: string } | null>(null);
   // A request already pending when the form opens is part of it: Cancel and
   // its message arrive with the other pieces. Only a request or a message that
   // appears afterwards opens its own height, so the window does not grow again
@@ -65,11 +66,12 @@ export default function InstitutionLink({
   // Linking swaps the form for the linked row and unlinking swaps it back, so
   // the control that had focus is gone either way. Focus lands on the control
   // that continues the task: Unlink after a link, the field after an unlink.
-  const pendingFocus = useRef<'input' | 'unlink' | null>(null);
+  const pendingFocus = useRef<'input' | 'unlink' | 'browser' | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const unlinkRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    if (pendingFocus.current === 'unlink' && institution) unlinkRef.current?.focus();
+    const replacingBrowserControl = pendingFocus.current === 'browser' && document.activeElement === document.body;
+    if (institution && (pendingFocus.current === 'unlink' || replacingBrowserControl)) unlinkRef.current?.focus();
     if (pendingFocus.current === 'input' && !institution) inputRef.current?.focus();
     pendingFocus.current = null;
   }, [institution]);
@@ -79,26 +81,47 @@ export default function InstitutionLink({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || pending) return;
+    if (isDesktop() && needsUniversityProof(email)) {
+      if (event.currentTarget.contains(document.activeElement)) pendingFocus.current = 'browser';
+      openInstitutionSettings();
+      setFeedback({ tone: 'instruction', text: 'In your browser, sign in to the same PaperTok account and choose Verify university email.' });
+      return;
+    }
+    const startedAt = actionStart();
     setBusy(true);
     setFeedback(null);
     pendingFocus.current = 'unlink';
     try {
       if (needsUniversityProof(email)) {
         await sendInstitutionVerification(email);
+        if (!sameAccount(startedAt)) return;
         setPending(pendingInstitutionVerification());
         setEmail('');
-        toast.success('Verification email sent');
-        setFeedback({ tone: 'success', text: COPY.inbox });
+        toastForAccount(startedAt, 'Verification email sent', { type: 'success' });
         pendingFocus.current = null;
       } else {
-        await linkInstitution(email);
+        const linked = await linkInstitution(email);
+        if (!sameAccount(startedAt)) return;
+        if (!linked) throw new Error('Missing institution');
         setEmail('');
-        setFeedback({ tone: 'success', text: COPY.linkedNow });
+        toastForAccount(startedAt, COPY.linkedNow, { type: 'success' });
       }
     } catch (error) {
-      setPending(pendingInstitutionVerification());
-      setFeedback({ tone: 'error', text: getUiErrorMessage(error, 'INSTITUTION_LINK_FAILED') });
+      if (!sameAccount(startedAt)) return;
       pendingFocus.current = null;
+      const request = pendingInstitutionVerification();
+      setPending(request);
+      const code = (error as { code?: string } | null)?.code;
+      const text = getUiErrorMessage(error, 'INSTITUTION_LINK_FAILED');
+      if (request) {
+        // Delivery may be uncertain. The pending request still locks the field.
+        setFeedback({ tone: 'instruction', text });
+      } else if (code === 'INSTITUTION_EMAIL_INVALID' || code === 'INSTITUTION_EMAIL_MISMATCH'
+        || code === 'INSTITUTION_EMAIL_NOT_VERIFIED' || code === 'INSTITUTION_NOT_FOUND') {
+        setFeedback({ tone: 'error', text });
+      } else {
+        toastError(text, { startedAt });
+      }
     } finally {
       setBusy(false);
     }
@@ -106,16 +129,17 @@ export default function InstitutionLink({
 
   const handleUnlink = async () => {
     if (busy) return;
+    const startedAt = actionStart();
     setBusy(true);
     setFeedback(null);
     try {
       pendingFocus.current = 'input';
       await unlinkInstitution();
-      setFeedback({ tone: 'success', text: COPY.unlinked });
+      toastForAccount(startedAt, COPY.unlinked, { type: 'success' });
     } catch (error) {
       pendingFocus.current = null;
       console.error('Error unlinking institution:', error);
-      setFeedback({ tone: 'error', text: getUiErrorMessage(error, 'INSTITUTION_LINK_FAILED') });
+      toastError('Could not unlink your institution. Try again.', { startedAt });
     } finally {
       setBusy(false);
     }
@@ -127,7 +151,7 @@ export default function InstitutionLink({
   const feedbackNode = (
     <p
       id={feedbackId}
-      className={`institution-link-feedback${feedback ? ` is-${feedback.tone}` : ''}`}
+      className={`institution-link-feedback${feedback?.tone === 'error' ? ' is-error' : ''}`}
       role={feedback?.tone === 'error' ? 'alert' : 'status'}
       aria-live="polite"
     >
@@ -144,7 +168,6 @@ export default function InstitutionLink({
           {busy ? COPY.unlinking : COPY.unlink}
         </Button>
         <InstitutionServices institution={institution} />
-        {feedbackNode}
       </div>
     );
   }

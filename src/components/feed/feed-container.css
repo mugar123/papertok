@@ -386,6 +386,20 @@
   translate: -50% 0;
   scale: 1;
 }
+/* The Mac app's Refresh: a button of the toolbar, always there, at its
+   trailing end (feed-container.tsx portals it into the toolbar's slot). It
+   keeps the pill's faces and spin as an icon; its look is the toolbar's
+   (`.navbar-toolbar-btn`, desktop-sidebar.css). This only undoes the pill's
+   hiding under the bar. */
+.feed-refresh.feed-refresh--toolbar,
+.feed-refresh.feed-refresh--toolbar:is(.is-visible, .is-refreshing, :focus-visible) {
+  position: static;
+  opacity: 1;
+  translate: none;
+  scale: 1;
+  pointer-events: auto;
+}
+
 /* Face slot. Las caras se apilan en UNA celda de rejilla, y con ellas un
    medidor invisible que lleva todas las etiquetas: la celda mide siempre lo
    que la más ancha, así que la píldora no cambia de tamaño al cambiar de

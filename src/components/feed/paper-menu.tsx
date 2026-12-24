@@ -1,28 +1,48 @@
-import type { ButtonHTMLAttributes, ComponentType, CSSProperties, MouseEvent, ReactElement, ReactNode, SyntheticEvent } from 'react';
-import type { ExternalToast } from 'sonner';
+import type { ButtonHTMLAttributes, ComponentType, CSSProperties, MouseEvent, MouseEventHandler, ReactElement, ReactNode, SyntheticEvent } from 'react';
 import type { Shared } from './share-targets.ts';
 
-export interface PaperMenuAction { id: string; label: string; hint: string; Icon: ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>; onSelect: (event: MouseEvent) => void }
-/** `notInterestedHint`: the card's feed's own hint under Not interested (feed-dismissal.ts); without one, the account's. */
-export interface ReaderCard { about: ReactNode; links: ReactNode; isRead: boolean; shareUrl: string; notInterested: () => void; notInterestedHint?: string; toggleRead: () => void }
-export interface ReaderMenu { snapshot: () => ReaderCard; subscribe: (onChange: () => void) => () => void }
+/** `disabled`: the entry stays in place and focusable, and a press does nothing (`aria-disabled`). */
+export interface PaperMenuAction { id: string; label: string; hint: string; Icon: ComponentType<{ size?: number; 'aria-hidden'?: boolean | 'true' }>; onSelect: (event: MouseEvent) => void; disabled?: boolean }
+export interface PaperMenuOrigin {
+  anchor: Element | { getBoundingClientRect: () => DOMRect };
+  focus: HTMLElement | null;
+}
+interface CardMenuContext extends PaperMenuOrigin {
+  actions: PaperMenuAction[];
+  onClosed: () => void;
+}
+export interface ReaderRecord { about: ReactNode; links: ReactNode; shareUrl: string }
+/** Only a mounted card can change the feed. A reader can outlive that card. */
+export interface ReaderCard extends ReaderRecord {
+  isRead: boolean | null;
+  notInterested: () => void;
+  notInterestedHint?: string;
+  toggleRead: () => void;
+}
+export interface ReaderMenu {
+  hasGraphCard?: () => boolean;
+  snapshot: () => ReaderRecord | ReaderCard | null;
+  subscribe: (onChange: () => void) => () => void;
+}
 export interface PaperMenuPanel { id: string; title: string; subtitle?: ReactNode; aside?: ReactNode; content: ReactNode; className?: string; style?: CSSProperties; onBack: () => void }
 
 import { cloneElement, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Copy, LinkSimple } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
+import { ArrowLeft, Copy, LinkSimple, Quotes } from '@phosphor-icons/react';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.tsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuTrigger } from '../ui/dropdown-menu.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { cn } from '../../lib/utils.ts';
 import { paperShareData } from '../../utils/share-link.ts';
+import { paperShortcuts } from './paper-actions.ts';
 import { INSTAGRAM_NOTE, NETWORKS, copyLink } from './share-targets.ts';
 import './share-panel.css';
 
-export function PaperMenuBody({ title, url, onShared, actions, open, onClose, panel, renderTitle, ShareHeading }: {
+export function PaperMenuBody({ title, url, onShared, actions, open, onClose, panel, renderTitle, ShareHeading, modal }: {
   title: string; url?: string | null; onShared?: Shared; actions: PaperMenuAction[];
-  open: boolean; onClose: () => void; panel?: PaperMenuPanel | null; renderTitle: (heading: string) => ReactNode; ShareHeading: 'h3' | 'h4';
+  open: boolean; onClose: () => void; panel?: PaperMenuPanel | null; renderTitle: (heading: string) => ReactNode; ShareHeading: 'h3' | 'h4'; modal?: boolean;
 }) {
-  const isPhone = useIsPhone();
   const listRef = useRef<HTMLUListElement>(null);
   const leftPanel = useRef<string | null>(null);
   // Whether the actions on screen were reached by the back arrow, so they
@@ -39,7 +59,6 @@ export function PaperMenuBody({ title, url, onShared, actions, open, onClose, pa
     leftPanel.current = null;
     if (back && open) listRef.current?.querySelector<HTMLElement>(`[data-action="${back}"]`)?.focus();
   }, [panel, open]);
-  const position: ExternalToast['position'] = isPhone ? 'top-center' : undefined;
   const { text = '' } = url ? paperShareData({ title, url }) : {};
   const shown = url?.replace(/^https?:\/\//, '') ?? '';
   const pick = (run: () => void) => () => { onClose(); run(); };
@@ -47,9 +66,19 @@ export function PaperMenuBody({ title, url, onShared, actions, open, onClose, pa
   const rows = (
     <>
       <ul ref={listRef} className="pc-menu-group" aria-label="Paper actions">
-        {actions.map(({ id, label, hint, Icon, onSelect }) => (
+        {actions.map(({ id, label, hint, Icon, onSelect, disabled }) => (
           <li key={id}>
-            <button type="button" className="pc-menu-item" data-action={id} onClick={(event) => { onClose(); onSelect(event); }}>
+            <button
+              type="button"
+              className="pc-menu-item"
+              data-action={id}
+              aria-disabled={disabled || undefined}
+              onClick={(event) => {
+                if (disabled) return;
+                onClose();
+                onSelect(event);
+              }}
+            >
               <span className="pc-menu-item-icon">
                 <Icon size={20} aria-hidden="true" />
               </span>
@@ -65,7 +94,7 @@ export function PaperMenuBody({ title, url, onShared, actions, open, onClose, pa
         <>
           <ShareHeading className="pc-menu-heading">{'Share'}</ShareHeading>
           <div className="pc-menu-group pc-menu-share">
-            <button type="button" className="pc-menu-link" aria-label={`Copy link ${shown}`} onClick={pick(() => { void copyLink({ url, onShared, method: 'clipboard', message: 'Link copied', position }); })}>
+            <button type="button" className="pc-menu-link" aria-label={`Copy link ${shown}`} onClick={pick(() => { void copyLink({ url, onShared, method: 'clipboard', message: 'Link copied', modal }); })}>
               <LinkSimple size={16} aria-hidden="true" />
               <span>{shown}</span>
               <Copy size={16} aria-hidden="true" />
@@ -78,7 +107,7 @@ export function PaperMenuBody({ title, url, onShared, actions, open, onClose, pa
                       <Icon size={18} aria-hidden="true" />
                     </a>
                   ) : (
-                    <button type="button" className="pc-menu-net" aria-label={`${name}, copies the link`} title={name} onClick={pick(() => { void copyLink({ url, onShared, method: id, message: INSTAGRAM_NOTE, position }); })}>
+                    <button type="button" className="pc-menu-net" aria-label={`${name}, copies the link`} title={name} onClick={pick(() => { void copyLink({ url, onShared, method: id, message: INSTAGRAM_NOTE, modal }); })}>
                       <Icon size={18} aria-hidden="true" />
                     </button>
                   )}
@@ -115,12 +144,88 @@ export function PaperMenuBody({ title, url, onShared, actions, open, onClose, pa
   );
 }
 
-export default function PaperMenu({ title, url, onShared, actions, trigger, open, onOpenChange, panel }: {
+const CITATION_ACTIONS = new Set(['cite-copy', 'doi', 'bibtex', 'ris', 'zotero']);
+
+/**
+ * The Mac app's paper options: a menu at the button that opens it, not a dialog over the
+ * page. About this paper leads, the citation commands sit one level down under Cite, the link is
+ * copied by one command, and what changes the reader's feed comes after a rule. An action's hint
+ * is its tooltip, since a menu row holds one line. A paper with nothing but its citation
+ * commands lists them outright.
+ */
+export function PaperOptionsMenu({ url, onShared, actions, trigger, open, onOpenChange, side = 'bottom', positionerClassName, context }: {
+  url?: string | null; onShared?: Shared; actions: PaperMenuAction[]; trigger: ReactElement<{ onClick?: MouseEventHandler<HTMLButtonElement> }>;
+  open: boolean; onOpenChange: (open: boolean) => void; side?: 'bottom' | 'top';
+  context?: CardMenuContext;
+  /** Lifts the menu and its submenu over a surface above the default layer, as the paper viewer is. */
+  positionerClassName?: string;
+}) {
+  const stop = (event: SyntheticEvent) => event.stopPropagation();
+  const item = ({ id, label, hint, Icon, onSelect, disabled }: PaperMenuAction) => (
+    <DropdownMenuItem key={id} aria-keyshortcuts={paperShortcuts[id]} title={hint} disabled={disabled} onClick={onSelect}>
+      <Icon size={16} aria-hidden="true" />
+      {label}
+    </DropdownMenuItem>
+  );
+  const cite = actions.filter(action => CITATION_ACTIONS.has(action.id));
+  const own = actions.filter(action => !CITATION_ACTIONS.has(action.id));
+  const feed = own.filter(action => action.id !== 'about');
+  const citeAlone = own.length === 0 && !url;
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange} onOpenChangeComplete={next => { if (!next) context?.onClosed(); }}>
+      <DropdownMenuTrigger render={cloneElement(trigger, { onClick: stop })} />
+      <DropdownMenuContent
+        anchor={context?.anchor}
+        side={context ? 'bottom' : side}
+        align={context ? 'start' : 'end'}
+        sideOffset={context ? 2 : side === 'top' ? 10 : 6}
+        className="pc-options-menu"
+        positionerClassName={positionerClassName}
+        aria-label="Paper options"
+        onClick={stop}
+        // Focus that has already gone elsewhere, as to a dialog opened from the menu, stays there.
+        finalFocus={() => {
+          const current = document.activeElement;
+          if (current && current !== document.body && !current.closest('[role="menu"]')) return false;
+          if (!context) return true;
+          return context.focus?.isConnected ? context.focus : false;
+        }}
+      >
+        {context?.actions.map(item)}
+        {own.filter(action => action.id === 'about').map(item)}
+        {citeAlone && cite.map(item)}
+        {!citeAlone && cite.length > 0 && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Quotes size={16} aria-hidden="true" />
+              Cite
+            </DropdownMenuSubTrigger>
+            <DropdownMenuContent side="left" align="start" sideOffset={8} alignOffset={-5} positionerClassName={positionerClassName} aria-label="Cite" onClick={stop}>
+              {cite.map(item)}
+            </DropdownMenuContent>
+          </DropdownMenuSub>
+        )}
+        {url && (
+          <DropdownMenuItem aria-keyshortcuts={paperShortcuts.link} onClick={() => { void copyLink({ url, onShared, method: 'clipboard', message: 'Link copied' }); }}>
+            <LinkSimple size={16} aria-hidden="true" />
+            Copy link
+          </DropdownMenuItem>
+        )}
+        {feed.length > 0 && <DropdownMenuSeparator />}
+        {feed.map(item)}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export default function PaperMenu({ title, url, onShared, actions, trigger, open, onOpenChange, panel, context }: {
   title: string; url?: string | null; onShared?: Shared; actions: PaperMenuAction[]; trigger: ReactElement<ButtonHTMLAttributes<HTMLButtonElement>>;
   open: boolean; onOpenChange: (open: boolean) => void; panel?: PaperMenuPanel | null;
+  context?: CardMenuContext;
 }) {
   const isPhone = useIsPhone();
   const stop = (event: SyntheticEvent) => event.stopPropagation();
+  if (isDesktop()) return <PaperOptionsMenu url={url} onShared={onShared} actions={actions} trigger={trigger} open={open} onOpenChange={onOpenChange} context={context} />;
 
   const opener = cloneElement(trigger, {
     'aria-haspopup': 'dialog',
@@ -130,6 +235,7 @@ export default function PaperMenu({ title, url, onShared, actions, trigger, open
 
   const body = (
     <PaperMenuBody
+      modal
       title={title}
       url={url}
       onShared={onShared}

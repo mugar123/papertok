@@ -10,7 +10,7 @@ import tailwindcss from '@tailwindcss/vite'
 import posthogSourceMaps from '@posthog/rollup-plugin'
 import { VitePWA } from 'vite-plugin-pwa'
 import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { describeDeployFlagDrift, findDeployFlagDrift } from './src/utils/deploy-flags.ts'
 import { installStartupGuard } from './src/startup-guard.ts'
@@ -20,9 +20,6 @@ import { installStartupGuard } from './src/startup-guard.ts'
 // dist/index.html references. Since papertok.app the site is served from the
 // domain root, not from the /papertok/ project path GitHub Pages imposed.
 const BASE_PATH = '/'
-// build.outDir is not overridden anywhere in this config, so it is Vite's
-// default: 'dist' relative to this file's own directory.
-const DIST_DIR = join(fileURLToPath(new URL('.', import.meta.url)), 'dist')
 // The product version each release sets in package.json (0.3.0, 0.4.0). The app's
 // survey asks again for each one (src/utils/pmf-survey.ts).
 const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
@@ -216,6 +213,12 @@ export default defineConfig(({ command, mode }) => {
       react(),
       tailwindcss(),
       VitePWA({
+        integration: {
+          configureOptions(config, options) {
+            const dir = resolve(config.root, config.build.outDir)
+            options.workbox = { ...options.workbox, manifestTransforms: [bootSetManifestTransform(dir)] }
+          },
+        },
         registerType: 'autoUpdate',
         // We call `registerSW` ourselves in main.jsx so we control exactly
         // when registration happens; the plugin's own auto-injected
@@ -237,7 +240,6 @@ export default defineConfig(({ command, mode }) => {
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: PRECACHE_GLOB_PATTERNS,
-          manifestTransforms: [bootSetManifestTransform(DIST_DIR)],
           // A hand-written addition alongside the fully generated sw.js --
           // generateSW's own template has no hook for custom install logic,
           // but workbox-build passes this straight through to a plain

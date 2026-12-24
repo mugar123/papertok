@@ -148,7 +148,7 @@ const CATEGORIES: Readonly<Record<string, Set<string>>> = Object.freeze({
   activation_age: new Set(['day_0', 'day_1', 'days_2_6', 'days_7_13', 'days_14_29', 'days_30_59', 'days_60_plus']),
   ai_feature: new Set(['rewrite', 'annotation']),
   ai_quota_scope: new Set(['user', 'provider']),
-  search_type: new Set(['all', 'papers', 'authors', 'institutions', 'projects', 'topics']),
+  search_type: new Set(['all', 'papers', 'authors', 'institutions', 'projects', 'topics', 'journals']),
   connections_action: new Set(['select_node', 'centre', 'back', 'switch_view', 'export', 'open_paper']),
   connections_view: new Set(['map', 'list']),
   // `reader` and `auth_prompt` are the two surfaces the light redesign added.

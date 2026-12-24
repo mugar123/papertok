@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import { loadReadAloudForms } from '../../../tests/dom/component-modules.ts';
 
 test('paused forms stop drawing, wake on a press or resize, and respect theme and motion changes', async (t) => {
+  mockDesktop(() => null);
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
   const { Forms, close } = await loadReadAloudForms();
   const frames = new Map<number, FrameRequestCallback>();
   let id = 0;
   let now = 0;
   let draws = 0;
+  let smallestRadius = Infinity;
   const colours: string[] = [];
   const originalTheme = document.documentElement.getAttribute('data-theme');
   let resize = () => {};
@@ -30,22 +34,39 @@ test('paused forms stop drawing, wake on a press or resize, and respect theme an
   };
   t.mock.method(window.HTMLCanvasElement.prototype, 'getContext', () => ({
     fillStyle: '',
-    clearRect() {}, beginPath() {}, moveTo() {}, arc() {}, fill() { colours.push(this.fillStyle); },
+    clearRect() {}, beginPath() {}, moveTo() {}, arc(_x: number, _y: number, radius: number) { smallestRadius = Math.min(smallestRadius, radius); }, fill() { colours.push(this.fillStyle); },
     drawImage() { draws += 1; },
   }));
-  const frame = () => {
+  const frame = (delay = 0) => {
     now += 100;
     const pending = [...frames.values()];
     frames.clear();
-    act(() => { for (const callback of pending) callback(now); });
+    act(() => { for (const callback of pending) callback(now - delay); });
   };
   const settle = () => { for (let i = 0; i < 40; i++) frame(); };
   try {
     const view = render(createElement(Forms, { playing: false, loading: false }));
+    let size = 0;
     for (const canvas of view.container.querySelectorAll('canvas')) {
+      Object.defineProperty(canvas, 'clientWidth', { configurable: true, get: () => size });
       canvas.style.setProperty('--podcast-mesh', '#aaa');
       for (const colour of ['from', 'via', 'to']) canvas.style.setProperty(`--podcast-visual-${colour}`, '#fff');
     }
+    frame();
+    assert.equal(draws, 0, 'an empty canvas cannot be copied to the glow layer');
+    assert.equal(frames.size, 0, 'a collapsed visual waits for its next resize');
+    size = 300;
+    now += 1000;
+    act(resize);
+    // A slow frame can already have its timestamp when a new tab wakes
+    // the canvas. Running the morph backwards ejects dots past the camera.
+    frame(550);
+    assert.ok(smallestRadius > 0 && smallestRadius < Infinity, 'all visible dots have a positive radius');
+    for (const canvas of view.container.querySelectorAll('canvas')) {
+      assert.equal(canvas.height, canvas.width, 'the first render is square even at the default canvas width');
+    }
+    size = 180;
+    act(resize);
     settle();
     assert.ok(draws > 0, 'the paused form is drawn');
     assert.equal(frames.size, 0, 'a settled paused form schedules no more work');

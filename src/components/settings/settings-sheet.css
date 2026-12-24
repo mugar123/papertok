@@ -141,3 +141,53 @@
     transition: none;
   }
 }
+
+/* The space below a desktop sheet is part of the swipe animation. Count
+   that bleed outside the usable height, even at the 340px window minimum. */
+:root[data-platform='macos'] .settings-sheet:has(> .settings-sheet-close) {
+  position: relative;
+  max-height: calc(100dvh - 3rem + var(--bleed));
+  &.is-tall { height: min(45rem, calc(100dvh - 3rem + var(--bleed))); }
+  .settings-sheet-close {
+    position: absolute;
+    top: var(--space-3);
+    right: var(--space-3);
+    width: 2rem;
+    height: 2rem;
+  }
+  .settings-sheet-head {
+    gap: var(--space-1);
+    padding-block: 0 var(--space-3);
+    h2 { font: var(--title); margin: 0 var(--space-8) 0 0; }
+    p { font: var(--body); }
+  }
+  .settings-sheet-body {
+    scroll-padding-block: var(--space-2);
+    &.eim-area { padding: var(--space-3) var(--space-4); gap: var(--space-3); }
+  }
+  .settings-sheet-switcher {
+    min-height: 2.25rem;
+    height: auto;
+    margin-top: var(--space-1);
+    border-color: var(--border-default);
+    background-color: var(--row);
+    padding: var(--space-1) var(--space-2);
+    gap: var(--space-2);
+    white-space: normal;
+    small { display: none; }
+    strong { font: var(--section); white-space: normal; overflow-wrap: anywhere; }
+  }
+  .settings-sheet-switcher-icon { width: 1.5rem; height: 1.5rem; background: transparent; }
+  @media (max-height: 30rem) {
+    .settings-sheet-head { padding-bottom: var(--space-2); }
+    .settings-sheet-head p { font: var(--caption); }
+    .settings-sheet-body.eim-area { padding-block: var(--space-2); }
+    .eim-footer { padding-inline: var(--space-4); }
+  }
+}
+
+:root[data-platform='macos'] .settings-sheet-option {
+  min-height: 2rem;
+  white-space: normal;
+  span { overflow-wrap: anywhere; }
+}

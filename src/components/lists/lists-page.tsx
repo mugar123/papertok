@@ -1,14 +1,19 @@
-import type { DocumentData, DocumentSnapshot, QuerySnapshot } from 'firebase/firestore';
+import { useDesktopPaperNotes } from '../../hooks/use-desktop-paper-notes.ts';
+import { isDesktop } from '../../services/desktop.ts';
+import type { QuerySnapshot } from 'firebase/firestore';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
-import type { OwnList } from '../../utils/own-lists.ts';
+import type { ListSnapshot, OwnList } from '../../utils/own-lists.ts';
 import type { MetadataRequest } from '../../utils/list-paper-metadata-plan.ts';
 import type { SyncState } from '../../services/public-list-sync.ts';
 import type { PublicPaperInput } from '../../services/public-list-payload.ts';
-import type { ComponentProps, ReactElement } from 'react';
+import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactElement } from 'react';
 import type { Icon } from '@phosphor-icons/react';
-import { useState, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import type { SessionCache } from '../../utils/session-cache.ts';
+import { startTransition, useEffectEvent, useImperativeHandle, useState, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { readAccountLists } from '../../services/account-warmup.ts';
 import { auth, db } from '../../services/firebase.ts';
 import {
   collection,
@@ -20,6 +25,8 @@ import {
   documentId,
   doc,
   deleteDoc,
+  deleteField,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -28,24 +35,41 @@ import {
 } from 'firebase/firestore';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { useAuth } from '../../context/auth-context.tsx';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import { getPaperFieldClassification } from '../../utils/paper-topic-tags.ts';
 import { getIcon } from '../../utils/icons.ts';
 import CreateListDialog from './create-list-dialog.tsx';
 import { removePaperFromList } from './remove-paper-from-list.ts';
+import { pendingSaveNotice } from './picker-undo-toast.ts';
+import { paperSaves } from '../../hooks/quick-save-operation.ts';
 import { removePaperFromMarkList } from './remove-paper-from-mark-list.ts';
 import { removeRowOnce, rowRemovalKey } from './remove-row-once.ts';
 import { focusMovedOut, rowAfterOverlay, rowsTakingFocus } from './rows-taking-focus.ts';
 import { writeNewList } from './write-new-list.ts';
 import { createIndexReturn } from './lists-index-return.ts';
 import { linkedListNeedsRead, linkedListView, type LinkedListAnswer } from './linked-list.ts';
+import { readOpenedWrite } from '../../utils/agent-open-seed.ts';
+import { useReaderReturn } from '../../hooks/use-reader-return.ts';
+import { moveListPaper, subscribeListMembership } from '../../services/paper-list-membership.ts';
+import useQuickSave, { paperSaveTarget } from '../../hooks/use-quick-save.ts';
+import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import SaveToListModal from './save-to-list-modal.tsx';
+import { FolderArt, FolderInfo, LibraryIndex, LibraryToolbar, ListGlyph, PaperAnnotation, PaperTools, PublicMark } from './mac-library.tsx';
+import { FolderMenuItems } from './list-folder-menu.tsx';
+import { dropItems, filterPapers, initialFilter, inSavedOrder, moveItems, PRIVATE_LIST_IDS, type DropPosition } from './mac-library-model.ts';
+import { useLibraryDrag } from './use-library-drag.ts';
+import { ArrowSquareOut, BookmarkSimple, NotePencil, ClockCounterClockwise } from '@phosphor-icons/react';
 import ListAbstract from './list-abstract.tsx';
 import ListNote from './list-note.tsx';
 import { ListRowAuthors, PaperListRow } from './list-row.tsx';
+import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
+import { hasMenuSelection } from '../layout/desktop-text-selection.ts';
+import { ContextMenu, ContextMenuContent, ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/dialog.tsx';
 import { Button } from '../ui/button.tsx';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu.tsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu.tsx';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -57,16 +81,22 @@ import RailMenu from '../feed/rail-menu.tsx';
 import { Drawer, DrawerClose, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import { EASE_DRAWER, EASE_OUT, animateSize } from '../../utils/motion-curves.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
+import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { useAfterPageArrival, useIsPageArriving } from '../../hooks/use-page-arrival.ts';
 import Petri from '../onboarding/petri.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
-import { toastError } from '../ui/toast.ts';
+import { actionStart, sameAccount, toastError, toastForAccount } from '../ui/toast.ts';
 import { resolveListColor } from '../../utils/list-colors.ts';
 import ScientificText from '../scientific-text.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
-import { copyHoldsField, listPaper, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies } from '../../utils/list-paper-copies.ts';
+import { isPlaceholderPaperTitle } from '../../utils/paper-display-title.ts';
+import { copyHoldsField, listPaper, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies, paperFromMetadataDoc } from '../../utils/list-paper-copies.ts';
 import {
+  ArrowUp,
+  ArrowDown,
+  Folder,
   ArrowLeft,
+  ArrowRight,
   CircleNotch,
   DotsThree,
   CaretDown,
@@ -81,15 +111,14 @@ import {
   Trash,
   Warning,
 } from '@phosphor-icons/react';
-import { shareOrCopyLink } from '../../utils/share-link.ts';
+import { useListSharing } from './use-list-sharing.ts';
 import { timeAgo } from '../../utils/time-ago.ts';
-import { copyOfRecordWithoutCopy, downloadCitationFile } from '../../utils/reading-library.ts';
+import { downloadCitationFile } from '../../utils/reading-library.ts';
 import { decodeFirestoreDocId, encodeFirestoreDocId } from '../../utils/firestore-doc-id.ts';
 import { hydrateLegacyArxivPapers } from '../../services/liked-paper-records.ts';
 import { listPapersAwaitingField, nextListFieldRound, readPaperFields, settleFieldRound } from '../../services/list-paper-fields.ts';
 import { storePaperField } from '../../services/stored-paper-field.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
-import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import {
   PUBLIC_LIST_LIMITS,
   publishPublicList,
@@ -107,12 +136,13 @@ import {
   publicListSyncKey,
   toEpochMillis,
 } from '../../utils/public-list-freshness.ts';
-import { getPublicListUrl, getPublicPaperPath } from '../../utils/public-navigation.ts';
+import { getPublicPaperPath } from '../../utils/public-navigation.ts';
 import PaperCard from '../feed/paper-card.tsx';
 import PaperOverlay from '../feed/paper-overlay.tsx';
-import { isReadTimeout, patientRead } from '../../utils/bounded-read.ts';
+import { DEFAULT_STALL_MS, isReadTimeout, patientRead } from '../../utils/bounded-read.ts';
 import {
-  ownListsCache,
+  ownListsAreFresh,
+  ownListsCache, reviseOwnLists, libraryChanges,
   readListPapers,
   rememberFieldAnswers,
   rememberListPapers,
@@ -123,7 +153,7 @@ import {
   subscribeSavedAnswers,
 } from '../../utils/profile-session-caches.ts';
 import { OWN_LISTS_PAGE_SIZE, mergeCreatedLists, snapshotIsAuthoritative } from '../../utils/own-lists.ts';
-import { readStoredLists, saveStoredLists } from '../../utils/user-scoped-storage.ts';
+import { getListOrderKey, readListOrder, readListRows, readStoredLists, saveListRows, saveStoredLists } from '../../utils/user-scoped-storage.ts';
 import { documentIsAuthoritative, queryIsAuthoritative } from '../../utils/cache-authority.ts';
 import {
   PAPER_METADATA_BATCH_SIZE,
@@ -162,7 +192,6 @@ const PAPER_METADATA_LOAD_DEADLINE_MS = 4_000;
  * out", which is the one thing the rows alone cannot say.
  */
 const PAPER_METADATA_TOTAL_BUDGET_MS = 20_000;
-const PRIVATE_LIST_IDS = new Set(['__favorites__', '__read__', '__read_later__']);
 const FOLDER_BACK = 'M0 3 Q0 0 3 0 H30 Q33 0 34 3 L36 7 Q37 9 40 9 H97 Q100 9 100 12 V97 Q100 100 97 100 H3 Q0 100 0 97 Z';
 const FOLDER_POCKET = 'M0 3 Q0 0 3 0 H33 Q36 0 38 3 L42 10 Q44 13 47 13 H97 Q100 13 100 16 V97 Q100 100 97 100 H3 Q0 100 0 97 Z';
 
@@ -173,7 +202,7 @@ type ListMenuAction = { id: string; label: string; hint: string; Icon: Icon; dis
  * the paper options' hinted rows, where a thumb has room to read what each does.
  */
 function ListMenu({ title, trigger, actions }: { title: string; trigger: ReactElement; actions: ListMenuAction[] }) {
-  const isPhone = useIsPhone();
+  const isPhone = useIsPhone() && !isDesktop();
   if (isPhone) {
     return (
       <RailMenu
@@ -199,58 +228,33 @@ function ListMenu({ title, trigger, actions }: { title: string; trigger: ReactEl
     <DropdownMenu>
       <DropdownMenuTrigger render={trigger} />
       <DropdownMenuContent align="end" aria-label={title}>
-        {actions.map(({ id, label, Icon, disabled, onSelect }) => (
-          <DropdownMenuItem key={id} disabled={disabled} onClick={onSelect}>
-            <Icon size={15} aria-hidden="true" />
-            {label}
-          </DropdownMenuItem>
-        ))}
+        <FolderMenuItems actions={actions} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-async function copyText(value: string) {
-  if (globalThis.navigator?.clipboard?.writeText) {
-    await globalThis.navigator.clipboard.writeText(value);
-    return;
-  }
-  if (typeof document === 'undefined') throw new Error('Clipboard access is unavailable.');
-  const input = document.createElement('textarea');
-  input.value = value;
-  input.setAttribute('readonly', '');
-  input.style.position = 'fixed';
-  input.style.opacity = '0';
-  document.body.appendChild(input);
-  input.select();
-  const copied = document.execCommand('copy');
-  input.remove();
-  if (!copied) throw new Error('Clipboard access is unavailable.');
+// The Mac toolbar belongs to the current route. A nested presence boundary
+// would keep the old toolbar mounted while the paper took its place.
+function ListViews({ children, onExitComplete }: { children: ReactElement; onExitComplete: () => void }) {
+  if (isDesktop()) return children;
+  return <AnimatePresence initial={false} mode="wait" onExitComplete={onExitComplete}>{children}</AnimatePresence>;
 }
 
-
-/** The lines of a paper row while it loads: field, title, authors, abstract and its "Read more". */
-function PaperRowSkeletonBars() {
+function PaperRowSkeletonBars({ compact }: { compact: boolean }) {
   return (
     <>
       <span className="lists-skeleton-bar lists-skeleton-bar--cat" />
       <span className="lists-skeleton-bar lists-skeleton-bar--title" />
       <span className="lists-skeleton-bar lists-skeleton-bar--meta" />
-      <span className="lists-skeleton-bar lists-skeleton-bar--abstract" />
-      <span className="lists-skeleton-bar lists-skeleton-bar--abstract" />
-      <span className="lists-skeleton-bar lists-skeleton-bar--abstract lists-skeleton-bar--abstract-extra" />
-      <span className="lists-skeleton-bar lists-skeleton-bar--more" />
+      {!compact && <>
+        <span className="lists-skeleton-bar lists-skeleton-bar--abstract" />
+        <span className="lists-skeleton-bar lists-skeleton-bar--abstract" />
+        <span className="lists-skeleton-bar lists-skeleton-bar--abstract lists-skeleton-bar--abstract-extra" />
+        <span className="lists-skeleton-bar lists-skeleton-bar--more" />
+      </>}
     </>
   );
-}
-
-/** A list paper from its `savedPapers` document or its lighter interaction record. */
-function paperFromMetadataDoc(source: MetadataRequest['source'], paperId: string, data: DocumentData) {
-  return paperLegacyAdapter(source === 'saved'
-    ? { id: paperId, ...data }
-    : data.paper
-      ? { id: paperId, ...data.paper }
-      : copyOfRecordWithoutCopy(paperId, data));
 }
 
 /**
@@ -281,29 +285,182 @@ const rowElement = (papers: HTMLElement | null, paperId: string) => Array.from(p
 const rowControl = (papers: HTMLElement | null, paperId: string | null | undefined) => (paperId == null ? undefined : rowElement(papers, paperId))
   ?.querySelector<HTMLElement>('[data-removal-focus]');
 
-export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (paper: Paper, menu: ReaderMenu) => void; onEditPaper: (paper: Paper, finalFocus?: ComponentProps<typeof SaveToListModal>['finalFocus']) => void }) {
+type MenuAnchor = Element | { getBoundingClientRect: () => DOMRect };
+
+function PaperActions({ paper, commands, anchor, close, restoreFocus }: {
+  paper: Partial<Paper>;
+  commands: { label: string; shortcut?: string; Icon: Icon; disabled?: boolean; run: () => void }[];
+  anchor?: MenuAnchor;
+  close: () => void;
+  restoreFocus: () => HTMLElement | false;
+}) {
+  const label = 'Actions for ' + paper.title;
+  const items = <>
+    {commands.map(({ label, Icon, disabled, run, shortcut }) =>
+      <ContextMenuItem key={label} aria-keyshortcuts={shortcut} disabled={disabled} onClick={run}><Icon size={16} />{label}</ContextMenuItem>)}
+    <hr role="separator" className="mx-2 my-1 border-[var(--border-subtle)]" />
+    <PaperCopyItems paper={paper} />
+  </>;
+  return <>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button data-removal-focus="" size="icon-sm" variant="ghost"
+        onClick={event => event.stopPropagation()} aria-label={label}><DotsThree size={20} weight="bold" /></Button>} />
+      <DropdownMenuContent align="end" aria-label={label} onClick={event => event.stopPropagation()}>
+        {items}
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {anchor && <ContextMenu defaultOpen onOpenChangeComplete={open => { if (!open) close(); }}>
+      <ContextMenuContent anchor={anchor} sideOffset={2} aria-label={label}
+        onClick={event => event.stopPropagation()}
+        finalFocus={restoreFocus}>
+        {items}
+      </ContextMenuContent>
+    </ContextMenu>}
+  </>;
+}
+
+function offerUndo(uid: string, message: string, undo: () => void | Promise<void>, options?: {
+  description?: string;
+  move?: { queue: string; notice: ReturnType<typeof pendingSaveNotice>; latest: boolean };
+}) {
+  const owner = auth.currentUser;
+  if (owner?.uid !== uid) return;
+  const move = options?.move;
+  let used = false;
+  const onClick = () => {
+    if (used || auth.currentUser !== owner) return;
+    used = true;
+    const startedAt = actionStart();
+    const run = async (latest: () => boolean) => {
+      if (auth.currentUser !== owner || !sameAccount(startedAt)) return;
+      await undo();
+      if (auth.currentUser === owner && latest()) toastForAccount(startedAt, 'Change undone.', { duration: 1800 });
+    };
+    const result = move ? paperSaves.after(move.queue, run) : Promise.resolve().then(() => run(() => true));
+    result.catch(() => {
+      if (auth.currentUser === owner) toastError('Could not undo this change.', { startedAt, description: 'Check the latest version of your lists.' });
+    });
+  };
+  if (move) move.notice.confirm(message, { duration: 8000, undo: move.latest ? onClick : undefined });
+  else toastForAccount(uid, message, { description: options?.description, duration: 8000, action: { label: 'Undo', onClick } });
+}
+
+// A personal ordering never rewrites the shared list or its membership.
+function useLibraryOrder(uid: string | undefined, listId?: string) {
+  const load = () => ({ uid, listId, order: uid ? readListOrder(uid, listId) : [] });
+  const [saved, setSaved] = useState(load);
+  if (saved.uid !== uid || saved.listId !== listId) setSaved(load());
+
+  useEffect(() => {
+    if (!uid) return;
+    const key = getListOrderKey(uid, listId);
+    const refresh = () => setSaved({ uid, listId, order: readListOrder(uid, listId) });
+    libraryChanges.addEventListener(key, refresh);
+    return () => libraryChanges.removeEventListener(key, refresh);
+  }, [uid, listId]);
+
+  function move(ids: string[], selected: Set<string>, destination: -1 | 1 | DropPosition) {
+    if (!uid || auth.currentUser?.uid !== uid) return;
+    const order = typeof destination === 'number' ? moveItems(ids, selected, destination) : dropItems(ids, selected, destination);
+    if (order.every((id, i) => ids[i] === id)) return;
+    try {
+      const key = getListOrderKey(uid, listId);
+      const previous = localStorage.getItem(key);
+      const next = JSON.stringify(order);
+      localStorage.setItem(key, next);
+      libraryChanges.dispatchEvent(new Event(key));
+      offerUndo(uid, listId ? 'Paper moved.' : selected.size === 1 ? 'List moved.' : 'Lists moved.', () => {
+        if (localStorage.getItem(key) !== next) throw new Error('Order changed');
+        if (previous === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previous);
+        libraryChanges.dispatchEvent(new Event(key));
+      });
+    } catch {
+      toastError('The order could not be saved on this Mac.');
+    }
+  }
+  return { order: saved.order, move };
+}
+
+export type ListVisit = { filter: typeof initialFilter; paperId: string; ids: readonly string[]; titleTop?: number };
+
+// Keep a screen ahead of the reader. Mounting every placeholder while the
+// library loads makes the first answer replace hundreds of rows in one frame.
+const ROW_BATCH = 12;
+function PaperRows({ ids, children, through, showAll }: {
+  ids: readonly string[];
+  children: (id: string) => ReactElement;
+  through: number;
+  showAll: React.Ref<() => void>;
+}) {
+  const [budget, setBudget] = useState(through + ROW_BATCH);
+  const foot = useRef<HTMLDivElement>(null);
+  useImperativeHandle(showAll, () => () => setBudget(Infinity), []);
+  const count = Math.max(budget, through + ROW_BATCH);
+  const present = useIsPresent();
+  const more = count < ids.length && typeof IntersectionObserver !== 'undefined';
+  useEffect(() => {
+    if (!present || !more) return undefined;
+    // Let the browser compute the end of the document against the full list.
+    const revealEnd = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.key === 'End' || (event.metaKey && event.key === 'ArrowDown'))) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return;
+      flushSync(() => setBudget(Infinity));
+    };
+    window.addEventListener('keydown', revealEnd);
+    return () => window.removeEventListener('keydown', revealEnd);
+  }, [more, present]);
+  useEffect(() => {
+    if (!present || !more || !foot.current) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) startTransition(() => setBudget(current => Math.max(current, count + ROW_BATCH)));
+    }, { rootMargin: `0px 0px ${window.innerHeight}px` });
+    observer.observe(foot.current);
+    return () => observer.disconnect();
+  }, [count, more, present]);
+  return <>
+    <AnimatePresence initial={false} mode="popLayout">{(more ? ids.slice(0, count) : ids).map(children)}</AnimatePresence>
+    {more && <div ref={foot} aria-hidden="true" />}
+  </>;
+}
+
+export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?: SessionCache<ListVisit>; onOpenPdf: (paper: Paper, menu: ReaderMenu) => void; onEditPaper: (paper: Paper, finalFocus?: ComponentProps<typeof SaveToListModal>['finalFocus'], organize?: boolean) => void }) {
+  const inMacApp = isDesktop();
+  const menu = useDesktopMenu();
   const { user } = useAuth();
+  const editCardPaper = (paper: Paper) => onEditPaper(paper, undefined, true);
+  const saveCard = useQuickSave(editCardPaper, 'lists');
   const activeUid = useRef(user?.uid);
   useEffect(() => { activeUid.current = user?.uid; }, [user?.uid]);
   const location = useLocation();
   const navigate = useNavigate();
+  const backToPaper = useReaderReturn();
+  const isPageArriving = useIsPageArriving();
   // The list the address names (`/lists/:listId`), which the page opens as it
   // reopens the list a return from a paper names in the history entry.
   const { listId: linkedListId } = useParams();
   const targetOpenId: string | undefined = linkedListId ?? location.state?.openListId;
-  const { trackEvent } = useAnalyticsConsent();
+  const present = useIsPresent();
+  // Back can interrupt the exit and reuse this instance. Consume the row
+  // once so a later return from an author restores its own scroll position.
+  const visit = useMemo(() => present ? visits?.get(location.key) : undefined, [present, visits, location.key]);
+  useLayoutEffect(() => {
+    if (visit) visits?.delete(location.key);
+  }, [location.key, visit, visits]);
+  const { historyDirection = 0 } = usePageTransitionCustomValue();
+  const [entry] = useState({ key: location.key, returning: historyDirection < 0 });
   const { language, locale } = useLanguage();
   const {
     unmarkAsRead,
-    interactionIdFor,
+    interactionIdFor, libraryCopyFor, saveStateFor,
     toggleLike,
     markNotInterested,
     markAsRead,
     trackViewTime,
     trackSkip,
     personalLibrary,
-    personalLibraryReady,
-    ensurePersonalLibrary,
+    personalLibraryReady, desktopNotes,
+    ensurePersonalLibrary, lastLibraryBatch, ensureReadLater, readLaterStatus,
     libraryPapers,
     toggleReadLater,
     likedPaperIds,
@@ -329,18 +486,33 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     setShownPaper(overlayPaper);
   }
 
-  const getInteractionState = useCallback((paper: Partial<Paper>) => ({
-    isLiked: likedPaperIds.has(paper.id!),
-    isSaved: savedPaperIds.has(paper.id!),
-    isRead: readPaperIds.has(paper.id!),
-  }), [likedPaperIds, readPaperIds, savedPaperIds]);
+  const getInteractionState = useCallback((paper: Partial<Paper>) => interactionMarksOf(
+    paper, { liked: likedPaperIds, saved: savedPaperIds, read: readPaperIds }, interactionIdFor,
+  ), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
 
-  // Notes, tags and read timestamps no longer ride along on every feed load;
-  // this screen is the one that renders them, so it is the one that fetches
-  // them.
+  // The library read already includes liked and read papers. Give it the
+  // first pass before asking both collections for the same missing titles.
+  const [libraryWait, setLibraryWait] = useState<'loading' | 'stalled' | 'retrying' | 'unavailable'>('loading');
+  const sidebarList = inMacApp && targetOpenId !== undefined && PRIVATE_LIST_IDS.has(targetOpenId);
+  const readingLater = sidebarList && targetOpenId === '__read_later__';
+  const membershipReady = readingLater ? readLaterStatus === 'ready' : personalLibraryReady;
+  const waitingForLibrary = inMacApp && !membershipReady && (readingLater
+    ? readLaterStatus !== 'failed'
+    : libraryWait === 'loading' || libraryWait === 'retrying');
+  // A large library can take several rounds. Start the list's own lookup
+  // only after a gap in server answers, or it competes with the same read.
   useEffect(() => {
-    void ensurePersonalLibrary?.();
-  }, [ensurePersonalLibrary]);
+    if (!waitingForLibrary || readingLater) return undefined;
+    let timer: number;
+    function checkProgress() {
+      const last = lastLibraryBatch();
+      const remaining = last === undefined ? 0 : DEFAULT_STALL_MS - (performance.now() - last);
+      if (remaining > 0) timer = window.setTimeout(checkProgress, remaining);
+      else setLibraryWait(libraryWait === 'retrying' ? 'unavailable' : 'stalled');
+    }
+    timer = window.setTimeout(checkProgress, DEFAULT_STALL_MS);
+    return () => clearTimeout(timer);
+  }, [lastLibraryBatch, libraryWait, waitingForLibrary, readingLater]);
   /**
    * Seeded from the session cache, not from nothing.
    *
@@ -361,10 +533,39 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
    * showed — three synthesised cards painting instantly and the owner's own
    * lists dropping in behind them.
    */
-  const seededLists = user?.uid
+  const [seededLists] = useState(() => user?.uid
     ? (ownListsCache.get(user.uid) ?? readStoredLists(user.uid))
-    : null;
+    : null);
   const [lists, setLists] = useState(() => seededLists ?? []);
+  const { order: listOrder, move: saveFolderMove } = useLibraryOrder(inMacApp ? user?.uid : undefined);
+  const orderedLists = useMemo(() => inSavedOrder(lists, listOrder, list => list.id), [lists, listOrder]);
+  const moveList = (selected: Set<string>, destination: -1 | 1 | DropPosition) =>
+    saveFolderMove(orderedLists.map(list => list.id), selected, destination);
+
+  useEffect(() => {
+    if (!isDesktop() || !user?.uid) return;
+    return subscribeListMembership((uid, update) => {
+      if (uid === user.uid) setLists(update);
+    });
+  }, [user?.uid]);
+  useEffect(() => {
+    if (!inMacApp || !user) return;
+    const refresh = () => {
+      const current = ownListsCache.get(user.uid);
+      if (current) setLists(current);
+    };
+    libraryChanges.addEventListener(user.uid, refresh);
+    return () => libraryChanges.removeEventListener(user.uid, refresh);
+  }, [inMacApp, user]);
+
+  function updateFolders(uid: string, update: (current: OwnList[]) => OwnList[]) {
+    if (auth.currentUser?.uid !== uid) return;
+    const current = ownListsCache.get(uid) ?? lists;
+    const next = update(current);
+    reviseOwnLists(uid, next);
+    saveStoredLists(uid, next);
+  }
+
   // Seeded, for the same reason the lists are. Leaving a list to read a paper
   // and coming back used to re-fetch every document the tab had in its hands
   // seconds earlier — Firestore's own cache cannot cover it, because this app
@@ -372,7 +573,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const [savedPapers, setSavedPapers] = useState(
     () => (user?.uid ? readListPapers(user.uid) : null) ?? {},
   );
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(inMacApp && !sidebarList && Boolean(user) && !seededLists);
   // Placeholder tiles for the cold case, and only for it. Seeding from the
   // session cache covers a revisit and the IndexedDB read covers this device,
   // so what is left is a first visit — where three system cards alone look like
@@ -414,7 +615,6 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-  const [shareFeedback, setShareFeedback] = useState<{ listId: string; state: string; url?: string | null; copied?: boolean } | null>(null);
   // What the sync engine is doing, keyed by list. It is not this page's state
   // to own: the save-and-organize modal queues syncs too, and they have to
   // outlive whichever screen started them, so the page subscribes instead.
@@ -425,12 +625,31 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // what lets a list damaged by an earlier sync repair itself on open — the
   // dirty stamp cannot, because a bad sync marks itself as done.
   const [publicSnapshots, setPublicSnapshots] = useState<Record<string, { paperCount: number | null }>>({});
-  // The index needs its own door to a new list: the only other one in the app is
-  // inside the save modal, and it opens the very same window (CreateListDialog).
-  const [creating, setCreating] = useState(false);
+  // Consume the sidebar request on arrival. A write can finish after Back,
+  // when replacing the current entry would take the reader away from Home.
+  const fromSidebar = inMacApp && present && location.state?.createList === true;
+  const [creating, setCreating] = useState<{ entry: string; pending?: boolean } | null>(null);
+  if (fromSidebar && creating?.entry !== location.key) {
+    setCreating({ entry: location.key, pending: true });
+  } else if (inMacApp && creating && (!present || creating.entry !== location.key)) {
+    // Open only on the replacement entry. The same index component can stay
+    // mounted on Back to /lists, which must dismiss the form instead.
+    setCreating(present && creating.pending ? { entry: location.key } : null);
+  }
+  const consumedRequest = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!fromSidebar || consumedRequest.current === location.key) return;
+    consumedRequest.current = location.key;
+    void navigate('/lists', { replace: true, state: null });
+  }, [fromSidebar, location.key, navigate]);
+  const openCreate = () => setCreating({ entry: location.key });
   // The list the edit window is open on, or null. Holding the list rather than
   // its id keeps the window's preset off a lookup that can miss mid-refresh.
   const [editing, setEditing] = useState<OwnList | null>(null);
+  const [paperMenu, setPaperMenu] = useState<{ listId: string; paperId: string; anchor: MenuAnchor } | null>(null);
+  const movePopup = useRef<HTMLDivElement>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moving, setMoving] = useState<RowTarget | null>(null);
   const [removing, setRemoving] = useState<RowTarget | null>(null);
   const [createdListId, setCreatedListId] = useState<string | null>(null);
   const [foldersArrived, setFoldersArrived] = useState(false);
@@ -439,7 +658,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const [pendingRemovals, setPendingRemovals] = useState<ReadonlySet<string>>(() => new Set());
   const [deletingList, setDeletingList] = useState<OwnList | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const isPhone = useIsPhone();
+  const isPhone = useIsPhone() && !isDesktop();
   const [rowSheet, setRowSheet] = useState<RowTarget | null>(null);
   const [rowSheetOpen, setRowSheetOpen] = useState(false);
   const [rowSheetStep, setRowSheetStep] = useState<'menu' | 'remove' | 'edit'>('menu');
@@ -457,7 +676,12 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // The open list's rows as last rendered, and which row took over from each
   // row that has left it since it opened (`rowsTakingFocus`).
   const papersRef = useRef<HTMLDivElement | null>(null);
+  const showAllRows = useRef<() => void>(null);
   const listHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
+    listHeadingRef.current = heading;
+    if (inMacApp) heading?.focus({ preventScroll: true });
+  }, [inMacApp]);
   const shownRows = useRef<{ listId: string | null; paperIds: readonly string[] }>({ listId: null, paperIds: [] });
   const rowTakers = useRef<ReadonlyMap<string, string | null>>(new Map());
   // The row the remove dialog, the row sheet, the Edit window or the card was
@@ -466,7 +690,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // list as it was then, and `element` the row: a row that leaves and comes
   // back while the overlay is open is a new element, and the control focus
   // came from left with the old one.
-  const overlayRow = useRef<(RowTarget & { shown: typeof shownRows.current; element?: HTMLElement }) | null>(null);
+  const overlayRow = useRef<(RowTarget & { shown: typeof shownRows.current; element?: HTMLElement; opener?: HTMLElement }) | null>(null);
   const removalPopupRef = useRef<HTMLDivElement | null>(null);
   const rowSheetPopupRef = useRef<HTMLDivElement | null>(null);
   // Whether this session has had one authoritative answer about which lists
@@ -480,8 +704,6 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const metadataBudgetTimer = useRef<number | null>(null);
   const failedMetadataRequests = useRef(new Map<string, MetadataRequest[]>());
   const prefersReducedMotion = useReducedMotion();
-  // False while the route leaves this page and it stays mounted underneath.
-  const present = useIsPresent();
 
   const displayLists = useMemo<OwnList[]>(() => {
     const favoriteIds = Array.from(likedPaperIds || []);
@@ -495,9 +717,9 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
       { id: '__favorites__', name: 'Favorites', emoji: 'Heart', paperIds: favoriteIds, createdAt: 'default' },
       { id: '__read_later__', name: 'Read later', emoji: 'BookOpen', paperIds: readLaterIds, createdAt: 'default' },
       { id: '__read__', name: 'Reading history', emoji: 'Eye', paperIds: readIds, createdAt: 'default' },
-      ...lists,
+      ...orderedLists,
     ];
-  }, [likedPaperIds, lists, personalLibrary, readPaperIds]);
+  }, [likedPaperIds, orderedLists, personalLibrary, readPaperIds]);
 
   const getPaper = useCallback((paperId: string) => {
     // `libraryPapers` last of the three, because it is the broadest and the
@@ -506,24 +728,92 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     return listPaper(personalLibrary[paperId]?.paper, savedPapers[paperId], libraryPapers[paperId]);
   }, [libraryPapers, personalLibrary, savedPapers]);
 
-  // A warm return can paint before the opening effect. Cold membership or
-  // missing titles still need that effect to establish the loading state.
-  const [expandedList, setExpandedList] = useState<string | null>(() => {
+  // The Mac sidebar already knows the system list. Keep its header and tools
+  // in place while the rows load, even if membership is still unknown.
+  function cachedTarget() {
     const target = displayLists.find(list => list.id === targetOpenId);
-    if (!target || (PRIVATE_LIST_IDS.has(target.id) && !personalLibraryReady)) return null;
+    if (!target) return null;
+    if (inMacApp && PRIVATE_LIST_IDS.has(target.id)) return target.id;
+    if (PRIVATE_LIST_IDS.has(target.id) && !personalLibraryReady) return null;
+    if (visit) return target.id;
     const titlesReady = (target.paperIds ?? []).every(id => {
       const paper = getPaper(id);
       return paper?.title && paper.title !== id;
     });
     return titlesReady ? target.id : null;
+  }
+  const [expandedList, setExpandedList] = useState<string | null>(cachedTarget);
+  const sharing = useListSharing(expandedList, isPhone);
+
+  const [folderQuery, setFolderQuery] = useState('');
+  const viewUid = inMacApp ? user?.uid : undefined;
+  const loadView = () => ({ uid: viewUid, rows: viewUid ? readListRows(viewUid) : false });
+  const [folderView, setFolderView] = useState(loadView);
+  if (folderView.uid !== viewUid) setFolderView(loadView());
+  function setFolderRows(rows: boolean) {
+    setFolderView({ uid: viewUid, rows });
+    if (viewUid && auth.currentUser?.uid === viewUid) saveListRows(viewUid, rows);
+  }
+  const [filter, setFilter] = useState(visit?.filter ?? initialFilter);
+  const membership = displayLists.find(list => list.id === expandedList)?.paperIds;
+  const manualOrder = inMacApp && expandedList && expandedList !== '__read__' ? expandedList : null;
+  const { order: paperOrder, move: savePaperMove } = useLibraryOrder(manualOrder ? user?.uid : undefined, manualOrder ?? undefined);
+  const activeIds = useMemo(() => membership && inSavedOrder(membership, paperOrder, id => id), [membership, paperOrder]);
+  // Favorites already has a stable order. History needs the read dates.
+  const firstFavorites = useEffectEvent(() => inMacApp && expandedList === '__favorites__'
+    ? activeIds?.slice(0, ROW_BATCH) : undefined);
+  useEffect(() => {
+    if (!readingLater || !present) return;
+    const retry = () => { void ensureReadLater(); };
+    retry();
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [ensureReadLater, readingLater, present]);
+  useEffect(() => {
+    if (!present || readingLater) return;
+    const rows = firstFavorites();
+    let active = true;
+    void ensurePersonalLibrary?.(rows?.length ? {
+      paperId: rows[0],
+      onBatch(records) {
+        if (!active || !user?.uid || auth.currentUser?.uid !== user.uid) return;
+        const copies: Record<string, Partial<Paper>> = {};
+        for (const { id, data } of records) {
+          if (!rows.includes(id)) continue;
+          const paper = paperFromMetadataDoc('interaction', id, data);
+          if (paper.title && !isPlaceholderPaperTitle(paper.title, id)) copies[id] = paper;
+        }
+        if (!Object.keys(copies).length) return;
+        rememberListPapers(user.uid, copies, 'interaction');
+        setSavedPapers(current => mergeListPaperCopies(current, copies, 'interaction'));
+      },
+    } : undefined);
+    return () => { active = false; };
+  }, [ensurePersonalLibrary, present, readingLater, user?.uid]);
+  const canMovePaper = manualOrder && present && (!readingLater || membershipReady)
+    && (activeIds?.length ?? 0) > 1 && !filter.query.trim() &&
+    !filter.tag && !filter.notes && filter.sort === 'List order';
+  const dragPaper = useLibraryDrag(canMovePaper ? manualOrder : null, (ids, position) => {
+    if (activeIds) savePaperMove(activeIds, ids, position);
   });
+  const deviceNotes = useDesktopPaperNotes(desktopNotes, activeIds, personalLibraryReady);
+  const listNotes = useMemo(() => {
+    if (!deviceNotes || !desktopNotes) return null;
+    return new Map(activeIds?.map(id => {
+      const paper = { ...getPaper(id), id };
+      const owner = desktopNotes.idFor(paper, interactionIdFor(paper) ?? id);
+      return [id, deviceNotes.notes.get(owner)];
+    }));
+  }, [activeIds, desktopNotes, deviceNotes, getPaper, interactionIdFor]);
 
   useEffect(() => {
     if (!user?.uid || auth.currentUser?.uid !== user.uid) return;
-    let copies = mergeListPaperCopies({}, libraryPapers, 'interaction');
+    const entries: Record<string, Partial<Paper>> = {};
     for (const [id, entry] of Object.entries(personalLibrary)) {
-      if (entry.paper) copies = mergeListPaperCopies(copies, { [id]: entry.paper }, 'interaction');
+      if (entry.paper) entries[id] = entry.paper;
     }
+    const loaded = mergeListPaperCopies({}, libraryPapers, 'interaction');
+    const copies = mergeListPaperCopies(loaded, entries, 'interaction');
     rememberListPapers(user.uid, copies, 'interaction');
   }, [libraryPapers, personalLibrary, user?.uid]);
 
@@ -639,6 +929,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   }, [loading, lists.length]);
 
   useEffect(() => {
+    // Built-in lists get their papers from the library and need no folder query.
+    if (!present || sidebarList) return undefined;
     let active = true;
     // The retry loop outlives the promise; leaving the screen must end it.
     const controller = new AbortController();
@@ -647,6 +939,11 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
       if (!user) {
         if (active) setLists([]);
         if (active) setLoading(false);
+        return;
+      }
+      // A quick return from a card can trust the same recent snapshot as the list picker.
+      if (visit && !reloadToken && ownListsAreFresh(user.uid) && seededLists === ownListsCache.get(user.uid)) {
+        setLoading(false);
         return;
       }
       if (active) {
@@ -665,15 +962,16 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
        * hand are records; an *absence* only counts when the server is the one
        * reporting it.
        */
-      const applySnapshot = (snapshot: QuerySnapshot) => {
+      const applySnapshot = (snapshot: ListSnapshot) => {
         if (!active) return false;
         if (!snapshotIsAuthoritative(snapshot)) return false;
-        const customLists: OwnList[] = [];
-        snapshot.forEach((item) => customLists.push({ id: item.id, ...item.data() }));
+        let customLists = isDesktop() ? ownListsCache.get(user.uid) : undefined;
+        if (!customLists) {
+          customLists = [];
+          snapshot.forEach(item => customLists!.push({ id: item.id, ...item.data() }));
+          rememberOwnLists(user.uid, customLists);
+        }
         setLists(customLists);
-        // The save modal paints from this same cache. Stamping it here means
-        // a visit to Mis listas refreshes what the modal will show next.
-        rememberOwnLists(user.uid, customLists);
         // The gate on persisting: from here on this session has heard from the
         // server at least once, so `lists` is worth writing to disk — including
         // after a create, a rename or a delete.
@@ -711,7 +1009,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
         // `patientRead` replaces it. A timeout keeps the read alive and
         // re-asks; only a real refusal is an error, and the ceiling says
         // "still trying" rather than "could not be updated".
-        const answered = await patientRead(() => getDocs(listsRef), {
+        const answered = await patientRead<ListSnapshot>(() => readAccountLists(user.uid), {
           attempts: 3,
           label: 'custom lists',
           // A cache-served emptiness is not an answer, and the stream kick
@@ -754,7 +1052,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
       active = false;
       controller.abort();
     };
-  }, [user, reloadToken]);
+  }, [user, reloadToken, seededLists, visit, present, sidebarList]);
 
   /**
    * Reads the `savedPapers` documents of papers the open list already shows
@@ -1200,7 +1498,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     };
   }, []);
   useEffect(() => {
-    if (!user?.uid) return;
+    if (!user?.uid || (inMacApp && expandedList)) return;
     const userId = user.uid;
     const missingIds = [...new Set(displayLists.flatMap((list) => (list.paperIds || []).slice(0, 2)))]
       .filter((paperId) => paperId && !getPaper(paperId)?.title && !previewAsked.current.has(`${userId}:${paperId}`));
@@ -1245,31 +1543,47 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
           console.error('List card previews did not load', error);
         });
       });
-  }, [displayLists, getPaper, user?.uid]);
+  }, [displayLists, expandedList, getPaper, inMacApp, user?.uid]);
 
   // Coming back from a paper restores the list that was open. Once per id: the
   // state survives in the history entry, so coming back after closing the list
   // must not snap it open again.
   const [indexReturn] = useState(() => createIndexReturn(window));
   const autoOpenedListId = useRef<string | null>(null);
+  const openedSystemIds = useRef<readonly string[]>([]);
   useEffect(() => {
     const targetId = targetOpenId;
-    if (!targetId || autoOpenedListId.current === targetId) return undefined;
+    if (!targetId || (waitingForLibrary && PRIVATE_LIST_IDS.has(targetId))) return undefined;
     // `displayLists`, not `lists`: Favorites, Read later and Reading history
     // are assembled here rather than stored, and they must restore too.
     const target = displayLists.find((entry) => entry.id === targetId);
     if (!target) return undefined;
+    const refreshing = autoOpenedListId.current === targetId;
+    // A cold sidebar visit can open a cached subset before the library arrives.
+    // Ask for metadata again only when a new paper joins the open system list.
+    if (refreshing) {
+      if (!inMacApp || !PRIVATE_LIST_IDS.has(targetId)) return undefined;
+      const previous = new Set(openedSystemIds.current);
+      if (!target.paperIds?.some(id => !previous.has(id))) {
+        openedSystemIds.current = target.paperIds ?? [];
+        return undefined;
+      }
+    }
     const timeoutId = setTimeout(() => {
       // Claimed here rather than before the timer: the contexts this list is
       // built from hydrate in several passes, and every pass re-runs this
       // effect and cancels the pending open. Marking it early meant the
       // retry was refused and the list never opened at all.
       autoOpenedListId.current = targetId;
-      indexReturn.resume(targetId, location.state?.indexTop);
+      openedSystemIds.current = target.paperIds ?? [];
+      if (!refreshing) {
+        if (!inMacApp || !PRIVATE_LIST_IDS.has(targetId)) setFilter(visit?.filter ?? initialFilter);
+        indexReturn.resume(targetId, location.state?.indexTop);
+      }
       void openList(target);
     }, 0);
     return () => clearTimeout(timeoutId);
-  }, [displayLists, location.state, targetOpenId, openList, indexReturn]);
+  }, [displayLists, location.state, targetOpenId, openList, indexReturn, inMacApp, visit, waitingForLibrary]);
 
   /**
    * The list the address names, asked for by itself when the page's own read
@@ -1289,17 +1603,24 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     const uid = user?.uid;
     if (!linkedNeedsRead || !uid || !linkedListId) return undefined;
     const controller = new AbortController();
-    const settle = (snapshot: DocumentSnapshot<DocumentData>) => {
+    const read = async () => inMacApp
+      ? (await import('../../services/desktop-library-query.ts')).readLinkedList(uid, linkedListId)
+      : getDoc(doc(db, 'users', uid, 'lists', linkedListId));
+    const settle = (snapshot: Awaited<ReturnType<typeof read>>) => {
       // A newer address, a left screen or another account owns no answer.
       if (controller.signal.aborted || auth.currentUser?.uid !== uid) return;
       if (!snapshot.exists()) {
         setLinkedAnswer({ listId: linkedListId, load: reloadToken, answer: 'missing' });
         return;
       }
-      setLists(current => mergeCreatedLists(current, [{ id: snapshot.id, ...snapshot.data() }]));
+      // This is a read, not a publication receipt. A newer cached list may
+      // already have stopped sharing by the time the linked read arrives.
+      setLists(current => current.some(row => row.id === snapshot.id)
+        ? current : [...current, { id: snapshot.id, ...snapshot.data() }]);
     };
-    patientRead(() => getDoc(doc(db, 'users', uid, 'lists', linkedListId)), {
+    patientRead(read, {
       label: 'linked list',
+      onStall: inMacApp ? null : undefined,
       // A list the local cache does not hold is not a list that does not exist.
       isAnswer: documentIsAuthoritative,
       signal: controller.signal,
@@ -1310,7 +1631,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
       setLinkedAnswer({ listId: linkedListId, load: reloadToken, answer: 'failed' });
     });
     return () => controller.abort();
-  }, [linkedNeedsRead, linkedListId, reloadToken, user?.uid]);
+  }, [linkedNeedsRead, linkedListId, reloadToken, user?.uid, inMacApp]);
 
   /**
    * A paper in a list opens its card, not the PDF: the card is the whole
@@ -1318,7 +1639,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
    * button of its own, so nothing is lost and everything else is gained.
    *
    */
-  const openPaperCard = (paper: Partial<Paper>) => {
+  const openPaperCard = (paper: Partial<Paper>, paperId: string) => {
     // The public paper page when the paper has an address there — a DOI, an
     // arXiv id, the OpenAlex, PubMed or OpenReview id it was keyed by — with the stored
     // copy riding along so the page paints at once. A paper with no such
@@ -1336,7 +1657,12 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     // `stored`: this copy is what the list saved, not the paper — the page
     // shows its skeleton until the providers answer and keeps the copy only
     // as the fallback (PublicPaperPage).
-    void navigate(path, { state: { paper, stored: true, storedBy: user?.uid } });
+    // If metadata above this row arrives while the paper is open, restoring
+    // just the window scroll offset would put a different title under the pointer.
+    const titleTop = inMacApp ? rowElement(papersRef.current, paperId)
+      ?.querySelector('.list-row-title-btn')?.getBoundingClientRect().top : undefined;
+    visits?.set(location.key, { paperId, filter, ids: shownRows.current.paperIds, titleTop });
+    void navigate(path, { state: { paper, stored: true, storedBy: user?.uid, ...(inMacApp && { fromLibrary: true }) } });
   };
 
   useEffect(() => () => clearTimeout(metadataBudgetTimer.current!), []);
@@ -1351,24 +1677,65 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
    * not persisting at all.
    */
   useEffect(() => {
-    if (!user?.uid || !listsHeardFromServer.current) return;
+    if (!user?.uid) return;
+    if (!listsHeardFromServer.current && !(isDesktop() && seededLists)) return;
+    if (isDesktop()) {
+      if (auth.currentUser?.uid !== user.uid || ownListsCache.get(user.uid) === lists) return;
+      reviseOwnLists(user.uid, lists);
+    }
     saveStoredLists(user.uid, lists);
-  }, [user?.uid, lists]);
+  }, [user?.uid, lists, seededLists]);
 
-  const listViewMotion = {
-    variants: {
-      enter: (direction: number) => ({ opacity: 0, transform: prefersReducedMotion ? 'translateX(0px)' : `translateX(${direction * 16}px)` }),
-      center: { opacity: 1, transform: 'translateX(0px)', transition: { duration: 0.24, ease: EASE_OUT } },
-      exit: (direction: number) => ({ opacity: 0, transform: prefersReducedMotion ? 'translateX(0px)' : `translateX(${direction * -8}px)`, transition: { duration: 0.08, ease: EASE_OUT } }),
-    },
-    initial: 'enter',
-    animate: 'center',
-    exit: 'exit',
+  const listViewMotion = (detail: boolean) => {
+    if (inMacApp) {
+      const still = prefersReducedMotion || document.documentElement.hasAttribute('data-keyboard') || location.key === entry.key || isPageArriving();
+      return {
+        initial: still ? false : { opacity: 0.8, x: detail ? 8 : -8 },
+        animate: { opacity: 1, x: 0, transition: { duration: still ? 0 : 0.14, ease: EASE_OUT } },
+      };
+    }
+    const resting = { opacity: 1, x: 0, scale: 1 };
+    const stationary = prefersReducedMotion || isPageArriving();
+    const away = {
+      opacity: 0,
+      x: stationary ? 0 : detail ? 18 : -10,
+      scale: stationary || !detail ? 1 : 0.99,
+    };
+    return {
+      initial: away,
+      animate: { ...resting, transition: { duration: prefersReducedMotion ? 0.12 : 0.28, ease: EASE_DRAWER } },
+      exit: { ...away, transition: { duration: 0.12, ease: 'easeIn' as const } },
+      style: { transformOrigin: 'left top' },
+    };
   };
 
+  function folderActions(list: OwnList, group?: Set<string>): ListMenuAction[] {
+    const moving = group ?? new Set([list.id]);
+    const filteredIndex = !expandedList && Boolean(folderQuery.trim());
+    const canMove = (by: -1 | 1) => !filteredIndex && orderedLists.some((item, index) => {
+      const neighbor = orderedLists[index + by];
+      return neighbor && moving.has(item.id) && !moving.has(neighbor.id);
+    });
+    const moves: ListMenuAction[] = inMacApp ? [
+      { id: 'earlier', label: 'Move earlier', hint: 'Move one place toward the first folder', Icon: ArrowLeft,
+        disabled: !canMove(-1), onSelect: () => moveList(moving, -1) },
+      { id: 'later', label: 'Move later', hint: 'Move one place toward the last folder', Icon: ArrowRight,
+        disabled: !canMove(1), onSelect: () => moveList(moving, 1) },
+    ] : [];
+    if (group) return moves;
+    return [
+      { id: 'edit', label: 'Edit list', hint: 'Name, icon and colour', Icon: PencilSimple, onSelect: () => setEditing(list) },
+      ...moves,
+      { id: 'delete', label: 'Delete list', hint: 'Its papers stay saved', Icon: Trash, onSelect: () => { setDeletingList(list); setDeleteOpen(true); } },
+    ];
+  }
+
   const enterList = (list: OwnList) => {
+    setFilter(initialFilter);
     indexReturn.leave(list.id);
+    if (inMacApp) window.scrollTo({ top: 0, behavior: 'instant' });
     autoOpenedListId.current = list.id;
+    openedSystemIds.current = list.paperIds ?? [];
     // Establish the return entry before a paper opens: replacing it during
     // that navigation would discard the key used to remember its scroll.
     void navigate(location.pathname, {
@@ -1383,66 +1750,138 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // during that hold waits for the list names instead of spending the position.
   const returnToIndex = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
-    indexReturn.arrive((listId) => node.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(listId)}"]`));
-  }, [indexReturn]);
+    if (inMacApp && shownRows.current.listId && indexReturn.top() === null) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+    indexReturn.arrive(listId => node.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(listId)}"]`)
+      ?? node.querySelector<HTMLElement>('.ml-head input[type="search"]'));
+  }, [inMacApp, indexReturn]);
 
   const closeExpandedList = () => {
+    // Drop the restore marker so a later visit stays on the index.
+    if (linkedListId) {
+      void navigate('/lists', { replace: true, state: null });
+      // Keep the outgoing section intact until its page transition finishes.
+      if (inMacApp) return;
+    } else if (location.state?.openListId) {
+      void navigate(location.pathname, { replace: true, state: null });
+    }
+    autoOpenedListId.current = null;
     metadataRequestId.current += 1;
     metadataAbortRef.current?.abort();
     clearTimeout(fieldRetryTimer.current);
     setFieldRetryWaiting(false);
     setExpandedList(null);
-    // Drop the restore marker, or a later visit would reopen a list the user
-    // has explicitly closed. A list the address names closes onto the index's
-    // own address, in the same history entry.
-    if (linkedListId) {
-      void navigate('/lists', { replace: true, state: null });
-    } else if (location.state?.openListId) {
-      void navigate(location.pathname, { replace: true, state: null });
-    }
     setPendingPaperIds(new Set());
     setMetadataError(null);
-    setShareFeedback(null);
   };
+
+  // The sidebar and history can return to the index without unmounting this route.
+  const [lastAddress, setLastAddress] = useState(location.key);
+  if (inMacApp && lastAddress !== location.key) {
+    setLastAddress(location.key);
+    const section = targetOpenId ? cachedTarget() : null;
+    if (targetOpenId !== expandedList && expandedList !== section) {
+      setExpandedList(section);
+      setFieldAttempts(null);
+      setFilter(visit?.filter ?? initialFilter);
+      setFieldRetryWaiting(false);
+      setPendingPaperIds(new Set());
+      setMetadataError(null);
+    }
+  }
+  useEffect(() => {
+    if (!inMacApp || targetOpenId) return;
+    autoOpenedListId.current = null;
+    metadataRequestId.current += 1;
+    metadataAbortRef.current?.abort();
+    clearTimeout(fieldRetryTimer.current);
+  }, [inMacApp, targetOpenId]);
+
+  // The open list's arrow. A list opened from the Mac app's reader, by a link in the agent's
+  // chat, goes back to the paper, which reopens where it was left (hooks/use-reader-return.ts);
+  // My lists stays in the sidebar.
+  const listBack = backToPaper
+    ? { label: 'Back to the paper', title: 'Back to the paper', onClick: backToPaper }
+    : { label: 'Back to My lists', title: 'My lists', onClick: closeExpandedList };
+
+  const fromChat = inMacApp && Boolean(linkedListId) && (Boolean(backToPaper) || location.state?.fromAgent === true);
+  const macBackButton = sidebarList || fromChat ? null : (
+    <Button variant="ghost" size="sm" aria-label={listBack.label} onClick={listBack.onClick}>
+      <ArrowLeft /><span className="ml-action-label">{listBack.title}</span>
+    </Button>
+  );
 
   // The dialog owns the form and its busy/error states; this owns the write.
   // Letting the failure through is the contract: CreateListDialog keeps itself
   // open and says so, instead of the caller guessing what to render.
   const handleCreateList = async (name: string, icon: string, color: string, { isPublic = false } = {}) => {
+    const uid = user?.uid;
+    if (!uid) return;
     const listId = `list_${Date.now()}`;
     const newList = { id: listId, name, emoji: icon, color, paperIds: [], createdAt: new Date().toISOString() };
     // Public from the start: published empty; the Worker writes the share id
     // onto the list. A failed publish leaves it private, and says so.
-    await writeNewList(newList, {
+    const created = await writeNewList(newList, {
       isPublic,
-      write: (list) => setDoc(doc(db, 'users', user!.uid, 'lists', listId), list),
+      current: () => auth.currentUser?.uid === uid,
+      write: (list) => setDoc(doc(db, 'users', uid, 'lists', listId), list),
       publish: () => publishPublicList({ listId, title: name, language: 'en', papers: [] }),
-      onPublishFailed: (publishError) => {
-        console.error('The new list could not be published', publishError);
-        toastError('List created, but still private', { description: 'It could not be published. Make it public from My lists.' });
-      },
     });
-    setLists((prev) => [...prev, newList]);
+    if (!created) return;
+    // The sidebar outlives this page. Revise the owner's current snapshot,
+    // including any server reply that already contains this id.
+    if (inMacApp) updateFolders(uid, current => mergeCreatedLists(current, [newList]));
+    else setLists((prev) => [...prev, newList]);
+    setFolderQuery('');
     setCreatedListId(listId);
   };
 
-  /**
-   * Renaming, re-icon-ing or recolouring a list the owner made.
-   *
-   * A partial update rather than a `setDoc`: the document also carries
-   * `paperIds`, `createdAt` and the public-share bookkeeping, and rewriting it
-   * whole from a form that knows about three fields would drop the rest. Left
-   * to throw, so a failed save keeps the window open with its message instead of
-   * closing over a change that never landed.
-   *
-   * `updatedAt` is not bookkeeping here: the published copy carries the list's
-   * NAME, and the sync effect below rebuilds it only when `updatedAt` runs ahead
-   * of `publicSyncedAt`. Renaming a published list without leaving that mark
-   * would rename it everywhere except on the page strangers actually read.
-   */
+  // Capture only the fields being edited. Undo must leave membership and
+  // publication settings alone, even if another device changed them.
+  async function editFolders(ids: string[], edit: { color: string; name?: string; emoji?: string }) {
+    const uid = user!.uid;
+    const refs = ids.map(id => doc(db, 'users', uid, 'lists', id));
+    const previous = await runTransaction(db, async tx => {
+      const snapshots = await Promise.all(refs.map(ref => tx.get(ref)));
+      const before = new Map<string, Partial<OwnList>>();
+      for (const snapshot of snapshots) {
+        const data = snapshot.data();
+        if (!data) throw new Error('List unavailable');
+        const changes = Object.entries(edit).filter(([key, value]) => data[key] !== value);
+        if (!changes.length) continue;
+        before.set(snapshot.id, Object.fromEntries(changes.map(([key]) => [key, data[key]])));
+        tx.update(snapshot.ref, { ...edit, updatedAt: serverTimestamp() });
+      }
+      return before;
+    });
+    if (!previous.size) return;
+    function paint(restore: boolean) {
+      const updatedAt = new Date();
+      updateFolders(uid, current => current.map(item => previous.has(item.id)
+        ? { ...item, ...(restore ? previous.get(item.id) : edit), updatedAt } : item));
+    }
+    paint(false);
+    const message = edit.name !== undefined ? 'List updated.' : previous.size === 1 ? 'List colour updated.' : 'List colours updated.';
+    offerUndo(uid, message, async () => {
+      await runTransaction(db, async tx => {
+        const snapshots = await Promise.all(refs.filter(ref => previous.has(ref.id)).map(ref => tx.get(ref)));
+        for (const snapshot of snapshots) {
+          const fields = previous.get(snapshot.id)!;
+          const changed = Object.entries(edit).some(([key, value]) => key in fields && snapshot.get(key) !== value);
+          if (!snapshot.exists() || changed) throw new Error('List changed');
+          const restore = Object.entries(fields).map(([key, value]) => [key, value ?? deleteField()]);
+          tx.update(snapshot.ref, { ...Object.fromEntries(restore), updatedAt: serverTimestamp() });
+        }
+      });
+      paint(true);
+    });
+  }
+
   const handleEditList = async (listId: string, fields: { name: string; icon: string; color: string }) => {
     if (PRIVATE_LIST_IDS.has(listId)) return;
     const edit = { name: fields.name, emoji: fields.icon, color: fields.color };
+    if (inMacApp) return editFolders([listId], edit);
     const editedAt = new Date();
 
     await updateDoc(doc(db, 'users', user!.uid, 'lists', listId), {
@@ -1455,18 +1894,71 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     )));
   };
 
-  const handleDeleteList = async (listId: string) => {
-    if (PRIVATE_LIST_IDS.has(listId)) return;
-    const list = lists.find(candidate => candidate.id === listId);
-    if (list?.publicShareId) {
-      await unpublishPublicList(list.publicShareId, list.id);
-      cancelPublicListSync(publicListSyncKey(user!.uid, listId));
+  const deleteLists = async (ids: string[]) => {
+    const uid = user!.uid;
+    const removed = new Map<string, OwnList>();
+    const failed: string[] = [];
+    let unpublished = false;
+    for (const id of ids) {
+      if (auth.currentUser?.uid !== uid) return ids;
+      const list = lists.find(item => item.id === id);
+      if (!list || PRIVATE_LIST_IDS.has(id)) continue;
+      try {
+        if (list.publicShareId) {
+          await unpublishPublicList(list.publicShareId, id);
+          cancelPublicListSync(publicListSyncKey(uid, id));
+          unpublished = true;
+          if (auth.currentUser?.uid !== uid) return ids;
+        }
+        const ref = doc(db, 'users', uid, 'lists', id);
+        if (inMacApp) {
+          const saved = await runTransaction(db, async tx => {
+            const snapshot = await tx.get(ref);
+            if (!snapshot.exists()) throw new Error('List unavailable');
+            tx.delete(ref);
+            return { ...snapshot.data(), id };
+          });
+          removed.set(id, saved);
+        } else {
+          await deleteDoc(ref);
+          setLists(current => current.filter(item => item.id !== id));
+        }
+      } catch {
+        failed.push(id);
+      }
     }
-    await deleteDoc(doc(db, 'users', user!.uid, 'lists', listId));
-    setLists((prev) => prev.filter((l) => l.id !== listId));
-    if (expandedList === listId) setExpandedList(null);
-    // The address of a deleted list is the index's from now on.
-    if (linkedListId === listId) void navigate('/lists', { replace: true, state: null });
+    if (auth.currentUser?.uid !== uid) return ids;
+    if (removed.size) {
+      updateFolders(uid, current => current.filter(item => !removed.has(item.id)));
+      offerUndo(uid, removed.size === 1 ? 'List deleted.' : removed.size + ' lists deleted.', async () => {
+        await runTransaction(db, async tx => {
+          const refs = [...removed.keys()].map(id => doc(db, 'users', uid, 'lists', id));
+          const snapshots = await Promise.all(refs.map(ref => tx.get(ref)));
+          if (snapshots.some(snapshot => snapshot.exists())) throw new Error('List already exists');
+          for (const ref of refs) tx.set(ref, removed.get(ref.id)!);
+        });
+        updateFolders(uid, current => inSavedOrder([...current.filter(item => !removed.has(item.id)), ...removed.values()], lists.map(item => item.id), item => item.id));
+      }, unpublished ? { description: 'Undo restores lists privately. Old public links stay inactive.' } : undefined);
+    }
+    if (failed.length) toastError(ids.length === 1 ? 'The list could not be deleted.' : 'Some lists could not be deleted.');
+    const deleted = (id: string) => inMacApp ? removed.has(id) : ids.includes(id) && !failed.includes(id);
+    if (expandedList && deleted(expandedList)) {
+      if (inMacApp) closeExpandedList();
+      else setExpandedList(null);
+    }
+    if (!inMacApp && linkedListId && deleted(linkedListId)) void navigate('/lists', { replace: true, state: null });
+    return failed;
+  };
+
+  const applySelection = async (ids: string[], color?: string) => {
+    if (!color) return deleteLists(ids);
+    try {
+      await editFolders(ids, { color });
+      return [];
+    } catch {
+      if (auth.currentUser?.uid === user?.uid) toastError('Could not change the colour. Try again.');
+      return ids;
+    }
   };
 
   // Firestore retries transient failures itself and rejects only a write that
@@ -1483,14 +1975,14 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     toastError('The paper could not be removed');
   };
 
-  const handleRemoveFromCustomList = (listId: string, paperId: string) => removePaperFromList(listId, paperId, {
+  const handleRemoveFromCustomList = (listId: string, paperId: string, onRemoved: () => void) => removePaperFromList(listId, paperId, {
     write: () => updateDoc(doc(db, 'users', user!.uid, 'lists', listId), {
       paperIds: arrayRemove(paperId),
       // The mark the background sync looks for (P25). Every edit leaves
       // it; nothing else here decides when the public copy is rebuilt.
       updatedAt: serverTimestamp(),
     }),
-    apply: setLists,
+    apply: update => { setLists(update); onRemoved(); },
     onFailed: reportRemovalFailed,
   });
 
@@ -1513,21 +2005,55 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const rowKey = (listId: string, paperId: string) => rowRemovalKey(user?.uid ?? '', listId, paperId);
   const rowSheetRemovalPending = rowSheet !== null && pendingRemovals.has(rowKey(rowSheet.listId, rowSheet.paperId));
 
-  const removePaper = ({ listId, paperId, paper }: RowTarget) => {
+  const changePaperList = ({ listId, listName, paperId, paper }: RowTarget, destination?: OwnList) => {
+    const uid = user!.uid;
+    removeRowOnce(pendingRemovals, setPendingRemovals, rowKey(listId, paperId), async () => {
+      const startedAt = actionStart();
+      const current = () => auth.currentUser?.uid === uid && sameAccount(startedAt);
+      if (!current()) return;
+      const row = { ...paper, id: paperId } as Paper;
+      const { save: { identity, queue }, listPaperIds } = paperSaveTarget(uid, row, { interactionIdFor, libraryCopyFor, desktopNotes, saveStateFor }, startedAt);
+      const name = destination ? destination.name || 'another list' : listName || 'this list';
+      const notice = pendingSaveNotice(identity, startedAt, destination ? `Moving to ${name}…` : `Removing from ${name}…`);
+      try {
+        await paperSaves.after(queue, async latest => {
+          if (!current()) return;
+          const undo = await moveListPaper(uid, row, listId, destination?.id, listPaperIds());
+          if (!current()) return;
+          const message = destination ? `Moved to ${name}` : `Removed from ${name}`;
+          offerUndo(uid, message, undo, { move: { queue, notice, latest: latest() } });
+        });
+      } catch {
+        if (current()) notice.fail(destination ? 'Could not move the paper.' : 'Could not remove the paper.');
+      }
+    });
+  };
+
+  const removePaper = ({ listId, listName, paperId, paper }: RowTarget) => {
+    if (inMacApp && !PRIVATE_LIST_IDS.has(listId)) return changePaperList({ listId, listName, paperId, paper });
+    const onRemoved = () => { if (user) toastForAccount(user.uid, 'Removed from ' + (listName || 'this list')); };
     removeRowOnce(pendingRemovals, setPendingRemovals, rowKey(listId, paperId), () => (
       removePaperFromMarkList(listId, paperId, paper as Paper, {
-        unmarkAsRead, toggleLike: (row, options) => toggleLike(row, undefined, options), toggleReadLater, onFailed: reportMarkRemovalFailed,
-      }) ?? handleRemoveFromCustomList(listId, paperId)
+        unmarkAsRead, toggleLike: (row, options) => toggleLike(row, undefined, options), toggleReadLater, onRemoved, onFailed: reportMarkRemovalFailed,
+      }) ?? handleRemoveFromCustomList(listId, paperId, onRemoved)
     ));
   };
 
+  const focusAfterMenu = (id: string) => {
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && !focused.closest('[role=menu]')) return false;
+    return rowElement(papersRef.current, id)?.querySelector<HTMLElement>('.list-row-title-btn') ?? false;
+  };
   // Where focus goes from a row that has left the open list: the control of
   // the row that took its place, or the list heading when no row is left to
   // take it.
   const removedRowFocus = (paperId: string) => rowControl(papersRef.current, rowTakers.current.get(paperId)) ?? listHeadingRef.current;
   // Records the row an overlay opens from (`overlayRow`).
   const openFromRow = (target: RowTarget) => {
-    overlayRow.current = { ...target, shown: shownRows.current, element: rowElement(papersRef.current, target.paperId) };
+    const element = rowElement(papersRef.current, target.paperId);
+    const active = document.activeElement;
+    const opener = inMacApp && active instanceof HTMLElement && element?.contains(active) ? active : undefined;
+    overlayRow.current = { ...target, shown: shownRows.current, element, opener };
     return target;
   };
 
@@ -1535,12 +2061,52 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // Focus still on the row would fall to the page when it goes. The remove
   // dialog, the row sheet, the desktop Edit window and the card opened from a
   // row hand focus over as they close (`focusAfterRowOverlay`).
-  const openPaperIds = displayLists.find((list) => list.id === expandedList)?.paperIds;
+  const recordFor = useCallback((id: string) => listNotes ? listNotes.get(id) : personalLibrary[id], [listNotes, personalLibrary]);
+  const filtered = useMemo(() => inMacApp && expandedList
+    ? filterPapers(activeIds ?? [], getPaper, recordFor, filter) : null,
+  [activeIds, expandedList, filter, getPaper, inMacApp, recordFor]);
+  const openPaperIds = filtered?.visible ?? activeIds;
+  const returnRow = useMemo(() => visit && openPaperIds && expandedList === targetOpenId
+    ? rowAfterOverlay(visit.paperId, visit.ids, openPaperIds, id => Boolean(getPaper(id))) : null,
+  [expandedList, getPaper, openPaperIds, targetOpenId, visit]);
+  // A return from another route, such as an author's page, has only a scroll
+  // offset. Make the whole list available to the route's scroll restoration.
+  const returning = entry.returning && location.key === entry.key;
+  const through = !inMacApp || (present && returning && !returnRow) ? Infinity
+    : returnRow && openPaperIds ? openPaperIds.indexOf(returnRow) : 0;
+  const restored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!present) restored.current = null;
+    if (!returnRow || restored.current === location.key || !getPaper(returnRow)) return undefined;
+    // RouteAnnouncer focuses the page first. Leave any later interaction alone.
+    const frame = requestAnimationFrame(() => {
+      const button = rowElement(papersRef.current, returnRow)?.querySelector<HTMLElement>('.list-row-title-btn');
+      if (!button) return;
+      restored.current = location.key;
+      const focused = document.activeElement;
+      if (focused !== document.body && focused?.id !== 'main-content' && focused !== listHeadingRef.current) return;
+      button.focus({ preventScroll: true });
+      const top = visit?.paperId === returnRow ? visit.titleTop : undefined;
+      if (top !== undefined && top >= Number.parseFloat(getComputedStyle(button).scrollMarginTop)) {
+        const rect = button.getBoundingClientRect();
+        if (top + rect.height <= window.innerHeight) {
+          window.scrollBy({ top: rect.top - top, behavior: 'instant' });
+          return;
+        }
+      }
+      button.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [getPaper, location.key, present, returnRow, visit]);
   useLayoutEffect(() => {
     const before = shownRows.current;
     const paperIds = openPaperIds ?? [];
     shownRows.current = { listId: expandedList, paperIds };
     if (before.listId !== expandedList) {
+      const sidebarChange = PRIVATE_LIST_IDS.has(before.listId ?? '') || PRIVATE_LIST_IDS.has(expandedList ?? '');
+      if (inMacApp && sidebarChange && !visit && !document.activeElement?.closest('.ml-index')) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
       rowTakers.current = new Map();
       return;
     }
@@ -1556,7 +2122,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     // closing it would discard a note being written, and it hands focus over
     // on close.
     if (rowSheetOpen && rowSheetStep !== 'edit' && rowSheet?.listId === expandedList && left(rowSheet.paperId)) setRowSheetOpen(false);
-  }, [expandedList, openPaperIds, getPaper, rowSheet, rowSheetOpen, rowSheetStep]);
+  }, [expandedList, openPaperIds, getPaper, inMacApp, rowSheet, rowSheetOpen, rowSheetStep, visit]);
 
   // An overlay opened from a row gives focus back to the row's own control
   // while the row keeps its place or, once it has left it, to the control of
@@ -1573,7 +2139,11 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     const hasControl = (paperId: string) => Boolean(rowControl(papersRef.current, paperId));
     const target = rowAfterOverlay(row.paperId, row.shown.paperIds, shown.paperIds, hasControl);
     // The opener is still there, unless the row left and came back as a new element.
-    if (target === row.paperId && row.element?.isConnected !== false) return true;
+    if (target === row.paperId && row.element?.isConnected !== false) {
+      if (row.opener?.isConnected && !row.opener.closest('[inert], :disabled')) return row.opener;
+      if (inMacApp) return row.element?.querySelector<HTMLElement>('.list-row-title-btn') ?? true;
+      return true;
+    }
     return rowControl(papersRef.current, target) ?? listHeadingRef.current ?? true;
   };
 
@@ -1614,93 +2184,38 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     }));
   };
 
-  // The platform share sheet when there is one (phones, mostly), the
-  // clipboard when there is not. A dismissed sheet ends silently: closing it
-  // was a decision, not a failure.
-  const shareListLink = async (listId: string, publicShareId: string | null | undefined, listName: string | undefined) => {
-    const url = getPublicListUrl(publicShareId);
-    if (!url) throw new Error('A public link could not be created.');
-    const outcome = await shareOrCopyLink({ url, title: listName, copy: copyText });
-    if (outcome === 'shared') {
-      void trackEvent('share', { method: 'native', content_type: 'list', surface: 'lists' });
-      setShareFeedback({ listId, state: 'shared', url });
-    } else if (outcome === 'copied') {
-      void trackEvent('share', { method: 'clipboard', content_type: 'list', surface: 'lists' });
-      setShareFeedback({ listId, state: 'success', url, copied: true });
-    } else {
-      setShareFeedback(null);
-    }
-    return url;
-  };
-
-  const handlePublishList = async (list: OwnList, papers: PublicPaperInput[]) => {
-
-    setShareFeedback({ listId: list.id, state: 'loading' });
-    const input = {
-      listId: list.id,
-      title: list.name,
-      description: list.description,
-      language: 'en',
-      papers,
-    };
-
-    try {
-      // Publishing only. Keeping an already-published list current is not a
-      // button any more: it is the sync engine, driven by `updatedAt` (P25).
-      const result = await publishPublicList(input);
-      setListShareId(list.id, result.shareId);
-      try {
-        await shareListLink(list.id, result.shareId, list.name);
-      } catch (clipboardError) {
-        console.error('Public list link could not be shared:', clipboardError);
-        setShareFeedback({
-          listId: list.id,
-          state: 'success',
-          url: getPublicListUrl(result.shareId),
-          copied: false,
-        });
-      }
-    } catch (publishError) {
-      console.error('Error publishing public list:', publishError);
-      setShareFeedback(null);
-      toastError('The public link could not be changed', { description: 'Try again.' });
-    }
-  };
-
-  const handleShareList = async (list: OwnList) => {
-    try {
-      setShareFeedback({ listId: list.id, state: 'loading' });
-      await shareListLink(list.id, list.publicShareId, list.name);
-    } catch (shareError) {
-      console.error('Public list link could not be shared:', shareError);
-      setShareFeedback({
+  const handlePublishList = (list: OwnList, papers: PublicPaperInput[]) => sharing.run({
+    title: list.name,
+    publish: async () => {
+      const result = await publishPublicList({
         listId: list.id,
-        state: 'copy-error',
-        url: getPublicListUrl(list.publicShareId),
+        title: list.name,
+        description: list.description,
+        language: 'en',
+        papers,
       });
-    }
-  };
+      if (result.shareId && auth.currentUser?.uid === user?.uid) setListShareId(list.id, result.shareId);
+      return result.shareId;
+    },
+  });
 
-  const handleUnpublishList = async (list: OwnList) => {
+  const handleShareList = (list: OwnList) => sharing.run({ title: list.name, shareId: list.publicShareId });
+
+  const handleUnpublishList = (list: OwnList) => {
     const confirmed = globalThis.confirm?.(
       'Stop sharing this list? Its public link will no longer work.',
     );
     if (confirmed === false) return;
 
-    setShareFeedback({ listId: list.id, state: 'loading' });
-    try {
-      await unpublishPublicList(list.publicShareId!, list.id);
-      // Whatever was queued for this list is about a share id that no longer
-      // exists; letting it fire would report a failure for a decision the
-      // owner has already made.
-      if (user) cancelPublicListSync(publicListSyncKey(user.uid, list.id));
-      setListShareId(list.id, null);
-      setShareFeedback({ listId: list.id, state: 'unpublished' });
-    } catch (unpublishError) {
-      console.error('Error unpublishing public list:', unpublishError);
-      setShareFeedback(null);
-      toastError('The public link could not be changed', { description: 'Try again.' });
-    }
+    void sharing.run({
+      unpublish: async () => {
+        await unpublishPublicList(list.publicShareId!, list.id);
+        if (!user || auth.currentUser?.uid !== user.uid) return;
+        // A queued sync would try to update a link that no longer exists.
+        cancelPublicListSync(publicListSyncKey(user.uid, list.id));
+        setListShareId(list.id, null);
+      },
+    });
   };
 
   /**
@@ -1825,19 +2340,18 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
 
   const papersCount = (count: number) => `${count} ${count === 1 ? 'paper' : 'papers'}`;
 
-  // One motion vocabulary for the two views of this page: the index and an
-  // open list cross-fade with a small vertical step instead of swapping DOM in
-  // a single frame.
-  //
-  // Layout animation stops when the route leaves. The page underneath becomes
+  // Rows do not move inside a route that is already arriving.
+  // Layout animation also stops when the route leaves. The page underneath becomes
   // fixed and the window scrolls to the top for the page arriving, so framer
   // measures every row as having moved by the old scroll. Measured on a phone
   // with the list scrolled 600px: the tapped row jumped 600px down and slid
   // back over 200ms while the paper page covered it.
   const rowMotion = {
-    layout: present,
-    exit: { opacity: 0, transform: 'translateX(18px)' },
-    transition: { duration: 0.2, ease: EASE_OUT },
+    ...(inMacApp && { initial: false as const }),
+    layout: present && !isPageArriving() && !(inMacApp && prefersReducedMotion),
+    layoutDependency: inMacApp ? activeIds : undefined,
+    exit: { opacity: 0, transform: inMacApp ? 'none' : 'translateX(18px)' },
+    transition: { duration: inMacApp ? prefersReducedMotion ? 0 : 0.14 : 0.2, ease: EASE_OUT },
   };
   const cardMotion = {
     layout: present,
@@ -1855,7 +2369,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   // front sheet, so the header, the folders and their sheets arrive together.
   // Never past the threshold under which a wait reads as instantaneous, and
   // never again once they are shown.
-  const previewsReady = personalLibraryReady && !(loading && lists.length === 0) && displayLists.every((list) => {
+  // Mac folders have a cover of their own and can show the title as soon as it arrives.
+  const previewsReady = inMacApp || personalLibraryReady && !(loading && lists.length === 0) && displayLists.every((list) => {
     const front = list.paperIds?.[0];
     return !front || Boolean(getPaper(front)?.title);
   });
@@ -1865,7 +2380,6 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const [startedHeld] = useState(!previewsReady);
   // Asked as the block is let go: a page still entering owns the movement,
   // and the block only fades in on it.
-  const isPageArriving = useIsPageArriving();
   const [indexResumed, setIndexResumed] = useState(false);
   if (previewsReady && !foldersReleased) {
     setFoldersReleased(true);
@@ -1884,6 +2398,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
   const afterPageArrival = useAfterPageArrival();
   const [sheetsRise, setSheetsRise] = useState(false);
   useEffect(() => {
+    if (inMacApp) return undefined;
     let active = true;
     void Promise.resolve(afterPageArrival()).then(() => {
       if (active) setSheetsRise(true);
@@ -1891,7 +2406,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     return () => {
       active = false;
     };
-  }, [afterPageArrival]);
+  }, [afterPageArrival, inMacApp]);
 
   // A restore target absent from the initial cache still needs its first read,
   // and a list the address names may need a read of its own after that.
@@ -1900,23 +2415,32 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
     && !expandedList
     && (loading || linkedView === 'waiting' || displayLists.some((entry) => entry.id === targetOpenId)),
   );
+  // What the agent's tool answered for the list it wrote, when the reader opened it from the chat.
+  const openedList = readOpenedWrite(location.state, 'list', linkedListId);
   // The address names a list the account does not have, or one that could not be asked for.
   const linkedListAbsent = !expandedList && !pendingOpen && (linkedView === 'missing' || linkedView === 'unavailable');
 
   const deleteListTitle = deletingList ? `Delete "${deletingList.name}"?` : 'Delete this list?';
-  const deleteListDescription = `Only the list goes: its papers stay saved with their notes and tags. ${deletingList?.publicShareId
-    ? 'Its public link will stop working. '
-    : ''}This cannot be undone.`;
+  const deleteListDescription = [
+    'Your papers, notes and tags stay saved.',
+    deletingList?.publicShareId && 'The public link will stop working.',
+    inMacApp ? 'Undo restores the list privately.' : 'This cannot be undone.',
+  ].filter(Boolean).join(' ');
   const confirmDeleteList = () => {
-    handleDeleteList(deletingList!.id).catch((deleteError) => {
-      console.error('Error deleting list:', deleteError);
-      toastError('The list could not be deleted', { description: 'Try again.' });
-    });
+    void deleteLists([deletingList!.id]);
     setDeleteOpen(false);
   };
 
+  const ListPage = inMacApp ? 'main' : 'div';
   return (
-    <div className="lists-page">
+    <ListPage className={inMacApp ? "lists-page ml-page" : "lists-page"} data-papers={inMacApp && expandedList ? true : undefined}
+      data-library-section={sidebarList || fromChat || undefined}
+      onDoubleClick={inMacApp ? (event: MouseEvent) => event.stopPropagation() : undefined}
+      onClickCapture={inMacApp ? (event: MouseEvent) => {
+        if (event.detail > 1 && event.target instanceof Element && event.target.closest('.ml-shelf, .lists-expanded-papers')) {
+          event.stopPropagation();
+        }
+      } : undefined}>
       {/* Only on the index. This line reports the LIST COLLECTION refresh, and
           showing it over an open list put a second spinner on screen next to
           the one that was actually about the papers being looked at. */}
@@ -1929,7 +2453,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
           <span>{'Updating personal lists...'}</span>
         </div>
       )}
-      {error && (
+      {error && !readingLater && (
         // 'stalled' is not an alarm: the read behind it is still running and
         // can still refresh the cards on its own, so it keeps `aria-busy` and
         // stays out of `role="alert"`. Only a real refusal is an error.
@@ -1945,14 +2469,9 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
         </div>
       )}
 
-      <AnimatePresence
-        initial={false}
-        mode="wait"
-        custom={expandedList || pendingOpen ? 1 : -1}
-        onExitComplete={() => { window.scrollTo({ top: 0, behavior: 'instant' }); setFoldersArrived(true); }}
-      >
+      <ListViews onExitComplete={() => { window.scrollTo({ top: 0, behavior: 'instant' }); setFoldersArrived(true); }}>
       {expandedList ? (
-        <motion.div key="list" className="lists-expanded" {...listViewMotion}>
+        <motion.div key={inMacApp ? expandedList : "list"} className="lists-expanded" {...listViewMotion(true)}>
           {(() => {
             const list = displayLists.find((l) => l.id === expandedList);
             const backButton = (
@@ -1960,155 +2479,165 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                 variant="ghost"
                 size="icon"
                 className="lists-back-btn"
-                onClick={closeExpandedList}
-                aria-label={'Back to My lists'}
-                title={'My lists'}
+                onClick={listBack.onClick}
+                aria-label={listBack.label}
+                title={listBack.title}
               >
                 <ArrowLeft size={18} />
               </Button>
             );
-            if (!list) return <div className="lists-expanded-bar">{backButton}</div>;
-            const exportPapers = (list.paperIds || []).map(getPaper).filter(paper => paper !== undefined);
+            if (!list) return inMacApp ? <LibraryToolbar>{macBackButton}</LibraryToolbar> : <div className="lists-expanded-bar">{backButton}</div>;
+            const exportPapers = () => (list.paperIds || []).map(getPaper).filter(paper => paper !== undefined);
             // `listPaperId` from the first publish onwards: it becomes
             // `sourceId` on the public paper, and it is what lets every later
             // sync recognise this paper as one it already published.
-            const publicPapers = (list.paperIds || [])
+            const isCustomList = !PRIVATE_LIST_IDS.has(list.id);
+            // The desktop header follows the matching sidebar shortcut.
+            const historyIcon = inMacApp && list.id === '__read__';
+            const readLaterIcon = inMacApp && list.id === '__read_later__';
+            const listAccent = historyIcon ? 'var(--accent-teal)' : readLaterIcon ? 'var(--accent-save)' : resolveListColor(list);
+            const listTotal = list.paperIds?.length ?? 0;
+            const unknownMembership = inMacApp && !isCustomList && (readingLater || !listTotal) && !membershipReady;
+            const canExport = (isCustomList || (!waitingForLibrary && !unknownMembership))
+              && list.paperIds?.some(id => getPaper(id) !== undefined);
+            const loadingPapers = pendingPaperIds.size > 0 || (!isCustomList && waitingForLibrary);
+            const publicPapers = !isCustomList ? [] : (list.paperIds || [])
               .map(paperId => ({ paperId, paper: getPaper(paperId) }))
               .filter(({ paperId, paper }) => paper?.title && paper.title !== paperId)
               .map(({ paperId, paper }) => ({ ...paper, listPaperId: paperId }));
-            const isCustomList = !PRIVATE_LIST_IDS.has(list.id);
-            const listShareFeedback = shareFeedback?.listId === list.id ? shareFeedback : null;
-            const shareBusy = listShareFeedback?.state === 'loading';
+            const shareBusy = sharing.busy;
             const syncKey = user && isCustomList ? publicListSyncKey(user.uid, list.id) : null;
             const syncState = syncKey ? syncStates[syncKey] : null;
             const badgeState = publicBadgeState(syncState?.status);
             // How many papers of this list the public link does NOT carry.
             // The Worker's own count when we have it, the hydration gap when
             // we do not — never a guess dressed as a fact.
-            const listTotal = (list.paperIds || []).length;
             const publishedCount = publicSnapshots[list.id]?.paperCount;
             const missingFromPublic = list.publicShareId
               ? Math.max(0, listTotal - (Number.isInteger(publishedCount)
                 ? publishedCount!
                 : publicPapers.length))
               : 0;
+            const exportActions: ListMenuAction[] = canExport ? [
+              { id: 'bibtex', label: 'BibTeX (.bib)', hint: 'For LaTeX and BibTeX managers' },
+              { id: 'ris', label: 'RIS (.ris)', hint: 'For Zotero, EndNote and Mendeley' },
+            ].map(({ id, label, hint }) => ({ id, label, hint, Icon: DownloadSimple,
+              onSelect: () => downloadCitationFile(exportPapers(), id, `papertok-${list.name}`) })) : [];
+            const listActions: ListMenuAction[] = isCustomList ? [
+              list.publicShareId
+                ? { id: 'share', label: 'Share', hint: 'Send or copy the public link', Icon: ShareNetwork, disabled: shareBusy, onSelect: () => { void handleShareList(list); } }
+                : { id: 'publish', label: 'Publish & share', hint: 'Anyone with the link can read it', Icon: GlobeHemisphereWest, disabled: shareBusy || pendingPaperIds.size > 0, onSelect: () => { void handlePublishList(list, publicPapers); } },
+              ...(list.publicShareId && !shareBusy
+                ? [{ id: 'unpublish', label: 'Stop sharing', hint: 'The public link stops working', Icon: LinkBreak, onSelect: () => handleUnpublishList(list) }]
+                : []),
+              ...folderActions(list),
+            ] : [];
+            const actions = fromChat && isCustomList ? (
+              <ListMenu title="List actions"
+                trigger={<Button variant="ghost" size="icon" aria-label="List actions"><DotsThree size={18} weight="bold" aria-hidden /></Button>}
+                actions={[...exportActions, ...listActions]} />
+            ) : (canExport || isCustomList) && (
+                    <div className="lists-export-actions">
+                      {inMacApp && isCustomList && <Button variant="ghost" size="sm" onClick={() => setEditing(list)}><PencilSimple /><span className="ml-action-label">Edit list</span></Button>}
+                      {canExport && (
+                        <ListMenu
+                          title={'Export citations'}
+                          trigger={(
+                            <Button variant={inMacApp ? 'ghost' : 'outline'}>
+                              <DownloadSimple size={15} aria-hidden="true" />
+                              {inMacApp ? <span className="ml-action-label">Export citations</span> : 'Export'}
+                              <CaretDown size={13} aria-hidden="true" />
+                            </Button>
+                          )}
+                          actions={exportActions}
+                        />
+                      )}
+                      {isCustomList && (() => {
+                        const trigger = (
+                          <Button variant={inMacApp ? 'ghost' : 'outline'} size="icon" aria-label={'List actions'}>
+                            <DotsThree size={18} weight="bold" aria-hidden="true" />
+                          </Button>
+                        );
+                        if (inMacApp) {
+                          const share = listActions[0];
+                          return <>
+                            <Button variant="ghost" size="sm" title={share.hint} aria-description={share.hint}
+                              disabled={share.disabled} focusableWhenDisabled={shareBusy} aria-busy={shareBusy} onClick={share.onSelect}>
+                              <ShareNetwork /><span className={share.id === 'publish' ? undefined : 'ml-action-label'}>{share.label}</span>
+                            </Button>
+                            <ListMenu title="List actions" trigger={trigger} actions={listActions.filter(action => action !== share && action.id !== 'edit')} />
+                          </>;
+                        }
+                        return <ListMenu title={'List actions'} trigger={trigger} actions={listActions} />;
+                      })()}
+                    </div>
+                  );
             const badgeLabel = {
               public: 'Public',
               syncing: 'Updating…',
               synced: 'Up to date',
               stale: 'Out of date',
             }[badgeState];
-            return (
-              <>
-                <div className="lists-expanded-bar">{backButton}</div>
-                <header
-                  className={`lists-expanded-header${resolveListColor(list) ? '' : ' lists-expanded-header--uncoloured'}`}
-                  style={resolveListColor(list) ? { '--list-accent': resolveListColor(list)! } : undefined}
-                >
-                  <div className="lists-expanded-titleblock">
-                    <span className="lists-expanded-icon" aria-hidden="true">
-                      {(() => {
-                        const Icon = getIcon(list.emoji!);
-                        return <Icon size={22} />;
-                      })()}
-                    </span>
-                    <div className="lists-expanded-copy">
-                      <h1 ref={listHeadingRef} tabIndex={-1} className="lists-expanded-title">{list.name} <span className="lists-expanded-count">({list.paperIds?.length ?? 0})</span></h1>
-                    </div>
-                  </div>
-                  {(exportPapers.length > 0 || isCustomList) && (
-                    <div className="lists-export-actions">
-                      {exportPapers.length > 0 && (
-                        <ListMenu
-                          title={'Export citations'}
-                          trigger={(
-                            <Button variant="outline">
-                              <DownloadSimple size={15} aria-hidden="true" />
-                              {'Export'}
-                              <CaretDown size={13} aria-hidden="true" />
-                            </Button>
-                          )}
-                          actions={[
-                            { id: 'bibtex', label: 'BibTeX (.bib)', hint: 'For LaTeX and BibTeX managers' },
-                            { id: 'ris', label: 'RIS (.ris)', hint: 'For Zotero, EndNote and Mendeley' },
-                          ].map(({ id, label, hint }) => ({ id, label, hint, Icon: DownloadSimple, onSelect: () => downloadCitationFile(exportPapers, id, `papertok-${list.name}`) }))}
-                        />
-                      )}
-                      {isCustomList && (() => {
-                        const listActions = [
-                          ...([list.publicShareId
-                            ? { id: 'share', label: 'Share', hint: 'Send or copy the public link', Icon: ShareNetwork, disabled: shareBusy, onSelect: () => handleShareList(list) }
-                            : { id: 'publish', label: 'Publish & share', hint: 'Anyone with the link can read it', Icon: GlobeHemisphereWest, disabled: shareBusy || pendingPaperIds.size > 0, onSelect: () => handlePublishList(list, publicPapers) }]),
-                          ...(list.publicShareId && !shareBusy
-                            ? [{ id: 'unpublish', label: 'Stop sharing', hint: 'The public link stops working', Icon: LinkBreak, onSelect: () => handleUnpublishList(list) }]
-                            : []),
-                          { id: 'edit', label: 'Edit list', hint: 'Name, icon and colour', Icon: PencilSimple, onSelect: () => setEditing(list) },
-                          { id: 'delete', label: 'Delete list', hint: 'Its papers stay saved', Icon: Trash, onSelect: () => { setDeletingList(list); setDeleteOpen(true); } },
-                        ];
-                        const trigger = (
-                          <Button variant="outline" size="icon" aria-label={'List actions'}>
-                            <DotsThree size={18} weight="bold" aria-hidden="true" />
-                          </Button>
-                        );
-                        return <ListMenu title={'List actions'} trigger={trigger} actions={listActions} />;
-                      })()}
-                    </div>
-                  )}
-                </header>
-                {isCustomList && (
-                <p className="lists-expanded-meta">
-                  {list.publicShareId ? (
-                    <span
-                      className={`lists-badge lists-badge--public is-${badgeState}`}
-                      aria-live="polite"
-                    >
-                      {badgeState === 'syncing'
-                        ? <span className="lists-badge-spinner" aria-hidden="true" />
-                        : badgeState === 'synced'
-                          ? <Check size={11} aria-hidden="true" />
-                          : badgeState === 'stale'
-                            ? <Warning size={11} aria-hidden="true" />
-                            : <GlobeHemisphereWest size={11} aria-hidden="true" />}
-                      {' '}{badgeLabel}
-                    </span>
-                  ) : (
-                    <span className="lists-badge">
-                      <Lock size={11} aria-hidden="true" /> {'Private'}
-                    </span>
-                  )}
-                </p>
-                )}
-                {listShareFeedback && (
-                  <div
-                    className={`lists-share-status ${listShareFeedback.state === 'copy-error' ? 'is-error' : ''}`}
-                    role={listShareFeedback.state === 'copy-error' ? 'alert' : 'status'}
+            const listMeta = (isCustomList || inMacApp) && (
+              <p className="lists-expanded-meta">
+                {inMacApp && !unknownMembership && <FolderInfo list={list} showCount={false} />}
+                {list.publicShareId ? (
+                  <span
+                    className={`lists-badge lists-badge--public is-${badgeState}`}
                     aria-live="polite"
                   >
-                    {listShareFeedback.state === 'loading' && (
-                      <><span className="lists-loading-spinner" /> {'Updating public link...'}</>
-                    )}
-                    {listShareFeedback.state === 'shared' && (
-                      <span>{'Public link shared.'}</span>
-                    )}
-                    {listShareFeedback.state === 'success' && (
-                      <>
-                        <span>{listShareFeedback.copied
-                          ? ('Public link copied.')
-                          : ('Public link ready. Copy it from here:')}</span>
-                        {listShareFeedback.url && <a href={listShareFeedback.url} target="_blank" rel="noopener noreferrer">{listShareFeedback.url}</a>}
-                      </>
-                    )}
-                    {listShareFeedback.state === 'copy-error' && (
-                      <>
-                        <span>{'The link is public, but it could not be copied automatically.'}</span>
-                        {listShareFeedback.url && <a href={listShareFeedback.url} target="_blank" rel="noopener noreferrer">{listShareFeedback.url}</a>}
-                      </>
-                    )}
-                    {listShareFeedback.state === 'unpublished' && (
-                      <span>{'The list is private again.'}</span>
-                    )}
-                  </div>
+                    {badgeState === 'syncing'
+                      ? <span className="lists-badge-spinner" aria-hidden="true" />
+                      : badgeState === 'synced'
+                        ? <Check size={11} aria-hidden="true" />
+                        : badgeState === 'stale'
+                          ? <Warning size={11} aria-hidden="true" />
+                          : <GlobeHemisphereWest size={11} aria-hidden="true" />}
+                    {' '}{badgeLabel}
+                  </span>
+                ) : (
+                  <span className="lists-badge">
+                    <Lock size={11} aria-hidden="true" /> {'Private'}
+                  </span>
                 )}
+              </p>
+            );
+            return (
+              <>
+                {inMacApp ? isCustomList && !fromChat && <LibraryToolbar>
+                  {macBackButton}
+                  {actions}
+                </LibraryToolbar> : <div className="lists-expanded-bar">{backButton}</div>}
+                <header
+                  className={`lists-expanded-header${listAccent ? '' : ' lists-expanded-header--uncoloured'}`}
+                  style={listAccent ? { '--list-accent': listAccent } : undefined}
+                >
+                  <div className="lists-expanded-titleblock" {...menu('List actions', (_, afterClose) => (
+                    <>
+                      {list.name && <ContextMenuCopy value={list.name}>Copy list name</ContextMenuCopy>}
+                      <FolderMenuItems actions={exportActions} defer={afterClose} />
+                      {isCustomList && <>
+                        <hr role="separator" />
+                        <FolderMenuItems actions={listActions} defer={afterClose} />
+                      </>}
+                    </>
+                  ))}>
+                    {inMacApp && isCustomList ? <FolderArt list={list} mini /> : <span className="lists-expanded-icon" aria-hidden="true">
+                      {(() => {
+                        const Icon = historyIcon ? ClockCounterClockwise : readLaterIcon ? BookmarkSimple : getIcon(list.emoji!);
+                        return <Icon size={22} />;
+                      })()}
+                    </span>}
+                    <div className="lists-expanded-copy">
+                      <h1 ref={focusHeading} tabIndex={inMacApp ? 0 : -1} aria-keyshortcuts={inMacApp ? 'Shift+F10' : undefined}
+                        className="lists-expanded-title">{inMacApp ? list.name || 'Untitled list' : list.name} {!inMacApp && <span className="lists-expanded-count">({list.paperIds?.length ?? 0})</span>}</h1>
+                      {inMacApp && listMeta}
+                    </div>
+                  </div>
+                  {(!inMacApp || !isCustomList || fromChat) && actions}
+                  {inMacApp && !isCustomList && !canExport && loadingPapers && <span className="ml-export-waiting" aria-hidden />}
+                </header>
+                {!inMacApp && listMeta}
                 {/* A sync only surfaces once it has already retried itself.
                     Nothing was lost when it does: the edit is in Firestore and
                     the list stays marked dirty, so opening it later would fix
@@ -2131,7 +2660,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                       {listTotal > PUBLIC_LIST_LIMITS.papers && (` Public links include up to ${PUBLIC_LIST_LIMITS.papers} papers.`)}
                     </p>
                   )
-                  : publicPapers.length < listTotal && (
+                  : (!inMacApp || !loadingPapers) && publicPapers.length < listTotal && (
                     <p className="lists-share-limit-note">
                       {`Publishing would include ${publicPapers.length} of ${listTotal} papers: the rest have no details saved yet.`}
                     </p>
@@ -2141,6 +2670,15 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                     that is coming, and they do not move the layout when it
                     lands. The announcement they used to borrow from this line
                     now lives on the papers container itself. */}
+                {readingLater && readLaterStatus === 'failed' && (
+                  <div className="lists-metadata-status is-error" role="alert">
+                    <span>Read later could not be updated.</span>
+                    <Button variant="outline" size="sm" onClick={() => {
+                      listHeadingRef.current?.focus({ preventScroll: true });
+                      void ensureReadLater();
+                    }}>Try again</Button>
+                  </div>
+                )}
                 {metadataError && (
                   <div className="lists-metadata-status is-error" role="alert">
                     <span>{getUiErrorMessage(metadataError, 'LIST_METADATA_LOAD_FAILED')}</span>
@@ -2149,18 +2687,25 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                     </button>
                   </div>
                 )}
+                {filtered && <PaperTools filter={filter} change={setFilter} count={unknownMembership ? null : listTotal}
+                  tags={filtered.tags} notes={filtered.notes} matches={filtered.visible.length}
+                  loading={loadingPapers} />}
                 <div
                   ref={papersRef}
+                  onPointerDown={inMacApp ? event => dragPaper.onPointerDown(event, showAllRows.current) : undefined}
+                  onClickCapture={inMacApp ? dragPaper.onClickCapture : undefined}
                   className="lists-expanded-papers"
-                  aria-busy={pendingPaperIds.size > 0 ? 'true' : undefined}
-                  aria-label={pendingPaperIds.size > 0
+                  aria-busy={loadingPapers ? 'true' : undefined}
+                  aria-label={loadingPapers
                     ? ('Loading papers in this list...')
                     : undefined}
                 >
-                  <AnimatePresence initial={false} mode="popLayout">
-                  {(list.paperIds || []).map((paperId) => {
-                    const paper = getPaper(paperId);
-                    const record = personalLibrary[paperId];
+                  <PaperRows ids={openPaperIds ?? []} through={through} showAll={showAllRows}>
+                  {paperId => {
+                    const awaitingDate = waitingForLibrary && list.id === '__read__' && !personalLibrary[paperId]?.readAt;
+                    const paper = awaitingDate ? undefined : getPaper(paperId);
+                    const pending = awaitingDate || pendingPaperIds.has(paperId) || !fieldAttempts;
+                    const record = recordFor(paperId);
                     if (!paper) return (
                       // While metadata is in flight the row is a shimmer with
                       // the finished row's silhouette; the status line above
@@ -2168,23 +2713,18 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                       <motion.div
                         {...rowMotion}
                         key={paperId}
+                        data-reorder-id={canMovePaper ? paperId : undefined}
+                        data-placeholder=""
                         className="list-row lists-paper-item--skeleton"
-                        aria-hidden={pendingPaperIds.has(paperId) ? 'true' : undefined}
+                        aria-hidden={pending ? 'true' : undefined}
                       >
                         {/* This paper's own id, not the list's loading flag.
                             The flag went false at the deadline while the read
                             behind it was still running, so every row still in
                             flight fell through to its raw id. */}
-                        {pendingPaperIds.has(paperId) ? (
-                          // One bar for each line of a row with an abstract,
-                          // each the height of the line it stands in for. A
-                          // shorter silhouette (two bars, ~79px, against a
-                          // finished row's ~100–140px) made every row grow at
-                          // once when the metadata landed, and the page shoved
-                          // itself down. A paper with no abstract still ends
-                          // shorter than its skeleton.
+                        {pending ? (
                           <div className="lists-paper-skeleton">
-                            <PaperRowSkeletonBars />
+                            <PaperRowSkeletonBars compact={inMacApp} />
                           </div>
                         ) : (
                           <p className="list-row-title lists-paper-placeholder">
@@ -2194,19 +2734,63 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                       </motion.div>
                     );
                     const removalPending = pendingRemovals.has(rowKey(list.id, paperId));
+                    const row = { listId: list.id, listName: list.name, paperId, paper };
+                    const showPaper = () => {
+                      openFromRow(row);
+                      openPaperCard(paper, paperId);
+                    };
+                    const editPaper = (organize = false) => {
+                      openFromRow(row);
+                      onEditPaper({ ...paper, id: paperId } as Paper, focusAfterRowOverlay, organize);
+                    };
+                    const menu = paperMenu?.listId === list.id && paperMenu.paperId === paperId ? paperMenu : null;
+                    const commands = inMacApp ? [
+                      { label: 'Open paper', shortcut: 'Meta+O', Icon: ArrowSquareOut, run: showPaper },
+                      { label: 'Edit note and tags', shortcut: 'Meta+E', Icon: NotePencil, run: () => editPaper() },
+                      { label: 'Organize paper', shortcut: 'Shift+Meta+S', Icon: Folder, run: () => editPaper(true) },
+                      ...(isCustomList ? [{ label: 'Move to another list…', Icon: ArrowRight, disabled: removalPending || lists.length < 2,
+                        run: () => { setMoving(openFromRow(row)); setMoveOpen(true); } }] : []),
+                      ...(canMovePaper && activeIds ? [
+                        { label: 'Move up', shortcut: 'Meta+ArrowUp', Icon: ArrowUp, disabled: activeIds[0] === paperId, run: () => savePaperMove(activeIds, new Set([paperId]), -1) },
+                        { label: 'Move down', shortcut: 'Meta+ArrowDown', Icon: ArrowDown, disabled: activeIds.at(-1) === paperId, run: () => savePaperMove(activeIds, new Set([paperId]), 1) },
+                      ] : []),
+                      { label: 'Remove from list', shortcut: 'Meta+Backspace', Icon: Trash, disabled: removalPending, run: () => {
+                        setRemoving(openFromRow(row));
+                        setRemovalOpen(true);
+                      } },
+                    ] : [];
+                    const showMenu = (event: MouseEvent | ReactKeyboardEvent) => {
+                      const keyboard = 'key' in event;
+                      if (keyboard && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                      if (!keyboard && event.type === 'click' && (!event.ctrlKey || event.button !== 0 || !event.detail)) return;
+                      const target = event.target;
+                      if (event.defaultPrevented || !(target instanceof Element) || !event.currentTarget.contains(target) ||
+                          target.closest('a') || hasMenuSelection(event.nativeEvent)) return;
+                      const owner = target.closest('[data-desktop-menu]');
+                      if (owner && owner !== event.currentTarget) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const point = keyboard ? null : new DOMRect(event.clientX, event.clientY);
+                      setPaperMenu({ listId: list.id, paperId, anchor: point ? { getBoundingClientRect: () => point } : target });
+                    };
                     return (
                       <PaperListRow {...rowMotion} key={paperId}
                         data-paper-id={paperId}
+                        data-reorder-id={canMovePaper ? paperId : undefined}
                         aria-busy={removalPending || undefined}
                         paper={paper}
                         // A paper with no field or date after all loses the line.
                         metaPlaceholder={awaitingSavedIds.has(paperId) || paperId in fieldAwaiting
                           ? <span className="lists-skeleton-bar lists-skeleton-bar--cat" aria-hidden="true" />
                           : undefined}
-                        onOpen={() => {
-                          openFromRow({ listId: list.id, listName: list.name, paperId, paper });
-                          openPaperCard(paper);
+                        onOpen={event => {
+                          if (inMacApp && (event.ctrlKey || event.detail > 1)) return;
+                          showPaper();
                         }}
+                        onOrganize={inMacApp ? () => editPaper(true) : undefined}
+                        onContextMenu={inMacApp ? showMenu : undefined}
+                        onClickCapture={inMacApp ? showMenu : undefined}
+                        onKeyDown={inMacApp ? showMenu : undefined}
                         actions={(
                           <>
                           {/* The stored id, not the merged paper's: the list
@@ -2237,6 +2821,9 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                                 ? <CircleNotch size={20} weight="bold" className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                                 : <DotsThree size={20} weight="bold" aria-hidden="true" />}
                             </Button>
+                          ) : inMacApp ? (
+                            <PaperActions paper={paper} commands={commands} anchor={menu?.anchor}
+                              close={() => setPaperMenu(null)} restoreFocus={() => focusAfterMenu(paperId)} />
                           ) : (
                             <>
                             <Button
@@ -2244,8 +2831,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                               size="icon-sm"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                openFromRow({ listId: list.id, listName: list.name, paperId, paper });
-                                onEditPaper?.({ ...paper, id: paperId } as Paper, (overlay) => focusAfterRowOverlay(overlay));
+                                editPaper();
                               }}
                               aria-label={'Edit note and tags'}
                               title={'Edit note and tags'}
@@ -2286,46 +2872,83 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                               paper={paper}
                             />
                           )}
-                          <ListAbstract paper={paper} />
-                          {(record?.note || (record?.tags?.length as number) > 0) && (
-                            <ListNote note={record.note} tags={record.tags} />
+                          {!inMacApp && <ListAbstract paper={paper} />}
+                          {record && Boolean(record.note || record.tags?.length) && (
+                            inMacApp ? <PaperAnnotation note={record.note} tags={record.tags} filter={filter} change={setFilter} edit={() => editPaper()} />
+                              : <ListNote note={record.note} tags={record.tags} />
                           )}
                       </PaperListRow>
                     );
-                  })}
-                  </AnimatePresence>
-                  {(!list.paperIds || list.paperIds.length === 0) && (
+                  }}
+                  </PaperRows>
+                  {!listTotal && loadingPapers && <div className="lists-opening">
+                    <div className="lists-skeleton-row"><PaperRowSkeletonBars compact={inMacApp} /></div>
+                  </div>}
+                  {!listTotal && !loadingPapers && !(readingLater && unknownMembership) && (unknownMembership ? (
+                    <div className="lists-metadata-status is-error" role="status">
+                      <span>This list hasn’t finished loading.</span>
+                      {libraryWait === 'unavailable'
+                        ? <button className="lists-retry-btn" onClick={() => window.location.reload()}>Reload PaperTok</button>
+                        : <button className="lists-retry-btn" onClick={() => {
+                          setLibraryWait('retrying');
+                          void ensurePersonalLibrary();
+                        }}>Try again</button>}
+                    </div>
+                  ) : (
                     <EmptyState
                       as="h3"
                       art={<Petri pose="blankPage" className="lists-empty-petri" />}
                       title={'This list is empty'}
                     >
-                      {'Add papers to it from the feed with "Save and organize".'}
+                      {inMacApp && list.id === '__favorites__' ? 'Select the heart on a paper to add it to Favorites.'
+                        : inMacApp && list.id === '__read__' ? 'Papers you read will appear here.'
+                        : 'Add papers to it from the feed with "Save and organize".'}
                     </EmptyState>
-                  )}
+                  ))}
                 </div>
               </>
             );
           })()}
         </motion.div>
       ) : pendingOpen ? (
-        <motion.div
-          key="list"
-          {...listViewMotion}
-          className="lists-opening"
-          aria-busy="true"
-          aria-label={'Opening list...'}
-        >
-          {/* The same lines the finished rows have, so opening a list settles
-              into its content instead of swapping silhouettes. */}
-          {[0, 1, 2, 3].map((slot) => (
-            <div key={slot} className="lists-skeleton-row">
-              <PaperRowSkeletonBars />
+        <motion.div key={inMacApp ? targetOpenId : "list"} {...listViewMotion(true)}>
+          {/* A list the agent wrote, opened from its chat: its name and size as the
+              tool answered them, until the list itself is read. */}
+          {inMacApp ? (
+            <LibraryToolbar>{macBackButton}</LibraryToolbar>
+          ) : openedList?.name && (
+            <div className="lists-expanded-bar">
+              <Button variant="ghost" size="icon" className="lists-back-btn" onClick={listBack.onClick} aria-label={listBack.label} title={listBack.title}>
+                <ArrowLeft size={18} />
+              </Button>
             </div>
-          ))}
+          )}
+          {openedList?.name && (
+            <header className="lists-expanded-header lists-expanded-header--uncoloured">
+              <div className="lists-expanded-titleblock">
+                {/* The list's icon is not in the tool's answer: its place is kept. */}
+                <span className="lists-expanded-icon lists-expanded-icon--pending" aria-hidden="true" />
+                <div className="lists-expanded-copy">
+                  <h1 className="lists-expanded-title">
+                    {openedList.name}
+                    {openedList.paperCount !== undefined && <> <span className="lists-expanded-count">({openedList.paperCount})</span></>}
+                  </h1>
+                </div>
+              </div>
+            </header>
+          )}
+          <div className="lists-opening" aria-busy="true" aria-label={'Opening list...'}>
+            {/* The same lines the finished rows have, so opening a list settles
+                into its content instead of swapping silhouettes. */}
+            {Array.from({ length: Math.min(openedList?.paperCount ?? 4, 6) }, (_, slot) => (
+              <div key={slot} className="lists-skeleton-row">
+                <PaperRowSkeletonBars compact={inMacApp} />
+              </div>
+            ))}
+          </div>
         </motion.div>
       ) : linkedListAbsent ? (
-        <motion.div key="absent" className="lists-expanded" {...listViewMotion}>
+        <motion.div key="absent" className="lists-expanded" {...listViewMotion(true)}>
           <EmptyState
             as="h1"
             role={linkedView === 'unavailable' ? 'alert' : 'status'}
@@ -2346,16 +2969,21 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
           </EmptyState>
         </motion.div>
       ) : (
-        <motion.div key="index" {...listViewMotion}>
+        <motion.div key="index" {...listViewMotion(false)}>
           {foldersReleased && (
           <div ref={returnToIndex} className={startedHeld && !foldersArrived ? `lists-index-arrive${indexResumed ? ' is-resumed' : ''}` : undefined}>
+          {inMacApp ? <LibraryIndex query={folderQuery} setQuery={setFolderQuery} rows={folderView.rows} setRows={setFolderRows}
+            createdId={createdListId} lists={orderedLists} paperFor={getPaper} actions={folderActions}
+            pending={loading || Boolean(error)} create={openCreate} move={moveList} apply={applySelection}
+            open={enterList} /> : <>
           <header className="lists-header">
             <div className="lists-header-row">
               <h1>{'My lists'}</h1>
-              <Button className="lists-create-btn" onClick={() => setCreating(true)}>
-                <Plus size={16} aria-hidden="true" />
-                {'New list'}
-              </Button>
+
+                <Button className="lists-create-btn" onClick={openCreate}>
+                  <Plus size={16} aria-hidden="true" />
+                  {'New list'}
+                </Button>
             </div>
             <p>{'Organize, annotate and share the papers you keep.'}</p>
           </header>
@@ -2363,20 +2991,11 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
             <AnimatePresence initial={false} mode="popLayout">
             {displayLists.map((list, index) => {
               const isCustomList = !PRIVATE_LIST_IDS.has(list.id);
+              const name = list.name || 'Untitled list';
               const accent = resolveListColor(list);
               const behindIds = (list.paperIds || []).slice(0, 2).reverse();
               const isNew = list.id === createdListId;
-              return (
-              <motion.div
-                {...cardMotion}
-                initial={isNew ? { opacity: 0, transform: 'scale(0.97)' } : false}
-                animate={{ opacity: 1, transform: 'scale(1)' }}
-                transition={isNew ? { ...cardMotion.transition, delay: 0.14 } : cardMotion.transition}
-                key={list.id}
-                className={`list-card${accent ? '' : ' list-card--uncoloured'}`}
-                onClick={() => enterList(list)}
-                style={{ ...(accent && { '--list-accent': accent }), '--card-index': Math.min(index, 3) }}
-              >
+              const folder = (
                 <div className="list-card-preview">
                   <svg className="list-card-folder" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d={FOLDER_BACK} /></svg>
                   {behindIds.map((paperId, index) => {
@@ -2396,9 +3015,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                         type="button"
                         className="list-card-name-btn"
                         data-list-id={list.id}
-                        onClick={(e) => { e.stopPropagation(); enterList(list); }}
                       >
-                        {list.name}
+                        {name}
                       </button>
                     </h3>
                     {(list.paperIds?.length ?? 0) === 0 && (
@@ -2437,6 +3055,22 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
                     )}
                   </div>
                 </div>
+              );
+              return (
+              <motion.div
+                {...cardMotion}
+                initial={isNew ? { opacity: 0, transform: 'scale(0.97)' } : false}
+                animate={{ opacity: 1, transform: 'scale(1)' }}
+                transition={isNew ? { ...cardMotion.transition, delay: 0.14 } : cardMotion.transition}
+                key={list.id}
+                className={`list-card${accent ? '' : ' list-card--uncoloured'}`}
+                onClick={event => {
+                  if (event.target instanceof Element && event.target.closest('.list-card-tools')) return;
+                  enterList(list);
+                }}
+                style={{ ...(accent && { '--list-accent': accent }), '--card-index': Math.min(index, 3) }}
+              >
+                {folder}
               </motion.div>
               );
             })}
@@ -2458,11 +3092,12 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
               </div>
             ))}
           </div>
+          </>}
           </div>
           )}
         </motion.div>
       )}
-      </AnimatePresence>
+      </ListViews>
 
       {/* The card for a saved paper that has no public paper page — see
           `openPaperCard`. Same takeover the search and the explorer use,
@@ -2474,20 +3109,21 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
         onExitComplete={() => setShownPaper(null)}
         finalFocus={(overlay) => focusAfterRowOverlay(overlay)}
        
+        fromLibrary={inMacApp}
         label={'Paper details'}
       >
         {shownPaper && (
           <PaperCard
             paper={shownPaper}
-            isLiked={likedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isSaved={savedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isRead={readPaperIds.has(interactionIdFor(shownPaper)!)}
-            onLike={toggleLikeInCard}
+            {...getInteractionState(shownPaper)}
+            onLike={inMacApp ? toggleLike : toggleLikeInCard}
+            onOpenFavorites={expandedList === '__favorites__' ? closeOverlayPaper : undefined}
             onNotInterested={(paper) => { void markNotInterested(paper); closeOverlayPaper(); }}
             onMarkAsRead={markAsRead}
             onUnmarkAsRead={unmarkReadInCard}
             onOpenPdf={(paper, _surface, menu) => onOpenPdf?.(paper, menu)}
-            onSaveToList={(paper) => onEditPaper?.(paper)}
+            onSaveToList={(paper, surface, destination) => destination ? saveCard(paper, surface, destination) : editCardPaper(paper)}
+            onPickList={isDesktop() ? editCardPaper : undefined}
             getInteractionState={getInteractionState}
             trackViewTime={trackViewTime}
             trackSkip={trackSkip}
@@ -2594,6 +3230,22 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
         </Drawer>
       )}
 
+      <Dialog open={moveOpen} onOpenChange={setMoveOpen} onOpenChangeComplete={open => { if (!open) setMoving(null); }}>
+        {moving && (
+          <DialogContent ref={movePopup} className="ml-destinations" finalFocus={() => focusAfterRowOverlay(movePopup.current)}>
+            <DialogTitle>Move to another list</DialogTitle>
+            <DialogDescription><ScientificText>{moving.paper.title}</ScientificText></DialogDescription>
+            {orderedLists.filter(item => item.id !== moving.listId).map(item =>
+              <Button key={item.id} variant="ghost" onClick={() => {
+                changePaperList(moving, item);
+                setMoveOpen(false);
+              }}>
+                <ListGlyph list={item} /><span>{item.name || 'Untitled list'}</span>
+                {item.publicShareId && <PublicMark />}
+              </Button>)}
+          </DialogContent>
+        )}
+      </Dialog>
       <AlertDialog
         open={removalOpen}
         onOpenChange={setRemovalOpen}
@@ -2645,25 +3297,24 @@ export default function ListsPage({ onOpenPdf, onEditPaper }: { onOpenPdf: (pape
             <AlertDialogDescription>{deleteListDescription}</AlertDialogDescription>
             <div className="lists-remove-actions">
               <AlertDialogCancel>{'Cancel'}</AlertDialogCancel>
-              <Button onClick={confirmDeleteList}>{'Delete'}</Button>
+              <Button variant={inMacApp ? 'destructive' : 'default'} onClick={confirmDeleteList}>{'Delete'}</Button>
             </div>
           </AlertDialogContent>
         </AlertDialog>
       )}
 
       <CreateListDialog
-        open={creating}
-       
-        onClose={() => setCreating(false)}
+        open={creating !== null && !creating.pending}
+        onClose={() => setCreating(current => current === creating ? null : current)}
         onCreate={handleCreateList}
       />
       <CreateListDialog
         open={Boolean(editing)}
-       
         list={editing}
+        previewPaper={inMacApp && editing?.paperIds?.[0] ? getPaper(editing.paperIds[0]) : undefined}
         onClose={() => setEditing(null)}
         onSave={handleEditList}
       />
-    </div>
+    </ListPage>
   );
 }

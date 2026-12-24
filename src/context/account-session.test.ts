@@ -6,6 +6,7 @@ import { resetAccountWarmup } from '../services/account-warmup.ts';
 import { changeDismissed, readDismissed } from '../utils/custom-feed-dismissed.ts';
 import { customFeedPagesCache, feedPagesKey } from '../utils/custom-feed-pages.ts';
 import { readGuestInterests, saveGuestInterests } from '../utils/guest-interests.ts';
+import { noteDraftsFor } from '../utils/note-drafts.ts';
 import { authorMetricsAnswer, ownListsCache, zoteroAnswer } from '../utils/profile-session-caches.ts';
 import { recentPagesCache, recentPagesKey, recentRunsCache } from '../utils/recent-feed-pages.ts';
 import { readSeenPaperIds, readStoredLists, readStoredOnboarding, saveSeenPaperIds, saveStoredLists, saveStoredOnboarding } from '../utils/user-scoped-storage.ts';
@@ -107,12 +108,19 @@ test('a sign-out takes the pages of the account\'s custom feeds out of the sessi
   assert.equal(customFeedPagesCache.get(key), undefined);
 });
 
+test('a sign-out takes the notes that account had not saved out of the session', t => {
+  freshSession(t);
+  noteDraftsFor('account-a', 'p1').type('h1', 'Only mine.', { sectionId: 's1', paragraphIndex: 0, quote: 'the words' }, '');
+  closeAccountSession('account-a', deviceStorage());
+  assert.deepEqual(noteDraftsFor('account-a', 'p1').list(), []);
+});
+
 test('a sign-out takes the settings answers of that account, and only that account, out of the session', t => {
   freshSession(t);
-  zoteroAnswer.startRead('account-a')({ connected: true, username: 'reader-a', sentAt: null });
-  authorMetricsAnswer.startRead('account-a')(false);
-  zoteroAnswer.startRead('account-b')({ connected: false, username: null, sentAt: null });
-  authorMetricsAnswer.startRead('account-b')(true);
+  zoteroAnswer.startChange('account-a')({ connected: true, username: 'reader-a', sentAt: null });
+  authorMetricsAnswer.startChange('account-a')(false);
+  zoteroAnswer.startChange('account-b')({ connected: false, username: null, sentAt: null });
+  authorMetricsAnswer.startChange('account-b')(true);
   t.after(() => { closeAccountSession('account-b', deviceStorage()); });
 
   closeAccountSession('account-a', deviceStorage());

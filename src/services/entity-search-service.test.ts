@@ -5,10 +5,11 @@ import type { SearchProviders, SearchSection, SearchSnapshot } from './entity-se
 import type { Paper } from '../models/paper.ts';
 import type { Project } from './open-aire-service.ts';
 import { openAlexClient } from './open-alex-client.ts';
+import { mockDesktop } from '../../tests/dom/desktop.ts';
 
 const paper: Paper = { id: 'openalex:W1', title: 'Segment Anything', authors: [], abstract: '', sources: { primary: 'openalex', enrichedBy: [] } };
-const emptySources = { papers: async () => [paper], authors: async () => [], institutions: async () => [], topics: async () => [], projects: async () => [] };
-const timeouts = { papers: 100, authors: 100, institutions: 100, topics: 100, projects: 10 };
+const emptySources = { papers: async () => [paper], authors: async () => [], institutions: async () => [], topics: async () => [], journals: async () => [], projects: async () => [] };
+const timeouts = { papers: 100, authors: 100, institutions: 100, topics: 100, journals: 100, projects: 10 };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 test('author suggestions answer while both background OpenAlex slots are occupied', async t => {
@@ -168,6 +169,7 @@ function countingSources(asked: SearchSection[], papers: SearchProviders['papers
     authors: async () => { asked.push('authors'); return []; },
     institutions: async () => { asked.push('institutions'); return []; },
     topics: async () => { asked.push('topics'); return []; },
+    journals: async () => { asked.push('journals'); return [{ id: 'https://openalex.org/S137773608', display_name: 'Nature', publisher: 'Springer Nature' }]; },
     projects: async () => { asked.push('projects'); return []; },
   };
 }
@@ -192,6 +194,21 @@ test('under All the entity sections are asked once the papers have settled, the 
   assert.deepEqual(snapshot.pending, []);
   assert.deepEqual(snapshot.results.papers, [paper]);
   assert.equal(search.settled('all'), true);
+});
+
+test('only the Mac app searches journals, under All and under a tab of their own', async t => {
+  const asked: SearchSection[] = [];
+  const search = () => searchEntities('nature', {
+    signal: new AbortController().signal, timeouts, onUpdate: () => {}, sources: countingSources(asked, async () => [paper]),
+  });
+  assert.deepEqual((await search().ask('all')).results.journals, []);
+  assert.ok(!asked.includes('journals'));
+  mockDesktop(() => {});
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  assert.deepEqual((await search().ask('all')).results.journals.map(journal => journal.display_name), ['Nature']);
+  asked.length = 0;
+  assert.deepEqual((await search().ask('journals')).results.journals.map(journal => journal.display_name), ['Nature']);
+  assert.deepEqual(asked, ['journals']);
 });
 
 test('a query abandoned before the papers answer is never searched for authors, institutions or topics', async t => {
@@ -229,25 +246,49 @@ test('a chosen type is searched alone, and a type opened later is asked for then
   assert.deepEqual(snapshot.results.papers, [paper]);
 });
 
+test('a restored results page paints immediately and can open another scope', async () => {
+  const sources = {
+    ...emptySources,
+    authors: async () => [{ id: 'A321', display_name: 'Geoffrey Hinton' }],
+  };
+  const options = { signal: new AbortController().signal, sources, onUpdate() {} };
+  const previous = await searchEntities('Hinton', options).ask('authors');
+  const restored = searchEntities('Hinton', {
+    ...options, previous, signal: new AbortController().signal,
+    sources: { ...sources, authors: async () => { throw Error('Unexpected second author lookup'); } },
+  });
+  assert.equal(restored.settled('authors'), true);
+  assert.equal(restored.settled('papers'), false);
+  assert.equal(restored.snapshot().results.authors[0]?.display_name, 'Geoffrey Hinton');
+  const all = await restored.ask('all');
+  assert.deepEqual(all.issues, []);
+  assert.equal(all.results.authors[0]?.id, 'A321');
+  assert.equal(all.results.papers[0]?.title, 'Segment Anything');
+});
+
+test('reopening a partial search retries the failed section beside the known results', async () => {
+  let paperCalls = 0;
+  let projectCalls = 0;
+  const options = {
+    signal: new AbortController().signal, onUpdate() {},
+    sources: {
+      ...emptySources,
+      papers: async () => { paperCalls++; return [paper]; },
+      projects: async () => { if (++projectCalls === 1) throw Error('Offline'); return []; },
+    },
+  };
+  const partial = await searchEntities('Segment Anything', options).ask('all');
+  const revisit = searchEntities('Segment Anything', { ...options, previous: partial });
+  assert.equal(revisit.snapshot().results.papers[0]?.title, 'Segment Anything');
+  assert.equal(revisit.settled('all'), false);
+  assert.deepEqual((await revisit.ask('all')).issues, []);
+  assert.equal(paperCalls, 1);
+  assert.equal(projectCalls, 2);
+});
+
 test('a pasted arXiv link is answered by the search alone, a confirmed miss included', async () => {
   const citing: Paper = { ...paper, id: 'openalex:W77', title: 'Follow-up to arXiv:2401.99999', abstract: 'Extends https://arxiv.org/abs/2401.99999.' };
   for (const query of ['arXiv:2401.99999', 'https://arxiv.org/abs/2401.99999']) {
-    const updates: SearchSnapshot[] = [];
-    const result = await searchEntities(query, {
-      knownPapers: [citing],
-      signal: new AbortController().signal,
-      timeouts,
-      sources: { ...emptySources, papers: async () => [] },
-      onUpdate: snapshot => updates.push(snapshot),
-    }).ask('papers');
-    assert.deepEqual(updates[0].results.papers, [], query);
-    assert.deepEqual(result.results.papers, [], query);
-  }
-});
-
-test('a pasted DOI is answered by the search alone, a confirmed miss included', async () => {
-  const citing: Paper = { ...paper, id: 'openalex:W78', title: 'Follow-up to 10.1000/no-such-paper', abstract: 'Extends https://doi.org/10.1000/no-such-paper.' };
-  for (const query of ['10.1000/no-such-paper', 'https://doi.org/10.1000/no-such-paper']) {
     const updates: SearchSnapshot[] = [];
     const result = await searchEntities(query, {
       knownPapers: [citing],

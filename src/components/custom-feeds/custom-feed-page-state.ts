@@ -5,17 +5,22 @@ import type { CustomFeed } from '../../utils/custom-feeds.ts';
 /**
  * What a feed's address shows: a wait while the account's feeds have not
  * answered, a failure when they could not be read, nothing (a redirect) when
- * the account has no feed with that id, and otherwise the feed.
+ * the account has no feed with that id, and otherwise the feed. `awaited`: the
+ * server already answered that it made this feed (an agent's write opened
+ * from its chat), so a list of feeds without it is one the listener has not
+ * brought yet, and the page waits for it rather than leave.
  */
 export function customFeedPageState(
   status: CustomFeedsValue['status'],
   feeds: readonly CustomFeed[],
   feedId: string | undefined,
+  awaited = false,
 ): { kind: 'loading' | 'unavailable' | 'missing' } | { kind: 'feed'; feed: CustomFeed } {
   if (status === 'loading') return { kind: 'loading' };
   if (status === 'unavailable') return { kind: 'unavailable' };
   const feed = feeds.find(candidate => candidate.id === feedId);
-  return feed ? { kind: 'feed', feed } : { kind: 'missing' };
+  if (feed) return { kind: 'feed', feed };
+  return { kind: awaited ? 'loading' : 'missing' };
 }
 
 /**

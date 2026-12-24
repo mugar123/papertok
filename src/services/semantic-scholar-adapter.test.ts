@@ -39,7 +39,7 @@ test('searches Semantic Scholar through the Worker route', async () => {
       },
     });
 
-    const result = await adapter.search('Ada Lovelace', 3, { type: 'author' });
+    const result = await adapter.search('Ada Lovelace', 3);
 
     assert.equal(result.total, 7);
     assert.equal(result.papers.length, 1);
@@ -56,6 +56,24 @@ test('searches Semantic Scholar through the Worker route', async () => {
     [],
     'Semantic Scholar was still called directly from the browser',
   );
+});
+
+test('an author search excludes papers that mention the name without listing that author', async () => {
+  const adapter = new SemanticScholarAdapter({
+    apiBase: 'https://papertok-report-api.example',
+    fetchImpl: async () => Response.json({
+      total: 100,
+      data: [
+        { paperId: 'city', title: 'Carbon emissions in Quanzhou', authors: [{ name: 'Qing Li' }] },
+        { paperId: 'robotics', title: 'Learning manipulation', authors: [{ name: 'Quanzhou Li' }] },
+        { paperId: 'initials', title: 'Visual policy learning', authors: [{ name: 'Li, Q.' }] },
+        { paperId: 'unknown', title: 'Quanzhou Li', authors: [] },
+      ],
+    }),
+  });
+  const result = await adapter.search('"Quanzhou Li"', 1, { type: 'author' });
+  assert.deepEqual(result.papers.map(paper => paper.id), ['robotics', 'initials']);
+  assert.equal(result.total, 2, 'a generic text-search total is not an author publication count');
 });
 
 test('gives up on an unavailable Semantic Scholar instead of retrying locally', async () => {

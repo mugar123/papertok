@@ -117,3 +117,47 @@
     animation: fadeIn 280ms var(--ease-out);
   }
 }
+
+/* The Mac app draws the page under its title bar (scripts/electron-main.ts):
+   Back stands beside the window's buttons, on their line, not under them. */
+:root[data-platform='macos'] .paper-overlay-back {
+  top: calc(var(--inset-top) + 6px);
+  left: 92px;
+}
+
+.paper-overlay[data-shell] {
+  inset: calc(var(--title-height) + 4px) var(--space-2) var(--space-2) var(--space-2);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+  z-index: calc(var(--z-nav) - 1);
+}
+:root[data-sidebar='open'] .paper-overlay[data-shell] { left: var(--sidebar-width); }
+
+/* Mac cards move as one page (page-transition.css). */
+.paper-overlay[data-shell]:is([data-open], [data-closed]) .paper-overlay-surface {
+  animation: none;
+}
+
+[data-slot='dialog-portal']:has(> .paper-overlay[data-shell]) > .paper-overlay-scrim { display: none; }
+[data-slot='dialog-portal']:has(> .paper-overlay[data-paused]) { display: none; }
+
+html:has(.paper-overlay[data-shell][data-open]) { overflow: hidden; }
+
+.paper-overlay[data-shell] .paper-overlay-surface {
+  background: var(--panel);
+  padding-top: 40px;
+}
+
+.paper-overlay[data-shell] .paper-overlay-content {
+  border-top: var(--seam);
+}
+
+:root[data-platform='macos'] .paper-overlay[data-shell] .paper-overlay-back {
+  top: 6px;
+  left: 10px;
+  height: 28px;
+  width: auto;
+  padding-inline: var(--space-2);
+  font: var(--control);
+  color: var(--text-primary);
+}

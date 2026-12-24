@@ -1,0 +1,267 @@
+/* One choice, then the action this installation supports. */
+.agent-intro {
+  display: flex;
+  flex-direction: column;
+  width: min(31.5rem, calc(100vw - 2 * var(--space-4)));
+  max-width: none;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-8) var(--space-8) var(--space-6);
+  scroll-padding-block: var(--space-3);
+}
+
+.agent-intro > * {
+  flex: none;
+}
+
+.agent-intro-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.agent-intro .agent-intro-title {
+  color: var(--text-primary);
+  font: var(--fw-semibold) var(--fs-3xl)/1.16 var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+.agent-intro .agent-intro-body {
+  margin-top: var(--space-2);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.agent-intro .agent-intro-petri {
+  align-self: flex-end;
+  flex: none;
+  width: 5.5rem;
+  height: 5.375rem;
+  margin: 0;
+}
+
+.agent-intro .agent-intro-list {
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+}
+
+.agent-intro-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto 1rem;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 3.5rem;
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: background-color 120ms var(--ease-out);
+}
+
+.agent-intro-row ~ .agent-intro-row {
+  border-top: 1px solid var(--border-default);
+}
+
+.agent-intro-row[data-checked] {
+  background: var(--bg-secondary);
+}
+
+.agent-intro-name {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+}
+
+.agent-intro-state {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.agent-intro-state[data-ready] {
+  color: var(--accent-success);
+}
+
+.agent-intro-radio {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--text-secondary);
+  border-radius: var(--radius-full);
+}
+
+.agent-intro-row[data-checked] .agent-intro-radio {
+  border-color: var(--text-primary);
+  background: var(--text-primary);
+}
+
+.agent-intro-row[data-checked] .agent-intro-radio::after {
+  content: '';
+  border-radius: var(--radius-full);
+  width: 0.375rem;
+  height: 0.375rem;
+  background: var(--bg-card);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .agent-intro-row:hover {
+    background: var(--bg-secondary);
+  }
+}
+
+.agent-intro-detail {
+  margin: var(--space-3) 0 var(--space-4);
+  min-height: 1.5em;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.agent-intro-detail code {
+  user-select: text;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.agent-intro-actions {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.agent-intro-actions > :first-child {
+  margin-right: auto;
+}
+
+@media (max-width: 32rem) {
+  .agent-intro {
+    padding: var(--space-6) var(--space-4) var(--space-4);
+  }
+
+  .agent-intro .agent-intro-title {
+    font-size: var(--fs-2xl);
+    padding-right: var(--space-8);
+  }
+
+  .agent-intro .agent-intro-petri {
+    display: none;
+  }
+
+  .agent-intro-row {
+    padding-inline: var(--space-3);
+    gap: var(--space-2);
+  }
+
+  .agent-intro-name {
+    font-size: var(--fs-sm);
+  }
+
+  .agent-intro-state {
+    font-size: var(--fs-xs);
+  }
+
+  .agent-intro-actions {
+    gap: var(--space-1);
+  }
+
+  .agent-intro-actions > [data-slot="button"] {
+    padding-inline: var(--space-2);
+  }
+
+  .agent-intro-refresh:not(:last-child) > span {
+    display: none;
+  }
+}
+
+@media (max-height: 28rem) {
+  .agent-intro {
+    max-height: calc(100dvh - 2 * var(--space-2));
+    padding-block: var(--space-3);
+  }
+
+  .agent-intro-head {
+    margin-bottom: var(--space-2);
+  }
+
+  .agent-intro .agent-intro-body {
+    margin-top: var(--space-1);
+    line-height: 1.4;
+  }
+
+  .agent-intro .agent-intro-petri {
+    display: none;
+  }
+
+  .agent-intro-row {
+    padding-block: var(--space-2);
+    min-height: 2.5rem;
+  }
+
+  .agent-intro-detail {
+    min-height: 0;
+    margin-block: var(--space-2);
+    font-size: var(--fs-xs);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-intro-row {
+    transition: none;
+  }
+}
+
+:root[data-platform='macos'] .agent-intro {
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  .agent-intro-head { margin-bottom: var(--space-4); }
+  .agent-intro-petri { width: 4.5rem; height: auto; margin-right: var(--space-5); }
+  .agent-intro-title {
+    width: fit-content;
+    border-radius: var(--radius-sm);
+    font: 575 1.25rem/1.35 var(--font-body);
+    letter-spacing: -.025em;
+  }
+  .agent-intro-body, .agent-intro-detail { font: var(--body); }
+  .agent-intro-list { border: 0; gap: 4px; background: var(--row); padding: 4px; }
+  .agent-intro-row {
+    min-height: 46px;
+    padding: var(--space-2) var(--space-3);
+    border: 0;
+    border-radius: var(--radius-md);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .agent-intro-row:not([data-checked]):hover { background-color: var(--row-hover); }
+  }
+  .agent-intro-row[data-checked] { background-color: var(--panel); box-shadow: var(--frame); }
+  .agent-intro-name { font: var(--section); }
+  .agent-intro-state { font: var(--caption); }
+  .agent-intro-state[data-ready] { color: var(--ink-follow); }
+  .agent-intro-actions [data-slot='button'] {
+    min-height: 2rem;
+    height: auto;
+    font: 525 .8125rem/1.4 var(--font-body);
+    white-space: normal;
+    padding: 6px var(--space-3);
+  }
+  @media (max-width: 32rem), (max-height: 28rem) {
+    padding: var(--space-4);
+    .agent-intro-title { font-size: 1.125rem; padding-right: 0; max-width: calc(100% - var(--space-8)); }
+    .agent-intro-head { margin-bottom: var(--space-2); }
+    .agent-intro-row { min-height: 2.5rem; padding: 6px var(--space-2); }
+    .agent-intro-actions [data-slot='button'] { padding-inline: var(--space-2); }
+  }
+  @media (max-height: 24rem) {
+    .agent-intro-row { min-height: 2rem; padding-block: var(--space-1); }
+    .agent-intro-detail { font: var(--caption); }
+  }
+}

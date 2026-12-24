@@ -1,16 +1,20 @@
-import type { MouseEvent, PropsWithChildren, ReactElement } from 'react';
+import type { SessionCache } from '../../utils/session-cache.ts';
+import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
+import type { MouseEvent, ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { FollowInput } from '../../utils/following.ts';
-import type { SearchProviders, SearchResults, SearchScope as SearchScopeId, SearchSnapshot } from '../../services/entity-search-service.ts';
-import { Children, useState, useEffect, useEffectEvent, useMemo, useRef, useCallback } from 'react';
+import type { SearchProviders, SearchSection, SearchScope as SearchScopeId, SearchSnapshot } from '../../services/entity-search-service.ts';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { useActivePage } from '../../hooks/use-active-page.ts';
 import { createPortal, flushSync } from 'react-dom';
+import { isDesktop } from '../../services/desktop.ts';
 import {
   ArrowClockwise,
+  BookOpenText,
   CaretDown,
   Funnel,
   Briefcase,
-  Buildings,
   Check,
   FileText,
   Lightbulb,
@@ -20,39 +24,53 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { InstitutionIcon } from '../ui/institution-icon.ts';
+import { Navigate, type NavigationType, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   searchAuthors,
   searchInstitutions,
   searchConcepts,
+  searchJournals,
   enrichAuthorInstitutionLocalization,
 } from '../../services/open-alex-service.ts';
 import { searchProjects } from '../../services/open-aire-service.ts';
-import { arxivSearchMiss, doiSearchMiss, searchPapersAcrossSources } from '../../services/paper-search-service.ts';
-import { searchEntities } from '../../services/entity-search-service.ts';
+import { searchPapersAcrossSources } from '../../services/paper-search-service.ts';
+import { EMPTY_SEARCH, searchEntities, searchSections } from '../../services/entity-search-service.ts';
+import { preferAffiliatedAuthorPapers, preferAffiliatedAuthors } from '../../services/affiliated-author-search.ts';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { FollowMenuItem } from '../explorer/entity-menu-items.tsx';
+import { ContextMenuCopy } from '../ui/context-menu.tsx';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '../ui/tabs.tsx';
+import { useAuth } from '../../context/auth-context.tsx';
+import { SearchLanding } from './search-landing.tsx';
+import { updateRecentSearches } from './recent-searches.ts';
+import { QueryMenuItems } from './query-menu-items.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
-import { followName, toastFollowRefused } from '../following/follow-refused-toast.ts';
-import { actionStart } from '../ui/toast.ts';
+import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import useQuickSave from '../../hooks/use-quick-save.ts';
+import { useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
+import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
-import { useOverlayHistory } from '../../hooks/use-overlay-history.ts';
+import { useOverlayHistory, useOverlayState } from '../../hooks/use-overlay-history.ts';
 import { getOpenAlexHealth } from '../../services/open-alex-client.ts';
 import {
   SECTION_SOURCES,
   SOURCE_LABELS,
-  describeSearchOutage,
   formatRetryDelay,
   joinNames,
   outageAffectsFilter,
 } from '../../utils/search-outage.ts';
-import { shouldOpenSearchOnSlash } from '../layout/search-shortcut.ts';
+import { searchShortcutTarget } from '../layout/search-shortcut.ts';
 import PaperCard from '../feed/paper-card.tsx';
 import Petri from '../onboarding/petri.tsx';
+import { ProfileMark } from '../explorer/profile-mark.tsx';
+import { AuthorPortrait } from '../explorer/directory-author.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { Button } from '../ui/button.tsx';
 import { ListRow, ListRowAuthors, PaperListRow } from '../lists/list-row.tsx';
+import { getPaperCitationCount, hasKnownPaperCitationCount } from '../../utils/entity-explorer.ts';
 import PaperOverlay from '../feed/paper-overlay.tsx';
 import PDFViewer from '../pdf/pdf-viewer.tsx';
 import { Input } from '../ui/input.tsx';
@@ -63,12 +81,14 @@ import '../feed/share-panel.css';
 import { FollowToggle } from '../ui/follow-toggle.tsx';
 import { getLocalizedInstitutionName } from '../../utils/institution-localization.ts';
 import { getProjectDisplayName } from '../../utils/entity-metadata.ts';
+import { handoverFromSearchRow, type HandoverEntity } from '../../utils/explorer-handover.ts';
 import {
   authorProminenceWeight,
   buildSearchSectionValues,
   filterRelevantSearchResults,
   getSearchSectionOrder,
   isOrganisationAuthorRecord,
+  normalizeSearchText,
   resolvePreferredSearchSection,
 } from '../../utils/search-relevance.ts';
 
@@ -83,7 +103,7 @@ const SEARCH_MIN_LOADING_MS = 180;
 // The page's deadlines, the services' own and the author enrichment included.
 // The page waits for the slowest section it shows, so the sections a reader
 // looks at less often get less.
-const PAGE_SECTION_TIMEOUTS = { papers: 6000, authors: 5000, institutions: 4500, topics: 4500, projects: 6000 };
+const PAGE_SECTION_TIMEOUTS = { papers: 6000, authors: 5000, institutions: 4500, topics: 4500, journals: 4500, projects: 6000 };
 // When OpenAlex searches come back at the latest, then why they stopped while
 // OpenAlex itself still answers (PAP-88), in that order because the strip cuts
 // its end on a narrow screen. The day's budget resets at 00:00 UTC; a new
@@ -93,14 +113,17 @@ const OPENALEX_BUDGET_PAUSE_NOTE = "Searches resume by 00:00 UTC at the latest. 
 
 // What this page asks each source, where it differs from the palette's
 // (entity-search-service.ts): its author rows carry the ORCID and prominence
-// that OpenAlex's author entities have and work bylines do not, and its
-// topics fall back to the local taxonomy rather than fail.
+// that OpenAlex's author entities have and work bylines do not (authors found
+// with an institution come without the ORCID on both), and its topics fall
+// back to the local taxonomy rather than fail.
 function pageSearchSources(language: string): SearchProviders {
   return {
     // OpenAlex, arXiv and OpenReview, merged and ranked by title match
     // (paper-search-service.ts): OpenAlex alone could not answer "llama 2".
-    papers: (query, signal) => searchPapersAcrossSources(query, { signal }),
-    authors: (query, signal) => searchAuthors(query, { signal, throwOnError: true })
+    // A person named with an institution ("Luis lopez USAL") leads with that
+    // person's papers and profile (affiliated-author-search.ts).
+    papers: (query, signal) => preferAffiliatedAuthorPapers(query, signal, () => searchPapersAcrossSources(query, { signal })),
+    authors: (query, signal) => preferAffiliatedAuthors(query, signal, () => searchAuthors(query, { signal, throwOnError: true })
       .then(results => filterRelevantSearchResults(
         query,
         // OpenAlex answers an organisation name with institution-as-author
@@ -112,12 +135,13 @@ function pageSearchSources(language: string): SearchProviders {
         // Several exact matches all score 100; prominence decides which of
         // them a reader was looking for.
         { getWeight: authorProminenceWeight },
-      ))
+      )))
       .then(results => Promise.all(
         results.map(author => enrichAuthorInstitutionLocalization(author, { timeoutMs: 1500 })),
       )),
     institutions: (query, signal) => searchInstitutions(query, { signal, throwOnError: true }),
     topics: (query, signal) => searchConcepts(query, { language, limit: 8, signal }),
+    journals: (query, signal) => searchJournals(query, { signal, throwOnError: true }),
     projects: (query, signal) => searchProjects(query, 1, { signal, throwOnError: true })
       .then(result => filterRelevantSearchResults(
         query,
@@ -127,18 +151,29 @@ function pageSearchSources(language: string): SearchProviders {
   };
 }
 
+const WEB_SUGGESTIONS = [
+  { label: 'Cosmology', query: 'Cosmology', section: 'topics', Icon: Lightbulb },
+  { label: 'MIT', query: 'Massachusetts Institute of Technology', section: 'institutions', Icon: InstitutionIcon },
+  { label: 'CRISPR Cas9', query: 'CRISPR Cas9', section: 'papers', Icon: FileText },
+  { label: 'Horizon projects', query: 'Horizon', section: 'projects', Icon: Briefcase },
+  { label: 'Geoffrey Hinton', query: 'Geoffrey Hinton', section: 'authors', Icon: Users },
+  { label: 'Quantum computing', query: 'Quantum computing', section: 'topics', Icon: TrendUp },
+] as const;
+
 const SEARCH_FILTER_OPTIONS: ReadonlyArray<{ id: SearchScopeId; label: string; Icon: typeof MagnifyingGlass }> = [
   { id: 'all', label: 'All', Icon: MagnifyingGlass },
   { id: 'papers', label: 'Papers', Icon: FileText },
-  { id: 'institutions', label: 'Institutions', Icon: Buildings },
   { id: 'authors', label: 'Authors', Icon: Users },
-  { id: 'projects', label: 'Projects', Icon: Briefcase },
   { id: 'topics', label: 'Topics', Icon: Lightbulb },
+  { id: 'institutions', label: 'Institutions', Icon: InstitutionIcon },
+  { id: 'journals', label: 'Journals', Icon: BookOpenText },
+  { id: 'projects', label: 'Projects', Icon: Briefcase },
 ];
 
 // The field already opens on a magnifier, so "everything" takes a funnel
 // rather than looking like a second search button.
-const SCOPE_OPTIONS = SEARCH_FILTER_OPTIONS.map(option => (
+// The web has no journals section (`searchSections`).
+const SCOPE_OPTIONS = SEARCH_FILTER_OPTIONS.filter(option => option.id !== 'journals').map(option => (
   option.id === 'all' ? { ...option, label: 'Everything', Icon: Funnel } : option
 ));
 
@@ -203,19 +238,6 @@ function SearchScope({ value, onChange }: { value: SearchScopeId; onChange: (id:
 
 const wait = (delayMs: number) => new Promise(resolve => setTimeout(resolve, delayMs));
 
-/**
- * Ranks the sections by moving them in the DOM, so what a screen reader hears
- * and what a keyboard walks match what everyone else sees.
- * Flexbox `order` would rank them too, but with a reading order that no
- * longer matches the visual one.
- */
-function OrderedSearchSections({ children, preferredSection }: PropsWithChildren<{ preferredSection: string | null }>) {
-  return (Children.toArray(children) as ReactElement<{ 'data-section': string }>[]).sort((left, right) => (
-    getSearchSectionOrder(left.props['data-section'], preferredSection)
-    - getSearchSectionOrder(right.props['data-section'], preferredSection)
-  ));
-}
-
 function inResultsTransition(update: () => void) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof document.startViewTransition !== 'function') {
     update();
@@ -229,31 +251,58 @@ function inResultsTransition(update: () => void) {
   return true;
 }
 
-function FollowButton({ entity, isFollowing, isPending, onToggle }: { entity: FollowInput; isFollowing: (entity: FollowInput) => boolean; isPending: (entity: FollowInput) => boolean; onToggle: (event: MouseEvent, entity: FollowInput) => void }) {
-  const following = isFollowing(entity);
-  const pending = isPending(entity);
-
-  // A ui Toggle: Base UI writes `aria-pressed` (and `data-pressed`) from
-  // `pressed`. The click still goes through `onToggle`, which stops it from
-  // reaching the row link underneath and asks the following context.
-  return (
-    <FollowToggle
-      pressed={following}
-      onClick={(event) => onToggle(event, entity)}
-      pending={pending}
-      followLabel={'Follow'}
-      followingLabel={'Following'}
-    />
-  );
+function SearchResultsPanel({ scope, children }: { scope: SearchScopeId | null; children: ReactNode }) {
+  const className = 'search-results custom-scrollbar';
+  return scope
+    ? <TabsContent className={className} value={scope}>{children}</TabsContent>
+    : <div className={className}>{children}</div>;
 }
 
-export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { onSaveToList?: (paper: Paper) => void; searchSlot: HTMLElement | null }) {
+const pdfTarget = new DesktopOverlayTarget<{ paper: Paper; menu: ReaderMenu }>();
+
+interface SearchPageProps {
+  navigationType: NavigationType;
+  onOpenPdf?: (paper: Paper, menu: ReaderMenu) => void;
+  returnedPaper?: Paper;
+  visits?: SessionCache<SearchSnapshot>;
+  onSaveToList?: (paper: Paper) => void;
+  searchSlot: HTMLElement | null;
+}
+
+export default function SearchPage(props: SearchPageProps) {
+  const { navigationType } = props;
+  const { key, search, state } = useLocation();
+  const [visit, setVisit] = useState({ key, search, index: 0 });
+  // Edits and returning to the field from the reader keep this search alive.
+  // A new search from the palette and history traversal restore their own query and paper.
+  if (isDesktop() && visit.key !== key) {
+    const refocus = navigationType === 'PUSH' && state?.focusSearch && search === visit.search;
+    const current = new URLSearchParams(search);
+    const previous = new URLSearchParams(visit.search);
+    const tabChange = !state?.paper && current.get('scope') !== previous.get('scope')
+      && current.get('q') === previous.get('q');
+    const keep = navigationType === 'REPLACE' || refocus || tabChange;
+    setVisit({ key, search, index: keep ? visit.index : visit.index + 1 });
+  }
+  const uid = useAuth().user?.uid;
+  // The router outlives the account tree, so a history entry records who
+  // searched. Another account landing on it starts from its own landing.
+  if (isDesktop() && state?.searchOwner && state.searchOwner !== uid) return <Navigate to="/search" replace />;
+  const fromPalette = navigationType === 'PUSH' && Boolean(state?.paletteSearch) && Boolean(uid) && state.searchOwner === uid;
+  return <SearchView key={visit.index} {...props} fromPalette={fromPalette} />;
+}
+
+function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchSlot, visits, navigationType, fromPalette }: SearchPageProps & { fromPalette: boolean }) {
   const navigate = useNavigate();
+  const menu = useDesktopMenu();
+  const desktop = isDesktop();
+  const uid = useAuth().user?.uid;
+  const [fade, setFade] = useState(false);
   const { language, locale } = useLanguage();
   const { trackEvent } = useAnalyticsConsent();
-  const { isFollowing, isFollowPending, toggleFollow } = useFollowing();
+  const follows = useFollowing();
   const {
-    likedPaperIds, savedPaperIds, readPaperIds,
+    likedPaperIds, savedPaperIds, readPaperIds, savedMarksPending,
     interactionIdFor, toggleLike, markNotInterested, markAsRead, unmarkAsRead, trackViewTime, trackSkip,
   } = useFeed();
   const handleSaveToList = useQuickSave(onSaveToList, 'search');
@@ -265,34 +314,55 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   // with the paper itself, which opens below.
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
+  const leaving = useIsPageLeaving();
   const [query, setQuery] = useState(() => searchParams.get('q')?.trim() || '');
-  const [isSearching, setIsSearching] = useState(() => Boolean(searchParams.get('q')?.trim()));
-  const [hasSearched, setHasSearched] = useState(false);
+  const activeSearchFilter: SearchScopeId = searchSections().find(section => section === searchParams.get('scope')) ?? 'all';
+  const visitKey = JSON.stringify([location.key, query.trim(), activeSearchFilter]);
+  const [restored] = useState(() => visits?.get(visitKey));
+  const restoredQuery = useRef(restored ? query : null);
+  const settledSearchRef = useRef<{ term: string; snapshot: SearchSnapshot } | null>(restored ? { term: query.trim(), snapshot: restored } : null);
+  const queryOwner = useRef(fromPalette && !restored ? uid : undefined);
+  const [answer, setAnswer] = useState(restored ?? EMPTY_SEARCH);
+  const [isSearching, setIsSearching] = useState(() => Boolean(query && !restored));
+  const [hasSearched, setHasSearched] = useState(Boolean(restored));
   const [searchIntent, setSearchIntent] = useState<string | null>(null);
-  const activeSearchFilter: SearchScopeId = SEARCH_FILTER_OPTIONS.find(option => option.id === searchParams.get('scope'))?.id ?? 'all';
-  const writeSearchUrl = (term: string, scope: SearchScopeId) => {
+  const writeSearchUrl = (term: string, scope: SearchScopeId, replace = true) => {
     const next = new URLSearchParams({ ...(term && { q: term }), ...(scope !== 'all' && { scope }) });
-    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+    if (next.toString() === searchParams.toString()) return;
+    // Editing a search from the reader updates this visit in place, keeping
+    // its Back button and the entry that owns the parked paper.
+    const state = desktop && location.state?.fromReader && location.state.focusSearch ? location.state : undefined;
+    setSearchParams(next, { replace, state: desktop && term && uid ? { ...state, searchOwner: uid } : state });
   };
-  const syncSearchUrl = useEffectEvent((term: string) => writeSearchUrl(term, activeSearchFilter));
-  const [searchIssue, setSearchIssue] = useState<ReturnType<typeof describeSearchOutage>>(null);
+  const [searchIssue, setSearchIssue] = useState(() => restored ? searchPageIssue(restored.issues, getOpenAlexHealth(), Date.now()) : null);
 
-  const [paperResults, setPaperResults] = useState<SearchResults['papers']>([]);
-  const [authorResults, setAuthorResults] = useState<SearchResults['authors']>([]);
-  const [institutionResults, setInstitutionResults] = useState<SearchResults['institutions']>([]);
-  const [conceptResults, setConceptResults] = useState<SearchResults['topics']>([]);
-  const [projectResults, setProjectResults] = useState<SearchResults['projects']>([]);
+  const { papers: paperResults, authors: authorResults, institutions: institutionResults, topics: conceptResults, journals: journalResults, projects: projectResults } = answer.results;
+
+  useLayoutEffect(() => {
+    if (hasSearched && !isSearching && (!answer.issues.length || Object.values(answer.results).some(rows => rows.length))) {
+      visits?.set(visitKey, answer);
+    }
+  }, [answer, hasSearched, isSearching, visits, visitKey]);
 
   // The palette hands over a paper that has no public page of its own
   // (`searchPaperDestination`): it opens here, over the results it came from.
   const handedPaper = (location.state as { paper?: Paper } | null)?.paper;
-  const [selectedPaper, setSelectedPaper] = useState<Paper | null>(() => handedPaper ?? null);
+  const [selectedPaper, setSelectedPaper] = useState<Paper | null>(() => returnedPaper ?? handedPaper ?? null);
+  // A restored card opens after its retained reader closes; mounting its modal now would hide the reader.
+  const [readerReturn, setReaderReturn] = useState({ paper: returnedPaper, deferred: Boolean(returnedPaper) });
+  if (returnedPaper !== readerReturn.paper) {
+    setReaderReturn({ paper: returnedPaper, deferred: Boolean(returnedPaper) && (readerReturn.deferred || !selectedPaper) });
+    if (returnedPaper) setSelectedPaper(returnedPaper);
+  }
   // Once only: left in the history entry, the paper would open again on every
   // return to this page, after the reader had closed it.
   useEffect(() => {
-    if (handedPaper) void navigate({ search: location.search }, { replace: true, state: null });
-  }, [handedPaper, location.search, navigate]);
-  const [pdfOpen, setPdfOpen] = useState<{ paper: Paper; menu: ReaderMenu } | null>(null);
+    if (!handedPaper) return;
+    const searchOwner = (location.state as { searchOwner?: string } | null)?.searchOwner;
+    void navigate({ search: location.search }, { replace: true, state: searchOwner ? { searchOwner } : null });
+  }, [handedPaper, location.search, location.state, navigate]);
+  const restorePdfCard = useCallback(({ paper }: { paper: Paper }) => setSelectedPaper(paper), []);
+  const [pdfOpen, setPdfOpen, reopen] = useOverlayState(pdfTarget, restorePdfCard);
   const pdfPaper = pdfOpen?.paper ?? null;
   // Back closes this PDF viewer instead of leaving PaperTok: see use-overlay-history.ts.
   // Through the viewer's own close, the one the X uses — it owns `open` and
@@ -304,8 +374,8 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   const requestPdfClose = useCallback(() => {
     if (pdfCloseRef.current) pdfCloseRef.current();
     else setPdfOpen(null);
-  }, []);
-  useOverlayHistory(Boolean(pdfPaper), requestPdfClose, 'pdf');
+  }, [setPdfOpen]);
+  useOverlayHistory(Boolean(pdfPaper), requestPdfClose, 'pdf', reopen);
   // The paper the reader came here for goes back where they chose it when it
   // closes. Left here they were shown a results list they never asked for:
   // they had picked the paper in the palette, over another page.
@@ -336,22 +406,15 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   }
 
   
-  const timeoutRef = useRef<number | null>(null);
   // The search of the current query. Aborting its controller is what ends it:
   // every path that starts another one, or clears the query, aborts it first.
-  const requestRef = useRef<SearchRun | null>(null);
-  const transitionTermRef = useRef<string | null>(null);
-  const getInteractionState = useCallback((paper: Paper) => ({
-    isLiked: likedPaperIds.has(paper.id),
-    isSaved: savedPaperIds.has(paper.id),
-    isRead: readPaperIds.has(interactionIdFor(paper)!),
-  }), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
+  const requestRef = useRef<(SearchRun & { term: string }) | null>(null);
+  const suggestedTermRef = useRef<string | null>(null);
+  const getInteractionState = useCallback((paper: Paper) => interactionMarksOf(
+    paper, { liked: likedPaperIds, saved: savedPaperIds, read: readPaperIds }, interactionIdFor,
+  ), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
   const clearResults = useCallback(() => {
-    setPaperResults([]);
-    setAuthorResults([]);
-    setInstitutionResults([]);
-    setConceptResults([]);
-    setProjectResults([]);
+    setAnswer(EMPTY_SEARCH);
   }, []);
 
   const pageSources = useMemo(() => pageSearchSources(language), [language]);
@@ -363,32 +426,30 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
   const commit = useCallback((snapshot: SearchSnapshot) => {
     // Read before the paint, as the wait it names counts from the failure.
     const issue = searchPageIssue(snapshot.issues, getOpenAlexHealth(), Date.now());
-    setPaperResults(snapshot.results.papers);
-    setAuthorResults(snapshot.results.authors);
-    setInstitutionResults(snapshot.results.institutions);
-    setConceptResults(snapshot.results.topics);
-    setProjectResults(snapshot.results.projects);
+    setAnswer(snapshot);
     setSearchIssue(issue);
     setIsSearching(false);
   }, []);
 
-  const performSearch = useCallback(async (searchTerm: string, scope: SearchScopeId) => {
+  const performSearch = useCallback(async (searchTerm: string, scope: SearchScopeId, previous?: SearchSnapshot) => {
     const searchStartedAt = Date.now();
     requestRef.current?.controller.abort();
     const controller = new AbortController();
-    const run: SearchRun = {
+    const run: SearchRun & { term: string } = {
       controller,
       scope,
+      term: searchTerm,
       // The page paints once, below, so the running snapshot goes unread.
       search: searchEntities(searchTerm, {
-        signal: controller.signal, sources: pageSources, timeouts: PAGE_SECTION_TIMEOUTS, onUpdate: () => {},
+        previous, signal: controller.signal, sources: pageSources, timeouts: PAGE_SECTION_TIMEOUTS, onUpdate: () => {},
       }),
     };
     requestRef.current = run;
+    if (previous && run.search.settled(scope)) return;
 
-    setIsSearching(true);
+    setIsSearching(!previous);
     setHasSearched(true);
-    setSearchIssue(null);
+    if (!previous) setSearchIssue(null);
 
     // One settle, for what the scope shows. Every source is bounded by its own
     // deadline, so this waits at most as long as the slowest and then commits
@@ -399,17 +460,19 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
       0,
       SEARCH_MIN_LOADING_MS - (Date.now() - searchStartedAt),
     );
-    if (remainingMinimumDelay > 0) await wait(remainingMinimumDelay);
+    if (!isDesktop() && remainingMinimumDelay > 0) await wait(remainingMinimumDelay);
     if (run.controller.signal.aborted) return;
     // Unless the reader has opened another scope meanwhile: its own answer
     // paints then (handleSearchFilterChange). This one, with that scope's
     // sections still pending, would paint and announce an empty page under it.
     if (scopeAnswerPaints(run, scope)) {
-      const transition = transitionTermRef.current === searchTerm;
-      transitionTermRef.current = null;
-      if (transition) inResultsTransition(() => commit(snapshot));
+      const transition = suggestedTermRef.current === searchTerm;
+      suggestedTermRef.current = null;
+      settledSearchRef.current = { term: searchTerm, snapshot };
+      if (!isDesktop() && transition) inResultsTransition(() => commit(snapshot));
       else commit(snapshot);
     }
+    if (previous) return;
     const resultCount = Object.values(snapshot.results).reduce((total, list) => total + list.length, 0);
 
     // After the commit, never before: with the whole page behind the pending
@@ -419,76 +482,109 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
       search_type: scope,
       result_count: resultCount,
       has_results: resultCount > 0,
-      query: searchTerm,
     });
   }, [commit, pageSources, trackEvent]);
 
-  // The scope as it stands when the debounce fires, not when the query changed.
-  const startSearch = useEffectEvent((term: string) => performSearch(term, activeSearchFilter));
+  // A page can leave and return within the slide without remounting. Only
+  // defer the edit whose timer fired offscreen. A settled search stays put.
+  const present = useActivePage();
+  const deferredTerm = useRef<string | null>(null);
+  const applyQuery = useEffectEvent((term: string, previous?: SearchSnapshot) => {
+    if (desktop && (!present || leaving())) {
+      deferredTerm.current = term;
+      return;
+    }
+    deferredTerm.current = null;
+    // Use the scope as it stands when the debounce fires.
+    if (term) void performSearch(term, activeSearchFilter, previous);
+    else {
+      settledSearchRef.current = null;
+      clearResults();
+      setIsSearching(false);
+      setHasSearched(false);
+      setSearchIssue(null);
+    }
+    if (!previous) writeSearchUrl(term, activeSearchFilter);
+  });
 
   useEffect(() => {
-    if (!query.trim()) {
-      requestRef.current?.controller.abort();
-      const resetStateTimeout = setTimeout(() => {
-        syncSearchUrl('');
-        clearResults();
-        setIsSearching(false);
-        setHasSearched(false);
-        setSearchIssue(null);
-      }, 0);
-      return () => clearTimeout(resetStateTimeout);
-    }
-
+    const term = query.trim();
     requestRef.current?.controller.abort();
-    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-
-    timeoutRef.current = setTimeout(() => {
-      void startSearch(query.trim());
-      syncSearchUrl(query.trim());
-    }, SEARCH_DEBOUNCE_MS);
-
+    const previous = term
+      ? (settledSearchRef.current?.term === term
+        ? settledSearchRef.current.snapshot
+        : restoredQuery.current === query ? restored : undefined)
+      : undefined;
+    if (previous) applyQuery(term, previous);
+    const immediate = !term || (desktop && suggestedTermRef.current === term);
+    const timer = previous ? undefined : window.setTimeout(
+      () => applyQuery(term), immediate ? 0 : SEARCH_DEBOUNCE_MS,
+    );
     return () => {
-      clearTimeout(timeoutRef.current!);
+      window.clearTimeout(timer);
+      deferredTerm.current = null;
       requestRef.current?.controller.abort();
     };
-  }, [clearResults, query]);
+  }, [desktop, query, restored]);
 
-  const handleToggleFollow = async (e: MouseEvent, entity: FollowInput) => {
+  useEffect(() => {
+    if (present && deferredTerm.current !== null) applyQuery(deferredTerm.current);
+  }, [present]);
+
+  const handleToggleFollow = (e: MouseEvent, entity: FollowInput, current = follows) => {
     e.stopPropagation();
-    const following = isFollowing(entity);
-    const startedAt = actionStart();
-    try {
-      await toggleFollow(entity);
-    } catch (error) {
-      toastFollowRefused(error, { name: followName(entity), following, startedAt });
-    }
+    return toggleFollowWithNotice(current, entity);
   };
+
+  const followActions = (entity: FollowInput, name = entity.displayName) => ({
+    actions: <FollowToggle showLabel={desktop} pressed={follows.isFollowing(entity)} pending={follows.isFollowPending(entity)}
+      onClick={event => { void handleToggleFollow(event, entity); }} followLabel="Follow" followingLabel="Following" />,
+    menuItems: (trigger: HTMLElement) => (
+      <>
+        {name && <ContextMenuCopy value={name}>Copy name</ContextMenuCopy>}
+        <FollowMenuItem entity={entity} onClick={(event, current) => { if (trigger.isConnected) void handleToggleFollow(event, entity, current); }} />
+      </>
+    ),
+  });
 
   const orcidMatch = query.match(/\b(\d{4}-\d{4}-\d{4}-\d{3}[\dX])\b/i);
   const cleanOrcid = orcidMatch ? orcidMatch[1].toUpperCase() : null;
 
-  const { hasResults, hasVisibleResults, visibleResultCount } = visibleSearchResults({
-    scope: activeSearchFilter,
+  const counts = {
     papers: paperResults.length,
     authors: authorResults.length,
     institutions: institutionResults.length,
     topics: conceptResults.length,
+    journals: journalResults.length,
     projects: projectResults.length,
     cleanOrcid,
-  });
+  };
+  const { hasResults, hasVisibleResults, visibleResultCount } = visibleSearchResults({ ...counts, scope: activeSearchFilter });
+  const total = visibleSearchResults({ ...counts, scope: 'all' }).visibleResultCount;
+  const tabCount = (scope: SearchScopeId) => {
+    if (answer === EMPTY_SEARCH) return null;
+    if (scope === 'all') return answer.pending.length ? null : total;
+    if (answer.pending.includes(scope)) return null;
+    const count = visibleSearchResults({ ...counts, scope }).visibleResultCount;
+    return !count && answer.issues.some(issue => issue.section === scope) ? null : count;
+  };
   const activeFilterOption = SEARCH_FILTER_OPTIONS.find(option => option.id === activeSearchFilter)
     || SEARCH_FILTER_OPTIONS[0];
+
+  useEffect(() => {
+    if (desktop && uid && uid === queryOwner.current && !isSearching && hasVisibleResults) {
+      updateRecentSearches(uid, query);
+      queryOwner.current = undefined;
+    }
+  }, [desktop, hasVisibleResults, isSearching, query, uid]);
 
   const searchPending = Boolean(query.trim()) && isSearching;
 
   // The exact copy the visible empty state renders below, shared with the
   // hidden live region so the two can never say different things.
-  // A pasted arXiv link, id or DOI that found no paper says why.
-  const identifierMiss = arxivSearchMiss(query, activeSearchFilter) ?? doiSearchMiss(query, activeSearchFilter);
-  const emptyResultsMessage = identifierMiss
-    ?? (hasResults && activeSearchFilter !== 'all'
-      ? (`No ${activeFilterOption.label.toLowerCase()} found for "${query}"`)
-      : (`No results found for "${query}"`));
+  const emptyResultsMessage = hasResults && activeSearchFilter !== 'all'
+    ? (`No ${activeFilterOption.label.toLowerCase()} found for "${query}"`)
+    : (`No results found for "${query}"`);
 
   /**
    * The settled outcome of a search: how many results this filter is
@@ -535,13 +631,14 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
     sectionValues: buildSearchSectionValues({
       papers: paperResults,
       topics: conceptResults,
+      journals: journalResults,
       authors: authorResults,
       institutions: institutionResults,
       projects: projectResults,
     }),
   }), [
     query, searchIntent, paperResults,
-    conceptResults, authorResults, institutionResults, projectResults,
+    conceptResults, authorResults, institutionResults, journalResults, projectResults,
   ]);
 
   // The notice outlives the search that raised it, so the countdown has to keep
@@ -628,46 +725,32 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
       // Short enough for the one-line strip on a 320 px screen.
       ? 'OpenAlex searches paused'
       : `${outageSourceNames} did not respond`;
-  const suggestedQueries: { label: string; icon: ReactElement; query: string; section: SearchScopeId }[] = [
-    {
-      label: 'Cosmology',
-      icon: <Lightbulb size={14} />,
-      query: 'Cosmology',
-      section: 'topics',
-    },
-    {
-      label: 'MIT',
-      icon: <Buildings size={14} />,
-      query: 'Massachusetts Institute of Technology',
-      section: 'institutions',
-    },
-    {
-      label: 'CRISPR Cas9',
-      icon: <FileText size={14} />,
-      query: 'CRISPR Cas9',
-      section: 'papers',
-    },
-    {
-      label: 'Horizon projects',
-      icon: <Briefcase size={14} />,
-      query: 'Horizon',
-      section: 'projects',
-    },
-    {
-      label: 'Geoffrey Hinton',
-      icon: <Users size={14} />,
-      query: 'Geoffrey Hinton',
-      section: 'authors',
-    },
-    {
-      label: 'Quantum computing',
-      icon: <TrendUp size={14} />,
-      query: 'Quantum computing',
-      section: 'topics',
-    },
-  ];
+  const landing = !query.trim() && !isSearching;
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const paperFocus = useRef<'result' | 'query' | 'unchanged'>('result');
+  // An edit keeps the field or tab in charge of focus. A search command
+  // requests the field. Neither is the Back action of a paper opened by the palette.
+  const showResults = (focus: 'query' | 'unchanged') => {
+    if (selectedPaper) {
+      paperFocus.current = focus;
+      setSelectedPaper(null);
+    } else if (focus === 'query') searchInputRef.current?.focus({ preventScroll: true });
+  };
+
+  const openEntity = (type: 'author' | 'institution' | 'topic', row: HandoverEntity) => {
+    const id = String(row.id).split('/').pop()!;
+    void navigate(`/explorer/${type}/${encodeURIComponent(id)}`, {
+      state: desktop ? { entityType: type, entity: handoverFromSearchRow(type, row) } : null,
+    });
+  };
 
   const updateQuery = (nextQuery: string, intent: string | null = null, filter: SearchScopeId = activeSearchFilter) => {
+    if (desktop) showResults('unchanged');
+    queryOwner.current = uid;
+    setFade(false);
+    restoredQuery.current = null;
+    settledSearchRef.current = null;
+    if (!intent) suggestedTermRef.current = null;
     requestRef.current?.controller.abort();
     clearResults();
     setQuery(nextQuery);
@@ -680,80 +763,306 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
 
   const handleSuggestedSearch = (suggestion: { query: string; section: SearchScopeId }) => {
     const animated = inResultsTransition(() => updateQuery(suggestion.query, suggestion.section, suggestion.section));
-    transitionTermRef.current = animated ? suggestion.query.trim() : null;
+    suggestedTermRef.current = animated ? suggestion.query.trim() : null;
   };
 
   const handleSearchFilterChange = (filterId: SearchScopeId) => {
-    setSearchIntent(filterId === 'all' ? null : filterId);
-    writeSearchUrl(searchParams.get('q') ?? '', filterId);
-    // Only the answer for the scope on screen paints (search-page-run.ts).
-    openSearchScope(requestRef.current, filterId, commit, () => setIsSearching(true));
+    if (desktop) {
+      showResults('unchanged');
+      setFade(false);
+    } else setSearchIntent(filterId === 'all' ? null : filterId);
+    writeSearchUrl(query.trim(), filterId, !desktop);
   };
+
+  // History traversal and tab activation share the same in-flight search.
+  useLayoutEffect(() => {
+    const run = requestRef.current;
+    if (run && run.scope !== activeSearchFilter) {
+      openSearchScope(run, activeSearchFilter, snapshot => {
+        settledSearchRef.current = { term: run.term, snapshot };
+        commit(snapshot);
+      }, () => setIsSearching(true));
+    }
+  }, [activeSearchFilter, commit]);
 
   const clearSearch = () => {
     updateQuery('', null, 'all');
   };
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  // Focus goes back to the field: the control that was pressed unmounts while
-  // the search runs.
+  // A reader or Similar can leave the destination inert until its route commits.
+  const focusedVisit = useRef<string | null>(null);
+  const focusOnArrival = useEffectEvent(() => {
+    // Taking the title bar away for the reader, or giving it back, moves
+    // the field. Neither is another request to dismiss the selected paper.
+    if (focusedVisit.current === location.key || leaving()) return;
+    focusedVisit.current = location.key;
+    if (!returnedPaper) showResults('query');
+  });
   useEffect(() => {
-    const focusField = (event: KeyboardEvent) => {
-      const field = searchInputRef.current;
-      if (!field?.isConnected || !shouldOpenSearchOnSlash(event, document)) return;
-      event.preventDefault();
-      field.focus();
-    };
-    window.addEventListener('keydown', focusField);
-    return () => window.removeEventListener('keydown', focusField);
+    // The title bar mounts its portal after the reader gives up the slot.
+    // Focusing the temporary inline input loses focus when it is replaced.
+    if (!desktop || !location.state?.focusSearch || navigationType === 'REPLACE' || (location.state.fromReader && !searchSlot)) return;
+    const frame = requestAnimationFrame(() => focusOnArrival());
+    return () => cancelAnimationFrame(frame);
+  }, [desktop, location.key, location.state, searchSlot, navigationType]);
+
+  const focusField = useEffectEvent((event: KeyboardEvent) => {
+    if (leaving()) return;
+    const field = searchInputRef.current;
+    const target = searchShortcutTarget(event, document, desktop, true);
+    if (!field?.isConnected || !target || target === 'palette') return;
+    event.preventDefault();
+    if (target === 'page') showResults('query');
+    else field.focus();
+  });
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => focusField(event);
+    window.addEventListener('keydown', listen);
+    return () => window.removeEventListener('keydown', listen);
   }, []);
   const retrySearch = () => {
+    setFade(false);
+    settledSearchRef.current = null;
     void performSearch(query.trim(), activeSearchFilter);
     searchInputRef.current?.focus();
   };
 
-  return (
-    <main className="search-page-container">
-      <h1 className="visually-hidden">{'Search PaperTok'}</h1>
-      {searchSlot && createPortal(
-        <div className={`search-input-wrapper ${searchPending ? 'is-searching' : ''}`}>
-          <MagnifyingGlass className="search-icon" size={15} />
-          <Input
-            type="search"
-            className="search-input"
-            placeholder={'Search PaperTok...'}
-            aria-label={'Search PaperTok'}
-            ref={searchInputRef}
-            value={query}
-            onChange={(event) => updateQuery(event.target.value)}
-            onKeyDown={(event) => {
-              // Taken, so the same Escape does not also put away an error toast.
-              if (event.key === 'Escape' && query) {
-                event.preventDefault();
-                clearSearch();
-              }
-            }}
-            autoComplete="off"
-            autoFocus
-          />
-          {/* Mounted with the field, so the wait is spoken; the results
-              region shows it, so the field draws nothing for it. */}
-          <span className="visually-hidden" role="status">{searchPending ? 'Searching' : ''}</span>
-          {query && (
-            <button
-              type="button"
-              className="search-clear-btn"
-              onClick={() => { clearSearch(); searchInputRef.current?.focus(); }}
-              aria-label={'Clear search'}
-              title={'Clear search'}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
+  const field = (
+    <div className={`search-input-wrapper ${searchPending ? 'is-searching' : ''}`}>
+      <MagnifyingGlass className="search-icon" size={15} />
+      <Input
+        type="search"
+        className="search-input"
+        placeholder={'Search PaperTok...'}
+        aria-label={'Search PaperTok'}
+        ref={searchInputRef}
+        value={query}
+        onChange={(event) => updateQuery(event.target.value)}
+        onKeyDown={(event) => {
+          // Taken, so the same Escape does not also put away an error toast.
+          if (event.key === 'Escape' && query) {
+            event.preventDefault();
+            clearSearch();
+          }
+        }}
+        autoComplete="off"
+        autoFocus={!desktop || !selectedPaper}
+      />
+      {/* Mounted with the field, so the wait is spoken; the results
+          region shows it, so the field draws nothing for it. */}
+      <span className="visually-hidden" role="status">{searchPending ? 'Searching' : ''}</span>
+      {query && (
+        <button
+          type="button"
+          className="search-clear-btn"
+          onClick={() => { clearSearch(); searchInputRef.current?.focus(); }}
+          aria-label={'Clear search'}
+          title={'Clear search'}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
+      {!desktop && <>
+        <span className="search-scope-rule" aria-hidden="true" />
+        <SearchScope value={activeSearchFilter} onChange={handleSearchFilterChange} />
+      </>}
+    </div>
+  );
+  const suggestions = (
+    <div className="search-suggestions">
+      <div className="search-suggestions-grid" role="group" aria-label={'Suggested searches'}>
+        {WEB_SUGGESTIONS.map(item => (
+          <button
+            type="button"
+            key={item.label}
+            {...menu('Search actions', trigger => <QueryMenuItems query={item.query} search={() => { if (trigger.isConnected) trigger.click(); }} />)}
+            onClick={() => handleSuggestedSearch(item)}
+            className="search-suggestion-chip"
+          >
+            <item.Icon size={14} />
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderSections = () => {
+    const sections: Record<SearchSection, { title: string; rows: ReactNode[] }> = {
+      institutions: { title: 'Universities and institutions', rows: institutionResults.map((inst) => (
+        <ListRow
+          key={inst.id}
+          visual={desktop && <span className="search-visual" aria-hidden><ProfileMark type="institution" entity={inst} size={36} iconSize={19} /></span>}
+          title={getLocalizedInstitutionName(inst)}
+          onOpen={() => openEntity('institution', inst)}
+          {...followActions({
+            type: 'institution',
+            id: inst.id,
+            displayName: inst.display_name,
+            source: inst._metadataSource || 'ror',
+            externalIds: { ror: inst.ror || inst.id },
+            metadata: { localizedNames: inst.localized_names },
+          }, getLocalizedInstitutionName(inst))}
+        >
+          <p className="list-row-byline">{inst.country_code || 'Unknown country'}</p>
+        </ListRow>
+      )) },
+      projects: { title: 'Research projects', rows: projectResults.map((project) => (
+        <ListRow
+          key={project.id}
+          visual={desktop && <span className="search-visual" aria-hidden><Briefcase size={19} /></span>}
+          title={getProjectDisplayName(project)}
+          onOpen={() => { void navigate(`/explorer/project/${encodeURIComponent(project.id!)}?name=${encodeURIComponent(getProjectDisplayName(project))}&funder=${encodeURIComponent(project.funder)}`); }}
+          {...followActions({ type: 'project', id: project.id, displayName: getProjectDisplayName(project), source: 'openaire', metadata: { funder: project.funder } })}
+        >
+          {(project.funder || project.budget !== undefined) && (
+            <p className="list-row-byline">
+              {desktop && project.funder ? project.funder : projectByline(project.funder, project.budget, project.currency, locale)}
+            </p>
           )}
-          {/* The scope is part of the query, so it is chosen inside the field. */}
-          <span className="search-scope-rule" aria-hidden="true" />
-          <SearchScope value={activeSearchFilter} onChange={handleSearchFilterChange} />
-        </div>,
-        searchSlot,
+        </ListRow>
+      )) },
+      journals: { title: 'Journals', rows: journalResults.map((journal) => (
+        <ListRow
+          key={journal.id}
+          visual={<span className="search-visual" aria-hidden><ProfileMark type="journal" id={journal.id} size={36} iconSize={19} /></span>}
+          title={journal.display_name}
+          onOpen={() => { void navigate(`/explorer/source/${journal.id.split('/').pop()}`); }}
+          {...followActions({ type: 'journal', id: journal.id, displayName: journal.display_name, source: 'openalex' })}
+        >
+          {journal.publisher && <p className="list-row-byline">{journal.publisher}</p>}
+        </ListRow>
+      )) },
+      topics: { title: 'Topics and areas', rows: conceptResults.map((concept) => (
+        <ListRow
+          key={concept.id}
+          visual={desktop && <span className="search-visual" aria-hidden><Lightbulb size={19} /></span>}
+          title={concept.display_name}
+          onOpen={() => openEntity('topic', concept)}
+          {...followActions({
+            type: 'topic',
+            id: concept.id,
+            displayName: concept.display_name,
+            source: concept._localTopic ? 'papertok' : 'openalex',
+            metadata: {
+              categoryIds: concept.categoryIds,
+              // Persisted on the follow; the key predates the
+              // English-only interface and stays for the readers.
+              labelEn: concept.label,
+            },
+          })}
+        >
+          {(concept._localTopic ? concept.parent_display_name : concept.field_display_name) && (
+            <p className="list-row-byline">{concept._localTopic ? concept.parent_display_name : concept.field_display_name}</p>
+          )}
+        </ListRow>
+      )) },
+      authors: { title: 'Authors', rows: authorResults.map((author) => (
+        <ListRow
+          key={author.id}
+          visual={desktop && <AuthorPortrait author={author} />}
+          title={author.display_name}
+          onOpen={() => openEntity('author', author)}
+          {...followActions({ type: 'author', id: author.id, displayName: author.display_name, source: 'openalex', externalIds: { orcid: author.orcid } })}
+        >
+          <p className="list-row-byline">
+            {getLocalizedInstitutionName(author.institutionData || { display_name: author.institution }) || ('Unknown institution')}
+          </p>
+        </ListRow>
+      )) },
+      papers: { title: 'Publications', rows: paperResults.map((paper) => {
+        const citations = desktop && hasKnownPaperCitationCount(paper) ? getPaperCitationCount(paper) : null;
+        return (
+          <PaperListRow key={paper.id} paper={paper} showField={!desktop}
+            aside={citations === null ? undefined : `${citations.toLocaleString(locale)} ${citations === 1 ? 'citation' : 'citations'}`}
+            onOpen={() => {
+              // A result can open before the search command's focus frame runs.
+              focusedVisit.current = location.key;
+              setSelectedPaper(paper);
+            }}
+            onOrganize={() => onSaveToList(paper)}>
+            {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors byline={desktop} paper={paper} />}
+          </PaperListRow>
+        );
+      }) },
+    };
+    const direct = cleanOrcid && (activeSearchFilter === 'all' || activeSearchFilter === 'authors') && (
+      <div className="search-section">
+        <h3 className="search-section-title">{'Direct ORCID search'}</h3>
+        <ListRow
+          meta={desktop ? [cleanOrcid] : ['ORCID', cleanOrcid]}
+          title={'View ORCID profile'}
+          menuItems={() => <ContextMenuCopy value={cleanOrcid}>Copy ORCID iD</ContextMenuCopy>}
+          onOpen={() => { void navigate(`/explorer/author/https%3A%2F%2Forcid.org%2F${cleanOrcid}`); }}
+        >
+          <p className="list-row-byline">{'Explore the author and their work through a verified unique identifier'}</p>
+        </ListRow>
+      </div>
+    );
+    const keys = searchSections()
+      .filter(id => activeSearchFilter === 'all' || id === activeSearchFilter)
+      .sort((a, b) => getSearchSectionOrder(a, preferredSection) - getSearchSectionOrder(b, preferredSection));
+    const group = (id: SearchSection, title: string, rows: ReactNode[]) => rows.length > 0 && (
+      <div key={title} className="search-section" data-section={id}>
+        <h3 className="search-section-title">{title}</h3>
+        {rows}
+      </div>
+    );
+    const section = (id: SearchSection) => group(id, sections[id].title, sections[id].rows);
+    if (!desktop) return <>{direct}{keys.map(section)}</>;
+
+    const normalized = normalizeSearchText(query);
+    const preferred = keys.find(id => id === preferredSection && id !== 'papers');
+    let best;
+    if (preferred && normalized) {
+      const index = preferred === 'authors'
+        ? authorResults.findIndex(author => normalizeSearchText(author.display_name) === normalized)
+        : answer.results[preferred].findIndex(row =>
+          buildSearchSectionValues({ [preferred]: [row] })[preferred].some(value => normalizeSearchText(value) === normalized));
+      if (index >= 0) best = group(preferred, 'Best match', sections[preferred].rows.splice(index, 1));
+    }
+    if (activeSearchFilter !== 'all') return <>{direct}{best}{keys.map(section)}</>;
+    const papers = section('papers');
+    const entities = keys.filter(id => id !== 'papers' && sections[id].rows.length);
+    return <>
+      {(best || papers) && <div className="search-column">{best}{papers}</div>}
+      {(direct || entities.length > 0) && <div className="search-column">{direct}{entities.map(section)}</div>}
+    </>;
+  };
+
+  const content = (
+    <>
+      <h1 className="visually-hidden">{'Search PaperTok'}</h1>
+      {searchSlot && (!desktop || present) && createPortal(field, searchSlot)}
+      {desktop && (
+        <div className="search-head" data-landing={landing || undefined}>
+          {!searchSlot && field}
+          {landing ? (
+            <SearchLanding key={uid} uid={uid} focusField={() => searchInputRef.current?.focus()}
+              run={(term, pointer, scope = 'all') => {
+                updateQuery(term, null, scope);
+                setFade(pointer);
+                suggestedTermRef.current = term;
+                searchInputRef.current?.focus({ preventScroll: true });
+              }} />
+          ) : (
+            <>
+              <div className="search-summary">
+                <h2 dir="auto">{query.trim()}</h2>
+                {answer !== EMPTY_SEARCH && <span>{total} {total === 1 ? 'result' : 'results'}</span>}
+              </div>
+              <div className="search-tabs">
+                <TabsList variant="pill" aria-label="Search results">
+                  {SEARCH_FILTER_OPTIONS.map(({ id, label }) => {
+                    const count = tabCount(id);
+                    return <TabsTrigger key={id} value={id} disabled={id !== 'all' && count === 0}>
+                      {label} <span>{count ?? '—'}</span>
+                    </TabsTrigger>;
+                  })}
+                </TabsList>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {/* Shown on the scopes the outage is actually true for. Switching to
@@ -781,36 +1090,19 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
         </div>
       )}
 
-      <div className="search-results custom-scrollbar">
+      <p className="visually-hidden" role="status" aria-live="polite">{resultAnnouncement}</p>
+      {(!desktop || !landing) && <SearchResultsPanel scope={desktop ? activeSearchFilter : null}>
         <div
           className="search-results-list"
           aria-busy={searchPending}
         >
-            {/* Persistent: mounted before any search ever runs, so only its
-                text changes and a screen reader actually hears the outcome. */}
-            <p className="visually-hidden" role="status" aria-live="polite">{resultAnnouncement}</p>
-            {!query.trim() && !isSearching && (
+            {!desktop && landing && (
               <div className="search-initial-state">
                 <div className="search-initial-hero">
                   <Petri pose="compass" className="search-initial-petri" />
                   <h2>{'Explore knowledge'}</h2>
                 </div>
-                
-                <div className="search-suggestions">
-                  <div className="search-suggestions-grid" role="group" aria-label={'Suggested searches'}>
-                    {suggestedQueries.map(item => (
-                      <button
-                        type="button"
-                        key={item.label}
-                        onClick={() => handleSuggestedSearch(item)}
-                        className="search-suggestion-chip"
-                      >
-                        {item.icon}
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {suggestions}
               </div>
             )}
 
@@ -867,7 +1159,13 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
                 what the old blanket `!searchIssue` guard did. */}
             {!hasVisibleResults && query && hasSearched && !searchPending
               && !outageAffectsFilter(searchIssue, activeSearchFilter) && (
-              <div className="search-empty">
+              desktop ? <EmptyState className="search-empty" icon as="h3" art={<MagnifyingGlass size={26} />}
+                title={emptyResultsMessage} actions={<Button variant="outline" size="sm"
+                  onClick={() => { clearSearch(); searchInputRef.current?.focus(); }}>Clear search</Button>}>
+                {hasResults && activeSearchFilter !== 'all'
+                  ? 'Try another filter or search term.'
+                  : 'Try a different search term.'}
+              </EmptyState> : <div className="search-empty">
                 <MagnifyingGlass size={40} className="search-empty-icon" />
                 <p>{emptyResultsMessage}</p>
                 <span>{hasResults && activeSearchFilter !== 'all'
@@ -877,178 +1175,39 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
             )}
 
             {hasVisibleResults && !searchPending && (
-              <div key={activeSearchFilter} className="search-filtered-results">
-                {/* Direct ORCID */}
-                {cleanOrcid && (activeSearchFilter === 'all' || activeSearchFilter === 'authors') && (
-                  <div className="search-section" style={{ order: 0 }}>
-                    <h3 className="search-section-title">{'Direct ORCID search'}</h3>
-                    <ListRow
-                      meta={['ORCID', cleanOrcid]}
-                      title={'View ORCID profile'}
-                      onOpen={() => { void navigate(`/explorer/author/https%3A%2F%2Forcid.org%2F${cleanOrcid}`); }}
-                    >
-                      <p className="list-row-byline">{'Explore the author and their work through a verified unique identifier'}</p>
-                    </ListRow>
-                  </div>
-                )}
-
-                <OrderedSearchSections preferredSection={preferredSection}>
-            {institutionResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'institutions') && (
-              <div className="search-section" data-section="institutions">
-                <h3 className="search-section-title">{'Universities and institutions'}</h3>
-                {institutionResults.map((inst) => (
-                  <ListRow
-                    key={inst.id}
-                    title={getLocalizedInstitutionName(inst)}
-                    onOpen={() => { void navigate(`/explorer/institution/${inst.id.split('/').pop()}`); }}
-                    actions={(
-                      <FollowButton
-                        entity={{
-                          type: 'institution',
-                          id: inst.id,
-                          displayName: inst.display_name,
-                          source: inst._metadataSource || 'ror',
-                          externalIds: { ror: inst.ror || inst.id },
-                          metadata: { localizedNames: inst.localized_names },
-                        }}
-                        isFollowing={isFollowing}
-                        isPending={isFollowPending}
-                        onToggle={(event, entity) => { void handleToggleFollow(event, entity); }}
-                      />
-                    )}
-                  >
-                    <p className="list-row-byline">{inst.country_code || 'Unknown country'}</p>
-                  </ListRow>
-                ))}
-              </div>
-            )}
-
-            {projectResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'projects') && (
-              <div className="search-section" data-section="projects">
-                <h3 className="search-section-title">{'Research projects'}</h3>
-                {projectResults.map((project) => (
-                  <ListRow
-                    key={project.id}
-                    title={getProjectDisplayName(project)}
-                    onOpen={() => { void navigate(`/explorer/project/${encodeURIComponent(project.id!)}?name=${encodeURIComponent(getProjectDisplayName(project))}&funder=${encodeURIComponent(project.funder)}`); }}
-                    actions={(
-                      <FollowButton
-                        entity={{ type: 'project', id: project.id, displayName: getProjectDisplayName(project), source: 'openaire', metadata: { funder: project.funder } }}
-                        isFollowing={isFollowing}
-                        isPending={isFollowPending}
-                        onToggle={(event, entity) => { void handleToggleFollow(event, entity); }}
-                      />
-                    )}
-                  >
-                    {(project.funder || project.budget !== undefined) && (
-                      <p className="list-row-byline">
-                        {projectByline(project.funder, project.budget, project.currency, locale)}
-                      </p>
-                    )}
-                  </ListRow>
-                ))}
-              </div>
-            )}
-
-            {conceptResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'topics') && (
-              <div className="search-section" data-section="topics">
-                <h3 className="search-section-title">{'Topics and areas'}</h3>
-                {conceptResults.map((concept) => (
-                  <ListRow
-                    key={concept.id}
-                    title={concept.display_name}
-                    onOpen={() => { void navigate(`/explorer/topic/${encodeURIComponent(String(concept.id).split('/').pop()!)}`); }}
-                    actions={(
-                      <FollowButton
-                        entity={{
-                          type: 'topic',
-                          id: concept.id,
-                          displayName: concept.display_name,
-                          source: concept._localTopic ? 'papertok' : 'openalex',
-                          metadata: {
-                            categoryIds: concept.categoryIds,
-                            // Persisted on the follow; the key predates the
-                            // English-only interface and stays for the readers.
-                            labelEn: concept.label,
-                          },
-                        }}
-                        isFollowing={isFollowing}
-                        isPending={isFollowPending}
-                        onToggle={(event, entity) => { void handleToggleFollow(event, entity); }}
-                      />
-                    )}
-                  >
-                    {(concept._localTopic ? concept.parent_display_name : concept.field_display_name) && (
-                      <p className="list-row-byline">{concept._localTopic ? concept.parent_display_name : concept.field_display_name}</p>
-                    )}
-                  </ListRow>
-                ))}
-              </div>
-            )}
-
-            {authorResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'authors') && (
-              <div className="search-section" data-section="authors">
-                <h3 className="search-section-title">{'Authors'}</h3>
-                {authorResults.map((author) => (
-                  <ListRow
-                    key={author.id}
-                    title={author.display_name}
-                    onOpen={() => { void navigate(`/explorer/author/${author.id.split('/').pop()}`); }}
-                    actions={(
-                      <FollowButton
-                        entity={{ type: 'author', id: author.id, displayName: author.display_name, source: 'openalex', externalIds: { orcid: author.orcid } }}
-                        isFollowing={isFollowing}
-                        isPending={isFollowPending}
-                        onToggle={(event, entity) => { void handleToggleFollow(event, entity); }}
-                      />
-                    )}
-                  >
-                    <p className="list-row-byline">
-                      {getLocalizedInstitutionName(author.institutionData || { display_name: author.institution }) || ('Unknown institution')}
-                    </p>
-                  </ListRow>
-                ))}
-              </div>
-            )}
-
-            {paperResults.length > 0 && (activeSearchFilter === 'all' || activeSearchFilter === 'papers') && (
-              <div className="search-section" data-section="papers">
-                <h3 className="search-section-title">{'Publications'}</h3>
-                {paperResults.map((paper) => {
-                  return (
-                    <PaperListRow key={paper.id} paper={paper} onOpen={() => setSelectedPaper(paper)}>
-                      {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
-                    </PaperListRow>
-                  );
-                })}
-              </div>
-            )}
-                </OrderedSearchSections>
+              <div className="search-filtered-results" data-fade={fade || undefined}>
+                {renderSections()}
               </div>
             )}
         </div>
-      </div>
+      </SearchResultsPanel>}
 
       {/* Paper Card Overlay */}
       <PaperOverlay
-        open={Boolean(selectedPaper)}
+        open={Boolean(selectedPaper) && !readerReturn.deferred}
         arriving={Boolean(shownPaper) && shownPaper === arrivedFor}
         onClose={closeSelectedPaper}
         onExitComplete={() => setShownPaper(null)}
-       
+        finalFocus={() => {
+          const target = paperFocus.current;
+          paperFocus.current = 'result';
+          return target === 'query' ? searchInputRef.current ?? true : target === 'result';
+        }}
         label={'Paper details'}
       >
         {shownPaper && (
           <PaperCard
             paper={shownPaper}
-            isLiked={likedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isSaved={savedPaperIds.has(interactionIdFor(shownPaper)!)}
-            isRead={readPaperIds.has(interactionIdFor(shownPaper)!)}
+            {...getInteractionState(shownPaper)}
+            marksUnknown={savedMarksPending}
             onLike={toggleLike}
             onNotInterested={(paper) => { void markNotInterested(paper); closeSelectedPaper(); }}
             onMarkAsRead={markAsRead}
             onUnmarkAsRead={unmarkAsRead}
-            onOpenPdf={(paper, _surface, menu) => setPdfOpen({ paper, menu })}
+            onOpenPdf={(paper, _surface, menu) => {
+              if (isDesktop() && onOpenPdf) onOpenPdf(paper, menu);
+              else setPdfOpen({ paper, menu });
+            }}
             onSaveToList={handleSaveToList}
             onPickList={onSaveToList}
             getInteractionState={getInteractionState}
@@ -1063,6 +1222,16 @@ export default function SearchPage({ onSaveToList = () => {}, searchSlot }: { on
       {pdfOpen && (
         <PDFViewer paper={pdfOpen.paper} menu={pdfOpen.menu} closeRef={pdfCloseRef} onClose={() => setPdfOpen(null)} />
       )}
-    </main>
+    </>
   );
+  return desktop ? (
+    <Tabs render={<main />} className="search-page-container" value={activeSearchFilter}
+      onValueChange={value => {
+        const option = SEARCH_FILTER_OPTIONS.find(item => item.id === value);
+        if (option) handleSearchFilterChange(option.id);
+      }}>
+      {content}
+    </Tabs>
+  ) : <main className="search-page-container">{content}</main>;
+
 }

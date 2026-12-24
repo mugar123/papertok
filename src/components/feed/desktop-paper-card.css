@@ -1,0 +1,849 @@
+/* A paper in the desktop app (desktop-paper-card.tsx): a header, then the
+   abstract beside the paper's figures and facts. The room left to the card
+   chooses the shape, because the sidebar takes part of the window:
+
+   - from 74rem wide the actions stand beside the title;
+   - from 62rem there is a second column on every card, and below that only
+     for a paper that has figures or may still have them;
+   - below 44rem there is one column;
+   - below 30rem of height only the abstract is left under the header.
+
+   Nothing scrolls at rest: a box that can scroll takes the wheel from the
+   feed (feed-wheel.ts). */
+.dpc {
+  --dpc-gutter: max(var(--edge), (100cqw - 88rem) / 2);
+  /* The mark, two lines of title and the line under them. A shorter title
+     leaves the actions where they were on the paper before. */
+  --dpc-id: 5.625rem;
+  --dpc-mark: 3rem;
+  /* One width for every label, so the actions beside it stay where they are
+     when a library answers. A longer name is cut (LabelTooltip). */
+  --dpc-read: 10.25rem;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  color: var(--text-primary);
+  font: var(--body);
+  animation:
+    cardSlideUp var(--motion-base) var(--ease-out) backwards,
+    appear var(--motion-base) var(--ease-out) backwards;
+}
+
+/* Coming back is not arriving, nor is a card that travels with its page or
+   one the feed brings in after its first move (paper-card.css,
+   feed-container.css). */
+:is(
+  [data-nav-direction='-1'], [data-nav-lateral='true'], .page-transition[data-exploration],
+  .paper-overlay[data-shell], .feed-container[data-moved], .feed-snap-item--returned
+) .dpc {
+  animation: none;
+}
+
+/* ── Header ── */
+.dpc-head {
+  flex: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3) var(--space-4);
+  padding: 1.125rem var(--dpc-gutter);
+  border-bottom: var(--seam);
+}
+
+.dpc-mark {
+  display: grid;
+  place-items: center;
+  width: var(--dpc-mark);
+  height: var(--dpc-mark);
+  margin-top: calc((var(--dpc-id) - var(--dpc-mark)) / 2);
+  border-radius: var(--radius-xl);
+  color: var(--area-accent);
+  background: color-mix(in srgb, var(--area-accent) 10%, transparent);
+
+  svg { width: 50%; height: 50%; }
+}
+
+.dpc-id {
+  min-width: 0;
+  min-height: var(--dpc-id);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.dpc-title {
+  font: 575 1.5rem/1.25 var(--font-body);
+  letter-spacing: -.032em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+
+  &[data-long] { font-size: 1.25rem; line-height: 1.3; letter-spacing: -.024em; }
+}
+
+.dpc-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+
+.dpc-sub :is(.pc-masthead-field, .pc-chip) {
+  min-height: 1.5rem;
+  max-width: 100%;
+  padding: 3px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: var(--control);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dpc-sub .pc-masthead-field {
+  color: color-mix(in srgb, var(--area-accent) 78%, var(--text-primary));
+  background: color-mix(in srgb, var(--area-accent) 10%, transparent);
+}
+
+.dpc-byline {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+
+.dpc-byline-name {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.dpc-byline .dpc-author {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 1.5rem;
+  border-radius: var(--radius-sm);
+  color: inherit;
+}
+
+.dpc-byline-rest {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 1.5rem;
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+
+  &[data-popup-open] svg { rotate: 180deg; }
+}
+
+.dpc-author-name,
+.dpc-cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* For a card without the Overview box, whose header has it. A long one is cut
+   before it takes a line of its own, and About this paper has it whole. */
+.dpc-venue {
+  flex: 1000 1 7rem;
+  min-width: 0;
+  max-width: max-content;
+  color: var(--text-secondary);
+
+  > :last-child { display: flex; align-items: center; min-width: 0; }
+}
+
+:is(.dpc-sub, .dpc-facts) .dpc-venue { display: none; }
+.dpc .dpc-venue a { min-height: 1.5rem; border-radius: var(--radius-sm); color: inherit; }
+
+/* ── Actions ── */
+.dpc-bar {
+  grid-column: 2;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2) var(--space-4);
+}
+
+.dpc-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.dpc-icons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dpc-rule {
+  width: 1px;
+  height: 1.25rem;
+  margin-inline: var(--space-1);
+  background: var(--border-default);
+}
+
+.dpc-figure-tool { display: contents; }
+
+/* The base rules shorten the label by the window's width, and this card by
+   its own. */
+.dpc .pc-action-read {
+  width: var(--dpc-read);
+  gap: 7px;
+  font-weight: 550;
+
+  :is(.pc-action-label, .pc-action-label--short) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pc-action-label { display: block; }
+  .pc-action-label--short { display: none; }
+  &.is-resolving > .spinning { position: static; margin: 0; }
+}
+
+.dpc .dpc-cite {
+  gap: 7px;
+  font-weight: 550;
+  border-color: var(--border-default);
+  background-color: transparent;
+}
+
+.dpc-tool {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  transition: color 80ms linear, background-color 80ms linear, scale 160ms var(--ease-out);
+
+  &[data-pressed] { background: none; box-shadow: none; }
+  &[data-popup-open] { color: var(--text-primary); background-color: var(--bg-glass-hover); }
+  &.dpc-tool--like[data-pressed] { color: var(--accent-rose); }
+  &.dpc-tool--save[data-pressed] { color: var(--accent-save); }
+  &.dpc-tool--connections[data-pressed] { color: var(--accent-primary); }
+  /* `:where`, here and on hover, so the pressed colours and Reduce Motion win. */
+  &:active:where(:not([aria-disabled='true'])) { scale: .97; }
+}
+
+:root[data-keyboard] .dpc-tool:active { scale: none; }
+
+/* ── Facts in the header ── */
+.dpc-facts {
+  flex: 1 1 0;
+  min-width: 0;
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px var(--space-3);
+  /* One line stands in the middle of the actions. */
+  padding-top: var(--space-1);
+  color: var(--text-secondary);
+  font: var(--caption);
+  font-variant-numeric: tabular-nums;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    min-height: 1.5rem;
+    white-space: nowrap;
+  }
+
+  b { color: var(--text-primary); font-size: .8125rem; font-weight: 600; }
+  a { display: flex; align-items: center; gap: 5px; min-height: 1.5rem; }
+  .dpc-reason { text-align: right; white-space: normal; }
+}
+
+.dpc-facts .dpc-year {
+  min-height: 1.375rem;
+  padding-inline: 7px;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--bg-glass-hover);
+  font-weight: 500;
+}
+
+.dpc :is(.dpc-facts, .dpc-overview) a { color: var(--accent-secondary); border-radius: var(--radius-sm); }
+
+/* ── Boxes ── */
+.dpc-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) clamp(17rem, 56cqw - 12.5rem, 39rem);
+  column-gap: var(--space-6);
+  padding: var(--space-6) var(--dpc-gutter);
+}
+
+.dpc-main,
+.dpc-side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.dpc-box {
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-xl);
+  background: var(--row);
+
+  > :is(h2, h3), .dpc-box-head > :is(h2, h3) { font: var(--section); }
+}
+
+.dpc-box small,
+.dpc-authors-popup small {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  font: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Abstract ── */
+.dpc-abstract {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--dpc-abstract-pad, var(--space-5) var(--space-7));
+}
+
+.dpc .pc-abstract {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-width: 43rem;
+  margin: 10px 0 0;
+  overflow: clip;
+  cursor: text;
+  mask: none;
+  animation: none;
+  transition: none;
+
+  > p {
+    color: var(--text-secondary);
+    font: 400 1rem/1.65 var(--font-body);
+    letter-spacing: -.004em;
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+    mask-repeat: no-repeat;
+  }
+
+  &:focus-visible { outline-offset: var(--space-1); border-radius: var(--radius-sm); }
+}
+
+/* Paddings, not margins: they are part of the measured boxes (desktop-abstract.tsx). */
+.pc-abstract-paragraph {
+  display: block;
+  overflow-wrap: anywhere;
+
+  + .pc-abstract-paragraph { padding-top: var(--space-3); }
+}
+
+.dpc .pc-abstract[data-clipped]:not(.pc-abstract--open) {
+  > p { mask-image: linear-gradient(black calc(100% - 1.5rem), transparent); }
+  &:focus > p, > .pc-selection-painted { mask-image: linear-gradient(black, black); }
+  .pc-abstract-source { visibility: hidden; }
+}
+
+.dpc .pc-abstract--open {
+  margin-bottom: 2.125rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* Over the end of the room, where the clipped text is masked. */
+.dpc .pc-abstract-toggle {
+  position: absolute;
+  bottom: var(--dpc-abstract-foot, var(--space-5));
+  height: 1.75rem;
+  padding: 0;
+  visibility: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font: var(--control);
+  text-decoration: none;
+
+  :is(.pc-abstract[data-clipped], .pc-abstract--open) + & { visibility: visible; }
+}
+
+.dpc .dpc-abstract[data-late] > .pc-abstract { animation: appear var(--motion-base) linear; }
+
+.dpc .sk-feed-lines {
+  display: flex;
+  flex-direction: column;
+  gap: .95rem;
+  padding-block: .45rem;
+  mask-image: linear-gradient(black 65%, transparent);
+
+  .sk-block { height: .7rem; }
+  .sk-block:last-child { max-width: 62%; }
+  /* One pulse, or every line would animate a layer of its own. */
+  .sk-block::after { display: none; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: feed-lines-pulse 1.15s ease-in-out alternate infinite;
+  }
+}
+
+.dpc-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-top: 10px;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+
+  .pc-feed-missing { color: var(--text-primary); font-weight: 550; }
+  [data-slot='button'] { margin-top: var(--space-3); border-color: var(--border-default); background-color: transparent; }
+}
+
+/* ── Figures ── */
+.dpc-figures {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: .875rem .875rem var(--space-3);
+}
+
+.dpc-box-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 1.5rem;
+  padding-left: 6px;
+}
+
+.dpc-playback { width: 1.5rem; height: 1.5rem; border-radius: var(--radius-sm); }
+
+.dpc-stage {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.dpc-view {
+  position: relative;
+  width: 100%;
+  min-height: 4rem;
+  max-height: 38cqh;
+  aspect-ratio: var(--view-ratio, 1.5);
+  overflow: clip;
+  border-radius: var(--radius-md);
+  cursor: zoom-in;
+}
+
+/* Every figure of the paper is a layer of one view. The new one covers the
+   old, so the plate stays white while they change places. */
+.dpc-plate {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: var(--bg-figure-plate);
+
+  img {
+    position: absolute;
+    inset: var(--space-2);
+    width: calc(100% - 2 * var(--space-2));
+    height: calc(100% - 2 * var(--space-2));
+    object-fit: contain;
+  }
+}
+
+.dpc-plate[data-current] { opacity: 1; z-index: 1; }
+
+.dpc-view-zoom {
+  position: absolute;
+  z-index: 2;
+  right: 6px;
+  bottom: 6px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  color: var(--text-on-brand);
+  background: var(--bg-figure-plate);
+  opacity: 0;
+}
+
+.dpc-captions {
+  flex: none;
+  display: grid;
+  padding-inline: 6px;
+  color: var(--text-secondary);
+  font: var(--caption);
+
+  p {
+    grid-area: 1 / 1;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  p[data-current] { opacity: 1; visibility: visible; }
+  b { color: var(--text-primary); font-weight: 550; }
+}
+
+.dpc-thumbs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+
+  button {
+    flex: 1 1 0;
+    max-width: 6rem;
+    aspect-ratio: 1.34;
+    padding: 3px;
+    border-radius: var(--radius-md);
+
+    &[aria-current] { box-shadow: inset 0 0 0 1.5px var(--text-primary); }
+  }
+
+  img {
+    width: 100%;
+    height: 100%;
+    padding: var(--space-1);
+    object-fit: contain;
+    border-radius: calc(var(--radius-md) - 3px);
+    background: var(--bg-figure-plate);
+  }
+}
+
+/* White plates are the brightest thing on a dark card. They light up under
+   the pointer. */
+:root[data-theme='dark'] {
+  .dpc-view:not(:hover, :focus-visible), .dpc-thumbs button:not(:hover, :focus-visible) img { opacity: .83; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* A figure at the end of its turn, or a chosen one. From the keyboard it
+     changes at once. */
+  .dpc-stage[data-turn='timer'] .dpc-plate[data-current] { transition: opacity 360ms linear; }
+  .dpc-stage[data-turn='press'] .dpc-plate[data-current] { transition: opacity 150ms linear; }
+  .dpc-stage[data-turn='timer'] .dpc-plate:not([data-current]) { transition: opacity 0s 360ms; }
+  .dpc-stage[data-turn='press'] .dpc-plate:not([data-current]) { transition: opacity 0s 150ms; }
+
+  .dpc-stage:is([data-turn='timer'], [data-turn='press']) .dpc-captions p {
+    transition: opacity 120ms linear, visibility 0s 120ms;
+
+    &[data-current] { transition: opacity 200ms linear 120ms, visibility 0s 120ms; }
+  }
+}
+
+/* ── Overview ── */
+.dpc-overview {
+  flex: none;
+
+  dl { margin-top: 6px; }
+
+  dl > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-6);
+    padding-block: 5px;
+  }
+
+  dt { flex: none; color: var(--text-secondary); }
+
+  dd {
+    min-width: 0;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  /* A taller target, in the same line. */
+  a { padding-block: var(--space-1); }
+}
+
+/* ── Authors ── */
+.dpc-authors-room {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: clip;
+}
+
+.dpc-authors {
+  /* A single name of many would promise a list there is no room for. */
+  &[data-short] { visibility: hidden; }
+  ul { margin: 6px calc(-1 * var(--space-2)) -6px; }
+}
+
+:is(.dpc-authors, .dpc-authors-scroll) .dpc-author {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 2.625rem;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font: 500 .8125rem/1.5 var(--font-body);
+  text-align: left;
+
+  > svg { flex: none; margin-left: auto; color: var(--text-tertiary); }
+  &:focus-visible { outline-offset: -2px; }
+}
+
+.dpc-author.dpc-author--rest { color: var(--text-secondary); }
+
+.pc-author-portrait {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  color: var(--tint-blue-fg);
+  background: var(--selected);
+  font: 550 .6875rem/1 var(--font-body);
+
+  &[data-initials]::before { content: attr(data-initials); }
+  /* Its own ground hides the initials, even behind a transparent portrait. */
+  img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 20%; background: inherit; }
+}
+
+.dpc-authors-popup[data-slot='popover-content'] {
+  width: min(21rem, 100vw - 1.5rem);
+  padding: var(--space-3) var(--space-2) var(--space-2);
+
+  [data-slot='popover-title'] { padding-inline: var(--space-2); font: var(--section); }
+}
+
+/* One line a row: the list knows from their height which rows to mount
+   (author-grid.tsx). */
+.dpc-authors-scroll {
+  max-height: min(24rem, var(--available-height) - 4rem);
+  margin-top: var(--space-1);
+  overflow-y: auto;
+  scrollbar-width: thin;
+
+  ul { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: 36px; }
+  .dpc-author { height: 36px; }
+  .pc-author-portrait { width: 1.625rem; height: 1.625rem; }
+}
+
+@media (hover: hover) {
+  .dpc-sub button.pc-masthead-field:hover {
+    background: color-mix(in srgb, var(--area-accent) 16%, transparent);
+    text-decoration: none;
+  }
+  :is(.dpc-byline, .dpc-venue) :is(a, button):hover { color: var(--text-primary); }
+  .dpc-byline a:hover .dpc-author-name, .dpc-venue a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .dpc-tool:where(:not([aria-disabled='true'])):hover { color: var(--text-primary); background-color: var(--bg-glass-hover); }
+  .dpc .dpc-cite:hover, .dpc-missing [data-slot='button']:hover { background-color: var(--bg-glass-hover); }
+  .dpc .pc-abstract-toggle:hover { color: var(--text-primary); }
+  .dpc :is(.dpc-facts, .dpc-overview) a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .dpc-view:hover .dpc-view-zoom { opacity: 1; }
+  .dpc-thumbs button:not([aria-current]):hover { box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+  :is(.dpc-authors, .dpc-authors-scroll) :is(a, button).dpc-author:hover { background: var(--bg-glass-hover); }
+}
+
+.dpc-view:focus-visible .dpc-view-zoom { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-keyboard]) {
+    .dpc-byline-rest svg { transition: rotate 160ms var(--ease-out); }
+    .dpc-view, .dpc-view-zoom, .dpc-thumbs img { transition: opacity 80ms linear; }
+  }
+}
+
+:root[data-keyboard] :is(.dpc-view, .dpc-thumbs button) { transition: none; }
+
+/* Figures that come after their card replace its authors (useLaidOutFigures). */
+@media (prefers-reduced-motion: no-preference) {
+  .dpc[data-change='leave'] .dpc-side { opacity: 0; transition: opacity 120ms linear; }
+  .dpc[data-change='return'] .dpc-side { animation: appear var(--motion-base) linear; }
+}
+
+/* ── Shapes ── */
+
+/* Without the Overview box the header has the facts. A low card has no room
+   for that box beside a figure. */
+@container paper-card (width < 62rem) or (height < 30rem) {
+  .dpc-facts, .dpc-sub .dpc-venue { display: flex; }
+}
+
+@container paper-card (width >= 62rem) and (height < 48rem) {
+  .dpc[data-figures] :is(.dpc-facts, .dpc-sub .dpc-venue) { display: flex; }
+  .dpc[data-figures] .dpc-overview { display: none; }
+}
+
+@container paper-card (width >= 74rem) {
+  .dpc {
+    --dpc-id: 5.9375rem;
+    --dpc-mark: 4rem;
+  }
+
+  .dpc-head {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--space-5);
+    padding-block: var(--space-5);
+  }
+
+  .dpc-title {
+    font-size: 1.625rem;
+    line-height: 1.23;
+
+    &[data-long] { font-size: 1.375rem; line-height: 1.27; }
+  }
+
+  .dpc-bar {
+    grid-column: 3;
+    flex-direction: column;
+    align-items: flex-end;
+    padding-top: calc((var(--dpc-id) - 2rem) / 2);
+  }
+
+  /* Reading closes the row, at the edge of the page. */
+  .dpc-tools { flex-direction: row-reverse; reading-flow: flex-visual; }
+  /* The actions decide the width of this column. */
+  .dpc-facts { width: 0; min-width: 100%; flex: none; padding-top: 0; }
+}
+
+/* A column of thumbnails gives the figure the height they took. */
+@container paper-card (width > 80rem) and (height >= 36rem) {
+  .dpc-stage[data-many] {
+    display: grid;
+    grid-template: fit-content(44cqh) auto / minmax(0, 1fr) 5.375rem;
+  }
+  .dpc-stage[data-many] .dpc-view { max-height: min(100%, 44cqh); aspect-ratio: max(1.3, var(--view-ratio, 1.5)); }
+  /* As tall as the figure, however wide that one is. */
+  .dpc-thumbs { grid-area: 1 / 2; flex-direction: column; contain: size; }
+  .dpc-thumbs button { min-height: 0; max-height: 4rem; aspect-ratio: auto; }
+  .dpc-captions { grid-column: 1 / -1; }
+}
+
+@container paper-card (width < 62rem) {
+  .dpc-body { grid-template-columns: minmax(0, 1fr); column-gap: var(--space-4); padding-block: var(--space-4); }
+  .dpc[data-figures] .dpc-body { grid-template-columns: minmax(0, 1fr) 35cqw; }
+  .dpc-abstract { --dpc-abstract-pad: var(--space-4) var(--space-5); --dpc-abstract-foot: var(--space-4); }
+  .dpc .pc-abstract { max-width: 46rem; }
+  .dpc:not([data-figures]) .dpc-side, .dpc-overview { display: none; }
+}
+
+@container paper-card (width < 52rem) {
+  .dpc-bar { flex-wrap: wrap; }
+  .dpc-facts { flex-basis: 100%; justify-content: flex-start; padding-top: 0; }
+  .dpc-facts .dpc-reason { text-align: left; }
+  .dpc-sub .dpc-venue { display: none; }
+  .dpc-facts .dpc-venue { display: flex; }
+}
+
+@container paper-card (width < 44rem) {
+  .dpc { --dpc-id: auto; }
+  .dpc-mark { margin-top: 2px; }
+  .dpc-bar { grid-column: 1 / -1; }
+  .dpc-body, .dpc[data-figures] .dpc-body { display: flex; flex-direction: column; gap: var(--space-3); }
+  .dpc-side { flex: none; }
+  .dpc:not([data-figures='shown']) .dpc-side { display: none; }
+  /* The figure beside its caption, so the abstract keeps most of the card. */
+  .dpc-stage {
+    display: grid;
+    grid-template: auto 1fr / minmax(0, 45%) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-4);
+  }
+  .dpc-view { grid-row: 1 / -1; max-height: 9rem; }
+  .dpc-thumbs { align-self: end; }
+}
+
+@container paper-card (width < 36rem) {
+  /* What seven more buttons and their gaps leave of the row, and room for
+     "Source" at least. */
+  .dpc { --dpc-read: clamp(4.625rem, 100% - 7 * 2rem - 3 * 6px, 10.25rem); }
+  .dpc-mark { display: none; }
+  .dpc-id { grid-column: 1 / -1; }
+  .dpc-tools { width: 100%; gap: 6px; flex-wrap: wrap; }
+  .dpc-icons { gap: 0; }
+  .dpc-rule { display: none; }
+  .dpc .pc-action-read {
+    position: relative;
+    padding-inline: 2px;
+    .pc-action-label { display: none; }
+    .pc-action-label--short { display: block; }
+    /* The spinner takes the word's place. */
+    &.is-resolving .pc-action-label--short { visibility: hidden; }
+    &.is-resolving > .spinning { position: absolute; margin: auto; }
+  }
+  .dpc .dpc-cite { width: 2rem; gap: 0; padding: 0; }
+  .dpc .dpc-cite span { width: 0; overflow: hidden; }
+}
+
+@container paper-card (width < 44rem) and (height < 46rem) {
+  .dpc[data-figures] .dpc-side { display: none; }
+}
+
+/* A long title can fill a small card. The abstract keeps a few lines, and the
+   card scrolls then and hands the wheel back to the feed at either end. This
+   height is the least the boxes shrink to, or what is in them when that is
+   less: a card that shows everything must not scroll. */
+@container paper-card (width < 44rem) or (height < 36rem) {
+  .dpc { overflow-y: auto; scrollbar-width: thin; }
+  .dpc-body { height: 14rem; min-height: auto; }
+}
+
+@container paper-card (width < 44rem) and (height >= 46rem) {
+  .dpc[data-figures='shown'] .dpc-body { height: 28rem; }
+}
+
+/* The figure needs the height. Its enlarged view still turns to the others. */
+@container paper-card (height < 36rem) {
+  .dpc-body { height: 11rem; }
+  .dpc-thumbs { display: none; }
+}
+
+/* No column here, so late figures get a button. Its place is there from the
+   start: it would move the title, the facts or the abstract. */
+@container paper-card (width < 44rem) or (height < 30rem) {
+  .dpc[data-figures='expected'] .dpc-figure-tool { display: block; width: 2rem; height: 2rem; }
+}
+
+@container paper-card (height < 30rem) {
+  .dpc { --dpc-id: auto; }
+  .dpc-head { row-gap: var(--space-2); padding-block: var(--space-3); }
+  .dpc-mark { margin-top: 2px; }
+  .dpc-title, .dpc-title[data-long] { font-size: 1.125rem; line-height: 1.3; }
+  .dpc-bar { padding-top: 0; }
+  .dpc-body, .dpc[data-figures] .dpc-body { grid-template-columns: minmax(0, 1fr); padding-block: var(--space-3); }
+  .dpc-body { height: 9.5rem; }
+  .dpc-abstract { --dpc-abstract-pad: var(--space-3) var(--space-5); --dpc-abstract-foot: var(--space-3); }
+  .dpc .pc-abstract { max-width: 56rem; margin-top: var(--space-1); }
+  .dpc .dpc-side { display: none; }
+}
+
+/* The figures' box is in sight, so their button is not. */
+@container paper-card (height >= 30rem) and ((width >= 44rem) or (height >= 46rem)) {
+  .dpc[data-figures='shown'] .dpc-figure-tool { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dpc, .dpc .dpc-abstract[data-late] > .pc-abstract { animation: none; }
+  .dpc-tool { transition: none; }
+  .dpc-tool:active { scale: none; }
+}

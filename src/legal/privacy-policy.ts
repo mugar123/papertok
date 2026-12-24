@@ -14,7 +14,7 @@
  * disagree. A second change on a day that already has a version takes a suffix
  * ('2026-10-25.2'), so the account record identifies the text behind the notice.
  */
-export const PRIVACY_POLICY_VERSION = '2026-12-12.20';
+export const PRIVACY_POLICY_VERSION = '2026-12-06';
 
 /**
  * When the announced policy text went live, as an ISO UTC instant on or before
@@ -206,64 +206,70 @@ export const PRIVACY_POLICY_VERSION = '2026-12-12.20';
  * and the one-version record, so the summary and this instant stay as
  * 2026-11-26.15 left them.
  *
- * Version 2026-12-06.17 says how For you uses a connected ORCID's public
+ * Version 2026-11-27.17 ships with the Mac app 0.1.21. It adds the highlights
+ * and notes the reader's agent makes in the open paper when Settings → Agents
+ * allows it (on by default): they are stored with the reader's highlights in
+ * the account as `kind: 'agent'`, a note is text the agent's model wrote, and
+ * Zotero sends leave them out. It also adds the files a reader copies into a
+ * project, which stay on that Mac and reach the agent's provider only through
+ * the agent, and puts back what the Mac app keeps on that Mac per account
+ * (notes, tags, saved and Read later state, highlights, list order, the
+ * weekly-totals and Zotero answers), which the Mac tree's versions 14 and 15
+ * described and 2026-11-26.16 left out. The agent's highlights are new data in
+ * the account written by an AI model, so the second bullet now announces them
+ * and says the setting starts on. To keep the three bullets within the
+ * dialog's limit, the first drops "in the reader" and a "your" and says
+ * "plays" for "listens to", and the third drops "now".
+ * It also corrects the claim that searches and lookups never leave the
+ * browser: the browser asks Crossref, DataCite, Europe PMC, INSPIRE, OpenAIRE,
+ * ORCID and ROR directly, with paper, project or institution identifiers,
+ * institution names and, for ROR, OpenAIRE and Crossref, search text, and ROR
+ * receives every search of three or more words that runs the Papers or
+ * Authors results. None of it carries account data. The summary, at its
+ * 520-character limit, leaves it out until Nicolás decides whether to
+ * announce it; record that decision here.
+ *
+ * Version 2026-12-02 adds public author photos, verified external portrait
+ * sources and private upload ownership records. The cutoff records when the
+ * updated policy was confirmed live, before uploads were activated.
+ * Version 2026-12-02.2 adds local editor projects, notes, drafts and project
+ * details, Reader notes and highlights rendered in exported or shared source,
+ * Overleaf session storage and collaboration, and source text, build logs and
+ * Reader annotation details sent through the reader's agent.
+ * Its cutoff is provisional until the updated app and policy are published.
+ *
+ * Version 2026-12-04 adds that the Mac app keeps, with each chat, what became
+ * of each version the agent offered for the Reader (added, kept in the chat or
+ * not added, why, and any error message), and that the agent's next turn in
+ * that chat is told that outcome, with up to 400 characters of the error when
+ * the paper did not compile or the change was refused. Nicolás decided on
+ * 2026-12-04 not to announce it, so the summary, this instant and
+ * PRIVACY_NOTICE_SHOWN_FROM stay as 2026-12-02.2 left them.
+ *
+ * Version 2026-12-05 adds that when the edited version is shown as a PDF,
+ * because the paper's template has no Reader text, the text included with a
+ * turn of the reader's agent is the published original's and not that
+ * version's. Nothing new is stored or sent. Nicolás decided on 2026-12-05 not
+ * to announce it, so the summary, this instant and PRIVACY_NOTICE_SHOWN_FROM
+ * stay as 2026-12-02.2 left them.
+ *
+ * Version 2026-12-05.2 adds that the Mac app keeps, per account on that Mac,
+ * whether Overleaf is signed in, beside the weekly-totals and Zotero answers,
+ * so Settings and the editor can show it while they check. The Overleaf name
+ * and email are not kept there, and nothing new leaves the Mac. It is not
+ * announced, so the summary, this instant and PRIVACY_NOTICE_SHOWN_FROM stay
+ * as 2026-12-02.2 left them.
+ *
+ * Version 2026-12-06 (main's 2026-12-06.17) says how For you uses a connected ORCID's public
  * works (#636, kept in `users/{uid}/orcid/works`: up to 10 works and up to
  * 1,000 work identifiers, deleted on disconnect), now that the ORCID
  * invitation (#568) and My profile say they can help shape For you; Pablo
  * approved both on 2026-12-04. It also lists the browser-only record of
  * whether the account answered that invitation. Neither is something the
  * notice's three bullets announce, and they are at the dialog's limit, so
- * the summary and this instant stay as 2026-11-26.15 left them.
- *
- * Version 2026-12-06.18 describes author photos, which the Worker has served
- * since 2026-12-02 for the Mac app: the photo the server finds from an
- * author's public ORCID links, a linked GitHub account and approved pages,
- * loaded from its host; and the photo an account with a connected ORCID
- * publishes, stored in R2 and public under the iD, with the ownership records
- * only the server reads (`authorPortraits`, `users/{uid}/orcid/portrait`,
- * `authorPortraitUploads`) and the request counters. A reader publishes a
- * photo by their own action in the Mac app, nothing in the web app calls
- * these routes, and the three bullets are at the dialog's limit, so the
- * summary and this instant stay as 2026-11-26.15 left them.
- *
- * Version 2026-12-06.19 describes the weekly email changes released together
- * on 2026-12-06 (#555, #577, #570): the opt-in digest reminder, which keeps
- * only the hour of the last signed-in visit, with consent, in the account's
- * Durable Object for 30 days; the weekly email started by a yes on the
- * welcome screen, with the welcome wording's version kept with the
- * subscription, the browser's 24-hour yes, the hourly request counter, and a
- * yes given under the earlier wording kept in the account profile in
- * Firestore (`emailDigestOptIn` on `users/{uid}`) until the email starts or
- * the yes is settled; the name the sign-in gives, used in the greeting; the
- * count of subscription changes, the welcome mark and the late-write KV entry
- * that outlast an unsubscribe or a deleted account for a bounded time; and
- * Cloudflare's 30-day storage history, which can hold a deleted subscription
- * or reminder consent. Apart from the change count, without an address, that
- * every account deletion now leaves for 30 to at most 60 days, each of these
- * starts only from the reader's own yes. Pablo approved this text and asked
- * for its release on 2026-12-06; the three bullets are at the dialog's limit,
- * so the summary and this instant stay as 2026-11-26.15 left them.
- *
- * Version 2026-12-12.20 changes how long the receipts of save contributions
- * stay (ENG-220, #656). Before, the browser deleted a receipt as soon as it
- * was sent for counting. Now each account has 50 receipt slots, the browser
- * can no longer delete them, and the daily cleanup deletes every expired
- * receipt, counted or not, so a receipt stays with the account usually up to a
- * day, and longer if the cleanup reaches its limit or fails. Turning
- * contributions off stops new receipts but leaves those already written for
- * the cleanup. Account deletion still deletes them. Pablo approved the design,
- * including keeping receipts until the cleanup, on 2026-12-11. Collection is
- * still switched off (`authorMetricConfig/saves`), and the three bullets are at
- * the dialog's limit, so the summary and this instant stay as 2026-11-26.15
- * left them. If the merge slips past 12 December UTC, move the page's date
- * and this version to the merge day before merging.
- *
- * On 2026-12-07 the list of services stopped saying that the server asks
- * ORCID for an author's works to find a photo: it no longer does, since a
- * page counts only when it names the author's iD. The sentence says less
- * than before, so it joined this text without a version.
+ * the summary, this instant and PRIVACY_NOTICE_SHOWN_FROM stay as 2026-12-02.2 left them.
  */
-export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
+export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-12-02T23:59:59Z';
 
 /**
  * The earliest instant (ISO UTC) at which the in-app notice may open, read
@@ -274,7 +280,7 @@ export const PRIVACY_POLICY_EFFECTIVE_AT = '2026-11-26T10:05:00Z';
  * becomes of it; set a new one only when a notice has to wait for something the
  * page does not.
  */
-export const PRIVACY_NOTICE_SHOWN_FROM = '2026-11-30T00:00:00Z';
+export const PRIVACY_NOTICE_SHOWN_FROM = '2026-12-02T23:59:59Z';
 
 /**
  * Notices through this version are retired for every account. A recorded
@@ -289,42 +295,34 @@ export const PRIVACY_NOTICE_BASELINE_VERSION = '2026-11-07';
 
 /** At most three short bullets, the dialog's whole message, in display order. */
 export const PRIVACY_POLICY_CHANGE: readonly string[] = [
-  "When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia, or to ElevenLabs when Cartesia cannot answer, never your identity or your email; PaperTok stores the audio for anyone who listens to the same paragraph.",
-  'An AI assistant you connect to PaperTok can read your lists and custom feeds and, with permission, create private ones.',
-  'OpenAlex lookups now count per IP address each day, under a protected day identifier. Anthropic may run rewrites/explanations outside the EU.',
+  'The Mac editor keeps source projects, figures and notes on this Mac per account, alongside compiled PDFs, history, drafts and project details. Signing out leaves them; deleting your account in the Mac app removes its local copies.',
+  'Connecting Overleaf stores its session on this Mac. Sync and live editing share source, Reader notes and highlights with its collaborators.',
+  'When editing, your agent sends source text, build logs and Reader annotation details it reads to its provider under your account.',
 ];
 
-/**
- * Where PRIVACY_POLICY_CHANGE comes from, checked by privacy.test.ts: the
- * change it leads with, each clause beside the privacy.html sentence that
- * says it, and what it must not claim. Rewrite this with the summary.
- */
+/** Each notice clause names the page text supporting it. */
 export const PRIVACY_POLICY_CHANGE_EVIDENCE: {
   lead: string;
   clauses: readonly (readonly [said: string, onPage: RegExp])[];
   unsaid: readonly (readonly [claim: RegExp, why: string])[];
 } = {
-  // The changes since version 2026-11-20.9: Voice in the reader, the assistant
-  // a reader connects, the OpenAlex per-address count, and the Anthropic point.
-  lead: 'When you listen to a paper',
+  lead: 'The Mac editor keeps source projects',
   clauses: [
-    ['When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia', /When you listen to a paper in the reader, the text of each paragraph is sent to Cartesia/],
-    ['or to ElevenLabs when Cartesia cannot answer', /When Cartesia cannot answer, the text goes instead to ElevenLabs/],
-    ['never your identity or your email', /Both receive the text, never your identity or your email\./],
-    ['PaperTok stores the audio for anyone who listens to the same paragraph', /PaperTok's server stores the audio[^.]*plays it to anyone who listens to the same paragraph/],
-    ['count per IP address each day', /so that one address cannot use up the day's shared OpenAlex allowance: each address has 1,000 billed units and 3,000 lookups by identifier per UTC day/],
-    ['a protected day identifier', /a second identifier, derived the same way from the address and the current day/],
-    ['An AI assistant you connect to PaperTok', /If you connect an AI assistant to your PaperTok account/],
-    ['can read your lists and custom feeds', /the assistant can ask the MCP server for your lists, the papers in them and the definitions of your custom feeds/],
-    ['with permission, create private ones', /A key the app asks for with permission to write also lets the assistant create private lists and custom feeds in your account/],
-    ['rewrites/explanations', /Paper explanations and rewrites are generated by a Claude language model/],
-    ['outside the EU', /Anthropic may process the request in any region it serves, including outside the European Union/],
+    ['The Mac editor keeps source projects, figures and notes on this Mac per account', /The Mac LaTeX editor stores source projects, their figures and local copies of your Reader notes on this Mac, separately for each PaperTok account/],
+    ['alongside compiled PDFs, history', /It also keeps compiled PDFs, edited Reader text with its figures, and local version history in that account's project/],
+    ['drafts', /The Mac editor keeps unsaved drafts in the app's local storage under your account identifier/],
+    ['project details', /A local list keeps project details: paper identifiers, titles, authors, available abstracts, publication and citation information, source links and the last project activity time/],
+    ['Signing out leaves them', /Signing out leaves the local copies/],
+    ['deleting your account in the Mac app removes its local copies', /Deleting your account in the Mac app removes that account's editor copies on this Mac/],
+    ['Connecting Overleaf stores its session on this Mac', /Connecting Overleaf stores its session on this Mac in your account's private editor folder/],
+    ['Sync and live editing share source, Reader notes and highlights with its collaborators', /Sync and live editing send that source, including Reader notes and highlights, to Overleaf, where project collaborators can read it/],
+    ['When editing, your agent sends', /When you ask your agent to work in the editor, it can read and edit the open paper's LaTeX project through PaperTok's local tools, including translating text/],
+    ['source text, build logs', /Source text it reads goes to that agent's provider under your own account\. Build logs returned by its tools also go to that provider and may include source excerpts/],
+    ['Reader annotation details it reads to its provider under your account', /Opening the source project also gives the agent the saved annotation quotes, notes, colors and placement status, including annotations not yet placed in LaTeX\. Those annotation details go to the agent's provider even when they have not been inserted into source/],
   ],
   unsaid: [
-    [/\bPDF\b|full text|account|uid/i, 'the providers receive paragraph text only, nothing that identifies the reader'],
-    [/\bsince \d{1,2} [a-z]+/i, 'the summary says only what changed since the previous version'],
-    [/(stores?|keeps?|logs?|records?|counts?) (your|the) IP address/i, 'the counters hold a derived identifier, not the address'],
-    [/(is|are|gets?) deleted|deleted (after|within)/i, 'deletion is scheduled, and Cloudflare can run it late'],
-    [/PaperTok (reads|uses) the recovery history/i, 'PaperTok has no feature that reads the recovery history'],
+    [/signing out (deletes|removes)/i, 'sign-out retains source and the saved Overleaf session'],
+    [/all copies|every device/i, 'account deletion on this Mac does not remove exports or other devices'],
+    [/all (papers|source).*automatically/i, 'the agent reads source when it uses the editor tools'],
   ],
 };

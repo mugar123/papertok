@@ -41,10 +41,6 @@
   color: var(--accent-danger);
 }
 
-.institution-link-feedback.is-success {
-  color: var(--accent-success);
-}
-
 .institution-link.is-linked {
   flex-direction: row;
   flex-wrap: wrap;
@@ -59,10 +55,6 @@
   color: var(--text-secondary);
   font-size: var(--fs-sm);
   line-height: var(--lh-normal);
-}
-
-.institution-link.is-linked > .institution-link-feedback {
-  flex-basis: 100%;
 }
 
 /* The Settings window: the Dialog's sheet with the app's inner spacing. */
@@ -575,4 +567,45 @@
   .is-connected .institution-pill,
   .is-stopped .institution-verification-state,
   .is-stopped .petri .onboarding-petri-body { animation: none; }
+}
+
+:root[data-platform='macos'] {
+  .institution-title {
+    width: fit-content;
+    max-width: calc(100% - var(--space-8));
+    border-radius: var(--radius-md);
+    &:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+  }
+  .institution-dialog {
+    padding: var(--space-5);
+    gap: var(--space-2);
+    overscroll-behavior: contain;
+    scroll-padding-block: var(--space-3);
+    .institution-dialog-lede { padding-right: 0; }
+  }
+  .institution-link {
+    .institution-link-input, .institution-link-submit { height: 2rem; }
+    .institution-link-input::placeholder { font-size: inherit; }
+    .institution-link-submit { width: 2rem; }
+    .institution-link-feedback, .institution-service-count { font: var(--caption); }
+    .institution-link-feedback.is-error { color: var(--tint-red-fg); }
+    .institution-link-copy { font: var(--body); overflow-wrap: anywhere; }
+    .institution-services-kicker { font: var(--title); }
+    .institution-service-summary { min-height: 3.5rem; border-radius: var(--radius-md); }
+    @media (hover: hover) and (pointer: fine) {
+      .institution-service-summary:hover { background-color: var(--row-hover); }
+    }
+  }
+  .institution-pill { max-width: 100%; white-space: normal; text-transform: none; overflow-wrap: anywhere; }
+
+  @media (max-height: 26rem) {
+    /* Even the expired link explanation leaves room for the way back. */
+    .institution-verification .institution-verification-state {
+      padding-block: 0;
+      .empty-state-art { margin-bottom: var(--space-2); }
+      .empty-state-art > svg { width: 3rem; height: 3rem; }
+      .empty-state-actions { margin-top: var(--space-3); }
+      .empty-state-actions button { min-height: 2rem; height: auto; padding-block: 6px; white-space: normal; }
+    }
+  }
 }

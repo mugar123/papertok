@@ -4,8 +4,11 @@ import {
   createFollowEntity,
   createFollowKey,
   followChangeEvent,
+  followActionKeys,
   followSnapshotAction,
   followsEntity,
+  isDigestFollow,
+  journalFollowId,
   isRetiredFollow,
   migrateLegacyAuthors,
   splitRetiredFollows,
@@ -19,6 +22,15 @@ test('normalizes provider URLs into stable ids', () => {
   assert.equal(normalizeFollowId('https://openalex.org/A123'), 'A123');
   assert.equal(normalizeFollowId('https://ror.org/02f40zc51'), '02f40zc51');
   assert.equal(createFollowKey('institution', 'https://openalex.org/I1'), 'institution_I1');
+});
+
+test('one pending follow covers its verified alternate identity and ignores missing or invalid IDs', () => {
+  const identity = (input: Parameters<typeof createFollowEntity>[0]) => followActionKeys(createFollowEntity(input)!);
+  const institution = identity({ type: 'institution', id: 'I1', name: 'College', externalIds: { ror: 'https://ror.org/02f40zc51' } });
+  assert.ok(identity({ type: 'institution', id: '02f40zc51', name: 'Renamed College' }).some(key => institution.includes(key)));
+  const author = identity({ type: 'author', id: 'A1', name: 'Ada', externalIds: { orcid: 'https://orcid.org/0000-0002-1825-0097' } });
+  assert.ok(identity({ type: 'author', id: '0000-0002-1825-0097', name: 'Ada' }).some(key => author.includes(key)));
+  assert.equal(identity({ type: 'author', id: 'A2', name: 'Ada', externalIds: { orcid: 'unknown' } }).length, 1);
 });
 
 test('matches by id and falls back to normalized display name', () => {
@@ -185,13 +197,30 @@ test('a nameless entity is no follow, and a shared placeholder name would have b
   );
 });
 
-// Journal follows were retired (ENG-123's follow). A journal is still a
-// custom feed's ingredient, but no longer a follow, and a stored one is
-// retired: the follow list deletes it when it loads.
-test('a journal is no longer a follow, and a stored one is retired', () => {
-  assert.equal(createFollowEntity({ type: 'journal', id: 'https://openalex.org/S23254222', displayName: 'American Economic Review' }), null);
-  assert.equal(followsEntity([{ type: 'journal' as const, canonicalId: 'S23254222', displayName: 'American Economic Review' }],
-    { type: 'journal', id: 'S23254222', displayName: 'American Economic Review' }), false);
+test('a desktop journal follows the OpenAlex source, regardless of spelling or a shared title', () => {
+  const input = { type: 'journal' as const, id: 'https://openalex.org/S23254222', displayName: 'American Economic Review' };
+  const journal = createFollowEntity(input);
+  assert.ok(journal);
+  assert.equal(journal.canonicalId, 'S23254222');
+  assert.equal(journalFollowId('https://api.openalex.org/sources/s23254222/'), journal.canonicalId);
+  assert.equal(journalFollowId('https://openalex.org/authors/S23254222'), null);
+  assert.deepEqual(followActionKeys(journal), ['journal_S23254222']);
+  assert.equal(followsEntity([journal], { ...input, id: 'S8' }), false);
+  assert.equal(followsEntity([journal], { ...input, id: 's23254222', displayName: 'AER' }), true);
+  assert.deepEqual(planFollowToggle([journal], { ...journal, displayName: 'AER' }).next, []);
+  assert.equal(isDigestFollow(journal), false);
+  assert.ok(isDigestFollow({ type: 'project' }));
+});
+
+test('a journal cannot be followed by name, by a non-source id or through a working-paper series', () => {
+  for (const id of ['', 'The Lancet', 'A52', 'https://ror.org/S2', 'https://example.org/S2', 'S4210171147', 'https://api.openalex.org/s4210171147']) {
+    assert.equal(journalFollowId(id), null);
+    assert.equal(createFollowEntity({ type: 'journal', id, displayName: 'S1' }), null);
+  }
+  assert.equal(createFollowEntity({ type: 'journal', id: 'S5', displayName: '   ' }), null);
+});
+
+test('remote journal follows remain retired and outside the digest', () => {
   assert.equal(isRetiredFollow({ type: 'journal' }), true);
   assert.deepEqual(['author', 'topic', 'institution', 'project'].filter(type => isRetiredFollow({ type })), []);
 });
@@ -213,6 +242,28 @@ test('a press of Follow adds what the list lacks and removes what it holds', () 
   const topic = createFollowEntity({ type: 'topic', id: 'cs.LG', displayName: 'Machine Learning' })!;
   assert.deepEqual(planFollowToggle([topic], author), { existing: undefined, next: [topic, author] });
   assert.deepEqual(planFollowToggle([topic, author], author), { existing: author, next: [topic] });
+});
+
+test('a refused follow rolls back only its own change, even after a newer server snapshot', () => {
+  const author = createFollowEntity({ type: 'author', id: 'A1', displayName: 'Ada' })!;
+  const topic = createFollowEntity({ type: 'topic', id: 'cs.LG', displayName: 'Machine Learning' })!;
+  const first = planFollowToggle([], author);
+  const both = planFollowToggle(first.next, topic).next;
+  assert.deepEqual(planFollowToggle(both, author, false).next, [topic]);
+  const snapshot = [topic];
+  assert.equal(planFollowToggle(snapshot, author, false).next, snapshot, 'a refusal already applied by the server stays applied');
+});
+
+test('a refused unfollow restores the stored identity without overwriting newer follows or a refreshed profile', () => {
+  const college = createFollowEntity({ type: 'institution', id: '02f40zc51', displayName: 'Example College' })!;
+  const author = createFollowEntity({ type: 'author', id: 'A1', displayName: 'Ada' })!;
+  const removal = planFollowToggle([college], createFollowEntity({
+    type: 'institution', id: 'I1', displayName: 'Example College', externalIds: { ror: '02f40zc51' },
+  })!);
+  const later = planFollowToggle(removal.next, author).next;
+  assert.deepEqual(planFollowToggle(later, removal.existing!, true).next, [author, college]);
+  const refreshed = [author, { ...college, displayName: 'Renamed College' }];
+  assert.equal(planFollowToggle(refreshed, removal.existing!, true).next, refreshed);
 });
 
 // ENG-192: `follow_change` carries a verified provider id or none at all.

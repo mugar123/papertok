@@ -1,3 +1,6 @@
+import { isDesktop } from '../../services/desktop.ts';
+import type { Paper } from '../../models/paper.ts';
+import { FolderArt, FolderInfo } from './mac-library.tsx';
 import type { OwnList } from '../../utils/own-lists.ts';
 /**
  * The one window that creates a list — and, since the palette landed, the one
@@ -20,12 +23,13 @@ import type { OwnList } from '../../utils/own-lists.ts';
  * ticks the new list for the pending save. Keeping persistence out is what stops
  * the two from diverging again.
  *
- * A Base UI Dialog (ui/dialog.jsx), and a nested one when it is opened from
- * inside the save modal: the primitive keeps the stack, so Escape and a press
+ * A Base UI Dialog (ui/dialog.jsx), and a nested one when the Mac app opens it
+ * from inside the save modal: the primitive keeps the stack, so Escape and a press
  * outside reach only the topmost window and fold this one without touching
  * the modal underneath or its unsaved-changes guard. The Root stays mounted
  * while `open` is false — that is how the exit gets to play before the popup
- * leaves the document.
+ * leaves the document. On the web the save modal shows the form as a view of
+ * its own window instead (`plain`).
  */
 import { useEffect, useId, useReducer, useRef, useState } from 'react';
 import { Check, GlobeSimple, LockSimple, X } from '@phosphor-icons/react';
@@ -86,12 +90,13 @@ const COPY = {
  */
 export default function CreateListDialog({
   open,
+  previewPaper,
   list = null,
   onClose,
   onCreate,
   onSave,
   plain = false,
-}: { open: boolean; list?: OwnList | null; plain?: boolean; onClose: () => void; onCreate?: (name: string, icon: string, color: string, options: { isPublic: boolean }) => Promise<void>; onSave?: (id: string, fields: { name: string; icon: string; color: string }) => Promise<void> }) {
+}: { open: boolean; previewPaper?: Partial<Paper>; list?: OwnList | null; plain?: boolean; onClose: (withPointer?: boolean) => void; onCreate?: (name: string, icon: string, color: string, options: { isPublic: boolean }) => Promise<void>; onSave?: (id: string, fields: { name: string; icon: string; color: string }) => Promise<void> }) {
   const [state, dispatch] = useReducer(createListFormReducer, CREATE_LIST_FORM_INITIAL);
   // Only asked when creating: a list's visibility afterwards is My lists'.
   const [visibility, setVisibility] = useState('private');
@@ -104,9 +109,9 @@ export default function CreateListDialog({
   // Ties the name field to its error message (aria-describedby).
   const nameErrorId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  // A ref rather than `state.busy`: two Enters can land before React re-renders,
-  // and both would read a stale `busy: false` and write two lists.
-  const inFlight = useRef(false);
+  // Two Enters can arrive before React renders the busy state. A unique
+  // token also keeps a late response from unlocking the next form on Back.
+  const inFlight = useRef<symbol | null>(null);
 
   /**
    * The list the window is showing, which is not always the list it is being
@@ -141,14 +146,15 @@ export default function CreateListDialog({
   const listColor = editing ? resolveListColorId(activeList) : null;
 
   useEffect(() => {
-    if (!open) return;
-    inFlight.current = false;
+    if (!open) return undefined;
+    inFlight.current = null;
     dispatch({
       type: 'open',
       preset: editing
         ? { name: listName!, icon: listIcon!, color: listColor! }
         : { color: randomListColorId() },
     });
+    return () => { if (isDesktop()) inFlight.current = null; };
   }, [open, editing, listName, listIcon, listColor]);
 
   const copy = COPY.en;
@@ -160,30 +166,36 @@ export default function CreateListDialog({
    * `prefers-reduced-motion`, not at all) and then hands focus back to the
    * button that opened the window.
    */
-  const requestClose = () => {
-    if (!inFlight.current) onClose();
+  const requestClose = (withPointer = false) => {
+    if (!inFlight.current) onClose(withPointer);
   };
 
-  const submit = async () => {
-    if (inFlight.current || !canSubmitCreateList(state)) return;
-    inFlight.current = true;
+  const submit = async (withPointer = false) => {
+    if (!open || inFlight.current || !canSubmitCreateList(state)) return;
+    const request = Symbol();
+    inFlight.current = request;
     dispatch({ type: 'submit' });
     try {
       const fields = { name: state.name.trim(), icon: state.icon, color: state.color };
       if (editing) await onSave!(listId!, fields);
       else await onCreate!(fields.name, fields.icon, fields.color, { isPublic: visibility === 'public' });
-      inFlight.current = false;
-      onClose();
+      if (inFlight.current !== request) return;
+      inFlight.current = null;
+      onClose(withPointer);
     } catch (err) {
+      if (inFlight.current !== request) return;
       // The window says "try again"; the console says why. A permission-denied
       // from the rules and a dead connection look identical on screen.
       console.error('The list could not be saved', err);
-      inFlight.current = false;
+      inFlight.current = null;
       dispatch({ type: 'failed' });
     }
   };
 
-  const body = (
+  const mac = isDesktop();
+  const submitting = mac && state.busy;
+  const preview = { ...activeList, id: listId || 'preview', name: state.name, color: state.color, emoji: state.icon };
+  const fields = (
     <>
         <div className="create-list-field">
           <Label className="create-list-field-label" htmlFor="create-list-name">{copy.nameLabel}</Label>
@@ -192,12 +204,13 @@ export default function CreateListDialog({
             className="create-list-input"
             placeholder={copy.namePlaceholder}
             ref={inputRef}
+            readOnly={submitting}
             value={state.name}
             maxLength={MAX_LIST_NAME_LENGTH}
             aria-invalid={state.error ? 'true' : undefined}
             aria-describedby={state.error ? nameErrorId : undefined}
             onChange={(event) => dispatch({ type: 'name', value: event.target.value })}
-            onKeyDown={(event) => { if (event.key === 'Enter') void submit(); }}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submit(); }}
           />
         </div>
 
@@ -208,6 +221,7 @@ export default function CreateListDialog({
           <span id="create-list-icon-label" className="create-list-field-label">{copy.iconLabel}</span>
           <RadioGroup
             className="create-list-icon-picker"
+            disabled={submitting}
             aria-labelledby="create-list-icon-label"
             value={state.icon}
             onValueChange={(value) => dispatch({ type: 'icon', value })}
@@ -233,6 +247,7 @@ export default function CreateListDialog({
           <span id="create-list-color-label" className="create-list-field-label">{copy.colorLabel}</span>
           <RadioGroup
             className="create-list-color-picker"
+            disabled={submitting}
             aria-labelledby="create-list-color-label"
             value={state.color}
             onValueChange={(value) => dispatch({ type: 'color', value })}
@@ -263,6 +278,7 @@ export default function CreateListDialog({
             <span id="create-list-visibility-label" className="create-list-field-label">{copy.visibilityLabel}</span>
             <RadioGroup
               className="create-list-visibility"
+              disabled={submitting}
               aria-labelledby="create-list-visibility-label"
               value={visibility}
               onValueChange={setVisibility}
@@ -287,24 +303,25 @@ export default function CreateListDialog({
           </p>
         )}
 
+    </>
+  );
+
+  const body = (
+    <>
+        {fields}
         <div className="create-list-actions">
-          <Button variant="outline" onClick={requestClose}>
+          <Button variant="outline" disabled={submitting} onClick={event => requestClose(event.detail > 0)}>
             {copy.cancel}
           </Button>
-          <Button onClick={() => { void submit(); }} disabled={!canSubmitCreateList(state)}>
+          <Button onClick={event => { void submit(event.detail > 0); }} disabled={!canSubmitCreateList(state)} focusableWhenDisabled={submitting}>
             {editing
-              ? (state.busy ? copy.saving : copy.save)
+              ? (state.busy ? copy.saving : mac ? 'Save changes' : copy.save)
               : (state.busy ? copy.creating : copy.create)}
           </Button>
         </div>
     </>
   );
 
-  // `plain`: just the form, for a view that is already its own (the save
-  // window's create view).
-  useEffect(() => {
-    if (plain && open) inputRef.current?.focus({ preventScroll: true });
-  }, [plain, open]);
   if (plain) return <div className="create-list-plain">{body}</div>;
 
   return (
@@ -313,7 +330,7 @@ export default function CreateListDialog({
       onOpenChange={(nextOpen) => { if (!nextOpen) requestClose(); }}
     >
       <DialogContent
-        className="create-list-card"
+        className={mac ? 'create-list-card ml-create' : 'create-list-card'}
         overlayClassName="create-list-scrim"
         showClose={false}
         closeLabel={copy.close}
@@ -324,12 +341,19 @@ export default function CreateListDialog({
         <div className="create-list-header">
           <DialogTitle render={<h3 />}>{editing ? copy.editTitle : copy.title}</DialogTitle>
           <DialogClose
-            render={<Button variant="ghost" size="icon-sm" aria-label={copy.close} />}
+            render={<Button variant="ghost" size="icon-sm" aria-label={copy.close} disabled={submitting} />}
           >
             <X size={16} aria-hidden="true" />
           </DialogClose>
         </div>
 
+        {mac && <div className="ml-preview" aria-hidden>
+          <div className="ml-tile">
+            <FolderArt list={preview} paper={previewPaper} shared={editing ? undefined : visibility === 'public'}>
+              <div className="ml-caption"><h2>{state.name.trim() || 'Untitled list'}</h2><FolderInfo list={preview} /></div>
+            </FolderArt>
+          </div>
+        </div>}
         {body}
       </DialogContent>
     </Dialog>

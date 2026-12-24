@@ -1,16 +1,25 @@
+import { getPaperFieldClassification } from '../../utils/paper-topic-tags.ts';
+import { areaAccentForPaper } from '../../utils/area-accent.ts';
+import { PaperNoteConflict, type PaperNoteEdit } from '../../services/desktop-paper-notes.ts';
+import { paperSaves } from '../../hooks/quick-save-operation.ts';
+import { paperSaveTarget } from '../../hooks/use-quick-save.ts';
+import { enteringEditMenu } from '../../context/desktop-menu-context.ts';
+import { useOrganizerPaper } from '../../hooks/use-desktop-paper-notes.ts';
+import { isDesktop } from '../../services/desktop.ts';
+import { ListGlyph, PublicMark } from './mac-library.tsx';
 import type { ComponentProps, KeyboardEvent, MutableRefObject, ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { OwnList } from '../../utils/own-lists.ts';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { createElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import { auth, db } from '../../services/firebase.ts';
 import { writeSavedPaperCopy } from '../../services/saved-paper-store.ts';
 import { submitAuthorSave } from '../../services/author-metrics-service.ts';
-import { collection, getDocs, doc, setDoc, limit, query } from 'firebase/firestore';
+import { doc, setDoc } from 'firebase/firestore';
 import { isReadTimeout, patientRead } from '../../utils/bounded-read.ts';
 import {
-  OWN_LISTS_PAGE_SIZE, listsHolding, mergeCreatedLists, readOwnLists,
+  OWN_LISTS_PAGE_SIZE, listsHolding, mergeCreatedLists, readOwnLists, storedPaperIds,
 } from '../../utils/own-lists.ts';
 import { writeListMembership } from '../../services/paper-list-membership.ts';
 import { publishPublicList } from '../../services/public-list-service.ts';
@@ -33,12 +42,12 @@ import CreateListDialog from './create-list-dialog.tsx';
 import { saveModalCloseRequest } from './save-modal-close-request.ts';
 import { writeNewList } from './write-new-list.ts';
 import ScientificText from '../scientific-text.ts';
-import { ArrowLeft, BookOpen, Check, ListPlus, LockSimple, Note, Plus, Tag, X } from '@phosphor-icons/react';
+import { ArrowLeft, BookOpen, Check, FileText, ListPlus, LockSimple, Minus, Note, Plus, Tag, X } from '@phosphor-icons/react';
 import { libraryTags, suggestTags } from '../../utils/tag-suggestions.ts';
 import { areaLabelForPaper } from '../../utils/area-accent.ts';
 import { Button } from '../ui/button.tsx';
 import { toast } from 'sonner';
-import { toastError } from '../ui/toast.ts';
+import { actionStart, sameAccount, toastError, toastForAccount } from '../ui/toast.ts';
 import { Checkbox } from '../ui/checkbox.tsx';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog.tsx';
 import { Drawer, DrawerClose, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
@@ -46,13 +55,14 @@ import useIsPhone from '../../hooks/use-is-phone.ts';
 import { Input } from '../ui/input.tsx';
 import { Label } from '../ui/label.tsx';
 import { Textarea } from '../ui/textarea.tsx';
-import { pickerUndoToastId } from './picker-undo-toast.ts';
+import { destinationNotice, pendingSaveNotice } from './picker-undo-toast.ts';
 import {
   ownListsAreFresh,
   ownListsCache,
   rememberOwnLists,
   reviseOwnLists,
 } from '../../utils/profile-session-caches.ts';
+import { readAccountLists } from '../../services/account-warmup.ts';
 import { readStoredLists, saveStoredLists } from '../../utils/user-scoped-storage.ts';
 import './save-to-list-modal.css';
 import { Toggle } from '../ui/toggle.ts';
@@ -72,6 +82,40 @@ const LISTS_WAITING = ['loading', 'slow', 'offline'];
  * screen, so past the budget the modal says so and offers the button.
  */
 const LISTS_STOPPED = ['stalled', 'unavailable'];
+
+// The outgoing view can still be fading out when the next form receives focus.
+// Expose only the active view's actions to the keyboard and accessibility tree.
+function SaveView(props: ComponentProps<typeof motion.div>) {
+  const present = useIsPresent();
+  return <motion.div {...props} inert={!present} aria-hidden={isDesktop() && !present ? true : undefined} />;
+}
+
+// Keep the checkbox instances and their focus state when switching panes,
+// editing a note or typing tags in a large collection.
+const Destination = memo(function Destination({ list, selected, paperIds, desktop, locale, onToggle }: {
+  list: OwnList;
+  selected: boolean;
+  paperIds: string[];
+  desktop: boolean;
+  locale: string;
+  onToggle: (id: string) => void;
+}) {
+  const held = storedPaperIds(list, paperIds).length;
+  const count = (list.paperIds?.length ?? 0) + (selected ? (held ? 0 : 1) : -held);
+  return (
+    <label className={`save-modal-row${selected ? ' is-selected' : ''}`}>
+      <Checkbox className="save-modal-tick" checked={selected} onCheckedChange={() => onToggle(list.id)} />
+      {desktop ? <ListGlyph list={list} /> : createElement(getIcon(list.emoji || 'Folder'), {
+        className: 'save-modal-row-icon', size: 18, 'aria-hidden': true,
+      })}
+      <span className="save-modal-row-text">
+        <span className="save-modal-row-name">{list.name || (desktop ? 'Untitled list' : list.name)}</span>
+      </span>
+      {desktop && list.publicShareId && <PublicMark />}
+      <span className="save-modal-count">{desktop ? count.toLocaleString(locale) : count}</span>
+    </label>
+  );
+});
 
 /**
  * Confirm-on-save. Everything in this modal — list membership, Read later,
@@ -95,6 +139,7 @@ export default function SaveToListModal({
   surface,
   onClose,
   embedded = false,
+  notesOnly = false,
   titleId,
   closeGuardRef,
   finalFocus,
@@ -104,6 +149,7 @@ export default function SaveToListModal({
   surface?: string;
   onClose: () => void;
   embedded?: boolean;
+  notesOnly?: boolean;
   /** The title's id, for a host sheet that labels itself with it (embedded). */
   titleId?: string;
   closeGuardRef?: MutableRefObject<((eventDetails: Parameters<NonNullable<ComponentProps<typeof Drawer>['onOpenChange']>>[1]) => void) | null>;
@@ -116,43 +162,38 @@ export default function SaveToListModal({
   finalFocus?: (overlay: HTMLElement | null) => HTMLElement | boolean;
 }) {
   const { user } = useAuth();
-  const { language } = useLanguage();
+  const [openedBy] = useState(() => user?.uid);
+  const ownerChanged = isDesktop() && openedBy !== user?.uid;
+  useEffect(() => { if (ownerChanged) onClose(); }, [onClose, ownerChanged]);
+  const { language, locale } = useLanguage();
   const { trackEvent, markActivation } = useAnalyticsConsent();
+  const feed = useFeed();
   const {
-    markSaved, unmarkSaved, personalLibrary, ensurePersonalLibrary, toggleReadLater,
-    saveReadingMetadata, savedPaperIds, interactionIdFor,
-  } = useFeed();
+    markSaved, unmarkSaved, personalLibrary, desktopNotes, savedMarksPending, ensurePersonalLibrary, toggleReadLater,
+    saveReadingMetadata, savedPaperIds, interactionIdFor, saveStateFor,
+  } = feed;
+
+  const currentOwner = () => {
+    const startedAt = actionStart();
+    const uid = user?.uid;
+    return () => auth.currentUser?.uid === uid && sameAccount(startedAt);
+  };
 
   // The note and tags for this paper live in the reading library, which is
   // loaded on demand rather than with the feed.
   useEffect(() => {
-    void ensurePersonalLibrary?.();
+    if (!isDesktop()) void ensurePersonalLibrary?.();
   }, [ensurePersonalLibrary]);
 
-  // Saving fifty papers in a row used to re-read all sixty list documents
-  // fifty times, once per open, and that is what saturated: the reads pile up
-  // on a channel already busy with a write per save to the same document.
-  // The lists are the same lists every time, so the modal paints from the
-  // session cache the lists page also reads, and revalidates behind it. Membership is the one thing that is NOT cached — it is per paper, so
-  // it is derived here from the cached lists.
-  const seededLists = user?.uid
-    ? (ownListsCache.get(user.uid) ?? readStoredLists(user.uid))
-    : null;
-  const seededMembership = useMemo(
-    () => listsHolding(seededLists, paper.id),
-    [seededLists, paper.id],
-  );
-
+  const uid = user?.uid;
+  const seededLists = useMemo(() => uid ? ownListsCache.get(uid) ?? readStoredLists(uid) : null, [uid]);
   const [lists, setLists] = useState(() => seededLists ?? []);
-  // Four outcomes, four states. 'loading', 'slow'/'offline' and 'unavailable'
-  // are deliberately not the same thing as an empty 'ready': "we could not
-  // find out" must never render as "you have no lists", which is the lie this
-  // modal used to tell.
-  const [listsStatus, setListsStatus] = useState(seededLists ? 'ready' : 'loading');
+  // A stored page can be truncated to fit on disk. Only a fresh page can
+  // establish that removing this paper leaves it in no custom list.
+  const [listsStatus, setListsStatus] = useState(() => seededLists === null ? 'loading'
+    : isDesktop() && uid && !ownListsAreFresh(uid) ? 'cached' : 'ready');
   const [listsAttempt, setListsAttempt] = useState(0);
-  // Whether THIS open started from the cache: a failed revalidation behind a
-  // painted view must stay quiet, because the cached lists are still usable.
-  const openedSeeded = useRef(Boolean(seededLists));
+  const openedSeeded = seededLists !== null;
 
   // Server truth, and — kept apart from it — what the user did to it. Save
   // writes the diff between the two, both directions.
@@ -164,7 +205,13 @@ export default function SaveToListModal({
   // nobody asked for. `listIntent` holds only the rows the user disagreed
   // with the account about; everything else follows the membership, however
   // late it lands. See save-organize-model.ts.
-  const [initialListIds, setInitialListIds] = useState(() => new Set(seededMembership));
+  const interactionId = interactionIdFor(paper) ?? paper.id;
+  const organizer = useOrganizerPaper(desktopNotes, paper, interactionId);
+  const { bookmarkId, listPaperIds } = useMemo(() => {
+    const target = paperSaveTarget(uid, paper, feed);
+    return { bookmarkId: target.save.bookmarkId, listPaperIds: target.listPaperIds(organizer.record?.organizer) };
+  }, [feed, paper, uid, organizer.record?.organizer]);
+  const initialListIds = useMemo(() => listsHolding(lists, listPaperIds), [lists, listPaperIds]);
   const [listIntent, setListIntent] = useState<ReturnType<typeof toggleListIntent>>(EMPTY_LIST_INTENT);
 
   // Drafts are null until the user edits the field; while null, the field
@@ -180,17 +227,26 @@ export default function SaveToListModal({
   // including a late answer from patientRead's healing loop — cannot take them
   // back off the screen and out of the shared cache. See mergeCreatedLists.
   const createdLists = useRef<OwnList[]>([]);
+  const revealCreated = useRef(false);
 
   // The creation form stays folded behind its button until asked for.
-  const [creatingList, setCreatingList] = useState(false);
+  const [{ creatingList, withPointer }, setView] = useState({ creatingList: false, withPointer: false });
   const [saving, setSaving] = useState(false);
   // A ref beside the state, the same reason CreateListDialog keeps one: two
   // clicks can land before React re-renders and both would read a stale
   // `saving: false`. The list writes are idempotent, but `toggleReadLater` is
   // a toggle — running it twice puts Read later back where it started.
   const savingRef = useRef(false);
-  const pendingAuthorSave = useRef<{ uid: string; paperId: string } | null>(null);
-  const [saveError, setSaveError] = useState(false);
+  // A list write can commit before Read later fails. Retry reads the new
+  // membership, but the eventual confirmation and Undo cover both attempts.
+  const createdBookmark = useRef<string | null>(null);
+  const committedLists = useRef<{ queue: string; added: Map<string, OwnList>; removed: Map<string, OwnList> } | null>(null);
+  const saveError = useRef<string | number | undefined>(undefined);
+  const clearSaveError = useCallback(() => {
+    if (saveError.current !== undefined) toast.dismiss(saveError.current);
+    saveError.current = undefined;
+  }, []);
+  useEffect(() => clearSaveError, [clearSaveError]);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   // app.tsx mounts this window and unmounts it on `onClose`, so the window
   // owns its open state: it starts open, closing flips it, and the parent is
@@ -200,29 +256,49 @@ export default function SaveToListModal({
   // Mounted open: the dialog plays its entrance on mount, and ui/drawer holds
   // a drawer's first frame back itself so it arrives too.
   const [open, setOpen] = useState(true);
-  const isPhone = useIsPhone();
+  const desktop = isDesktop();
+  const macDialog = desktop && !embedded;
+  const isPhone = useIsPhone() && !notesOnly && !macDialog;
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  const readLaterRef = useRef<HTMLButtonElement>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  const returnToEditor = useRef<HTMLElement | null>(null);
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // What the library says today: the dirty check and the save diff compare
   // against this, and untouched fields render it directly.
+  const noteId = desktop ? organizer.id : paper.id;
   const baseline = useMemo(() => {
-    const record = personalLibrary[paper.id] || {};
+    const record = personalLibrary[noteId];
+    const metadata = desktop ? organizer.record : record;
     return {
-      note: record.note || '',
-      tags: record.tags || [],
-      readLater: Boolean(record.readLater),
+      note: metadata?.note ?? '',
+      tags: metadata?.tags ?? [],
+      readLater: desktop ? organizer.readLater ?? organizer.record?.readLater ?? Boolean(record?.readLater) : Boolean(record?.readLater),
     };
-  }, [personalLibrary, paper.id]);
+  }, [desktop, organizer.readLater, organizer.record, noteId, personalLibrary]);
+  const checkingOwner = desktop && (!organizer.record?.organizer || organizer.status !== 'ready');
+  const checkingNote = desktop && !organizer.record;
+  const original = useRef<PaperNoteEdit | null>(null);
+  const [noteConflict, setNoteConflict] = useState(false);
+  const rememberOriginal = (field: 'note' | 'tags') => {
+    if (!desktop) return;
+    original.current ??= { id: noteId, before: {} };
+    if (field === 'note') original.current.before.note ??= baseline.note;
+    else original.current.before.tags ??= baseline.tags;
+  };
 
   const note = noteDraft ?? baseline.note;
   const tags = tagsDraft ?? baseline.tags;
-  // A first save proposes Read later; an already saved paper keeps its own.
-  // `editedReadLater` is the same value with an untouched proposal counted as
-  // the stored one, which is all the close guard may see (save-organize-model.ts).
-  const alreadySaved = Boolean(savedPaperIds?.has(interactionIdFor?.(paper) ?? paper.id));
+  const alreadySaved = Boolean(savedPaperIds?.has(bookmarkId)
+    || (desktop && (savedPaperIds.has(organizer.savedId) || (savedMarksPending && organizer.saved))));
+  const unknownDestinations = desktop && !organizer.record?.organizer;
   const { pending: pendingReadLater, edited: editedReadLater } = readLaterState({
-    stored: baseline.readLater, draft: readLaterDraft, alreadySaved,
+    stored: baseline.readLater, draft: readLaterDraft, alreadySaved: notesOnly || alreadySaved || unknownDestinations,
   });
+
+  const unknownReadLater = unknownDestinations && !baseline.readLater && readLaterDraft === null;
 
   // The ticks on screen: never stored, always derived. `known` bounds the
   // user's own ticks to lists that still exist — a list deleted on another
@@ -242,81 +318,61 @@ export default function SaveToListModal({
    * history of this read in own-lists.ts).
    */
   useEffect(() => {
-    if (!user) return undefined;
+    if (!user || notesOnly) return undefined;
     let active = true;
     // The retry loop outlives the promise; closing the modal must end it.
     const controller = new AbortController();
 
     const fromFirestore = async () => readOwnLists(
-      await getDocs(query(
-        collection(db, 'users', user.uid, 'lists'),
-        limit(OWN_LISTS_PAGE_SIZE),
-      )),
+      await readAccountLists(user.uid),
       paper.id,
     );
 
-    const apply = ({ lists: userLists, inLists, authoritative, cached = false }: { lists: OwnList[] | null; inLists: Set<string>; authoritative: boolean; cached?: boolean }) => {
-      if (!active) return;
+    const apply = ({ lists: userLists, authoritative, cached = false }: { lists: OwnList[]; authoritative: boolean; cached?: boolean }) => {
+      if (!active || (isDesktop() && auth.currentUser?.uid !== user.uid)) return;
       if (!authoritative) {
-        setListsStatus('unavailable');
+        setListsStatus(isDesktop() && openedSeeded ? 'cached' : 'unavailable');
         return;
       }
       // A read issued before a list was created cannot contain it, and a late
       // answer can land minutes after the Create button was pressed. Merging
       // is what stops the snapshot from taking that list back off the screen
       // — and, worse, out of the shared cache stamped fresh on the next line.
-      const merged = mergeCreatedLists(userLists!, createdLists.current);
+      const merged = mergeCreatedLists(userLists, createdLists.current);
       setLists(merged);
       if (cached) reviseOwnLists(user?.uid, merged);
-      else {
+      else if (!isDesktop() || merged !== userLists) {
         rememberOwnLists(user?.uid, merged);
         saveStoredLists(user?.uid, merged);
       }
       // Only the membership moves. The ticks are derived from it plus what the
       // user did, so a late answer can no longer wipe a toggle, nor turn a
       // list it reveals into a removal.
-      setInitialListIds(new Set(inLists));
       setListsStatus('ready');
     };
 
-    /**
-     * Inside the freshness window the cached lists ARE the answer, and this is
-     * what stops a burst of saves from re-reading sixty documents per paper.
-     *
-     * It goes through the same pipeline rather than short-circuiting it, and
-     * that is deliberate: membership is per paper, so opening the modal on a
-     * second paper without a fresh `apply` would leave the FIRST paper's
-     * checkboxes on screen. Feeding the cache in as an attempt keeps one path,
-     * one `apply`, and no state set synchronously inside the effect.
-     */
-    const fromFreshCache = () => {
-      const cached = ownListsCache.get(user.uid);
-      // `cached: true` is what stops `apply` from renewing the freshness
-      // window with data it did not fetch — otherwise the window would keep
-      // extending itself and the lists would never be re-read at all.
-      return {
-        lists: cached!, inLists: listsHolding(cached, paper.id),
-        authoritative: true, cached: true,
-      };
-    };
+    // A cache hit keeps the previous server timestamp.
+    const fromFreshCache = () => ({ lists: ownListsCache.get(user.uid)!, authoritative: true, cached: true });
     const readLists = (ownListsAreFresh(user.uid) ? fromFreshCache : fromFirestore);
 
     patientRead(readLists, {
       attempts: 3,
       label: 'lists',
+      isAnswer: isDesktop() ? result => result.authoritative : undefined,
       signal: controller.signal,
       // A mute connection is a wait, not a verdict: saying the lists could not
       // be loaded, while the read behind it is still going, is the one thing
       // this screen must never do to somebody's own data.
       onSlow: (attemptNumber, info) => {
-        if (active && !openedSeeded.current) setListsStatus(info?.offline ? 'offline' : 'slow');
+        if (active && !openedSeeded) setListsStatus(info?.offline ? 'offline' : 'slow');
       },
       onLateResult: apply,
     })
       .then(apply)
       .catch((err) => {
         // A revalidation that failed behind a painted view keeps the view.
-        if (active && openedSeeded.current) {
+        if (active && openedSeeded) {
+          if (isDesktop()) setListsStatus('refresh-failed');
           console.warn('The lists could not be refreshed; the cached view stands', err);
           return;
         }
@@ -337,21 +393,21 @@ export default function SaveToListModal({
       active = false;
       controller.abort();
     };
-  }, [user, paper.id, listsAttempt]);
+  }, [user, paper.id, listsAttempt, openedSeeded, notesOnly]);
 
   /* --- Write-free pending-state handlers --------------------------------- */
 
   // Editing anything is an implicit "keep editing": it dismisses the discard
   // prompt and clears a stale save error.
-  const beginEdit = () => {
+  const beginEdit = useCallback(() => {
     setConfirmingDiscard(false);
-    setSaveError(false);
-  };
+    clearSaveError();
+  }, [clearSaveError]);
 
-  const toggleListSelection = (listId: string) => {
+  const toggleListSelection = useCallback((listId: string) => {
     beginEdit();
     setListIntent((previous) => toggleListIntent(previous, listId, initialListIds));
-  };
+  }, [beginEdit, initialListIds]);
 
   const toggleReadLaterSelection = () => {
     beginEdit();
@@ -360,6 +416,7 @@ export default function SaveToListModal({
 
   const editNote = (value: string) => {
     beginEdit();
+    rememberOriginal('note');
     setNoteDraft(value);
   };
 
@@ -369,21 +426,25 @@ export default function SaveToListModal({
     // Enter while the discard prompt is up is the user saying "keep editing",
     // and it must clear a stale save error too.
     beginEdit();
+    rememberOriginal('tags');
     setTagsDraft(commitTagInput(tags, tagInput));
     setTagInput('');
   };
 
   const addSuggestedTag = (tag: string) => {
     beginEdit();
+    rememberOriginal('tags');
     setTagsDraft(commitTagInput(tags, tag));
   };
 
   const removePendingTag = (tag: string) => {
     beginEdit();
+    rememberOriginal('tags');
     setTagsDraft(removeTag(tags, tag));
   };
 
   const onTagInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (checkingNote || (desktop && event.nativeEvent.isComposing)) return;
     if (event.key === 'Enter' || event.key === ',') {
       event.preventDefault();
       commitPendingTag();
@@ -418,9 +479,15 @@ export default function SaveToListModal({
     const pending = { listIds: [...pendingListIds], note, tags: effectiveTags };
     return [
       hasUnsavedChanges({ initial, pending: { ...pending, readLater: pendingReadLater } }),
-      hasUnsavedChanges({ initial, pending: { ...pending, readLater: editedReadLater } }),
+      (unknownDestinations && readLaterDraft !== null) || hasUnsavedChanges({ initial, pending: { ...pending, readLater: editedReadLater } }),
     ];
-  }, [initialListIds, pendingListIds, baseline, note, effectiveTags, pendingReadLater, editedReadLater]);
+  }, [initialListIds, pendingListIds, baseline, note, effectiveTags, pendingReadLater, editedReadLater, unknownDestinations, readLaterDraft]);
+
+  // Keep the ticks editable while the organizer checks for a list entry
+  // under another provider ID. Recompute membership before enabling Save.
+  const checkingLists = Boolean(desktopNotes && checkingOwner && listIntent.checked.length);
+  const needsOwner = checkingOwner && (checkingLists || !alreadySaved || pendingListIds.size === 0
+    || readLaterDraft !== null || noteDraft !== null || tagsDraft !== null || tagInput.trim() !== '');
 
   /* --- Close paths, all through the guard -------------------------------- */
 
@@ -439,9 +506,49 @@ export default function SaveToListModal({
   // prompt, Escape and the scrim never do.
   const requestClose = (reason: string) => {
     const outcome = saveModalCloseRequest({ reason, saving, open, dirty, confirmingDiscard });
-    if (outcome === 'confirmDiscard') setConfirmingDiscard(true);
+    if (outcome === 'confirmDiscard') {
+      if (macDialog && !confirmingDiscard) {
+        const active = document.activeElement;
+        returnToEditor.current = active instanceof HTMLElement && active.closest('.save-modal-body') ? active : noteRef.current;
+      }
+      setConfirmingDiscard(true);
+    }
     else if (outcome === 'close') closeDialog();
   };
+  useLayoutEffect(() => {
+    if (macDialog && confirmingDiscard && dirty) keepEditing.current?.focus();
+  }, [macDialog, confirmingDiscard, dirty]);
+
+  // Read the height the user sees, even halfway through the previous switch.
+  // The layout cleanup stops that animation before we measure the new content.
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const switching = useRef<{ from?: number } | null>(null);
+  const sheetOf = () => titleRef.current?.closest<HTMLElement>('[data-slot="drawer-content"], [data-slot="dialog-content"]');
+  const switchView = (toCreate: boolean, pointer: boolean) => {
+    if (!macDialog) switching.current = { from: sheetOf()?.offsetHeight };
+    setView({ creatingList: toCreate, withPointer: pointer });
+  };
+  const leaveCreateView = (pointer = false) => switchView(false, pointer);
+  useLayoutEffect(() => {
+    if (creatingList || !revealCreated.current) return;
+    // New destinations are appended. Reveal the checked row beside its
+    // trigger without scrolling the rest of the form.
+    const options = sheetOf()?.querySelector<HTMLElement>('.save-modal-options');
+    if (options) options.scrollTop = options.scrollHeight;
+    revealCreated.current = false;
+  }, [creatingList]);
+  useLayoutEffect(() => {
+    // The Mac's New list is a dialog: Base UI moves focus in and back out.
+    if (!switching.current || macDialog) return;
+    const { from } = switching.current;
+    switching.current = null;
+    const sheet = sheetOf();
+    const target = creatingList ? '#create-list-name' : '.save-modal-create-row';
+    sheet?.querySelector<HTMLElement>(target)?.focus();
+    if (!sheet || from === undefined || reduceMotion || !withPointer) return;
+    const resize = animateSize(sheet, 'height', from, 240, EASE_IN_OUT);
+    return () => resize?.cancel();
+  }, [creatingList, macDialog, reduceMotion, withPointer]);
 
   // Base UI's own dismissals — Escape, a press on the scrim, the X — arrive as
   // a request to close, and the answer is never a direct close: the request
@@ -470,6 +577,9 @@ export default function SaveToListModal({
   // state and the error. Letting this throw is what gives the owner a message —
   // it used to end at console.error, leaving an unchanged screen behind.
   const handleCreateList = async (name: string, icon: string, color: string, { isPublic = false } = {}) => {
+    const uid = user?.uid;
+    const current = currentOwner();
+    if (!uid || !current()) return;
     const listId = `list_${Date.now()}`;
     // Created EMPTY: creating the list is this button's explicit act; the
     // paper joins it when Save commits the (auto-checked) selection.
@@ -478,21 +588,20 @@ export default function SaveToListModal({
       paperIds: [], createdAt: new Date().toISOString(),
     };
 
-    const listRef = doc(db, 'users', user!.uid, 'lists', listId);
+    const listRef = doc(db, 'users', uid, 'lists', listId);
     // Public from the start: published empty, the Worker writes the share id
     // onto the list; Save's sync then fills it with this paper.
     // A failed publish leaves the list private, and says so.
-    await writeNewList(newList, {
+    const created = await writeNewList(newList, {
       isPublic,
+      current,
       write: (list) => setDoc(listRef, list),
       publish: () => publishPublicList({ listId, title: name, language: 'en', papers: [] }),
-      onPublishFailed: (publishError) => {
-        console.error('The new list could not be published', publishError);
-        toastError('List created, but still private', { description: 'It could not be published. Make it public from My lists.' });
-      },
     });
 
+    if (!created || !current()) return;
     createdLists.current = [...createdLists.current, newList];
+    revealCreated.current = macDialog;
     setLists((previous) => mergeCreatedLists(previous, [newList]));
     // A list created here has to reach the cache too, or the next open inside
     // the freshness window would paint a list that no longer matches the
@@ -500,46 +609,72 @@ export default function SaveToListModal({
     // live from the first frame, and writing `[...[], newList]` through while
     // the read was still on its way — or after it had failed — replaced every
     // screen's shared view of the collection with an array of one.
-    if (listsStatus === 'ready') {
-      reviseOwnLists(user?.uid, mergeCreatedLists(lists, [newList]));
-      saveStoredLists(user?.uid, ownListsCache.get(user?.uid as string));
+    const knownLists = ownListsCache.get(uid) ?? seededLists;
+    if (listsStatus === 'ready' || (isDesktop() && knownLists)) {
+      reviseOwnLists(user?.uid, mergeCreatedLists(knownLists ?? lists, [newList]));
+      saveStoredLists(user?.uid, ownListsCache.get(uid));
     }
     setListIntent((previous) => toggleListIntent(previous, listId, initialListIds));
   };
 
   const handleSave = async () => {
-    if (savingRef.current || saving || !hasWrites) return;
+    const uid = user?.uid;
+    const current = currentOwner();
+    if (!uid || !current() || savingRef.current || saving || needsOwner || !hasWrites) return;
+    const waitForOwner = async (write: Promise<unknown>) => {
+      await write;
+      if (!current()) throw new DOMException('The account changed', 'AbortError');
+    };
     savingRef.current = true;
-    toast.dismiss(pickerUndoToastId(paper.id));
+    const startedAt = actionStart();
+    const { save: { identity, queue }, listPaperIds: candidates } = paperSaveTarget(uid, paper, feed, startedAt);
+    const notice = pendingSaveNotice(identity, startedAt, 'Saving changes…');
     const finalTags = effectiveTags;
-    const { toAdd, toRemove } = diffListSelection([...initialListIds], [...pendingListIds]);
-    const metadataChanged = note !== baseline.note
-      || JSON.stringify(finalTags) !== JSON.stringify(baseline.tags);
-    const readLaterChanged = pendingReadLater !== baseline.readLater;
-    // Read later is one of the destinations, so a paper sent there alone is a
-    // saved paper: the card's Save button has to light up for it the way it
-    // does for any list. Without this the paper sat in Read later with the
-    // button still off, and the next open proposed Read later all over again.
-    const savesPaper = toAdd.length > 0 || (readLaterChanged && pendingReadLater);
-    // And the way back: once this save takes the paper out of the last place
-    // holding it, it is no longer a saved paper and the button goes dark. Only
-    // on a membership the modal has actually read in full — a page of lists
-    // that is still loading, failed, or filled to its cap could be hiding a
-    // list that still holds the paper, and unsaving on that guess is the
-    // worse error.
-    const unsavesPaper = alreadySaved && !savesPaper
-      && (toRemove.length > 0 || readLaterChanged)
-      && !pendingReadLater && pendingListIds.size === 0
-      && listsStatus === 'ready' && lists.length < OWN_LISTS_PAGE_SIZE;
-
+    const before = original.current?.before;
+    const edit: PaperNoteEdit | undefined = desktop ? {
+      id: original.current?.id ?? noteId,
+      before: {
+        ...(before?.note !== undefined && note !== before.note && { note: before.note }),
+        ...(before?.tags !== undefined && JSON.stringify(finalTags) !== JSON.stringify(before.tags) && { tags: before.tags }),
+      },
+    } : undefined;
+    const metadataChanged = edit ? Object.keys(edit.before).length > 0
+      : note !== baseline.note || JSON.stringify(finalTags) !== JSON.stringify(baseline.tags);
+    let restoreMark: (() => Promise<void>) | undefined;
+    saveRef.current?.focus();
     setSaving(true);
-    setSaveError(false);
-    try {
+    clearSaveError();
+    const commit = async (latest: () => boolean) => {
+      if (!current()) return;
+      // Earlier bookmark writes can finish before their React render. Read
+      // the resulting marks and apply only the edits made in this picker.
+      const owner = desktopNotes?.knownPaper(paper, interactionId)?.organizer;
+      const saveOwner = { interactionId: saveStateFor(bookmarkId).saved ? bookmarkId : owner?.savedId ?? organizer.savedId };
+      const readLaterOwner = { interactionId: owner?.readLaterId ?? organizer.readLaterId };
+      const savedBefore = saveStateFor(saveOwner.interactionId).saved
+        || Boolean(savedMarksPending && desktopNotes?.snapshot().notes.get(saveOwner.interactionId)?.saved);
+      // The picker checks this paper again after the feed loads. Its store also receives queued writes.
+      const laterBefore = desktopNotes?.snapshot().notes.get(readLaterOwner.interactionId)?.readLater
+        ?? saveStateFor(readLaterOwner.interactionId).readLater ?? baseline.readLater;
+      const later = readLaterDraft ?? (pendingReadLater !== baseline.readLater ? pendingReadLater : laterBefore);
+      const readLaterChanged = later !== laterBefore;
       // A list created in this window while the read had not landed is
       // folded into the cache first, or the membership written below would
       // be recorded against a list the cache has never heard of.
-      const cached = ownListsCache.get(user!.uid);
-      if (cached) reviseOwnLists(user!.uid, mergeCreatedLists(cached, createdLists.current));
+      const cached = ownListsCache.get(uid);
+      const currentLists = cached ? mergeCreatedLists(cached, createdLists.current) : lists;
+      if (cached) reviseOwnLists(uid, currentLists);
+      const listPaperIds = candidates(owner);
+      const membership = listsHolding(currentLists, listPaperIds);
+      const selected = resolveSelection({ membership, ...listIntent, known: knownListIds });
+      const { toAdd, toRemove } = diffListSelection([...membership], [...selected]);
+      const savesPaper = toAdd.length > 0 || (readLaterChanged && later);
+      // Only a complete page can confirm that no other destination remains.
+      const unsavesPaper = savedBefore && !savesPaper && (toRemove.length > 0 || readLaterChanged)
+        && !later && selected.size === 0 && listsStatus === 'ready' && currentLists.length < OWN_LISTS_PAGE_SIZE;
+      if (checkingOwner && !owner && ((savesPaper && !savedBefore) || unsavesPaper)) throw new Error('Paper owner unavailable');
+      // A refused mark must leave the chosen destination available for retry.
+      if (savesPaper || unsavesPaper) setReadLaterDraft(later);
       /**
        * The paper's document FIRST, before any list is told about it.
        *
@@ -554,74 +689,125 @@ export default function SaveToListModal({
        * of a present id and `arrayRemove` of an absent one are no-ops, so
        * pressing Save again redoes only what is missing.
        */
+      if (edit && metadataChanged) {
+        if (edit.id !== noteId) throw new PaperNoteConflict();
+        await waitForOwner(saveReadingMetadata(paper, { note, tags: finalTags }, edit));
+      }
       if (savesPaper) {
-        const uid = user!.uid;
-        await writeSavedPaperCopy(uid, paper, !alreadySaved);
-        if (!alreadySaved) pendingAuthorSave.current = { uid, paperId: paper.id };
+        await waitForOwner(writeSavedPaperCopy(uid, paper, !savedBefore));
+        if (!savedBefore) createdBookmark.current = queue;
         // The aggregate learns of the save only once the document exists.
         // The other order left an orphan whenever this write was refused:
         // "saved" everywhere, a paper in no list, and a Save that could
         // never succeed again because markSaved saw it as already saved.
-        void markSaved(paper, { surface });
+        if (!checkingOwner || !savedBefore) {
+          if (!savedBefore) restoreMark = () => unmarkSaved(paper, { rollback: true, ...saveOwner });
+          await waitForOwner(markSaved(paper, { surface, throwOnError: true, ...saveOwner }));
+        }
+      } else if (unsavesPaper) {
+        // Keep the last destination until the unmark succeeds. If the mark
+        // is refused, there is still a change for Save to retry.
+        restoreMark = () => markSaved(paper, { surface, restores: true, ...saveOwner });
+        await waitForOwner(unmarkSaved(paper, { throwOnError: true, ...saveOwner }));
       }
 
       // `updatedAt` rides along on every list write. It is what tells a
       // later visit that an edit happened here, so a sync lost to a closed
       // tab or a dead connection can still be found and replayed (P25).
-      const listById = (listId: string) => lists.find(entry => entry.id === listId) ?? { id: listId };
-      await writeListMembership({ uid: user!.uid, paper, lists: toAdd.map(listById), added: true, language });
-      await writeListMembership({ uid: user!.uid, paper, lists: toRemove.map(listById), added: false, language });
+      const listById = (listId: string) => currentLists.find(entry => entry.id === listId) ?? { id: listId };
+      const changes = committedLists.current?.queue === queue ? committedLists.current : {
+        queue, added: new Map<string, OwnList>(), removed: new Map<string, OwnList>(),
+      };
+      const writeLists = async (ids: string[], added: boolean) => {
+        if (!ids.length) return;
+        const [applied, reversed] = added ? [changes.added, changes.removed] : [changes.removed, changes.added];
+        const affected = ids.map(id => reversed.get(id) ?? listById(id));
+        await waitForOwner(writeListMembership({ uid, paper, lists: affected, listPaperIds, added, language }));
+        for (const list of affected) if (!reversed.delete(list.id)) applied.set(list.id, list);
+        committedLists.current = changes;
+      };
+      await writeLists(toAdd, true);
+      if (toAdd.length) restoreMark = undefined;
+      await writeLists(toRemove, false);
 
-      if (readLaterChanged) await toggleReadLater(paper, pendingReadLater, { throwOnError: true });
-      if (metadataChanged) await saveReadingMetadata(paper, { note, tags: finalTags });
-      if (unsavesPaper) await unmarkSaved(paper);
+      if (readLaterChanged) await waitForOwner(toggleReadLater(paper, later, { throwOnError: true, ...readLaterOwner }));
+      restoreMark = undefined;
+      if (!desktop && metadataChanged) await waitForOwner(saveReadingMetadata(paper, { note, tags: finalTags }));
 
       const paperDetail = { paper_id: paper.id };
-      toAdd.forEach(() => { void trackEvent('save_change', { action: 'add', surface: 'lists', ...paperDetail }); });
-      toRemove.forEach(() => { void trackEvent('save_change', { action: 'remove', surface: 'lists', ...paperDetail }); });
-      const pending = pendingAuthorSave.current;
-      if ((pendingReadLater || pendingListIds.size > 0) && pending?.uid === user!.uid && pending.paperId === paper.id) {
-        submitAuthorSave(pending.uid, pending.paperId);
-        pendingAuthorSave.current = null;
-      }
-      if (savesPaper) void markActivation();
+      const added = [...changes.added.keys()];
+      const removed = [...changes.removed.keys()];
+      added.forEach(() => { void trackEvent('save_change', { action: 'add', surface: 'lists', ...paperDetail }); });
+      removed.forEach(() => { void trackEvent('save_change', { action: 'remove', surface: 'lists', ...paperDetail }); });
+      const firstSave = createdBookmark.current === queue;
+      if (firstSave && (later || selected.size > 0)) submitAuthorSave(uid, paper.id);
+      createdBookmark.current = null;
+      committedLists.current = null;
+      if (savesPaper || added.length) void markActivation();
 
       closeDialog();
-      const uid = user!.uid;
       const undo = async () => {
-        if (auth.currentUser?.uid !== uid) return false;
-        await writeListMembership({ uid, paper, lists: toAdd.map(listById), added: false, language });
-        await writeListMembership({ uid, paper, lists: toRemove.map(listById), added: true, language });
-        if (readLaterChanged) await toggleReadLater(paper, baseline.readLater);
-        if (metadataChanged) await saveReadingMetadata(paper, { note: baseline.note, tags: baseline.tags });
-        if (savesPaper && !alreadySaved) await unmarkSaved(paper, { rollback: true });
+        if (auth.currentUser?.uid !== uid || !current()) return false;
+        if (edit && metadataChanged) {
+          const undoEdit = {
+            id: edit.id,
+            before: {
+              ...(edit.before.note !== undefined && { note: note.trim() }),
+              ...(edit.before.tags !== undefined && { tags: [...new Set(finalTags.map(tag => tag.trim()).filter(Boolean))].slice(0, 12) }),
+            },
+          };
+          await waitForOwner(saveReadingMetadata(paper, edit.before, undoEdit));
+        }
+        await waitForOwner(writeListMembership({ uid, paper, lists: [...changes.added.values()], listPaperIds, added: false, language }));
+        await waitForOwner(writeListMembership({ uid, paper, lists: [...changes.removed.values()], listPaperIds, added: true, language }));
+        if (readLaterChanged) await waitForOwner(toggleReadLater(paper, laterBefore, { throwOnError: true, ...readLaterOwner }));
+        if (!desktop && metadataChanged) await waitForOwner(saveReadingMetadata(paper, { note: baseline.note, tags: baseline.tags }));
+        if (firstSave && !unsavesPaper) await waitForOwner(unmarkSaved(paper, { rollback: true, throwOnError: true, ...saveOwner }));
         // Puts back what the unsave took from the counts (`restores`).
-        if (unsavesPaper) await markSaved(paper, { surface, restores: true });
+        if (unsavesPaper && !firstSave) await waitForOwner(markSaved(paper, { surface, restores: true, throwOnError: true, ...saveOwner }));
         return true;
       };
-      const destinations = [
-        ...(readLaterChanged && pendingReadLater ? ['Read later'] : []),
-        ...toAdd.map(listId => listById(listId).name || 'a list'),
-      ];
-      toast.success(
-        destinations.length === 0 ? 'Changes saved'
-          : destinations.length <= 2 ? `Saved to ${destinations.join(' and ')}`
-            : `Saved to ${destinations[0]} and ${destinations.length - 1} more`,
-        {
-          id: pickerUndoToastId(paper.id),
-          action: {
-            label: 'Undo',
-            onClick: () => {
-              undo()
-                .then((undone) => { if (undone) toast.success('Save undone', { id: pickerUndoToastId(paper.id) }); })
-                .catch(() => toastError('Could not undo this change'));
-            },
-          },
-        },
+      const listName = (listId: string) => listById(listId).name || 'a list';
+      const { title, description } = destinationNotice(
+        [...(readLaterChanged && later ? ['Read later'] : []), ...added.map(listName)],
+        [...(readLaterChanged && !later ? ['Read later'] : []), ...removed.map(listName)],
       );
+      notice.confirm(title, {
+        description,
+        metadataOnly: !readLaterChanged && added.length === 0 && removed.length === 0,
+        undo: latest() ? () => {
+          paperSaves.after(queue, async last => {
+            if (await undo() && current() && last()) {
+              toastForAccount(startedAt, 'Save undone', { type: 'success' });
+            }
+          }).catch(() => { if (current()) toastError('Could not undo this change', { startedAt }); });
+        } : undefined,
+      });
+    };
+    try {
+      await paperSaves.after(queue, async latest => {
+        try {
+          await commit(latest);
+        } catch (error) {
+          // A later tap must start from the restored mark.
+          if (current() && restoreMark) {
+            createdBookmark.current = null;
+            await restoreMark();
+          }
+          throw error;
+        }
+      });
     } catch (err) {
+      if (!current()) return;
       console.error('Save and organize could not commit everything:', err);
-      setSaveError(true);
+      if (committedLists.current?.queue === queue) {
+        const updated = ownListsCache.get(uid);
+        if (updated) setLists(mergeCreatedLists(updated, createdLists.current));
+      }
+      if (err instanceof PaperNoteConflict) {
+        notice.dismiss();
+        setNoteConflict(true);
+      } else saveError.current = notice.fail('Some changes could not be saved. Press Save to retry.');
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -654,27 +840,23 @@ export default function SaveToListModal({
     suggestedTags: 'Suggested tags',
     save: 'Save',
     saving: 'Saving...',
-    saveFailed: 'Not everything could be saved. Save again to retry what is missing.',
     discardTitle: 'You have unsaved changes.',
     discard: 'Discard',
     keepEditing: 'Keep editing',
-  };
-
-  const pendingCount = (list: OwnList, selected: boolean) => {
-    const ids = list.paperIds || [];
-    return ids.length - (ids.includes(paper.id) ? 1 : 0) + (selected ? 1 : 0);
   };
 
   // Read later is a destination like any other: the first row of the same
   // ruled group as the lists, at the same size.
   const readLaterRow = (
     <Toggle
-      className={`save-modal-row${pendingReadLater ? ' is-selected' : ''}`}
+      ref={readLaterRef}
+      className={`save-modal-row${pendingReadLater || unknownReadLater ? ' is-selected' : ''}`}
       pressed={pendingReadLater}
+      aria-pressed={unknownReadLater ? 'mixed' : pendingReadLater}
       onPressedChange={toggleReadLaterSelection}
     >
       <span className="save-modal-tick" aria-hidden="true">
-        <Check size={13} weight="bold" />
+        {unknownReadLater ? <Minus size={13} weight="bold" /> : <Check size={13} weight="bold" />}
       </span>
       <BookOpen className="save-modal-row-icon" size={18} aria-hidden="true" />
       <span className="save-modal-row-text">
@@ -685,9 +867,9 @@ export default function SaveToListModal({
     </Toggle>
   );
 
-  // On a phone the window is a bottom drawer. At every size, creating a list
-  // is a second view of the same window (with a way back), not a window over
-  // it.
+  // On a phone the window is a bottom drawer. On the web, creating a list is a
+  // second view of the same window (with a way back), not a window over it. The
+  // Mac app opens My lists' own New list dialog over the organizer.
   const Root = isPhone ? Drawer : Dialog;
   // Which way "forward" (into the new-list form) travels: from the right in
   // the dialog, from above in the phone's sheet (see the morph below).
@@ -695,29 +877,6 @@ export default function SaveToListModal({
   const Close = isPhone ? DrawerClose : DialogClose;
   const Title = isPhone ? DrawerTitle : DialogTitle;
 
-  // The two views are not the same height, and the sheet used to jump to the
-  // new one in a frame while the views slid. FLIP on the sheet: its height is
-  // read just before the switch and animated to the one after, on the views'
-  // curve and 240ms, so the two move as one.
-  // `height` because a sheet resize has no transform equivalent.
-  // The arriving section's node. Only ever set, never cleared: the leaving
-  // section unmounts after the new one has mounted, and must not null it.
-  const viewRef = useRef<HTMLDivElement | null>(null);
-  const setViewRef = (node: HTMLDivElement | null) => { if (node) viewRef.current = node; };
-  const sheetFrom = useRef<number | null>(null);
-  const sheetOf = () => viewRef.current?.closest<HTMLElement>('[data-slot="drawer-content"], [data-slot="dialog-content"]');
-  const switchView = (toCreate: boolean) => {
-    sheetFrom.current = sheetOf()?.offsetHeight ?? null;
-    setCreatingList(toCreate);
-  };
-  const leaveCreateView = () => switchView(false);
-  useLayoutEffect(() => {
-    const from = sheetFrom.current;
-    sheetFrom.current = null;
-    const sheet = sheetOf();
-    if (from == null || !sheet || reduceMotion) return;
-    animateSize(sheet, 'height', from, 240, EASE_IN_OUT);
-  }, [creatingList, reduceMotion]);
   const finalFocusFromSheet = finalFocus && (() => finalFocus(sheetOf() ?? null));
   const frame = (children: ReactNode) => (isPhone ? (
     <DrawerContent className="save-modal--sheet" finalFocus={finalFocusFromSheet}>
@@ -725,9 +884,16 @@ export default function SaveToListModal({
     </DrawerContent>
   ) : (
     <DialogContent
-      className="save-modal"
+      className={notesOnly ? 'save-modal ml-editor' : macDialog ? 'save-modal ml-organize' : 'save-modal'}
+      initialFocus={notesOnly ? noteRef : macDialog ? readLaterRef : undefined}
+      onKeyDown={event => {
+        if ((notesOnly || macDialog) && !creatingList && event.metaKey && event.key === 'Enter' && !event.nativeEvent.isComposing && !noteConflict && !confirmingDiscard) {
+          event.preventDefault();
+          if (hasWrites && !saving && !needsOwner) void handleSave();
+        }
+      }}
       overlayClassName="save-modal-scrim"
-      showClose={false}
+      showClose={notesOnly}
       closeLabel={copy.close}
       finalFocus={finalFocusFromSheet}
     >
@@ -735,244 +901,289 @@ export default function SaveToListModal({
     </DialogContent>
   ));
 
-  const body = (
-        <>
-          {isPhone && !embedded && <DrawerHandle />}
-          {/* No header: the X alone, in the corner. The title still names the
-              window for assistive tech. */}
-          <Title id={titleId} className="visually-hidden">{copy.title}</Title>
-          {/* The sections morph: the one leaving blurs out over the one
-              arriving (`popLayout` lifts it out of the flow, so the window's
-              height already reads the new one), in the direction of travel —
-              sideways in the dialog, up and down in a phone's bottom sheet —
-              on the height's curve and clock. */}
-          {/* On a phone the new-list form is shorter than the lists, so the
-              sheet's top edge drops as it arrives: the sections travel with
-              that edge, the form coming down from above and the lists rising
-              back from below. */}
-          <AnimatePresence initial={false} mode="popLayout" custom={creatingList ? viewForward : -viewForward}>
-          {creatingList ? (
-            <motion.div
-              key="create"
-              ref={setViewRef}
-              className="save-modal-view save-modal-view--forward"
-              custom={viewForward}
-              variants={viewMorph(reduceMotion, isPhone ? 'y' : 'x')}
-              initial="enter"
-              animate="center"
-              exit="exit"
-            >
-              <div className="save-modal-view-head">
-                <Button variant="ghost" size="icon-sm" aria-label={copy.back} onClick={leaveCreateView}>
-                  <ArrowLeft size={16} aria-hidden="true" />
-                </Button>
-                <p className="save-modal-view-title">{copy.newList}</p>
-              </div>
-              <CreateListDialog
-                plain
-                open
-                onClose={leaveCreateView}
-                onCreate={handleCreateList}
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="main"
-              ref={setViewRef}
-              className="save-modal-view"
-              custom={-viewForward}
-              variants={viewMorph(reduceMotion, isPhone ? 'y' : 'x')}
-              initial="enter"
-              animate="center"
-              exit="exit"
-            >
-              <div className="save-modal-header">
-                <Close
-                  render={<Button variant="ghost" size="icon-sm" aria-label={copy.close} />}
-                >
-                  <X size={16} aria-hidden="true" />
-                </Close>
-              </div>
-
-          {/* The same KaTeX pass the feed uses: a title like "$p$-adic
-              $\text{GL}_n$" must not render as raw dollar signs here. */}
-          <p className="save-modal-paper-title"><span className="save-modal-paper-title-text"><ScientificText>{paper.title}</ScientificText></span></p>
-
-          <div className="save-modal-body">
-            <section className="save-modal-destinations" aria-label={copy.saveTo}>
-              <div className="save-modal-section-head">
-                <p className="save-modal-section-title">{copy.saveTo}</p>
-              </div>
-
-              {/* While the lists are not there yet, Read later still stands on its own. */}
-              {[...LISTS_WAITING, ...LISTS_STOPPED].includes(listsStatus) && (
-                <div className="save-modal-rows">{readLaterRow}</div>
-              )}
-              {LISTS_WAITING.includes(listsStatus) ? (
-                <div className="save-modal-rows" aria-busy="true" aria-label={copy.loadingLists}>
-                  <div className="save-modal-skeleton" />
-                  <div className="save-modal-skeleton" />
-                  {listsStatus !== 'loading' && (
-                    <p className="save-modal-notice" role="status">
-                      {listsStatus === 'offline' ? copy.listsOffline : copy.listsSlow}
-                    </p>
-                  )}
-                </div>
-              ) : LISTS_STOPPED.includes(listsStatus) ? (
-                // 'stalled' keeps `aria-busy`: the read behind it is still going
-                // and can still paint the lists without anybody pressing anything.
-                // 'unavailable' is the verdict, and there the button is the only
-                // way forward.
-                <div className="save-modal-notice" role="status" aria-busy={listsStatus === 'stalled'}>
-                  <span>{listsStatus === 'stalled' ? copy.listsStalled : copy.listsUnavailable}</span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => { setListsStatus('loading'); setListsAttempt((n) => n + 1); }}
-                  >
-                    {copy.retry}
-                  </Button>
-                </div>
-              ) : lists.length > 0 && (
-                <div className="save-modal-rows">
-                  {readLaterRow}
-                  {lists.map((list) => {
-                    const selected = pendingListIds.has(list.id);
-                    const Icon = getIcon(list.emoji!);
-                    return (
-                      <label key={list.id} className={`save-modal-row${selected ? ' is-selected' : ''}`}>
-                        {/* The row is the label of its checkbox: the whole row
-                            toggles it, its name is the list's name, and the
-                            focus ring is drawn on the row (see the stylesheet). */}
-                        <Checkbox
-                          className="save-modal-tick"
-                          checked={selected}
-                          onCheckedChange={() => toggleListSelection(list.id)}
-                        />
-                        <Icon className="save-modal-row-icon" size={18} aria-hidden="true" />
-                        <span className="save-modal-row-text">
-                          <span className="save-modal-row-name">{list.name}</span>
-                        </span>
-                        {/* What the list will hold once Save commits: ticking adds
-                            this paper, unticking takes it away. */}
-                        <span className="save-modal-count">{pendingCount(list, selected)}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-              {/* The door to the create view: a list row in a box of its own. */}
-              <div className="save-modal-rows">
-                <button type="button" className="save-modal-row save-modal-create-row" onClick={() => switchView(true)}>
-                  <ListPlus className="save-modal-row-icon" size={18} aria-hidden="true" />
-                  <span className="save-modal-row-text">
-                    <span className="save-modal-row-name">{copy.newListCta}</span>
-                  </span>
-                </button>
-              </div>
-
-            </section>
-
-            <section className="save-modal-personal" aria-label={copy.noteAndTags}>
-              <div className="save-modal-field">
-                {/* No section heading: the Note label leads, and the chip says
-                    the note and tags are the reader's own. */}
-                <div className="save-modal-field-head">
-                  <Label className="save-modal-field-label" htmlFor="save-modal-note">
-                    <Note size={14} aria-hidden="true" /> {copy.privateNote}
-                  </Label>
-                  <span className="save-modal-private">
-                    <LockSimple size={12} aria-hidden="true" /> {copy.private}
-                  </span>
-                </div>
-                <Textarea
-                  id="save-modal-note"
-                  value={note}
-                  onChange={(event) => editNote(event.target.value)}
-                  placeholder={copy.notePlaceholder}
-                  maxLength={3000}
-                />
-              </div>
-              <div className="save-modal-field">
-                <span id="save-modal-tags-label" className="save-modal-field-label">
-                  <Tag size={14} aria-hidden="true" /> {copy.tags}
-                </span>
-                <div className="save-modal-tag-editor">
-                  {tags.map((tag) => (
-                    // The whole chip removes the tag, not only its X.
-                    <button
-                      key={tag}
-                      type="button"
-                      className="save-modal-tag-chip"
-                      onClick={() => removePendingTag(tag)}
-                      aria-label={copy.removeTagLabel(tag)}
-                    >
-                      {tag}
-                      <span className="save-modal-tag-remove" aria-hidden="true">
-                        <X size={11} weight="bold" />
-                      </span>
-                    </button>
-                  ))}
-                  <Input
-                    className="save-modal-tag-input"
-                    aria-labelledby="save-modal-tags-label"
-                    value={tagInput}
-                    placeholder={tags.length === 0 ? copy.tagPlaceholder : ''}
-                    onChange={(event) => { beginEdit(); setTagInput(event.target.value); }}
-                    onKeyDown={onTagInputKeyDown}
-                    onBlur={commitPendingTag}
-                  />
-                </div>
-                {suggestedTags.length > 0 && (
-                  <div className="save-modal-tag-suggestions" role="group" aria-label={copy.suggestedTags}>
-                    {suggestedTags.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        className="save-modal-tag-suggestion"
-                        onClick={() => addSuggestedTag(tag)}
-                        aria-label={copy.addTagLabel(tag)}
-                      >
-                        <Plus size={11} weight="bold" aria-hidden="true" /> {tag}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-
-          </div>
-
-          <div className="save-modal-savebar">
-            {saveError && <p className="save-modal-save-error" role="alert">{copy.saveFailed}</p>}
-            {confirmingDiscard && dirty ? (
-              <div className="save-modal-discard" role="alert">
-                <p>{copy.discardTitle}</p>
-                <div className="save-modal-discard-actions">
-                  <Button variant="outline" size="sm" onClick={closeDialog}>
-                    {copy.discard}
-                  </Button>
-                  <Button size="sm" onClick={() => setConfirmingDiscard(false)}>
-                    {copy.keepEditing}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <Button
-                className="save-modal-save"
-                onClick={() => { void handleSave(); }}
-                disabled={!hasWrites || saving}
-              >
-                {saving ? copy.saving : copy.save}
-              </Button>
-            )}
-          </div>
-            </motion.div>
-          )}
-          </AnimatePresence>
-        </>
+  const paperTitle = (
+    <p className="save-modal-paper-title" title={macDialog ? paper.title : undefined} lang={macDialog ? paper.language : undefined}
+      style={notesOnly || macDialog ? { '--area-accent': areaAccentForPaper(paper) } : undefined}>
+      {macDialog && !notesOnly && <FileText size={18} aria-hidden="true" />}
+      {notesOnly && <span className="ml-citation">
+        {paper.journal || getPaperFieldClassification(paper)?.label}{paper.year ? ` (${paper.year})` : ''}
+      </span>}
+      <span className="save-modal-paper-title-text"><ScientificText>{paper.title}</ScientificText></span>
+    </p>
   );
 
+  const createView = creatingList && !macDialog && (
+    <>
+      <div className="save-modal-view-head">
+        <Button variant="ghost" size="icon-sm" aria-label={copy.back} onClick={event => leaveCreateView(event.detail > 0)}>
+          <ArrowLeft size={16} aria-hidden="true" />
+        </Button>
+        <p className="save-modal-view-title">{copy.newList}</p>
+      </div>
+      <CreateListDialog plain open onClose={leaveCreateView} onCreate={handleCreateList} />
+    </>
+  );
+
+  const mainView = (!creatingList || macDialog) && (
+    <>
+      {notesOnly && <Title ref={titleRef} id={titleId} className="ml-note-title">
+        <Note size={18} aria-hidden />{copy.noteAndTags}<span><LockSimple size={13} aria-hidden />Private</span>
+      </Title>}
+      {!notesOnly && <div className="save-modal-header">
+        {macDialog && <p aria-hidden="true">{copy.title}</p>}
+        <Close
+          render={<Button variant="ghost" size="icon-sm" aria-label={copy.close} />}
+        >
+          <X size={16} aria-hidden="true" />
+        </Close>
+      </div>}
+
+      {paperTitle}
+      <div className="save-modal-body" inert={saving}>
+        {!notesOnly && <section className="save-modal-destinations" aria-label={copy.saveTo}>
+          <div className="save-modal-section-head">
+            <p className="save-modal-section-title">{copy.saveTo}</p>
+          </div>
+
+          <div className="save-modal-rows save-modal-options">
+            {readLaterRow}
+            {lists.map(list => (
+              <Destination
+                key={list.id}
+                list={list}
+                selected={pendingListIds.has(list.id)}
+                paperIds={listPaperIds}
+                desktop={macDialog}
+                locale={locale}
+                onToggle={toggleListSelection}
+              />
+            ))}
+          </div>
+          {checkingLists && <div className="save-modal-notice" role="status">
+            {organizer.status === 'checking' || organizer.status === 'slow'
+              ? 'Checking which lists contain this paper…' : 'Could not check which lists contain this paper.'}
+            {organizer.status !== 'checking' && <Button size="sm" variant="outline" onClick={organizer.retry}>Retry</Button>}
+          </div>}
+          {LISTS_WAITING.includes(listsStatus) ? (
+            <div className="save-modal-rows" aria-busy="true" aria-label={copy.loadingLists}>
+              <div className="save-modal-skeleton" />
+              <div className="save-modal-skeleton" />
+              {listsStatus !== 'loading' && (
+                <p className="save-modal-notice" role="status">
+                  {listsStatus === 'offline' ? copy.listsOffline : copy.listsSlow}
+                </p>
+              )}
+            </div>
+          ) : LISTS_STOPPED.includes(listsStatus) ? (
+            // 'stalled' keeps `aria-busy`: the read behind it is still going
+            // and can still paint the lists without anybody pressing anything.
+            // 'unavailable' is the verdict, and there the button is the only
+            // way forward.
+            <div className="save-modal-notice" role="status" aria-busy={listsStatus === 'stalled'}>
+              <span>{listsStatus === 'stalled' ? copy.listsStalled : copy.listsUnavailable}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { setListsStatus('loading'); setListsAttempt((n) => n + 1); }}
+              >
+                {copy.retry}
+              </Button>
+            </div>
+          ) : null}
+          {listsStatus === 'refresh-failed' && (
+            <div className="save-modal-notice" role="status">
+              Could not refresh your lists.
+              <Button variant="outline" size="sm" onClick={() => { setListsStatus('cached'); setListsAttempt(n => n + 1); }}>
+                {copy.retry}
+              </Button>
+            </div>
+          )}
+          {/* The door to the create view: a list row in a box of its own. */}
+          <div className="save-modal-rows">
+            <button type="button" className="save-modal-row save-modal-create-row" onClick={event => switchView(true, event.detail > 0)}>
+              <ListPlus className="save-modal-row-icon" size={18} aria-hidden="true" />
+              <span className="save-modal-row-text">
+                <span className="save-modal-row-name">{copy.newListCta}</span>
+              </span>
+            </button>
+          </div>
+
+        </section>}
+
+        {/* While the note and tags are being checked the fields wait, busy
+            and empty, without a line saying so: the check usually answers
+            before anyone reads it. Words appear when it fails, or when it
+            keeps the fields locked past the read budget; a known note
+            being rechecked never speaks. */}
+        <section className="save-modal-personal" aria-label={copy.noteAndTags} aria-busy={checkingNote || undefined}>
+          {desktop && !checkingLists && (organizer.status === 'failed' || organizer.status === 'denied' || (organizer.status === 'slow' && checkingNote)) && (
+            <div className="save-modal-notice" role="status">
+              {organizer.status === 'slow' ? 'Still checking this paper’s note and tags…'
+                : organizer.status === 'denied' ? 'This account does not have access to this paper’s note and tags.'
+                : checkingNote ? 'Could not load this paper’s note and tags.' : 'Could not check for newer edits.'}
+              {/* Without a store there is nothing to ask again. */}
+              {desktopNotes && <Button size="sm" variant="outline" onClick={organizer.retry}>Retry</Button>}
+            </div>
+          )}
+          <div className="save-modal-field">
+            {/* No section heading: the Note label leads, and the chip says
+                the note and tags are the reader's own. */}
+            <div className="save-modal-field-head">
+              <Label className="save-modal-field-label" htmlFor="save-modal-note">
+                <Note size={14} aria-hidden="true" /> {copy.privateNote}
+              </Label>
+              <span className="save-modal-private">
+                <LockSimple size={12} aria-hidden="true" /> {copy.private}
+              </span>
+            </div>
+            <Textarea
+              ref={noteRef}
+              id="save-modal-note"
+              readOnly={checkingNote}
+              value={note}
+              onChange={(event) => editNote(event.target.value)}
+              // An unknown note is not an empty one.
+              placeholder={checkingNote ? undefined : copy.notePlaceholder}
+              maxLength={3000}
+            />
+          </div>
+          <div className="save-modal-field">
+            <span id="save-modal-tags-label" className="save-modal-field-label">
+              <Tag size={14} aria-hidden="true" /> {copy.tags}
+            </span>
+            <div className="save-modal-tag-editor">
+              {tags.map((tag) => (
+                // The whole chip removes the tag, not only its X.
+                <button
+                  key={tag}
+                  type="button"
+                  className="save-modal-tag-chip"
+                  disabled={checkingNote}
+                  onClick={() => removePendingTag(tag)}
+                  aria-label={copy.removeTagLabel(tag)}
+                >
+                  {macDialog ? <span>{tag}</span> : tag}
+                  <span className="save-modal-tag-remove" aria-hidden="true">
+                    <X size={11} weight="bold" />
+                  </span>
+                </button>
+              ))}
+              <Input
+                className="save-modal-tag-input"
+                readOnly={checkingNote}
+                aria-labelledby="save-modal-tags-label"
+                value={tagInput}
+                placeholder={checkingNote ? undefined : notesOnly ? 'Add a tag…' : tags.length === 0 ? copy.tagPlaceholder : ''}
+                onChange={(event) => { beginEdit(); rememberOriginal('tags'); setTagInput(event.target.value); }}
+                onKeyDown={onTagInputKeyDown}
+                onBlur={event => {
+                  if (macDialog && event.relatedTarget === keepEditing.current && confirmingDiscard) return;
+                  if (!enteringEditMenu(event.relatedTarget)) commitPendingTag();
+                }}
+              />
+            </div>
+            {suggestedTags.length > 0 && (
+              <div className="save-modal-tag-suggestions" role="group" aria-label={copy.suggestedTags}>
+                {notesOnly && <span>Suggestions</span>}
+                {suggestedTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="save-modal-tag-suggestion"
+                    disabled={checkingNote}
+                    onClick={() => addSuggestedTag(tag)}
+                    aria-label={copy.addTagLabel(tag)}
+                  >
+                    <Plus size={11} weight="bold" aria-hidden="true" /> {tag}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+      </div>
+
+      <div className="save-modal-savebar">
+        {noteConflict && (
+          <div className="save-modal-discard" role="alert">
+            <p>This paper’s note or tags changed on another device. Your draft is still here.</p>
+            <div className="save-modal-discard-actions">
+              <Button variant="outline" size="sm" onClick={() => {
+                original.current = null;
+                setNoteDraft(null); setTagsDraft(null); setTagInput(''); setNoteConflict(false);
+              }}>Use latest</Button>
+              <Button size="sm" onClick={() => {
+                original.current = null;
+                if (noteDraft !== null) rememberOriginal('note');
+                if (tagsDraft !== null || tagInput.trim()) rememberOriginal('tags');
+                setNoteConflict(false);
+              }}>Keep my draft</Button>
+            </div>
+          </div>
+        )}
+        {confirmingDiscard && dirty ? (
+          <div className="save-modal-discard" role="alert">
+            <p>{copy.discardTitle}</p>
+            <div className="save-modal-discard-actions">
+              <Button variant="outline" size="sm" onClick={closeDialog}>
+                {copy.discard}
+              </Button>
+              <Button ref={keepEditing} size="sm" onClick={() => {
+                setConfirmingDiscard(false);
+                if (macDialog) (returnToEditor.current?.isConnected ? returnToEditor.current : noteRef.current)?.focus();
+              }}>
+                {copy.keepEditing}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+          {(notesOnly || macDialog) && <Close render={<Button variant="ghost" disabled={saving} />}>Cancel</Close>}
+          <Button
+            ref={saveRef}
+            className="save-modal-save"
+            onClick={() => { void handleSave(); }}
+            disabled={!hasWrites || saving || needsOwner || noteConflict}
+            focusableWhenDisabled={saving}
+            aria-busy={saving || undefined}
+          >
+            {saving ? copy.saving : notesOnly || macDialog ? <>{notesOnly ? 'Save changes' : copy.save} <kbd aria-hidden>⌘ ↵</kbd></> : copy.save}
+          </Button>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  const body = (
+    <>
+      {isPhone && !embedded && <DrawerHandle />}
+      {!notesOnly && <Title ref={titleRef} id={titleId} className="visually-hidden">{createView ? copy.newList : copy.title}</Title>}
+      {macDialog ? (
+        <>
+          <div className="save-modal-view">{mainView}</div>
+          {!notesOnly && <CreateListDialog open={creatingList} onClose={leaveCreateView} onCreate={handleCreateList} />}
+        </>
+      ) : (
+        <AnimatePresence initial={false} mode="popLayout" custom={withPointer ? (creatingList ? viewForward : -viewForward) : 0}>
+          <SaveView
+            key={creatingList ? 'create' : 'main'}
+            className={creatingList ? 'save-modal-view save-modal-view--forward' : 'save-modal-view'}
+            custom={creatingList ? viewForward : -viewForward}
+            variants={notesOnly ? undefined : viewMorph(reduceMotion, isPhone ? 'y' : 'x')}
+            initial={notesOnly || !withPointer ? false : 'enter'}
+            animate="center"
+            exit="exit"
+          >
+            {creatingList ? createView : mainView}
+          </SaveView>
+        </AnimatePresence>
+      )}
+    </>
+  );
+
+  if (ownerChanged) return null;
   if (embedded) return body;
   return (
     <Root

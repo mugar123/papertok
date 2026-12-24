@@ -18,6 +18,11 @@ import { scorePaperForRecommendation } from '../utils/recommendation-engine.ts';
 import { reviewTagForPaper } from '../utils/paper-status.ts';
 import { filterAndSortEntityPapers } from '../utils/entity-explorer.ts';
 
+test('paper language keeps script and region subtags and omits invalid provider tags', () => {
+  assert.equal(PaperBuilder.create({ language: 'zh-hant-tw' }).language, 'zh-Hant-TW');
+  assert.equal(PaperBuilder.create({ language: 'French (France)' }).language, undefined);
+});
+
 test('normalizes category and publication metadata used by ranking', () => {
   const paper = PaperBuilder.create({
     id: 'arxiv:2607.00001',
@@ -2149,16 +2154,7 @@ test('an author OpenAlex does not name, or does not disambiguate, is left as it 
   assert.deepEqual(merged.authors, [{ name: 'Ada Lovelace', id: null }, { name: 'Grace Hopper', id: null }]);
 });
 
-/**
- * Two co-authors sharing a surname and an initial. `matchesAuthorName` lets an
- * initial match any part starting with that letter, so a first-match `find`
- * handed BOTH of them the first "Wang, J." — executed against the real matcher
- * during the 2026-09-09 review — and the id door opened the other person's
- * page with no name check downstream. arXiv and OpenAlex list the same work in
- * the same order, so when the two lists are the same length the position is
- * the identity; otherwise only a UNIQUE name match may carry an id.
- */
-test('co-authors sharing a surname get their own ids, by position', () => {
+test('co-authors with ambiguous initials keep unknown identities even when bylines have equal length', () => {
   const base = PaperBuilder.create({
     id: '2609.05134',
     authors: [{ name: 'Jing Wang', id: null }, { name: 'Jun Wang', id: null }],
@@ -2166,11 +2162,10 @@ test('co-authors sharing a surname get their own ids, by position', () => {
   const enrichment = {
     authors: [{ name: 'Wang, J.', id: 'https://openalex.org/A1', affiliation: 'First University' }, { name: 'Wang, J.', id: 'https://openalex.org/A2', affiliation: 'Second University' }],
   };
-  const expected = [{ name: 'Jing Wang', id: 'https://openalex.org/A1' }, { name: 'Jun Wang', id: 'https://openalex.org/A2' }];
   const merged = PaperBuilder.merge(base, enrichment, 'openalex');
-  assert.deepEqual(merged.authors, expected);
-  assert.deepEqual(PaperBuilder.merge(merged, enrichment, 'openalex').authors, expected,
-    'repeating an ambiguous enrichment cannot turn positional ids into affiliation evidence');
+  assert.deepEqual(merged.authors, base.authors);
+  assert.deepEqual(PaperBuilder.merge(merged, enrichment, 'openalex').authors, base.authors,
+    'repeating an ambiguous enrichment supplies no further identity evidence');
 });
 
 test('work affiliations fill matching authors without changing their order, names or existing evidence', () => {

@@ -6,6 +6,246 @@ import { loadReadAloud } from '../../../tests/dom/component-modules.ts';
 import { stubWorker } from '../../../tests/dom/worker-stub.ts';
 import type { SpokenPassage } from './read-aloud.ts';
 
+class LocalUtterance {
+  text: string;
+  lang = '';
+  voice: SpeechSynthesisVoice | null = null;
+  rate = 1;
+  onstart: (() => void) | null = null;
+  onboundary: ((event: { name: string; charIndex: number }) => void) | null = null;
+  onend: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(text: string) { this.text = text; }
+}
+
+function localSpeech(t: test.TestContext, voices: SpeechSynthesisVoice[]) {
+  const spoken: LocalUtterance[] = [];
+  let cancelled = 0;
+  let voiceReads = 0;
+  const events = new window.EventTarget();
+  const synthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
+  const utterance = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance');
+  Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: Object.assign(events, {
+    speak: (item: LocalUtterance) => spoken.push(item),
+    cancel: () => { cancelled++; },
+    getVoices: () => { voiceReads++; return voices; },
+  }) });
+  Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { configurable: true, value: LocalUtterance });
+  t.after(() => {
+    if (synthesis) Object.defineProperty(window, 'speechSynthesis', synthesis);
+    else Reflect.deleteProperty(window, 'speechSynthesis');
+    if (utterance) Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', utterance);
+    else Reflect.deleteProperty(globalThis, 'SpeechSynthesisUtterance');
+  });
+  return { spoken, cancellations: () => cancelled, voiceReads: () => voiceReads, changed: () => events.dispatchEvent(new window.Event('voiceschanged')) };
+}
+
+const installedVoice = (lang: string): SpeechSynthesisVoice => ({ lang, localService: true, default: lang === 'en-US', name: lang, voiceURI: `local:${lang}` });
+
+test('private text uses installed voices by passage language and never requests or caches audio', async t => {
+  const { useReadAloud, close } = await loadReadAloud();
+  const english = { ...installedVoice('en-US'), default: false };
+  const spanish = installedVoice('es-ES');
+  const french = { ...installedVoice('fr-FR'), default: true };
+  const speech = localSpeech(t, [english, { ...spanish, localService: false }, spanish, french]);
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('Private speech must stay on this device.'); });
+  const cacheDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', { configurable: true, get: () => assert.fail('Private speech must not open the audio cache.') });
+  t.after(() => {
+    if (cacheDescriptor) Object.defineProperty(globalThis, 'caches', cacheDescriptor);
+    else Reflect.deleteProperty(globalThis, 'caches');
+  });
+  const queue: SpokenPassage[] = [
+    { passage: 'b0', utterances: ['El primer párrafo está traducido.'], lang: 'es' },
+    { passage: 'b1', utterances: ['The rest of the paper is unchanged.'] },
+    { passage: 'b2', utterances: ['XYZ.'], lang: '' },
+  ];
+  const view = renderHook(() => useReadAloud(queue, [], {
+    title: 'Private paper', document: { key: 'reader:paper:revision-1', lang: 'en', localOnly: true },
+    onFallback: () => assert.fail('Local speech has no provider fallback.'),
+    onError: () => assert.fail('The installed voices should read.'), onBlocked: () => {},
+  }));
+  try {
+    act(() => view.result.current.prepare(0));
+    assert.equal(view.result.current.speechError, null);
+    assert.equal(view.result.current.startup.ready, view.result.current.startup.total);
+    act(() => view.result.current.play(0));
+    assert.equal(speech.spoken[0]?.text, 'El primer párrafo está traducido.');
+    assert.equal(speech.spoken[0]?.voice, spanish);
+    assert.equal(speech.spoken[0]?.lang, 'es');
+    act(() => { speech.spoken[0]?.onstart?.(); speech.spoken[0]?.onend?.(); });
+    assert.equal(speech.spoken[1]?.voice, english);
+    assert.equal(speech.spoken[1]?.lang, 'en');
+    act(() => { speech.spoken[1]?.onstart?.(); speech.spoken[1]?.onend?.(); });
+    assert.equal(speech.spoken[2]?.voice, french);
+    assert.equal(speech.spoken[2]?.lang, 'fr-FR');
+    act(() => { view.result.current.pause(); view.result.current.seek(0); });
+    assert.equal(view.result.current.buffering, false);
+    assert.equal(requests, 0);
+  } finally { view.unmount(); await close(); }
+});
+
+test('a cold private Listen waits for installed voices in the same session and still requires Play', async t => {
+  const { useReadAloud, close } = await loadReadAloud();
+  const voices: SpeechSynthesisVoice[] = [];
+  const speech = localSpeech(t, voices);
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('Voice discovery must stay on this device.'));
+  const view = renderHook(() => useReadAloud([{ passage: 'b0', utterances: ['El párrafo editado.'] }], [], {
+    title: 'Private paper', document: { key: 'reader:paper:revision-1', lang: 'es', localOnly: true },
+    onFallback: () => assert.fail('No provider fallback.'), onError: () => assert.fail('The installed voice should read.'), onBlocked: () => {},
+  }));
+  try {
+    act(() => view.result.current.prepare(0));
+    assert.equal(view.result.current.speechError, null, 'an empty initial list is still loading');
+    assert.ok(view.result.current.startup.ready < view.result.current.startup.total);
+    act(() => view.result.current.play(0));
+    assert.equal(view.result.current.playing, false);
+    assert.equal(speech.spoken.length, 0);
+    const spanish = installedVoice('es-ES');
+    voices.push(spanish);
+    act(() => { speech.changed(); });
+    assert.equal(view.result.current.speechError, null);
+    assert.equal(view.result.current.startup.ready, view.result.current.startup.total);
+    assert.equal(speech.spoken.length, 0, 'discovery does not speak without a new press');
+    act(() => view.result.current.play(0));
+    assert.equal(speech.spoken[0]?.voice, spanish);
+    assert.equal(speech.spoken[0]?.text, 'El párrafo editado.');
+  } finally { view.unmount(); await close(); }
+});
+
+test('private voice discovery is cancelled for an old revision, a pause and an unmounted reader', async t => {
+  const { useReadAloud, close } = await loadReadAloud();
+  const voices: SpeechSynthesisVoice[] = [];
+  const speech = localSpeech(t, voices);
+  const queue = [{ passage: 'b0', utterances: ['Private text.'] }];
+  const view = renderHook(({ key, lang }) => useReadAloud(queue, [], {
+    title: 'Private paper', document: { key, lang, localOnly: true },
+    onFallback: () => assert.fail('No provider fallback.'), onError: () => assert.fail('No abandoned error.'), onBlocked: () => {},
+  }), { initialProps: { key: 'reader:paper:revision-1', lang: 'es' } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    act(() => view.result.current.prepare(0));
+    view.rerender({ key: 'reader:paper:revision-2', lang: 'en' });
+    const reads = speech.voiceReads();
+    voices.push(installedVoice('es-ES'));
+    act(() => { speech.changed(); t.mock.timers.tick(10000); });
+    assert.equal(speech.voiceReads(), reads, 'the old revision stopped listening');
+    assert.equal(view.result.current.paragraph, null);
+    assert.equal(view.result.current.speechError, null);
+    act(() => view.result.current.prepare(0));
+    assert.ok(view.result.current.startup.ready < view.result.current.startup.total);
+    act(() => view.result.current.pause());
+    const pausedReads = speech.voiceReads();
+    act(() => { speech.changed(); t.mock.timers.tick(10000); });
+    assert.equal(speech.voiceReads(), pausedReads, 'leaving Listen stops discovery');
+    assert.equal(view.result.current.speechError, null);
+    act(() => view.result.current.prepare(0));
+    view.unmount();
+    const finalReads = speech.voiceReads();
+    voices.push(installedVoice('en-US'));
+    act(() => { speech.changed(); t.mock.timers.tick(10000); });
+    assert.equal(speech.voiceReads(), finalReads, 'unmount removes the listener and deadline');
+    assert.equal(speech.spoken.length, 0);
+  } finally { view.unmount(); t.mock.timers.reset(); await close(); }
+});
+
+test('a remote-only voice leaves private speech unavailable and can be retried after installation', async t => {
+  const { useReadAloud, close } = await loadReadAloud();
+  const spanish = installedVoice('es-ES');
+  const voices = [installedVoice('en-US'), { ...spanish, localService: false }];
+  const speech = localSpeech(t, voices);
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('No private text may reach the voice service.'));
+  const queue = [{ passage: 'b0', utterances: ['Un párrafo privado.'] }];
+  const view = renderHook(() => useReadAloud(queue, [], {
+    title: 'Private paper', document: { key: 'reader:paper:revision-1', lang: 'es', localOnly: true },
+    onFallback: () => assert.fail('No provider fallback.'), onError: () => {}, onBlocked: () => {},
+  }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    act(() => view.result.current.prepare(0));
+    assert.equal(view.result.current.speechError, null);
+    assert.ok(view.result.current.startup.ready < view.result.current.startup.total);
+    act(() => { speech.changed(); t.mock.timers.tick(10000); });
+    assert.match(view.result.current.speechError ?? '', /No installed voice/);
+    assert.equal(view.result.current.playing, false);
+    assert.equal(speech.spoken.length, 0);
+    voices.push(spanish);
+    act(() => view.result.current.play(0));
+    assert.equal(view.result.current.speechError, null);
+    assert.equal(view.result.current.startup.failed, false);
+    assert.equal(view.result.current.startup.ready, view.result.current.startup.total);
+    assert.equal(speech.spoken[0]?.voice, spanish);
+  } finally { view.unmount(); t.mock.timers.reset(); await close(); }
+});
+
+test('a new private revision, account or queue stops speech and ignores old utterance callbacks', async t => {
+  const { useReadAloud, close } = await loadReadAloud();
+  const speech = localSpeech(t, [installedVoice('en-US')]);
+  const first = [{ passage: 'b0', utterances: ['The first saved version.', 'A second sentence.'] }];
+  const view = renderHook(({ key, queue }) => useReadAloud(queue, [], {
+    title: 'Private paper', document: { key, lang: 'en', localOnly: true },
+    onFallback: () => assert.fail('No provider fallback.'), onError: () => assert.fail('A stale error must be ignored.'), onBlocked: () => {},
+  }), { initialProps: { key: 'reader:paper:revision-1', queue: first } });
+  try {
+    act(() => view.result.current.play(0));
+    const old = speech.spoken[0];
+    const cancellations = speech.cancellations();
+    view.rerender({ key: 'reader:paper:revision-2', queue: [{ passage: 'b0', utterances: ['The edited version.'] }] });
+    assert.equal(view.result.current.playing, false);
+    assert.equal(view.result.current.paragraph, null);
+    assert.ok(speech.cancellations() > cancellations);
+    act(() => { old.onstart?.(); old.onend?.(); old.onerror?.(); });
+    assert.equal(speech.spoken.length, 1);
+    act(() => view.result.current.play(0));
+    assert.equal(speech.spoken[1]?.text, 'The edited version.');
+    view.rerender({ key: 'reader:paper:revision-2', queue: first });
+    assert.equal(view.result.current.playing, false);
+    act(() => view.result.current.play(0));
+    view.rerender({ key: 'another-reader:paper:revision-2', queue: first });
+    assert.equal(view.result.current.playing, false);
+    assert.equal(view.result.current.paragraph, null);
+  } finally { view.unmount(); await close(); }
+});
+
+test('switching from an original audio request to My version aborts the old request and cannot resume it', async t => {
+  const { useReadAloud, firebase, close } = await loadReadAloud();
+  const speech = localSpeech(t, [installedVoice('en-US')]);
+  const audioDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  Clip.instances = [];
+  Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
+  let answer: ((response: Response) => void) | null = null;
+  const requests: Request[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(new Request(input, init));
+    return new Promise<Response>(resolve => { answer = resolve; });
+  });
+  firebase.auth.currentUser = { uid: 'listener', getIdToken: async () => 'test-token' };
+  const view = renderHook(({ localOnly }) => useReadAloud([{ passage: 'b0', utterances: [localOnly ? 'The private edit.' : 'The published original.'] }], [], {
+    title: 'Paper', document: { key: localOnly ? 'reader:paper:edit-1' : 'reader:paper:original', localOnly, lang: 'en' },
+    onFallback: () => assert.fail('The abandoned audio must not fall back.'),
+    onError: () => assert.fail('The local voice should read.'), onBlocked: () => {},
+  }), { initialProps: { localOnly: false } });
+  try {
+    act(() => view.result.current.play(0));
+    await waitFor(() => assert.equal(requests.length, 1));
+    view.rerender({ localOnly: true });
+    assert.equal(requests[0].signal.aborted, true);
+    act(() => view.result.current.play(0));
+    assert.equal(speech.spoken[0]?.text, 'The private edit.');
+    await act(async () => { answer?.(new Response(new Blob(['old audio']))); });
+    assert.equal(requests.length, 1);
+    assert.equal(Clip.instances.some(clip => clip.src.startsWith('blob:')), false);
+    assert.equal(view.result.current.playing, true);
+  } finally {
+    view.unmount();
+    await close();
+    if (audioDescriptor) Object.defineProperty(globalThis, 'Audio', audioDescriptor);
+    else Reflect.deleteProperty(globalThis, 'Audio');
+    Clip.instances = [];
+  }
+});
+
 // The browser decodes clips asynchronously; these tests control when metadata arrives.
 class Clip {
   static instances: Clip[] = [];
@@ -17,6 +257,9 @@ class Clip {
   onloadedmetadata: (() => void) | null = null;
   ontimeupdate: (() => void) | null = null;
   onended: (() => void) | null = null;
+  released = false;
+  removeAttribute(name: string) { if (name === 'src') this.src = ''; }
+  load() { this.released = !this.src; }
   play() { return Promise.resolve(); }
   pause() {}
 }
@@ -52,6 +295,9 @@ test('prepared passages update with clip metadata and queue changes, while seeki
     });
     assert.deepEqual(view.result.current.prepared, { ready: 2, total: 2, failed: false });
     assert.equal(view.result.current.timeline.duration, 20);
+    const probes = Clip.instances.filter(clip => clip.preload === 'metadata');
+    assert.ok(probes.every(clip => clip.released && !clip.onloadedmetadata), 'each timed passage frees its decoder');
+    assert.ok(Clip.instances.some(clip => clip.src.startsWith('blob:')), 'the playback channel keeps the current clip');
     act(() => view.result.current.pause());
     act(() => view.result.current.seek(15));
     assert.equal(view.result.current.position, 15);

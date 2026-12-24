@@ -6,7 +6,7 @@ import type { LanguageContextValue } from './language-context.tsx';
 import type { ThemeContextValue } from './theme-context.tsx';
 import type { AnalyticsContextValue } from './privacy-context.tsx';
 import type { AuthContextValue } from './auth-context.tsx';
-import type { SimilarFeedContextValue } from './similar-feed-context.tsx';
+import type { SimilarFeedContextValue, SimilarFeedStateValue } from './similar-feed-context.tsx';
 
 import { createContext } from 'react';
 
@@ -38,4 +38,15 @@ export const FollowingContext = createContext<FollowingContextValue | null>(null
 export const FollowingUpdatesContext = createContext<FollowingUpdatesContextValue | null>(null);
 export const LanguageContext = createContext<LanguageContextValue | null>(null);
 export const SimilarFeedContext = createContext<SimilarFeedContextValue | null>(null);
+// Apart from SimilarFeedContext, so the cards that only open the feed do not
+// render again each time its counter moves.
+export const SimilarFeedStateContext = createContext<SimilarFeedStateValue | null>(null);
 export const ThemeContext = createContext<ThemeContextValue | null>(null);
+/** The Mac app toolbar's trailing slot (navbar.tsx), where a page puts its own items; null in a browser. */
+export const ToolbarSlotContext = createContext<HTMLElement | null>(null);
+// A citation map and its detail card yield their modal focus and the whole window to the Mac reader.
+export const ShellReaderContext = createContext(false);
+// Portals belonging to a paused route must remain closed over the next page.
+export const PausedRouteContext = createContext(false);
+/** Tells the Mac app that `holder` has a paper or a citation map open on this page (use-kept-routes.ts); null on the web. */
+export const KeepPageContext = createContext<((holder: string, open: boolean) => void) | null>(null);

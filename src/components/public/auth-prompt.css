@@ -14,6 +14,19 @@
    the primitive fades the element's own opacity in and out, and a blur
    under an animated opacity is re-resolved every frame — the worst case
    for a mobile GPU. The veil alone reads as the backdrop. */
+/* Guests can start signing in from the reader's About dialog or the page over it. */
+:root[data-platform='macos'] :is(.auth-modal-backdrop, .auth-modal) { z-index: 12113; }
+
+:root[data-platform='macos'] .auth-modal {
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-height: 26rem) {
+  :root[data-platform='macos'] .auth-modal-petri { display: none; }
+}
+
 .auth-modal-backdrop {
   background: rgba(17, 19, 24, 0.5);
 }
@@ -110,4 +123,32 @@
 
 .auth-modal-note strong {
   font-weight: var(--fw-semibold);
+}
+
+:root[data-platform='macos'] .auth-modal {
+  border-radius: var(--radius-xl);
+  padding: var(--space-6);
+  scroll-padding-block: var(--space-3);
+  .auth-modal-title { font: 575 1.25rem/1.35 var(--font-body); letter-spacing: -.03em; text-wrap: balance; }
+  .auth-modal-lede { font: var(--body); margin-bottom: var(--space-5); text-wrap: pretty; }
+  .auth-modal-close { border-radius: var(--radius-md); }
+  .auth-provider {
+    min-height: 2.25rem;
+    height: auto;
+    white-space: normal;
+    background: var(--row);
+    border: var(--seam);
+    border-radius: var(--radius-md);
+    font: var(--section);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .auth-provider:hover:not([data-disabled]) { background-color: var(--row-hover); }
+  }
+  @media (max-height: 26rem) {
+    padding: var(--space-4);
+    .auth-modal-title { margin-inline: var(--space-5); }
+    .auth-modal-lede { margin-bottom: var(--space-3); }
+  }
+  .auth-provider:is(.btn-halftone, .btn-engraved)::before, .auth-provider.btn-halftone::after { content: none; }
+  .auth-modal-note { border-radius: var(--radius-md); font: var(--caption); overflow-wrap: anywhere; }
 }

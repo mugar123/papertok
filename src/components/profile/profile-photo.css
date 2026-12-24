@@ -1,0 +1,26 @@
+.profile-photo-slot {
+  position: relative;
+  overflow: hidden;
+}
+
+.profile-photo-slot > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Remove the fallback even when the decoded portrait has transparent pixels. */
+.profile-photo-slot:has(> img[data-ready]) > :is(svg, .profile-initials) {
+  visibility: hidden;
+}
+[data-profile-photo]:not([data-ready]),
+.profile-photo-frame:not(:has(> [data-ready])) { opacity: 0; pointer-events: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :not(.profile-photo-frame) > [data-profile-photo][data-ready='arrive'],
+  .profile-photo-frame:has(> [data-ready='arrive']) {
+    animation: appear var(--motion-base) var(--ease-out-cubic);
+  }
+}

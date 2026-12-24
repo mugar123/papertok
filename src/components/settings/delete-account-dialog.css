@@ -92,3 +92,16 @@
     animation-duration: 2.4s;
   }
 }
+
+:root[data-platform='macos'] .delete-account-dialog {
+  h2 { margin: 0 var(--space-6) var(--space-2) 0; }
+  p { font: var(--body); margin: 0; }
+  p a { display: inline-flex; min-height: 1.5rem; align-items: center; text-underline-offset: 3px; }
+  .delete-account-status:not(:empty) { font: var(--caption); }
+  .delete-account-status:empty { min-height: 0; }
+  .delete-account-field { margin: var(--space-3) 0 var(--space-1); }
+  .delete-account-confirm { background: var(--tint-red-bg); border-color: var(--tint-red-line); }
+  @media (hover: hover) and (pointer: fine) {
+    .delete-account-confirm:hover:not(:disabled, [data-disabled]) { background-color: var(--tint-red-line); }
+  }
+}

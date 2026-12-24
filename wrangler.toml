@@ -213,7 +213,8 @@ EMBEDDING_DAILY_TOKEN_LIMIT = "7500000"
 
 # Also holds the OpenAlex relay's shared answers under the `openalex:v1:` prefix
 # (worker/openalex-api.ts), global where the edge cache is per location, and the
-# rewrite cache under `rewrite:` (below).
+# rewrite cache under `rewrite:` (below), and the desktop release lock and its last
+# dispatch under `desktop:release:` (worker/desktop-releases.ts).
 [[kv_namespaces]]
 binding = "NOTIFICATION_STORE"
 id = "45c1519982dd48f8a0ea08403c159ae1"
@@ -246,6 +247,18 @@ bucket_name = "papertok-tts-audio"
 [[r2_buckets]]
 binding = "AUTHOR_PORTRAITS"
 bucket_name = "papertok-author-portraits"
+
+# PaperTok Preview, the developers' desktop app (worker/desktop-releases.ts), needs two
+# secrets, set with `npx wrangler secret put <name>`:
+#   DESKTOP_DEVELOPER_UIDS  Firebase user IDs, separated by commas. Unset, nobody gets in.
+#   GITHUB_DESKTOP_TOKEN    fine-grained token. On mugar123/papertok: Contents, Issues, Pull
+#                           requests and Commit statuses (read), Actions (read and write). On
+#                           mugar123/papertok-preview-releases: Contents (read).
+# GITHUB_DESKTOP_REPO and GITHUB_PREVIEW_REPO, under [vars], replace those two repositories.
+# Preview builds come from the second one unless this bucket exists and holds them:
+# [[r2_buckets]]
+# binding = "DESKTOP_PREVIEW_BUCKET"
+# bucket_name = "papertok-desktop-preview"
 
 # Workers AI: toMarkdown turns a paper's PDF into the text NaN reads in
 # /ai/rewrite (worker/paper-text.ts), and the paper store embeds papers with

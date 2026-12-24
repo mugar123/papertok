@@ -18,14 +18,15 @@ export function removePaperFromMarkList<P extends { id: string }>(
   listId: string,
   paperId: string,
   paper: P,
-  { unmarkAsRead, toggleLike, toggleReadLater, onFailed }: {
+  { unmarkAsRead, toggleLike, toggleReadLater, onRemoved, onFailed }: {
     unmarkAsRead: (id: string, options: MarkWriteOptions) => Promise<void>;
     toggleLike: (paper: P, options: MarkWriteOptions) => Promise<void>;
     toggleReadLater: (paper: P, value: boolean, options: MarkWriteOptions) => Promise<unknown>;
+    onRemoved?: () => void;
     onFailed: (error: unknown) => void;
   },
 ): Promise<void> | null {
-  const once: MarkWriteOptions = { throwOnError: true, afterWrite: true };
+  const once: MarkWriteOptions = { throwOnError: true, afterWrite: true, onRemoved };
   const row = { ...paper, id: paperId };
   let write: Promise<unknown>;
   if (listId === '__read__') write = unmarkAsRead(paperId, once);

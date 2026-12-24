@@ -1,0 +1,25 @@
+:is(.related-header, .reader-return-controls) .desktop-citation-control {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-md);
+  transition: background var(--transition-fast), color var(--transition-fast), transform 120ms var(--ease-out);
+}
+
+:is(.related-header, .reader-return-controls) .desktop-citation-control svg {
+  color: inherit;
+}
+
+:is(.related-header, .reader-return-controls) .desktop-citation-control:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :is(.related-header, .reader-return-controls) .desktop-citation-control:hover {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+}

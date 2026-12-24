@@ -35,6 +35,20 @@ const PageArrivalContext = createContext(NOT_ARRIVING);
 export const PageArrivalProvider = PageArrivalContext.Provider;
 
 /**
+ * Whether the route page around this subtree is, at this instant, on its way out: the same kind of
+ * DOM read as the arrival, put here by `PageTransition`. Work a page does in steps (an Explorer
+ * page's rows) asks it before each step: a page left with Back kept mounting rows of an author's
+ * papers under its own leave, and the Mac app's engine painted the leave in no frame at all.
+ */
+const PageLeavingContext = createContext(NOT_ARRIVING);
+
+export const PageLeavingProvider = PageLeavingContext.Provider;
+
+export function useIsPageLeaving() {
+  return useContext(PageLeavingContext);
+}
+
+/**
  * Returns a stable predicate: call it to ask whether the page around this
  * component is, at this instant, still animating into place. Outside a
  * `PageTransition` it always answers no.
@@ -75,12 +89,19 @@ export function useAfterPageArrival() {
   return useCallback(() => {
     if (!isArriving()) return null;
     return new Promise<void>((resolve) => {
-      const startedAt = performance.now();
+      let frame = 0;
+      // Occluded native windows may suspend frames while their requests still complete.
+      const backstop = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve();
+      }, ARRIVAL_WAIT_CAP_MS);
       const tick = () => {
-        if (!isArriving() || performance.now() - startedAt > ARRIVAL_WAIT_CAP_MS) resolve();
-        else requestAnimationFrame(tick);
+        if (!isArriving()) {
+          clearTimeout(backstop);
+          resolve();
+        } else frame = requestAnimationFrame(tick);
       };
-      requestAnimationFrame(tick);
+      frame = requestAnimationFrame(tick);
     });
   }, [isArriving]);
 }

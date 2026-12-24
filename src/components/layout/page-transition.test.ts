@@ -1,0 +1,260 @@
+import '../../../tests/dom/dom-environment.ts';
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { createElement, lazy, useState } from 'react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { AnimatePresence } from 'framer-motion';
+import { loadPageTransition } from '../../../tests/dom/component-modules.ts';
+
+type Navigation = { direction: number; lateral: boolean; historyDirection: number; still?: boolean };
+
+async function transition(t: TestContext, navigation: Navigation, overReader?: boolean) {
+  const { PageTransition, PageTransitionCustomProvider, useAfterPageArrival, close } = await loadPageTransition();
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextId = 0;
+  t.mock.method(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++nextId, callback); return nextId; });
+  t.mock.method(window, 'cancelAnimationFrame', (id: number) => { frames.delete(id); });
+  t.mock.method(globalThis, 'requestAnimationFrame', window.requestAnimationFrame);
+  t.mock.method(globalThis, 'cancelAnimationFrame', window.cancelAnimationFrame);
+  let load: () => Promise<void> = async () => {};
+  function Profile() {
+    const afterArrival = useAfterPageArrival();
+    const [loaded, setLoaded] = useState(false);
+    load = async () => {
+      const arrival = afterArrival();
+      if (arrival) await arrival;
+      setLoaded(true);
+    };
+    return createElement('output', null, loaded ? 'Author details' : 'Waiting for details');
+  }
+  const view = render(createElement(MemoryRouter, { initialEntries: ['/explorer/author/A123'] },
+    createElement(PageTransitionCustomProvider, { value: navigation }, createElement(PageTransition, { overReader }, createElement(Profile)))));
+  t.after(async () => { cleanup(); await close(); });
+  const page = view.container.querySelector<HTMLElement>('.page-transition');
+  assert.ok(page);
+  const animations: { playState: AnimationPlayState }[] = [];
+  Object.defineProperty(page, 'getAnimations', { value: () => animations, configurable: true });
+  return {
+    page, animations, load: () => load(),
+    details: () => view.container.querySelector('output')?.textContent,
+    frame() {
+      const due = [...frames.values()];
+      frames.clear();
+      act(() => due.forEach(callback => callback(performance.now())));
+    },
+  };
+}
+
+test('opening an author outside the reader starts its entrance on the first frame', async t => {
+  const view = await transition(t, { direction: 1, lateral: false, historyDirection: 1 });
+  assert.equal(view.page.dataset.pageMotion, 'enter');
+  assert.equal(view.page.dataset.live, undefined);
+  view.frame();
+  assert.equal(view.page.dataset.live, undefined);
+  view.frame();
+  assert.equal(view.page.dataset.live, 'enter');
+});
+
+test('a cold institution starts its entrance when its content commits', async t => {
+  const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
+  t.after(async () => { cleanup(); await close(); });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextId = 0;
+  t.mock.method(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++nextId, callback); return nextId; });
+  t.mock.method(window, 'cancelAnimationFrame', (id: number) => { frames.delete(id); });
+  t.mock.method(globalThis, 'requestAnimationFrame', window.requestAnimationFrame);
+  t.mock.method(globalThis, 'cancelAnimationFrame', window.cancelAnimationFrame);
+  const frame = () => act(() => {
+    const due = [...frames.values()];
+    frames.clear();
+    due.forEach(callback => callback(performance.now()));
+  });
+  function Institution() { return createElement('h1', null, 'Cold University'); }
+  let releaseChunk!: (module: { default: typeof Institution }) => void;
+  const chunk = new Promise<{ default: typeof Institution }>(resolve => { releaseChunk = resolve; });
+  const ColdInstitution = lazy(() => chunk);
+  const view = render(createElement(MemoryRouter, null,
+    createElement(PageTransitionCustomProvider, { value: { direction: 1, historyDirection: 1, lateral: false } },
+      createElement(PageTransition, { overReader: true }, createElement(ColdInstitution)))));
+  assert.ok(view.container.querySelector('.route-fallback'));
+  assert.ok(view.queryByRole('heading', { name: 'Cold University' }) === null);
+  frame();
+  // Let any entrance on the empty shell finish before the chunk arrives.
+  const pendingPage = view.container.querySelector<HTMLElement>('.page-transition');
+  if (pendingPage) {
+    Object.defineProperty(pendingPage, 'getAnimations', { configurable: true, value: () => [] });
+    fireEvent(pendingPage, new window.Event('webkitAnimationEnd', { bubbles: true }));
+    frame();
+  }
+  await act(async () => { releaseChunk({ default: Institution }); await chunk; });
+  const page = view.getByRole('heading', { name: 'Cold University' }).closest<HTMLElement>('.page-transition');
+  assert.ok(page);
+  assert.equal(page.dataset.pageMotion, 'enter', 'the content must not inherit an entrance already consumed by its fallback');
+  assert.equal(page.dataset.live, undefined, 'the committed institution waits for its first painted frame');
+  assert.equal(page.dataset.overReader, 'true');
+  assert.ok(view.container.querySelector('.route-fallback') === null);
+  frame();
+  assert.equal(page.dataset.live, undefined);
+  frame();
+  assert.equal(page.dataset.live, 'enter');
+  Object.defineProperty(page, 'getAnimations', { configurable: true, value: () => [] });
+  fireEvent(page, new window.Event('webkitAnimationEnd', { bubbles: true }));
+  frame();
+  assert.equal(page.dataset.pageMotion, 'rest');
+});
+
+test('Back during a cold institution load does not reveal the abandoned page', async t => {
+  const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
+  t.after(async () => { cleanup(); await close(); });
+  function Institution() { return createElement('h1', null, 'Abandoned University'); }
+  let releaseChunk!: (module: { default: typeof Institution }) => void;
+  const chunk = new Promise<{ default: typeof Institution }>(resolve => { releaseChunk = resolve; });
+  const ColdInstitution = lazy(() => chunk);
+  let navigate: ReturnType<typeof useNavigate> = () => {};
+  function Navigation() {
+    navigate = useNavigate();
+    const location = useLocation();
+    const direction = useNavigationType() === 'PUSH' ? 1 : -1;
+    const custom = { direction, historyDirection: direction, lateral: false };
+    return createElement(PageTransitionCustomProvider, { value: custom },
+      createElement(AnimatePresence, { mode: 'sync', initial: false, custom },
+        createElement(Routes, { location, key: location.pathname },
+          createElement(Route, { path: '/reader', element: createElement(PageTransition, null, createElement('h1', null, 'Paper reader')) }),
+          createElement(Route, { path: '/explorer/institution/I1', element: createElement(PageTransition, { overReader: true }, createElement(ColdInstitution)) }))));
+  }
+  const view = render(createElement(MemoryRouter, { initialEntries: ['/reader'] }, createElement(Navigation)));
+  act(() => { void navigate('/explorer/institution/I1'); });
+  assert.ok(view.container.querySelector('.route-fallback'));
+  act(() => { void navigate(-1); });
+  await act(async () => { releaseChunk({ default: Institution }); await chunk; });
+  assert.ok(view.getByRole('heading', { name: 'Paper reader' }));
+  assert.ok(view.queryByRole('heading', { name: 'Abandoned University', hidden: true }) === null);
+  assert.ok(view.container.querySelector('.route-fallback') === null);
+});
+
+test('cached author details wait through a paused and then running entrance', async t => {
+  const view = await transition(t, { direction: 1, lateral: false, historyDirection: 1 }, true);
+  view.animations.push({ playState: 'paused' });
+  let loaded: Promise<void> = Promise.resolve();
+  act(() => { loaded = view.load(); });
+  assert.equal(view.details(), 'Waiting for details');
+  view.frame();
+  assert.equal(view.details(), 'Waiting for details');
+  // JSDOM exposes WebKit animation styles without AnimationEvent, so React listens to this event.
+  fireEvent(view.page, new window.Event('webkitAnimationEnd', { bubbles: true }));
+  view.frame();
+  assert.equal(view.page.dataset.pageMotion, 'enter', 'an ended fade cannot settle an entrance that is still paused');
+  view.animations[0].playState = 'running';
+  view.frame();
+  assert.equal(view.details(), 'Waiting for details');
+  view.animations[0].playState = 'finished';
+  await act(async () => { view.frame(); await loaded; });
+  assert.equal(view.details(), 'Author details');
+});
+
+test('a new author waits for its first frame even before animations have been resolved', async t => {
+  const view = await transition(t, { direction: 1, lateral: false, historyDirection: 1 });
+  let loaded: Promise<void> = Promise.resolve();
+  act(() => { loaded = view.load(); });
+  assert.equal(view.details(), 'Waiting for details');
+  await act(async () => { view.frame(); view.frame(); await loaded; });
+  assert.equal(view.details(), 'Author details');
+});
+
+test('completed page data is released when an occluded window stops delivering animation frames', async t => {
+  const view = await transition(t, { direction: 1, lateral: false, historyDirection: 1 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  view.animations.push({ playState: 'paused' });
+  let loaded: Promise<void> = Promise.resolve();
+  act(() => { loaded = view.load(); });
+  assert.equal(view.details(), 'Waiting for details');
+  await act(async () => {
+    t.mock.timers.tick(1000);
+    await loaded;
+  });
+  assert.equal(view.details(), 'Author details', 'ready data cannot depend indefinitely on another painted frame');
+});
+
+test('an initial or explicitly still page loads details without waiting for a frame', async t => {
+  for (const still of [undefined, true]) {
+    await t.test(still ? 'explicitly still' : 'first page', async t => {
+      const view = await transition(t, { direction: 0, lateral: false, historyDirection: 0, still });
+      assert.equal(view.page.dataset.pageMotion, 'rest');
+      await act(async () => { await view.load(); });
+      assert.equal(view.details(), 'Author details');
+      view.frame();
+      assert.equal(view.page.dataset.live, undefined);
+    });
+  }
+});
+
+test('nested entity visits animate each forward and backward step, including an interrupted return', async t => {
+  const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
+  t.after(async () => { cleanup(); await close(); });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextId = 0;
+  t.mock.method(window, 'requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++nextId, callback); return nextId; });
+  t.mock.method(window, 'cancelAnimationFrame', (id: number) => { frames.delete(id); });
+  t.mock.method(globalThis, 'requestAnimationFrame', window.requestAnimationFrame);
+  t.mock.method(globalThis, 'cancelAnimationFrame', window.cancelAnimationFrame);
+  const frame = () => act(() => {
+    const due = [...frames.values()];
+    frames.clear();
+    due.forEach(callback => callback(performance.now()));
+  });
+  let navigate: ReturnType<typeof useNavigate> = () => {};
+  function Visit() {
+    const location = useLocation();
+    return createElement(PageTransition, { overReader: location.state?.fromReader === true },
+      createElement('h1', null, location.pathname));
+  }
+  function Navigation() {
+    navigate = useNavigate();
+    const location = useLocation();
+    const direction = useNavigationType() === 'PUSH' ? 1 : -1;
+    const custom = { direction, lateral: false, historyDirection: direction };
+    return createElement(PageTransitionCustomProvider, { value: custom },
+      createElement(AnimatePresence, { mode: 'sync', initial: false, custom },
+        createElement(Routes, { location, key: location.pathname },
+          createElement(Route, { path: '*', element: createElement(Visit) }))));
+  }
+  const view = render(createElement(MemoryRouter, { initialEntries: ['/feed'] }, createElement(Navigation)));
+  const paths = ['/explorer/author/A1', '/explorer/institution/I2', '/explorer/author/A3', '/explorer/institution/I4', '/explorer/project/P5'];
+  const current = (path: string) => {
+    const heading = [...view.container.querySelectorAll('h1')].find(node => node.textContent === path);
+    const page = heading?.closest<HTMLElement>('.page-transition');
+    assert.ok(page, `missing page ${path}`);
+    return page;
+  };
+  const settle = () => {
+    frame();
+    frame();
+    for (const page of view.container.querySelectorAll<HTMLElement>('.page-transition')) {
+      Object.defineProperty(page, 'getAnimations', { configurable: true, value: () => [] });
+      fireEvent(page, new window.Event('webkitAnimationEnd', { bubbles: true }));
+    }
+    frame();
+  };
+  settle();
+  for (const [index, path] of paths.entries()) {
+    act(() => { void navigate(path, index === 0 ? { state: { fromReader: true } } : undefined); });
+    assert.equal(current(path).dataset.pageMotion, 'enter');
+    assert.equal(current(path).dataset.live, undefined, 'each visit waits for its own first frame');
+    settle();
+    assert.equal(current(path).dataset.pageMotion, 'rest');
+  }
+  // Forward before the outgoing project has unmounted must restart its entrance.
+  act(() => { void navigate(-1); });
+  assert.equal(current(paths[3]).dataset.pageMotion, 'reveal');
+  act(() => { void navigate(paths[4]); });
+  assert.equal(current(paths[4]).dataset.pageMotion, 'enter');
+  settle();
+  for (const path of paths.slice(0, -1).reverse()) {
+    act(() => { void navigate(-1); });
+    assert.equal(current(path).dataset.pageMotion, 'reveal');
+    assert.equal(current(path).dataset.live, undefined);
+    settle();
+    assert.equal(current(path).dataset.pageMotion, 'rest');
+  }
+});

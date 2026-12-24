@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
-import { useCallback, useContext, useEffect, useMemo, useRef } from 'react';
-import { Navigate, useParams } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { ArrowDown, ArrowsClockwise, CloudSlash, Hourglass, PencilSimple, Tray } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
@@ -9,7 +9,9 @@ import FeedContainer from '../feed/feed-container.tsx';
 import { FeedRetryRefContext } from '../feed/feed-retry-context.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
+import { FIRST_SNAPSHOT_GRACE_MS } from '../../context/following-context.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
+import { readOpenedWrite } from '../../utils/agent-open-seed.ts';
 import { customFeedScrollKey } from '../../utils/custom-feed-pages.ts';
 import { ingredientLabel } from '../../utils/custom-feeds.ts';
 import { feedResumeMemory } from '../../utils/feed-resume-memory.ts';
@@ -45,7 +47,19 @@ export default function CustomFeedPage({ onOpenPdf, onSaveToList }: Pick<Compone
   const { feedId } = useParams();
   const { user } = useAuth();
   const { feeds, status, openFeedEditor, retry } = useCustomFeeds();
-  const pageState = customFeedPageState(status, feeds, feedId);
+  // A feed the agent just made, opened from its chat: the listener may not have
+  // brought it yet. The page waits for it, for as long as the feeds' own first
+  // answer may take, under the name the tool gave it.
+  const opened = readOpenedWrite(useLocation().state, 'feed', feedId);
+  const [waitedFor, setWaitedFor] = useState<string | null>(null);
+  const openedId = opened?.id;
+  const awaited = openedId !== undefined && waitedFor !== openedId;
+  useEffect(() => {
+    if (openedId === undefined) return undefined;
+    const timer = window.setTimeout(() => setWaitedFor(openedId), FIRST_SNAPSHOT_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [openedId]);
+  const pageState = customFeedPageState(status, feeds, feedId, awaited);
   const feed = pageState.kind === 'feed' ? pageState.feed : null;
   const {
     papers, loading, error, takeFailureReport, hasMore, loadMore, refresh, isRefreshing, walksUnseen, emptyKind, loadingIngredients, dismiss, restore,
@@ -189,8 +203,8 @@ export default function CustomFeedPage({ onOpenPdf, onSaveToList }: Pick<Compone
   const dismissal = useMemo(() => ({ hide: dismiss, restore, label: 'Removed from this feed', hint: 'Remove it from this feed' }), [dismiss, restore]);
   const source = useMemo(() => ({
     papers,
-    loading: status === 'loading' || loading,
-    initialLoadPending: feedFirstLoadPending({ status, hasPapers: papers.length > 0, emptyKind, error }),
+    loading: pageState.kind === 'loading' || loading,
+    initialLoadPending: pageState.kind === 'loading' || feedFirstLoadPending({ status, hasPapers: papers.length > 0, emptyKind, error }),
     // Over cards too, as on Following: a failed refresh or next page is still
     // a failure the container has to know about.
     error,
@@ -202,14 +216,15 @@ export default function CustomFeedPage({ onOpenPdf, onSaveToList }: Pick<Compone
     emptyState,
     surface: 'custom_feed',
     dismissal,
-  }), [papers, status, loading, emptyKind, error, takeFailureReport, hasMore, loadMore, refresh, isRefreshing, emptyState, dismissal]);
+  }), [papers, pageState.kind, status, loading, emptyKind, error, takeFailureReport, hasMore, loadMore, refresh, isRefreshing, emptyState, dismissal]);
 
   if (pageState.kind === 'missing') return <Navigate to="/feed" replace />;
+  const feedName = feed?.name ?? opened?.name;
 
   return (
     <FeedContainer
       // The root of `/feeds/:feedId`, so it supplies the `<main>` and the `<h1>`.
-      landmark={feed ? { label: `Papers in ${feed.name}`, heading: feed.name } : UNNAMED_LANDMARK}
+      landmark={feedName ? { label: `Papers in ${feedName}`, heading: feedName } : UNNAMED_LANDMARK}
       onOpenPdf={onOpenPdf}
       onSaveToList={onSaveToList}
       source={source}

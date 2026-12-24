@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowSquareOut, Globe } from '@phosphor-icons/react';
+import { Globe } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { foldMotion } from './explorer-fold.ts';
 
 const SHOWN = 3;
@@ -13,7 +14,7 @@ function LinkRow({ link }: { link: Link }) {
       <a href={link.url} target="_blank" rel="noopener noreferrer" className="orcid-link">
         <Globe size={14} aria-hidden="true" />
         <span className="orcid-link-name">{link.name || 'External link'}</span>
-        <ArrowSquareOut size={14} aria-hidden="true" />
+        <ExternalLinkIcon size={14} aria-hidden="true" />
       </a>
     </li>
   );

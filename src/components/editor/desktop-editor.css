@@ -1,0 +1,341 @@
+/* Source, files and preview keep the grid measured by column-layout.ts.
+   The controls share the Reader's height and two separated surfaces. */
+:root[data-platform='macos'] {
+  .le-pane {
+    --le-head: 2.5rem;
+    background: var(--panel);
+    container: editor-pane / inline-size;
+  }
+  .le-pane--status {
+    overflow: auto;
+    justify-content: safe center;
+    padding-block: 44px 24px;
+    overflow-wrap: anywhere;
+  }
+  .le-pane--status .le-empty { flex: none; }
+  .le-pane--status .le-empty:has(+ .le-reconstruct) { margin-bottom: 0; }
+  .le-pane--status .le-reconstruct { margin: 0 auto auto; }
+  .le-pane--status .empty-state-actions button { min-width: 8.5rem; }
+  .le-bar {
+    background: var(--panel);
+    border-bottom: var(--seam);
+    padding: 6px 12px;
+    gap: 6px 12px;
+    min-height: 52px;
+  }
+  .le-bar::before { background: var(--border-subtle); }
+  /* The extra rule only has to bridge the gap while the adjacent panel moves. */
+  .le-pane:not([data-agent-travel]) > :is(.le-bar, .le-foot)::before { content: none; }
+  .le-bar-paper { font: var(--section); letter-spacing: -.01em; }
+  .le-bar-meta, .le-foot, .le-mono { font: var(--caption); }
+  .le-bar-meta > * + *::before { content: none; }
+  .le-save-state, .le-live-count {
+    font: var(--control);
+    line-height: 18px;
+    padding-inline: 5px;
+    border-radius: var(--radius-sm);
+    background: var(--row);
+  }
+  .le-save-state[data-state='saved'], .le-live-count { background: var(--tint-green-bg); color: var(--tint-green-fg); }
+  .le-save-state:is([data-state='failed'], [data-state='conflict']) { background: var(--tint-red-bg); }
+  .le-bar-start { padding-right: var(--space-2); }
+  .le-bar-tools, .le-bar-start { gap: 2px; }
+  .le-bar-end { gap: var(--space-2); }
+  .le-bar [data-slot='button'] { height: 30px; border-radius: var(--radius-md); font: var(--control); }
+  .le-bar-start :is([aria-pressed='true'], [aria-expanded='true']) { background: var(--selected); color: var(--text-primary); }
+  .le-rail-button-label { display: none; }
+  .le-bar-build { padding-inline: var(--space-3); }
+  .le-build-words { letter-spacing: -.005em; }
+  .le-bar-actions:not(:has(button, .le-placement)) + .le-bar-tools { border: 0; padding: 0; }
+
+  /* Source */
+  .le-source-column, .le-preview-head { background: var(--panel); }
+  .le-source-column { container: editor-source / inline-size; }
+  .le-source-head { padding-inline: var(--space-2); }
+  .le-source-path { font: var(--body); }
+  .le-source-find { margin-left: auto; }
+  .le-source-empty { text-align: center; padding: 16px; }
+  .le-pane .le-body { background-color: var(--panel); }
+  .le-source .cm-editor { font-size: .8125rem; background: var(--panel); }
+  .le-source .cm-scroller { font-family: var(--font-code); line-height: 1.65; overscroll-behavior: contain; }
+  .le-source .cm-gutters { background: var(--panel); color: var(--text-tertiary); }
+  .le-source .cm-activeLineGutter { color: var(--text-primary); }
+  .le-source .cm-line { padding-inline: var(--space-2); }
+  .le-source .cm-content { padding-block: var(--space-3); }
+  .le-source .cm-lineNumbers .cm-gutterElement { padding-inline: 3px 6px; font-size: .75rem; }
+  /* CodeMirror paints the selection behind its text. The global yellow
+     selection's dark foreground would be unreadable on a dark active line. */
+  .le-source .cm-content ::selection { color: var(--text-primary); }
+  @container editor-source (width < 24rem) {
+    .le-source-head { gap: var(--space-1); padding-inline: var(--space-1); }
+    .le-source .cm-line { padding-inline: 6px 4px; }
+    .le-source .cm-lineNumbers .cm-gutterElement { padding-inline: 2px 4px; }
+  }
+  .le-banner { padding: 8px 12px; font: var(--body); overflow-wrap: anywhere; }
+  .le-source-column > .le-banner { max-height: 34%; overflow: auto; }
+  .le-banner-actions { flex-wrap: wrap; gap: 6px; }
+  .le-banner-actions > button { height: auto; min-height: 28px; white-space: normal; }
+
+  /* Keep a single find row when there is room for navigation and a useful query.
+     Short panes allow scrolling the panel without pushing the source out of view. */
+  .le-source .cm-panels, .le-find { background: var(--inspector); }
+  .le-source .cm-panels { flex: none; max-height: 65%; overflow: auto; overscroll-behavior: contain; }
+  .le-find { container-name: editor-find; padding: 6px; }
+  .le-find-bar { gap: 6px; }
+  .le-find-field { background: var(--panel); font: 400 .8125rem/1.5 var(--font-code); }
+  .le-find-meta, .le-find-replace-actions { gap: 6px; }
+  .le-find-nav, .le-find-options { gap: 2px; }
+  .le-find-count { font: var(--caption); }
+  .le-find-option { font: 500 .75rem/1 var(--font-code); }
+  .le-find-option:has(.le-find-word) { width: auto; padding-inline: 6px; }
+  .le-find-word { border: 0; padding: 0; font: var(--control); }
+  .le-find-option[data-pressed] { background: var(--selected); color: var(--text-primary); }
+  .le-find-replace-actions button { padding-inline: 8px; font: var(--control); }
+  @container editor-find (width >= 27rem) {
+    .le-find-bar { grid-template-columns: 1.75rem minmax(7rem, 1fr) minmax(0, auto) 1.75rem; }
+    .le-find-meta { grid-area: 1 / 3; justify-content: flex-end; }
+    .le-find-close { grid-column: 4; }
+    .le-find-replace { grid-area: 2 / 2 / 3 / 4; }
+    .le-find-replace-actions { grid-area: 1 / 2; }
+  }
+  @container editor-find (width < 27rem) {
+    .le-find-meta { grid-column: 1 / -1; }
+    .le-find-replace { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+    .le-find-replace-actions { grid-area: 1 / 2; }
+  }
+  @container editor-find (width < 18rem) {
+    .le-find-meta button:not(:has(.le-find-word)) { width: 24px; }
+    .le-find-replace { grid-template-columns: minmax(0, 1fr); }
+    .le-find-replace-actions { grid-area: 2 / 1; }
+  }
+
+  /* Project and file tree */
+  .le-files-col { container: editor-files / inline-size; }
+  .le-files-col, .le-loading-rail, .le-rail-head { background-color: var(--inspector); }
+  .le-rail-scroll { padding-block-start: var(--space-1); }
+  .le-rail-project, .le-label, .le-rail-meta, .le-file-tag {
+    text-transform: none;
+    letter-spacing: 0;
+    font: var(--control);
+  }
+  .le-rail-project.le-rail-project {
+    gap: var(--space-2);
+    color: var(--text-primary);
+    background-color: var(--row);
+    border-color: transparent;
+    border-radius: var(--radius-md);
+  }
+  .le-rail-project:hover, .le-rail-project[data-popup-open] { background-color: var(--row-hover); }
+  .le-rail-toggle { gap: 6px; padding-left: 11px; }
+  .le-rail-action { border-radius: var(--radius-sm); }
+  .le-rail-note, .le-rail-path, .le-file-tag, .le-rail-meta { color: var(--text-secondary); }
+  .le-file {
+    width: calc(100% - var(--space-3));
+    margin: 1px 6px;
+    gap: 6px;
+    min-height: 30px;
+    padding-inline: min(26%, calc(8px + var(--le-depth, 0) * 12px)) 8px;
+    border-radius: var(--radius-md);
+    font: var(--body);
+  }
+  .le-file:focus-visible { outline-offset: -2px; }
+  .le-file[aria-expanded] > svg:not(.le-file-caret) { color: var(--tint-amber-fg); }
+  .le-file[data-kind='image'] > svg { color: var(--tint-green-fg); }
+  .le-file[data-kind='pdf'] > svg { color: var(--tint-red-fg); }
+  .le-file[data-kind='text'] > svg { color: var(--tint-blue-fg); }
+  .le-file[aria-current='true'] {
+    color: var(--text-primary);
+    background-color: var(--selected);
+    font-weight: 500;
+    box-shadow: none;
+  }
+  .le-file-tag {
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-glass-hover);
+    font: var(--caption);
+  }
+  .le-file-dirty { background: var(--tint-amber-fg); }
+  .le-rail-path { font: 400 .75rem/1.5 var(--font-code); }
+  .le-rail-foot { gap: 6px; border-top: var(--seam); }
+  .le-rail-foot [data-slot='button'] { border-color: var(--border-default); font: var(--control); }
+  /* In the short upper half, scroll the folder path together with the list
+     so Finder does not obscure the last few files. */
+  .le-body[data-layout='stacked'] .le-files-col {
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block-start: calc(var(--le-head) + 4px);
+    > .le-col-head { position: sticky; top: 0; z-index: 1; background: var(--inspector); }
+    > :is(.le-rail-scroll, .le-files) { flex: 1 0 auto; overflow: visible; }
+  }
+  @container editor-files (width < 14rem) {
+    .le-rail-qualifier {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+  @container editor-files (width < 12rem) {
+    .le-file { min-height: 28px; padding-inline: min(24%, calc(4px + var(--le-depth, 0) * 10px)) 4px; gap: 4px; }
+    .le-file .le-file-tag { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+    .le-rail-foot { padding: var(--space-2); }
+  }
+
+  /* Preview header */
+  .le-preview, .le-preview .pdf-pages { background-color: var(--inspector); }
+  /* Keep the PDF viewer's own empty loading layer behind the Editor's page skeleton. */
+  .le-preview .pdf-pages { isolation: isolate; }
+  /* A raster can be inserted one frame before React starts its page fade. */
+  .le-preview .pdf-page:not([data-drawn]) .pdf-page-surface { visibility: hidden; }
+  .le-preview-head { padding-inline: var(--space-2); gap: 6px; }
+  .le-preview-head .le-preview-tabs {
+    flex: none;
+    align-self: center;
+  }
+  .le-preview-tabs [role='tab'] { padding-inline: 8px; height: 25px; font: var(--control); }
+  .le-preview-head .le-preview-tabs + :is(.pdf-zoom,.le-preview-open) { margin-left: auto; }
+  .le-preview-open { font: var(--control); }
+  .le-preview-panel .le-empty { font: var(--body); max-width: 22rem; overflow-wrap: anywhere; }
+  .le-preview-panel .le-empty h3 { font: var(--title); letter-spacing: -.015em; }
+  .le-file-asset:has(.le-figure) { container: editor-image / size; }
+  .le-figure { margin: auto; padding: var(--space-3); max-width: 100%; }
+  .le-figure img { max-height: max(5rem, calc(100cqh - 4.5rem)); border-radius: var(--radius-md); }
+  .le-figure figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 4px;
+    gap: 4px;
+    overflow-wrap: anywhere;
+    font: 400 .75rem/1.5 var(--font-code);
+  }
+  .le-figure figcaption button { flex: none; }
+  .le-image-dialog {
+    z-index: 12112;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 12px;
+    width: min(82rem, calc(100vw - 3rem));
+    max-width: none;
+    height: min(64rem, calc(100dvh - 3rem));
+    padding: 16px;
+  }
+  .le-image-dialog [data-slot='dialog-title'] {
+    width: fit-content;
+    max-width: calc(100% - 44px);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: 500 .8125rem/1.75 var(--font-code);
+    letter-spacing: 0;
+  }
+  .le-image-dialog img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: var(--radius-md);
+    background: var(--bg-figure-plate);
+  }
+  .le-foot { background: var(--inspector); overflow-wrap: anywhere; }
+  @container le-preview-head (max-width: 25rem) {
+    .le-preview-tabs [role='tab'] { padding-inline: 5px; }
+    .le-preview-head .pdf-zoom-value { display: none; }
+  }
+  @container editor-pane (max-width: 38rem) {
+    .le-bar { gap: 6px; padding: 6px 8px; }
+    .le-bar-start button:has(.le-rail-button-label) { width: auto; gap: 4px; padding-inline: 8px; }
+    .le-rail-button-label { display: inline; }
+    .le-bar-end { gap: 6px; }
+    .le-bar-tools { padding-inline-start: 4px; }
+  }
+
+  /* A file name can be much wider than the panel. Keep its line jump directly
+     below the message it belongs to, with a separate scroll area for the full log. */
+  .le-log { font: var(--body); }
+  .le-log-head { min-height: 38px; gap: 4px 8px; padding-inline: 12px 8px; }
+  .le-log-head button { height: 28px; padding-inline: 8px; font: var(--control); }
+  .le-log-state { font: var(--section); }
+  .le-errors {
+    max-height: min(45%, 36dvh);
+    padding: 4px 12px;
+    scroll-padding-block: 4px;
+    overscroll-behavior: contain;
+    background: var(--panel);
+  }
+  .le-errors li { grid-template-columns: 16px minmax(0, 1fr); gap: 4px 8px; padding-block: 6px; }
+  .le-errors:focus-visible { outline-offset: -2px; }
+  .le-error-message { font: 400 .8125rem/1.5 var(--font-code); }
+  .le-error-place {
+    grid-column: 2;
+    justify-self: start;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font: 400 .75rem/1.5 var(--font-code);
+  }
+  button.le-error-place {
+    min-height: 24px;
+    height: auto;
+    padding: 2px 6px;
+    margin: 0;
+    color: var(--tint-blue-fg);
+    background: var(--tint-blue-bg);
+    border-radius: var(--radius-sm);
+  }
+  button.le-error-place:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .le-log-text { min-height: 3rem; padding: 10px 12px; background: var(--inspector); font: 400 .75rem/1.6 var(--font-code); }
+
+  /* Account, placement and history dialogs */
+  :is(.le-overleaf,.le-history,.le-placement-dialog,.le-reconstruct-dialog) [data-slot='dialog-title'] { width: fit-content; border-radius: var(--radius-sm); }
+  :is(.le-overleaf,.le-history,.le-placement-dialog,.le-reconstruct,.le-reconstruct-dialog) :is(.le-note-line,.le-error) { font: var(--body); overflow-wrap: anywhere; }
+  :is(.le-discard,.le-reconstruct-dialog,.le-overleaf,.le-placement-dialog) { width: min(32rem, calc(100vw - 2rem)); }
+  :is(.le-discard,.le-reconstruct-dialog) { max-height: calc(100dvh - 2rem); overflow: auto; overscroll-behavior: contain; }
+  .le-reconstruct-points { font: var(--body); }
+  .le-reconstruct-foot { flex-wrap: wrap; }
+  .le-threads { padding: 4px; margin: -4px; overscroll-behavior: contain; }
+  .le-thread { overflow-wrap: anywhere; }
+  .le-comment-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .le-comment-meta > span { color: var(--text-primary); font-weight: 500; }
+  .le-comment-meta time { margin-inline-start: auto; }
+  .le-thread-text, .le-note-form textarea { font: var(--body); }
+  .le-note-form .le-note-actions { justify-content: end; }
+  .le-placement-copy { overflow-wrap: anywhere; }
+  .le-placement-path { font: 400 .75rem/1.5 var(--font-code); color: var(--text-secondary); }
+  .le-placement-dialog { overflow: auto; overscroll-behavior: contain; }
+  .le-placement-list { min-height: min(9rem, 36dvh); }
+  .le-overleaf-list { padding: 6px; scroll-padding-block: 6px; }
+  .le-overleaf-option, .le-history-row { border-radius: var(--radius-md); font: var(--body); }
+  .le-overleaf-option { min-height: 36px; border: 0; padding-inline: 18px; }
+  .le-overleaf-option:has(input:checked), .le-history-row[aria-current='true'] { background: var(--selected); box-shadow: none; font-weight: 500; }
+  .le-history.le-history { height: min(36rem, calc(100dvh - 4rem)); }
+  .le-history:has(.le-history-wide:not([role='status'])) {
+    width: min(32rem, calc(100vw - 2rem));
+    height: auto;
+    max-height: calc(100dvh - 2rem);
+    .le-history-body { display: block; overflow: auto; border-bottom: 0; }
+  }
+  .le-history-wide[role='status'] { place-self: center; }
+  .le-history-wide { overflow-wrap: anywhere; }
+  .le-history-foot:empty { display: none; }
+  .le-history-versions { background: var(--inspector); padding-inline: 6px; scroll-padding-top: 40px; }
+  .le-history-row { gap: 8px; padding-inline: 10px; }
+  .le-history-day-label { background: var(--inspector); text-transform: none; font: var(--section); color: var(--text-secondary); padding-inline: 10px; }
+  .le-history-detail { overflow: auto; overscroll-behavior: contain; }
+  .le-history-path { font: 400 .75rem/1.5 var(--font-code); }
+  .le-history-restore { min-width: 7rem; }
+  .le-overleaf-stamp, .le-history-current, .le-history-mark { text-transform: none; letter-spacing: 0; font: var(--control); }
+  @media (max-width: 42rem) {
+    .le-history-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+    .le-history-versions { max-height: min(11rem, 28dvh); border-right: 0; border-bottom: var(--seam); }
+    .le-history-detail { padding: 12px 16px; }
+    .le-history-files li { flex-wrap: wrap; }
+  }
+  @media (max-width: 30rem) {
+    .le-placement-row { grid-template-columns: 8px minmax(0, 1fr); gap: 8px; padding-inline: 16px; }
+    .le-placement-row > button { grid-column: 2; justify-self: start; }
+  }
+}

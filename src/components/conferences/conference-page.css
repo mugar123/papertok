@@ -159,3 +159,124 @@
 @media (max-width: 600px) {
   .conference-group { grid-template-columns: minmax(0, 1fr); }
 }
+
+:root[data-platform='macos'] .conference-page {
+  width: min(100%, 59rem);
+  min-height: 100dvh;
+  padding: var(--edge);
+  color: var(--text-primary);
+  font: var(--body);
+
+  .conference-header {
+    padding-block: 0 var(--space-3);
+    border: 0;
+  }
+  h1 { font: var(--display); letter-spacing: -.038em; text-wrap: balance; }
+  .conference-header p { color: var(--text-secondary); margin-top: var(--space-1); }
+  .conference-filter {
+    display: inline-flex;
+    margin: var(--space-3) var(--space-4) var(--space-4) 0;
+    font: var(--control);
+    color: var(--text-secondary);
+  }
+  .conference-filter select {
+    min-height: 2rem;
+    padding-inline: var(--space-2);
+    border: var(--seam);
+    background-color: var(--row);
+    border-radius: var(--radius-md);
+    font: var(--control);
+  }
+  .conference-count { display: inline-block; font: var(--caption); color: var(--text-secondary); }
+  .conference-group {
+    border-top: 0;
+    padding-block: var(--space-3);
+    grid-template-columns: minmax(7rem, 1fr) minmax(0, 4fr);
+  }
+  h2 { font: var(--section); letter-spacing: -.01em; }
+  .conference-group h2 { margin-top: var(--space-2); }
+  .conference-list { display: grid; gap: var(--space-2); }
+  .conference-list > li {
+    position: relative;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background: var(--row);
+    border: 0;
+    border-radius: var(--radius-xl);
+    transition: background-color var(--transition-fast);
+  }
+  .conference-list > li:focus-within { background: var(--row-hover); }
+  .conference-marker {
+    border: 0;
+    border-radius: var(--radius-lg);
+    color: color-mix(in srgb, var(--conference-ink) 70%, var(--text-primary));
+    background: color-mix(in srgb, var(--conference-ink) 11%, var(--panel));
+  }
+  .conference-field, .conference-hero .conference-field {
+    color: var(--text-secondary);
+    font: var(--caption);
+    margin: 0 0 2px;
+  }
+  h3 { font: var(--title); letter-spacing: -.015em; }
+  .conference-list a {
+    min-height: 1.5rem;
+    overflow-wrap: anywhere;
+    color: inherit;
+    text-decoration: none;
+  }
+  .conference-list a::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius-xl); }
+  .conference-list a:focus-visible { border-radius: var(--radius-sm); }
+  .conference-list a, .conference-filter select {
+    scroll-margin-block: calc(var(--nav-total) + var(--space-8)) var(--space-8);
+  }
+  .conference-dates {
+    display: flex;
+    flex-wrap: wrap;
+    margin-top: var(--space-1);
+    gap: var(--space-1) var(--space-4);
+    font: var(--caption);
+  }
+  .conference-dates li { margin: 0; }
+  .conference-dates svg { margin-right: 2px; }
+  .conference-source, .conference-credits { color: var(--text-secondary); font: var(--caption); }
+  .conference-source a, .conference-credits a { text-underline-offset: 3px; color: inherit; }
+  .conference-back, .conference-public-nav a {
+    color: var(--text-secondary);
+    text-decoration: none;
+    font: var(--control);
+  }
+  .conference-details > a {
+    min-height: 2rem;
+    height: auto;
+    font: var(--section);
+    background-color: var(--row);
+    border-color: var(--border-default);
+    border-radius: var(--radius-md);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .conference-back:hover, .conference-public-nav a:hover { color: var(--text-primary); }
+    .conference-details > a:hover, .conference-list > li:hover { background-color: var(--row-hover); }
+  }
+  .conference-hero { padding: var(--space-5); background: var(--row); border-radius: var(--radius-xl); }
+  .conference-hero h1 { font-size: 1.5rem; }
+  .conference-details .conference-dates { font: var(--body); }
+  @media (max-width: 700px) {
+    .conference-group { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+    .conference-list > li { padding: var(--space-3); grid-template-columns: 2rem minmax(0,1fr); }
+    .conference-marker > svg { width: 1.125rem; height: 1.125rem; }
+  }
+  @media (max-width: 500px) {
+    h1 { font-size: 1.5rem; }
+    .conference-filter { display: flex; margin: var(--space-2) 0; }
+    .conference-count { display: block; }
+  }
+}
+
+:root[data-shell='sidebar'] .navbar ~ #main-content .conference-page {
+  padding-top: calc(var(--title-height) + 4px + var(--edge));
+}
+
+:root[data-platform='macos']:not([data-shell]) .conference-page {
+  padding-top: calc(var(--inset-top) + var(--edge));
+}

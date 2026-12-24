@@ -1,0 +1,160 @@
+/* What surrounds the paper in the desktop feed, and what opens from it. The
+   card is in desktop-paper-card.css. */
+:root[data-platform='macos'] {
+  .feed-empty--veil[data-launch] {
+    overflow: auto;
+    padding: var(--space-3);
+    .atom-loader { flex-shrink: 0; }
+  }
+  .feed-empty--veil[data-launch] .onboarding-petri-body {
+    animation: fadeIn 320ms var(--ease-out) backwards;
+    @media (prefers-reduced-motion: no-preference) {
+      animation-name: flask-rise;
+    }
+  }
+
+  /* AnimatePresence keeps the veil alongside the card until its fade ends.
+     Keep the card still meanwhile. */
+  .feed-wrapper:has(> .feed-empty--veil[data-launch]) {
+    background: var(--panel);
+    .feed-empty--veil[data-launch] { background: transparent; }
+    .feed-snap-item--tail { visibility: hidden; }
+    .feed-tail-atom :is(.onboarding-petri-body, .petri-bubble) { animation: none; }
+    .pc { animation: fadeIn 300ms linear backwards; }
+    .dpc { animation-delay: calc(-1 * var(--motion-base)); }
+  }
+
+  .feed-snap-item:focus-visible { outline-offset: -3px; }
+  .feed-snap-item--tail[data-offscreen] .petri-bubble { animation: none; }
+  .pc { container: paper-card / size; display: block; padding: 0; background: var(--panel); }
+
+  /* A related article lives above the graph, in its own title bar and
+     measured reading area. Its parent graph stays mounted behind it. */
+  .related-card-overlay {
+    display: grid;
+    grid-template-rows: var(--title-height) minmax(0, 1fr);
+    gap: var(--space-1);
+    padding: 0 var(--space-2) var(--space-2);
+    background: var(--window);
+    will-change: auto;
+  }
+  .related-paper-bar.dt-bar {
+    position: relative;
+    inset: auto;
+    display: flex;
+    padding-inline: var(--shell-controls, 92px) var(--caption-right);
+    margin-inline: calc(-1 * var(--space-2));
+  }
+  .related-paper-bar.dt-bar .dt-back { min-width: 28px; padding-inline: 7px 10px; }
+  .related-paper-bar.dt-bar .dt-back span {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .related-card-overlay .related-card-content {
+    min-height: 0;
+    min-width: 0;
+    border-radius: var(--radius-xl);
+    border: var(--seam);
+    overflow: hidden;
+    background: var(--panel);
+    animation: none;
+  }
+  .related-card-overlay[data-instant] .sk-block::after { animation: none; }
+  .related-card-overlay:is([data-open], [data-closed]) { animation: none; }
+  /* The graph card spans the window, the reader only the reading pane.
+     Crossfade the intact card over the incoming chrome. Cover the host
+     paper underneath until the reader has finished leaving. */
+  [data-slot='dialog-portal']:has(> [data-under-reader='paper'])::before {
+    content: '';
+    position: fixed;
+    inset: var(--shell-toolbar-height) 8px 8px var(--graph-reader-inset, 8px);
+    background: var(--panel);
+    z-index: calc(var(--z-nav) - 1);
+    pointer-events: none;
+  }
+  &[data-sidebar='open'] { --graph-reader-inset: var(--sidebar-width); }
+  /* A page opened from the reader covers it in place. The suspended graph
+     can update a frame later, so retire its backing with the live reader. */
+  &:has(.pdf-overlay[data-shell]:is([data-exit='hold'], [data-parked]))
+    [data-slot='dialog-portal']:has(> [data-under-reader='paper']) { display: none; }
+  .related-card-overlay[data-under-reader] {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms linear, visibility 120ms;
+  }
+  &:has(.pdf-overlay[data-shell][data-ending-style]:not([data-exit='hold'])) .related-card-overlay[data-under-reader] {
+    visibility: visible;
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .related-card-overlay:not([data-instant]) {
+      transition: opacity 140ms var(--ease-out-cubic);
+      &[data-open] { @starting-style { opacity: 0; } }
+      &[data-closed] { opacity: 0; transition-timing-function: linear; }
+      &[data-open] .related-card-content.is-ready {
+        transition: transform var(--motion-sheet) var(--ease-out-cubic), opacity 120ms linear;
+        @starting-style { transform: translateX(24px); opacity: .4; }
+      }
+    }
+  }
+
+  .pc-gallery-scrim { z-index: 12114; }
+  .pc-gallery[data-slot='dialog-content'] {
+    z-index: 12115;
+    width: min(92vw, 62rem);
+    max-width: none;
+    max-height: 90dvh;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-4);
+  }
+  .pc-gallery [data-slot='dialog-title'] { font: var(--title); margin: 0 2rem 1rem 0; }
+  .pc-gallery-image {
+    min-height: 0;
+    height: min(60dvh, 40rem);
+    display: flex;
+    align-items: stretch;
+    background: var(--bg-figure-plate);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+  }
+  .pc-gallery-image img { width: 100%; min-width: 0; height: 100%; object-fit: contain; }
+  .pc-gallery-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); }
+  .pc-gallery-foot > div:first-child {
+    min-width: 0;
+    max-height: 15dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    border-radius: var(--radius-sm);
+  }
+  .pc-gallery-foot p { margin: 0; font: var(--body); }
+  .pc-gallery-foot p:last-child { color: var(--text-secondary); font: var(--caption); }
+  .pc-gallery-foot > div + div { display: flex; flex: none; gap: var(--space-1); }
+  @media (max-height: 480px) {
+    .pc-gallery[data-slot='dialog-content'] { max-height: calc(100dvh - var(--space-5)); padding: var(--space-3); }
+    .pc-gallery-foot { margin-top: var(--space-2); }
+    .pc-gallery [data-slot='dialog-title'] { margin-bottom: var(--space-2); }
+    .pc-gallery-image { padding: var(--space-2); }
+  }
+}
+@keyframes flask-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+@keyframes feed-lines-pulse {
+  from { opacity: .56; }
+  to { opacity: 1; }
+}
+
+:root[data-platform='macos'] :is(.feed-empty, .feed-error) {
+  background: var(--panel);
+  .feed-empty-copy { font: var(--body); }
+  h2:not(.empty-state-title) { font: var(--title); letter-spacing: -.02em; }
+  p:not(.empty-state-body) { font: var(--body); }
+  .empty-state-actions [data-slot='button'] { min-height: 32px; border-radius: var(--radius-md); font: var(--control); }
+}

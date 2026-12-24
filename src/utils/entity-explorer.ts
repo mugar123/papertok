@@ -10,6 +10,15 @@ function getPaperTimestamp(paper: Partial<Paper>) {
   return Number.isFinite(year) ? new Date(`${year}-01-01T00:00:00Z`).getTime() : 0;
 }
 
+// The year a paper is listed under: the one its source states, else the year
+// of its date. A paper with neither has no known year and matches none.
+function getPaperYear(paper: Partial<Paper>) {
+  const year = Number(paper.year);
+  if (Number.isInteger(year) && year > 0) return year;
+  const timestamp = new Date(paper.published || paper.publicationDate || '').getTime();
+  return Number.isFinite(timestamp) ? new Date(timestamp).getUTCFullYear() : null;
+}
+
 // The area a row is labelled with (areaKeyForPaper) is the one the filter
 // keeps: an OpenAlex work has no arXiv category, only its topic's subfield and
 // field, and matching categories alone dropped every such row. A cross-listed
@@ -43,7 +52,7 @@ export function hasKnownPaperCitationCount(paper: Partial<Paper> | null | undefi
     || getPaperCitationCount(paper) > 0;
 }
 
-export function filterAndSortEntityPapers<T extends Partial<Paper>>(papers: T[], { searchQuery = '', filters = {}, sortBy = '' }: { searchQuery?: string; filters?: { dateRange?: string; category?: string; peerReviewed?: boolean }; sortBy?: string } = {}) {
+export function filterAndSortEntityPapers<T extends Partial<Paper>>(papers: T[], { searchQuery = '', filters = {}, sortBy = '' }: { searchQuery?: string; filters?: { dateRange?: string; category?: string; peerReviewed?: boolean; year?: number | null }; sortBy?: string } = {}) {
   const query = searchQuery.trim().toLowerCase();
   const now = new Date();
   const minYear = filters.dateRange === 'last_year'
@@ -68,6 +77,7 @@ export function filterAndSortEntityPapers<T extends Partial<Paper>>(papers: T[],
     // carried, so turning the toggle on emptied the list.
     if (filters.peerReviewed && paper.peerReviewed !== true) return false;
     if (minYear !== null && getPaperTimestamp(paper) < new Date(`${minYear}-01-01T00:00:00Z`).getTime()) return false;
+    if (filters.year && getPaperYear(paper) !== filters.year) return false;
     return true;
   });
 
@@ -80,6 +90,18 @@ export function filterAndSortEntityPapers<T extends Partial<Paper>>(papers: T[],
     }
     return 0;
   });
+}
+
+// A year and a date range both ask when a paper was published, so an entity's
+// list is held to one of them: choosing either lifts the other.
+type WhenFilters = { dateRange: string; year: number | null };
+
+export function filterByYear<T extends WhenFilters>(filters: T, year: number | null): T {
+  return { ...filters, year, dateRange: year === null ? filters.dateRange : '' };
+}
+
+export function filterByDateRange<T extends WhenFilters>(filters: T, dateRange: string): T {
+  return { ...filters, dateRange, year: null };
 }
 
 function normalizePaperId(paperId: string | null) {
@@ -169,9 +191,10 @@ export function entityPapersRequestKey({
   searchQuery,
   filters,
   searchParams,
+  projectFunder,
   reloadKey,
   entityReloadKey,
-}: { type?: string; id?: string; entity?: { id?: string; display_name?: string; _localTopic?: boolean; _queryTopic?: boolean } | null; entityDisplayName?: string; sortBy?: string; page?: number; searchQuery?: string; filters?: unknown; searchParams?: unknown; reloadKey?: unknown; entityReloadKey?: unknown }) {
+}: { type?: string; id?: string; entity?: { id?: string; display_name?: string; _localTopic?: boolean; _queryTopic?: boolean } | null; entityDisplayName?: string; sortBy?: string; page?: number; searchQuery?: string; filters?: unknown; searchParams?: unknown; projectFunder?: string; reloadKey?: unknown; entityReloadKey?: unknown }) {
   return JSON.stringify([
     type,
     id,
@@ -181,6 +204,7 @@ export function entityPapersRequestKey({
       : ['concept', 'topic'].includes(type!)
         ? entityDisplayName || ''
         : entity?.display_name || '',
+    authorIdentityVerified({ type, routeId: id, entity }),
     Boolean(entity?._localTopic),
     Boolean(entity?._queryTopic),
     sortBy,
@@ -188,6 +212,7 @@ export function entityPapersRequestKey({
     searchQuery,
     filters,
     searchParams,
+    projectFunder,
     reloadKey,
     entityReloadKey,
   ]);
@@ -209,6 +234,44 @@ export const EXPLORER_ROW_CHUNK = 8;
 /** The next row budget: `chunk` more rows, never past what the list has. */
 export function nextExplorerRowBudget(budget: number, total: number, chunk = EXPLORER_ROW_CHUNK) {
   return Math.min(Math.max(0, total), Math.max(0, budget) + chunk);
+}
+
+/**
+ * The papers the reader has been shown, which do not arrive again
+ * (entity-explorer.css, "The rows arriving"). While a new list loads behind
+ * the skeleton (page 1: a first visit, a filter, a sort, a retry) nothing is
+ * on screen, so whatever lands next arrives, even if its first page came back
+ * empty and a later one brings the rows. Otherwise, each time the list or its
+ * tab changes, the rows that were on screen join the shown ones: a further
+ * page's papers arrive wherever they sort to (sorted by citations, a topic's
+ * next page lands between the rows it extends), rows still waiting for their
+ * chunk arrive when it mounts, and a list shown again by its tab arrives only
+ * with what it gained while hidden.
+ */
+export function explorerShownBefore({ shownBefore, previousRows, previousRowsOnScreen, reloading }: {
+  shownBefore: ReadonlySet<string>; previousRows: readonly string[]; previousRowsOnScreen: boolean; reloading: boolean;
+}): ReadonlySet<string> {
+  if (reloading) return new Set();
+  return previousRowsOnScreen ? new Set([...shownBefore, ...previousRows]) : shownBefore;
+}
+
+/**
+ * Each row's place in the sequence its arriving rows enter in, in reading
+ * order, or null for a row already shown (`explorerShownBefore`).
+ */
+export function explorerArrivalSteps(ids: readonly string[], shownBefore: ReadonlySet<string>) {
+  let step = 0;
+  return ids.map(id => (shownBefore.has(id) ? null : step++));
+}
+
+/**
+ * The row budget once a further page lands on a list whose rows were all
+ * mounted: its first chunk mounts with it, so the skeleton at the foot of the
+ * list gives way to rows in the same frame instead of to an empty foot until
+ * the next idle chunk. The rest follow in idle chunks (`nextExplorerRowBudget`).
+ */
+export function explorerLandingRowBudget({ budget, previousLength, length }: { budget: number; previousLength: number; length: number }) {
+  return budget >= previousLength && length > budget ? nextExplorerRowBudget(previousLength, length) : budget;
 }
 
 /**

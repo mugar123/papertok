@@ -6,9 +6,16 @@ import type { OrcidWorkDecision, OrcidWorkDecisions } from '../../services/orcid
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowClockwise, ArrowCounterClockwise, CaretDown, Check, CircleNotch, IdentificationBadge, LinkBreak, LinkSimple, X } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
+import { isDesktop } from '../../services/desktop.ts';
+import AccountAvatar from '../layout/account-avatar.tsx';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { FollowMenuItem } from '../explorer/entity-menu-items.tsx';
+import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
+import { useConnectionReturn } from '../../hooks/use-connection-return.ts';
 import { usePageRestored } from '../../hooks/use-page-restored.ts';
 import { connectOrcid, orcidRecordUrl } from '../../services/orcid-connection-service.ts';
 import { CITING_WORKS_PAGE_SIZE, getWorksCiting, twelveMonthsBefore } from '../../services/open-alex-service.ts';
@@ -19,7 +26,9 @@ import { readFeedSeeds, type FeedSeeds } from '../../services/orcid-feed-seeds-s
 import { feedSeedsStale } from '../../utils/publication-seeds.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 import { safeDoiUrl } from '../../utils/external-url.ts';
+import { openExternalUrl } from '../../services/desktop-links.ts';
 import { getPublicPaperPath } from '../../utils/public-navigation.ts';
+import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
 import { ListRowAuthors, PaperListRow } from '../lists/list-row.tsx';
 import Petri from '../onboarding/petri.tsx';
 import ScientificText from '../scientific-text.ts';
@@ -27,8 +36,8 @@ import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTit
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { FollowToggle } from '../ui/follow-toggle.tsx';
-import { actionStart, toastError } from '../ui/toast.ts';
-import { toastFollowRefused } from '../following/follow-refused-toast.ts';
+import { toastError } from '../ui/toast.ts';
+import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
 import '../settings/settings-page.css';
 import PublicationAreas from './publication-areas.tsx';
 import './profile-page.css';
@@ -148,15 +157,24 @@ function MetaLine({ items }: { items: Array<string | null> }) {
 
 /** A work OpenAlex does not describe: only what the ORCID record says, linked to its DOI when it has one. */
 function OrcidWorkRow({ work }: { work: OrcidWork }) {
+  const menu = useDesktopMenu();
   const doiUrl = work.doi ? safeDoiUrl(work.doi) : '';
   const title = work.title ? <ScientificText>{work.title}</ScientificText> : COPY.untitled;
+  const actions = work.title || doiUrl ? menu('Publication actions', () => (
+    <>
+      {doiUrl && <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={() => openExternalUrl(doiUrl)}><ExternalLinkIcon size={15} />Open DOI</ContextMenuItem>}
+      {work.title && <ContextMenuCopy value={work.title}>Copy title</ContextMenuCopy>}
+      {doiUrl && work.doi && <ContextMenuCopy value={work.doi} shortcut="Alt+Meta+C">Copy DOI</ContextMenuCopy>}
+      {doiUrl && <ContextMenuCopy value={doiUrl} link>Copy link</ContextMenuCopy>}
+    </>
+  )) : undefined;
   return (
-    <div className="list-row orcid-work-row" role="listitem">
+    <div {...actions} className="list-row orcid-work-row" role="listitem" tabIndex={actions && !doiUrl ? 0 : undefined}>
       <div className="list-row-content">
         <MetaLine items={[workTypeLabel(work.type), work.year ? String(work.year) : null]} />
         <p className="list-row-title orcid-work-title">
           {doiUrl ? (
-            <a href={doiUrl} target="_blank" rel="noopener noreferrer">
+            <a {...actions} href={doiUrl} target="_blank" rel="noopener noreferrer">
               {title}
               <span className="visually-hidden">{COPY.newTab}</span>
             </a>
@@ -168,17 +186,30 @@ function OrcidWorkRow({ work }: { work: OrcidWork }) {
 }
 
 /** A work the reader added whose details OpenAlex did not give: its identifier, linked. */
-function AddedWorkRow({ itemKey, actions }: { itemKey: string; actions: ReactNode }) {
+function AddedWorkRow({ itemKey, actions, menuItems }: {
+  itemKey: string; actions: ReactNode; menuItems: (trigger: HTMLElement) => ReactNode;
+}) {
+  const menu = useDesktopMenu();
   const isDoi = itemKey.startsWith('doi:');
   const identifier = itemKey.slice(itemKey.indexOf(':') + 1);
   const url = isDoi ? safeDoiUrl(identifier) : `https://openalex.org/${identifier}`;
+  const commands = menu('Publication actions', trigger => (
+    <>
+      {url && <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={() => openExternalUrl(url)}>
+        <ExternalLinkIcon size={15} />{isDoi ? 'Open DOI' : 'Open on OpenAlex'}
+      </ContextMenuItem>}
+      <ContextMenuCopy value={identifier}>{isDoi ? 'Copy DOI' : 'Copy OpenAlex ID'}</ContextMenuCopy>
+      {url && <ContextMenuCopy value={url} link>Copy link</ContextMenuCopy>}
+      {menuItems(trigger)}
+    </>
+  ));
   return (
-    <div className="list-row orcid-work-row" role="listitem">
+    <div {...commands} className="list-row orcid-work-row" role="listitem">
       <div className="list-row-content">
         <MetaLine items={[COPY.addedByYou]} />
         <p className="list-row-title orcid-work-title orcid-work-identifier">
           {url ? (
-            <a href={url} target="_blank" rel="noopener noreferrer">
+            <a {...commands} href={url} target="_blank" rel="noopener noreferrer">
               {isDoi ? `doi:${identifier}` : identifier}
               <span className="visually-hidden">{COPY.newTab}</span>
             </a>
@@ -200,7 +231,7 @@ function useOpenPaper() {
       return;
     }
     const doiUrl = safeDoiUrl(paper.doi);
-    if (doiUrl) window.open(doiUrl, '_blank', 'noopener,noreferrer');
+    if (doiUrl) openExternalUrl(doiUrl);
   };
 }
 
@@ -321,14 +352,11 @@ function CitingPapers({ orcidId, papers, lookupFailed }: { orcidId: string; pape
 
 /** The reader's frequent coauthors (frequentCoauthors), each with the app's Follow. */
 function FrequentCoauthors({ coauthors }: { coauthors: Coauthor[] }) {
-  const { isFollowing, isFollowPending, toggleFollow } = useFollowing();
+  const menu = useDesktopMenu();
+  const follows = useFollowing();
   const entityOf = (coauthor: Coauthor) => ({ type: 'author' as const, id: coauthor.id, displayName: coauthor.name, source: 'openalex' });
-  const follow = (coauthor: Coauthor) => {
-    const entity = entityOf(coauthor);
-    const following = isFollowing(entity);
-    // Said in a toast that waits for any overlay opened before the write settles, as the Explorer's Follow does.
-    const startedAt = actionStart();
-    toggleFollow(entity).catch((error: unknown) => toastFollowRefused(error, { name: coauthor.name, following, startedAt }));
+  const follow = (coauthor: Coauthor, current = follows) => {
+    void toggleFollowWithNotice(current, entityOf(coauthor));
   };
   return (
     <section className="settings-section" aria-labelledby="my-profile-coauthors-heading">
@@ -340,14 +368,20 @@ function FrequentCoauthors({ coauthors }: { coauthors: Coauthor[] }) {
         {coauthors.map((coauthor) => {
           const entity = entityOf(coauthor);
           return (
-            <div key={coauthor.id} className="settings-row settings-row-side" role="listitem">
+            <div key={coauthor.id} className="settings-row settings-row-side" role="listitem"
+              {...menu('Coauthor actions', trigger => (
+                <>
+                  <FollowMenuItem entity={entity} onClick={(_, current) => { if (trigger.isConnected) follow(coauthor, current); }} />
+                  <ContextMenuCopy value={coauthor.name}>Copy name</ContextMenuCopy>
+                </>
+              ))}>
               <div className="settings-row-content">
                 <p className="orcid-coauthor-name">{coauthor.name}</p>
                 <p className="orcid-coauthor-count">{COPY.sharedWorks(coauthor.sharedWorks)}</p>
               </div>
               <FollowToggle
-                pressed={isFollowing(entity)}
-                pending={isFollowPending(entity)}
+                pressed={follows.isFollowing(entity)}
+                pending={follows.isFollowPending(entity)}
                 onClick={() => follow(coauthor)}
                 followLabel={COPY.follow(coauthor.name)}
                 followingLabel={COPY.following(coauthor.name)}
@@ -372,6 +406,7 @@ function FrequentCoauthors({ coauthors }: { coauthors: Coauthor[] }) {
 const FEED_SEEDS_SAVE_DELAY_MS = 1500;
 
 function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string }) {
+  const menu = useDesktopMenu();
   const openPaper = useOpenPaper();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loaded, setLoaded] = useState<OrcidPublicationsLoad | null>(null);
@@ -544,43 +579,63 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
     ].filter(Boolean).join(' ');
   }, [status, loaded]);
 
-  const decisionButtons = (candidate: OrcidCandidate) => {
-    const keys = orcidWorkKeys(candidate.paper);
-    const title = candidate.paper.title ?? COPY.untitled;
-    const busy = saving.has(candidate.key);
+  const suggestionRow = (candidate: OrcidCandidate) => {
+    const { paper, key } = candidate;
+    const keys = orcidWorkKeys(paper);
+    const title = paper.title ?? COPY.untitled;
+    const busy = saving.has(key);
+    const choose = (choice: OrcidWorkDecision) => {
+      void decide(keys, choice, {
+        undoRow: choice, focus: `${key}:undo`, origin: `${key}:${choice}`,
+        note: choice === 'mine' ? COPY.announceMine(title) : COPY.announceNotMine(title),
+      });
+    };
     return (
-      <div className="orcid-work-actions">
-        <Button
-          ref={registerControl(`${candidate.key}:mine`)}
-          variant="outline"
-          size="sm"
-          aria-label={COPY.mineLabel(title)}
-          disabled={busy}
-          focusableWhenDisabled
-          onClick={(event) => {
-            event.stopPropagation();
-            void decide(keys, 'mine', { undoRow: 'mine', focus: `${candidate.key}:undo`, origin: `${candidate.key}:mine`, note: COPY.announceMine(title) });
-          }}
-        >
-          <Check size={15} aria-hidden="true" />
-          {COPY.mine}
-        </Button>
-        <Button
-          ref={registerControl(`${candidate.key}:notMine`)}
-          variant="ghost"
-          size="sm"
-          aria-label={COPY.notMineLabel(title)}
-          disabled={busy}
-          focusableWhenDisabled
-          onClick={(event) => {
-            event.stopPropagation();
-            void decide(keys, 'notMine', { undoRow: 'notMine', focus: `${candidate.key}:undo`, origin: `${candidate.key}:notMine`, note: COPY.announceNotMine(title) });
-          }}
-        >
-          <X size={15} aria-hidden="true" />
-          {COPY.notMine}
-        </Button>
-      </div>
+      <PaperListRow key={key} role="listitem" paper={paper} onOpen={() => openPaper(paper)}
+        menuItems={trigger => (
+          <>
+            <ContextMenuItem aria-keyshortcuts="Shift+Meta+M" disabled={busy} onClick={() => { if (trigger.isConnected) choose('mine'); }}>
+              <Check size={15} />{COPY.mine}
+            </ContextMenuItem>
+            <ContextMenuItem aria-keyshortcuts="Shift+Meta+H" disabled={busy} onClick={() => { if (trigger.isConnected) choose('notMine'); }}>
+              <X size={15} />{COPY.notMine}
+            </ContextMenuItem>
+          </>
+        )}>
+        {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
+        <div className="orcid-work-actions">
+          <Button
+            ref={registerControl(`${key}:mine`)}
+            variant="outline"
+            size="sm"
+            aria-label={COPY.mineLabel(title)}
+            disabled={busy}
+            focusableWhenDisabled
+            onClick={(event) => {
+              event.stopPropagation();
+              choose('mine');
+            }}
+          >
+            <Check size={15} aria-hidden="true" />
+            {COPY.mine}
+          </Button>
+          <Button
+            ref={registerControl(`${key}:notMine`)}
+            variant="ghost"
+            size="sm"
+            aria-label={COPY.notMineLabel(title)}
+            disabled={busy}
+            focusableWhenDisabled
+            onClick={(event) => {
+              event.stopPropagation();
+              choose('notMine');
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+            {COPY.notMine}
+          </Button>
+        </div>
+      </PaperListRow>
     );
   };
 
@@ -635,6 +690,15 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
               }
               const keys = addedKeys(item);
               const title = item.paper?.title ?? item.key;
+              const remove = () => {
+                void decide(keys, null, { undoRow: null, focus: 'heading', origin: 'heading', note: COPY.announceRemoved(title) });
+              };
+              const removeItem = (trigger: HTMLElement) => (
+                <ContextMenuItem aria-keyshortcuts="Meta+Backspace" disabled={saving.has(item.key)}
+                  onClick={() => { if (trigger.isConnected) remove(); }}>
+                  <X size={15} />{COPY.remove}
+                </ContextMenuItem>
+              );
               const removeButton = (
                 <div className="orcid-work-actions">
                   <Button
@@ -643,10 +707,7 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
                     aria-label={COPY.removeLabel(title)}
                     disabled={saving.has(item.key)}
                     focusableWhenDisabled
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void decide(keys, null, { undoRow: null, focus: 'heading', origin: 'heading', note: COPY.announceRemoved(title) });
-                    }}
+                    onClick={event => { event.stopPropagation(); remove(); }}
                   >
                     <X size={15} aria-hidden="true" />
                     {COPY.remove}
@@ -655,12 +716,12 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
               );
               const paper = item.paper;
               return paper ? (
-                <PaperListRow key={`added-${item.key}`} role="listitem" paper={paper} aside={COPY.addedByYou} onOpen={() => openPaper(paper)}>
+                <PaperListRow key={`added-${item.key}`} role="listitem" paper={paper} aside={COPY.addedByYou} menuItems={removeItem} onOpen={() => openPaper(paper)}>
                   {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
                   {removeButton}
                 </PaperListRow>
               ) : (
-                <AddedWorkRow key={`added-${item.key}`} itemKey={item.key} actions={removeButton} />
+                <AddedWorkRow key={`added-${item.key}`} itemKey={item.key} actions={removeButton} menuItems={removeItem} />
               );
             })}
           </div>
@@ -710,8 +771,20 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
                     const decided = recent.get(candidate.key);
                     const { paper } = candidate;
                     if (decided) {
+                      const undo = () => {
+                        void decide(orcidWorkKeys(paper), null, { undoRow: null, focus: `${candidate.key}:mine`, origin: `${candidate.key}:undo`, note: COPY.announceBack(paper.title ?? COPY.untitled) });
+                      };
                       return (
-                        <div key={candidate.key} className="list-row orcid-work-row orcid-decided-row" role="listitem">
+                        <div key={candidate.key} className="list-row orcid-work-row orcid-decided-row" role="listitem"
+                          {...menu('Publication actions', trigger => (
+                            <>
+                              <PaperCopyItems paper={paper} />
+                              <ContextMenuItem aria-keyshortcuts="Meta+Z" disabled={saving.has(candidate.key)}
+                                onClick={() => { if (trigger.isConnected) undo(); }}>
+                                <ArrowCounterClockwise size={15} />{COPY.undo}
+                              </ContextMenuItem>
+                            </>
+                          ))}>
                           <p>
                             {decided === 'mine' ? COPY.addedRow : COPY.hiddenRow}
                             {' '}
@@ -724,7 +797,7 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
                             aria-label={COPY.undoLabel(paper.title ?? COPY.untitled)}
                             disabled={saving.has(candidate.key)}
                             focusableWhenDisabled
-                            onClick={() => { void decide(orcidWorkKeys(paper), null, { undoRow: null, focus: `${candidate.key}:mine`, origin: `${candidate.key}:undo`, note: COPY.announceBack(paper.title ?? COPY.untitled) }); }}
+                            onClick={undo}
                           >
                             <ArrowCounterClockwise size={15} aria-hidden="true" />
                             {COPY.undo}
@@ -732,12 +805,7 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
                         </div>
                       );
                     }
-                    return (
-                      <PaperListRow key={candidate.key} role="listitem" paper={paper} onOpen={() => openPaper(paper)}>
-                        {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
-                        {decisionButtons(candidate)}
-                      </PaperListRow>
-                    );
+                    return suggestionRow(candidate);
                   })}
                 </div>
               )}
@@ -759,27 +827,35 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
               </Button>
               {hiddenOpen && (
                 <div id="my-profile-hidden-works" className="settings-list orcid-works" role="list" aria-label={COPY.hiddenToggle(hidden.length)}>
-                  {hidden.map(({ key, paper }) => (
-                    <PaperListRow key={key} role="listitem" paper={paper} onOpen={() => openPaper(paper)}>
-                      {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
-                      <div className="orcid-work-actions">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={COPY.showAgainLabel(paper.title ?? COPY.untitled)}
-                          disabled={saving.has(key)}
-                          focusableWhenDisabled
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void decide(orcidWorkKeys(paper), null, { undoRow: null, focus: 'hidden-toggle', origin: 'hidden-toggle', note: COPY.announceBack(paper.title ?? COPY.untitled) });
-                          }}
-                        >
-                          <ArrowCounterClockwise size={15} aria-hidden="true" />
-                          {COPY.showAgain}
-                        </Button>
-                      </div>
-                    </PaperListRow>
-                  ))}
+                  {hidden.map(({ key, paper }) => {
+                    const showAgain = () => {
+                      void decide(orcidWorkKeys(paper), null, { undoRow: null, focus: 'hidden-toggle', origin: 'hidden-toggle', note: COPY.announceBack(paper.title ?? COPY.untitled) });
+                    };
+                    return (
+                      <PaperListRow key={key} role="listitem" paper={paper} onOpen={() => openPaper(paper)}
+                        menuItems={trigger => (
+                          <ContextMenuItem aria-keyshortcuts="Shift+Meta+H" disabled={saving.has(key)}
+                            onClick={() => { if (trigger.isConnected) showAgain(); }}>
+                            <ArrowCounterClockwise size={15} />{COPY.showAgain}
+                          </ContextMenuItem>
+                        )}>
+                        {(paper.authors?.length ?? 0) > 0 && <ListRowAuthors paper={paper} />}
+                        <div className="orcid-work-actions">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={COPY.showAgainLabel(paper.title ?? COPY.untitled)}
+                            disabled={saving.has(key)}
+                            focusableWhenDisabled
+                            onClick={event => { event.stopPropagation(); showAgain(); }}
+                          >
+                            <ArrowCounterClockwise size={15} aria-hidden="true" />
+                            {COPY.showAgain}
+                          </Button>
+                        </div>
+                      </PaperListRow>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -791,16 +867,20 @@ function OrcidPublications({ orcid, uid }: { orcid: OrcidConnection; uid: string
 }
 
 function OrcidSection() {
-  const { orcid, disconnectOrcid } = useAuth();
+  const menu = useDesktopMenu();
+  const { user, orcid, disconnectOrcid, refreshOrcid } = useAuth();
+  const trip = useConnectionReturn(user?.uid || '', 'ORCID', refreshOrcid, Boolean);
   const [connecting, setConnecting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
   const actionRef = useRef<HTMLButtonElement | null>(null);
 
   // Back from ORCID's page, the browser can show this page from its cache with Connect still waiting.
   usePageRestored(() => setConnecting(false));
 
   const connect = async () => {
+    if (trip.openInBrowser()) return;
     setConnecting(true);
     try {
       await connectOrcid();
@@ -825,6 +905,19 @@ function OrcidSection() {
   };
 
   const recordUrl = orcid ? orcidRecordUrl(orcid) : '';
+  const recordMenu = orcid ? menu('ORCID actions', trigger => (
+    <>
+      <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={() => openExternalUrl(recordUrl)}>
+        <ExternalLinkIcon size={15} />Open ORCID record
+      </ContextMenuItem>
+      <ContextMenuCopy value={orcid.id}>Copy ORCID iD</ContextMenuCopy>
+      <ContextMenuCopy value={recordUrl} link>Copy link</ContextMenuCopy>
+      <ContextMenuItem aria-keyshortcuts="Meta+Backspace" disabled={disconnecting}
+        onClick={() => { if (trigger.isConnected) setConfirmOpen(true); }}>
+        <LinkBreak size={15} />{COPY.disconnectLabel}
+      </ContextMenuItem>
+    </>
+  )) : undefined;
 
   return (
     <section className="settings-section" aria-labelledby="my-profile-orcid-heading">
@@ -833,21 +926,21 @@ function OrcidSection() {
         <p>{orcid ? COPY.orcidConnected : COPY.orcidIntro}</p>
       </div>
       <div className="settings-list">
-        <div className="settings-row settings-row-side">
+        <div {...recordMenu} className="settings-row settings-row-side">
           <div className="settings-row-content">
             <h3 className="settings-method-name"><IdentificationBadge size={16} aria-hidden="true" />{COPY.orcidId}</h3>
             {orcid ? (
               <>
                 {orcid.name && <p className="orcid-holder">{orcid.name}</p>}
                 <p>
-                  <a className="orcid-record-link" href={recordUrl} target="_blank" rel="noopener noreferrer">
+                  <a {...recordMenu} className="orcid-record-link" href={recordUrl} target="_blank" rel="noopener noreferrer">
                     {recordUrl}
                     <span className="visually-hidden">{COPY.newTab}</span>
                   </a>
                 </p>
               </>
             ) : (
-              <p>{COPY.notConnected}</p>
+              <p aria-live="polite">{trip.waiting ? 'In your browser, sign in to the same PaperTok account and choose Connect ORCID on My profile.' : COPY.notConnected}</p>
             )}
           </div>
           {/* One button for both states, so focus stays on it when the state changes. */}
@@ -861,12 +954,12 @@ function OrcidSection() {
             aria-busy={connecting || undefined}
             disabled={connecting}
             focusableWhenDisabled
-            onClick={() => { if (orcid) setConfirmOpen(true); else void connect(); }}
+            onClick={() => { if (orcid) setConfirmOpen(true); else if (trip.waiting) trip.check(); else void connect(); }}
           >
             {connecting
               ? <CircleNotch size={15} className="settings-spin" aria-hidden="true" />
               : orcid ? <LinkBreak size={15} aria-hidden="true" /> : <LinkSimple size={15} aria-hidden="true" />}
-            {orcid ? COPY.disconnect : COPY.connect}
+            {orcid ? COPY.disconnect : trip.waiting ? 'Check connection' : COPY.connect}
           </Button>
         </div>
       </div>
@@ -875,11 +968,11 @@ function OrcidSection() {
         open={confirmOpen}
         onOpenChange={(next) => { if (!next && !disconnecting) setConfirmOpen(false); }}
       >
-        <AlertDialogContent className="orcid-disconnect-dialog" aria-busy={disconnecting || undefined} finalFocus={actionRef}>
+        <AlertDialogContent desktopInitialFocus={cancelRef} className="orcid-disconnect-dialog" aria-busy={disconnecting || undefined} finalFocus={actionRef}>
           <AlertDialogTitle render={<h2 />}>{COPY.disconnectTitle}</AlertDialogTitle>
           <AlertDialogDescription>{COPY.disconnectSentence}</AlertDialogDescription>
           <div className="orcid-disconnect-actions">
-            <Button variant="outline" disabled={disconnecting} focusableWhenDisabled onClick={() => { if (!disconnecting) setConfirmOpen(false); }}>
+            <Button ref={cancelRef} variant="outline" disabled={disconnecting} focusableWhenDisabled onClick={() => { if (!disconnecting) setConfirmOpen(false); }}>
               {COPY.cancel}
             </Button>
             <Button variant="destructive" disabled={disconnecting} focusableWhenDisabled aria-busy={disconnecting || undefined} onClick={() => { void confirmDisconnect(); }}>
@@ -901,13 +994,24 @@ function OrcidSection() {
  */
 export default function ProfilePage() {
   const { orcid, user } = useAuth();
+  const identity = user?.displayName?.trim() || user?.email;
   return (
     <main className="settings-page my-profile-page">
       <div className="settings-shell my-profile-shell">
-        <header className="settings-heading">
-          <h1>{COPY.title}</h1>
-          <p>{COPY.subtitle}</p>
-        </header>
+        {isDesktop() && user ? (
+          <header className="my-profile-identity">
+            <AccountAvatar user={user} photo={user.photoURL} size={56} />
+            <div>
+              <h1>{identity && <span className="sr-only">{COPY.title} </span>}{identity || COPY.title}</h1>
+              <p>{COPY.subtitle}</p>
+            </div>
+          </header>
+        ) : (
+          <header className="settings-heading">
+            <h1>{COPY.title}</h1>
+            <p>{COPY.subtitle}</p>
+          </header>
+        )}
         <OrcidSection />
         {orcid && user && <OrcidPublications key={`${orcid.host}/${orcid.id}/${orcid.connectedAt}`} orcid={orcid} uid={user.uid} />}
       </div>

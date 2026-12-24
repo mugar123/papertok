@@ -1,0 +1,9 @@
+.menu-shortcut {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--space-3);
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font: 500 0.75rem/1 var(--font-body);
+  font-variant-numeric: tabular-nums;
+}

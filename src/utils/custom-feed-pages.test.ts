@@ -15,10 +15,12 @@ import {
   feedPageRequest,
   feedPagesKey,
   feedRunSignals,
+  firstPageInFlight,
   forgetCustomFeedPagesOf,
   loadingIngredientsOf,
   mergeFeedPage,
   passedPapers,
+  prefetchFeedFirstPage,
 } from './custom-feed-pages.ts';
 import { parseFeedIngredient, type FeedIngredient } from './custom-feeds.ts';
 import type { CorpusPageRequest } from '../services/paper-store-service.ts';
@@ -414,4 +416,38 @@ test('a refresh sends the filter of seen papers beside all twenty follows and 20
   assert.equal(typeof sent.seen, 'string');
   assert.equal(sent.follows?.length, 20);
   assert.equal(sent.excludedIds?.length, 200);
+});
+
+test('a first page asked before the feed opens is where its page starts, and a page opening meanwhile takes the same answer', async () => {
+  const key = feedPagesKey('prefetch-a', quantFeed);
+  const run = { positiveIds: ['2611.00009'], excludedIds: [] };
+  let release: (page: { papers: Paper[]; hasMore: boolean; loading: []; run: typeof run }) => void = () => {};
+  let asked = 0;
+  const ask = () => { asked += 1; return new Promise<{ papers: Paper[]; hasMore: boolean; loading: []; run: typeof run }>((resolve) => { release = resolve; }); };
+
+  const done = prefetchFeedFirstPage(key, ask, () => true);
+  const adopted = firstPageInFlight(key);
+  assert.ok(adopted);
+  void prefetchFeedFirstPage(key, ask, () => true);
+  release({ papers: [paper], hasMore: true, loading: [], run });
+  assert.deepEqual((await adopted).papers, [paper]);
+  await done;
+
+  assert.equal(asked, 1);
+  assert.equal(firstPageInFlight(key), undefined);
+  assert.deepEqual(customFeedPagesCache.get(key), { papers: [paper], page: 0, hasMore: true, loading: [] });
+  assert.deepEqual(customFeedRunsCache.get(key), run);
+  await prefetchFeedFirstPage(key, ask, () => true);
+  assert.equal(asked, 1);
+});
+
+test('a first page that fails, or lands after the account changed, keeps nothing', async () => {
+  const failedKey = feedPagesKey('prefetch-b', quantFeed);
+  await prefetchFeedFirstPage(failedKey, () => Promise.reject(new Error('unavailable')), () => true);
+  assert.equal(customFeedPagesCache.get(failedKey), undefined);
+  assert.equal(firstPageInFlight(failedKey), undefined);
+
+  const switchedKey = feedPagesKey('prefetch-c', quantFeed);
+  await prefetchFeedFirstPage(switchedKey, () => Promise.resolve({ papers: [paper], hasMore: false, loading: [], run: { positiveIds: [], excludedIds: [] } }), () => false);
+  assert.equal(customFeedPagesCache.get(switchedKey), undefined);
 });

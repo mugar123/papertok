@@ -27,7 +27,7 @@ function paperPassages(doc: FullText) {
 }
 
 export function planFullPaperTranslation(doc: FullText) {
-  if (doc.source === 'europepmc' || doc.oversizedForTranslation || doc.conversionErrors > 0) return null;
+  if (doc.source === 'europepmc' || doc.source === 'editor' || doc.oversizedForTranslation || doc.conversionErrors > 0) return null;
   const chunks: Passage[][] = [];
   let chunk: Passage[] = [];
   let bytes = 2;

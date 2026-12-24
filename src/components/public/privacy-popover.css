@@ -59,3 +59,12 @@
   color: var(--text-primary);
   background: var(--bg-glass);
 }
+
+:root[data-platform='macos'] .privacy-popover {
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-2);
+
+  .privacy-popover-switch { align-items: center; }
+  .privacy-popover-switch [role='switch'] { height: 1.375rem; }
+  .privacy-popover-policy { font: var(--control); height: auto; min-height: 2rem; }
+}

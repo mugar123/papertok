@@ -51,6 +51,7 @@ import { handleScopus } from './scopus-api.ts';
 import { handlePhysicsLiterature } from './physics-api.ts';
 import { handleShareRoute } from './share-route.ts';
 import { MCP_PATH, handleMcpRequest } from './mcp-server.ts';
+import { handleDesktopReleases, isDesktopReleasesPath } from './desktop-releases.ts';
 import { AGENT_TOKEN_PATH, AgentTokenError, handleAgentTokenRequest } from './agent-token.ts';
 import { getConfigurationHealth, handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
 import {
@@ -282,6 +283,9 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       });
     }
   }
+  // PaperTok Preview's private builds and its releases dashboard, for the
+  // accounts in DESKTOP_DEVELOPER_UIDS only.
+  if (isDesktopReleasesPath(url.pathname)) return handleDesktopReleases(request, env);
   if (url.pathname === '/notifications/unsubscribe' && ['GET', 'POST'].includes(request.method)) {
     return handleEmailUnsubscribe(request, env);
   }

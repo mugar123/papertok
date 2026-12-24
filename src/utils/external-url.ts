@@ -1,5 +1,3 @@
-declare const window: { open(url: string, target: string, features: string): unknown };
-
 // Enmarcable, no «académico». Un host entra aquí solo si sirve el PDF sin
 // prohibir el iframe, y eso se comprueba con las cabeceras, no por reputación.
 // Medido el 2026-08-29: arXiv responde `application/pdf` sin `X-Frame-Options`,
@@ -132,13 +130,6 @@ export function isTrustedInlinePdfUrl(value: unknown) {
   if (!safeUrl) return false;
   const url = new URL(safeUrl);
   return [...INLINE_PDF_HOSTS].some(host => isHostOrSubdomain(url.hostname.toLowerCase(), host));
-}
-
-export function openExternalUrl(value: unknown) {
-  const safeUrl = safeExternalUrl(value);
-  if (!safeUrl || typeof window === 'undefined') return false;
-  window.open(safeUrl, '_blank', 'noopener,noreferrer');
-  return true;
 }
 
 /** A Wikimedia image URL, the only host OpenAlex links an entity's image on; anything else is ''. */

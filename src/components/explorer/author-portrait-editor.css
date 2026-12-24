@@ -1,0 +1,8 @@
+.portrait-editor { padding: var(--space-6); display: grid; gap: var(--space-4); max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.portrait-editor label { display: grid; gap: var(--space-2); font: var(--fs-sm)/1.5 var(--font-body); }
+.portrait-editor-preview { width: 180px; height: 180px; max-width: 100%; margin-inline: auto; border-radius: var(--radius-lg); }
+.portrait-editor input[type="range"] { width: 100%; min-height: 24px; accent-color: var(--text-primary); }
+.portrait-editor-file input { max-width: 100%; font: inherit; }
+.portrait-editor .portrait-editor-permission { display: flex; align-items: flex-start; gap: var(--space-3); }
+.portrait-editor-permission [data-slot="checkbox"] { margin-top: 3px; }
+.portrait-editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }

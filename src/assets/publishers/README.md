@@ -135,11 +135,11 @@ publisher favicon; PNG files and the Financial Times SVG are unchanged.
 
 ## Additional journal publishers
 
-Retrieved 2026-10-20. These original favicons are bundled unchanged. Policy
-Press is an imprint of Bristol University Press and uses its parent brand.
-The logo IDs group journal rows without adding another subscription probe.
+These publisher assets are bundled unchanged. Policy Press is an imprint of
+Bristol University Press and uses its parent brand. The logo IDs group journal
+rows without adding another subscription probe.
 
 | File | Source |
 | --- | --- |
-| `humankinetics.png` | [Human Kinetics official touch icon](https://us.humankinetics.com/cdn/shop/files/favicon.png?crop=center&height=180&v=1695310794&width=180) |
-| `bristol.ico` | [Bristol University Press official favicon](https://bristoluniversitypress.co.uk/favicon.ico) |
+| `humankinetics.png` | [Human Kinetics official lockup](https://www.humankineticslibrary.com/bloomsbury_assets/hklp/images/hklogo.png) (450×106 PNG, retrieved 2026-12-23) |
+| `bristol.ico` | [Bristol University Press official favicon](https://bristoluniversitypress.co.uk/favicon.ico) (retrieved 2026-10-20) |

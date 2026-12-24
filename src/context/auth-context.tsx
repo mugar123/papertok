@@ -2,7 +2,7 @@ import type { Dispatch, PropsWithChildren, SetStateAction } from 'react';
 import type { User } from 'firebase/auth';
 import type { DocumentReference, DocumentSnapshot } from 'firebase/firestore';
 
-export type AppUser = Pick<User, 'uid' | 'displayName' | 'email' | 'emailVerified' | 'photoURL'> & {
+export type AppUser = Pick<User, 'uid' | 'displayName' | 'email' | 'photoURL'> & {
   providerData: Array<Pick<User['providerData'][number], 'providerId'> & Partial<Pick<User['providerData'][number], 'email' | 'displayName'>>>;
   metadata?: Pick<User['metadata'], 'creationTime'>;
 };
@@ -46,14 +46,15 @@ export interface AuthContextValue {
   signInWithGoogle: (surface?: string) => Promise<{ isNewUser: boolean; providerId: string }>;
   signInWithGitHub: (surface?: string) => Promise<{ isNewUser: boolean; providerId: string }>;
   linkSignInMethod: typeof linkSignInProvider;
+  openInstitutionSettings: () => void;
   linkInstitution: typeof linkInstitutionAccount;
   completeInstitutionVerification: typeof completeInstitutionVerificationAccount;
   unlinkInstitution: () => Promise<void>;
   completeOrcidConnection: (code: string, state: string) => Promise<OrcidConnection>;
   disconnectOrcid: () => Promise<void>;
+  refreshOrcid: () => Promise<OrcidConnection | null>;
   signOut: () => Promise<void>;
-  /** `welcomeDigest` names the account whose yes to the weekly email, given on the welcome, is now to be sent to the server. */
-  completeOnboarding: (preferences: string[]) => Promise<{ welcomeDigest: { uid: string } | null }>;
+  completeOnboarding: (preferences: string[]) => Promise<void>;
   settleEmailDigestOptIn: () => Promise<void>;
   updatePreferences: (preferences: string[]) => Promise<void>;
   setUserPreferences: Dispatch<SetStateAction<string[] | null>>;
@@ -65,7 +66,9 @@ export interface AuthContextValue {
 /* eslint-disable react-refresh/only-export-components -- the context module exports its provider together with its hook */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthContext } from './contexts.ts';
+import { useConnectionReturn } from '../hooks/use-connection-return.ts';
 import { auth, db } from '../services/firebase.ts';
+import { invalidateAuthorPortrait } from '../services/author-portrait-service.ts';
 import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth';
 import type { RedirectSignInOutcome } from '../services/auth-identity-service.ts';
 import {
@@ -79,7 +82,7 @@ import {
   signInWithProvider,
 } from '../services/auth-identity-service.ts';
 import { trackProductEvent } from '../services/analytics-service.ts';
-import { deleteField, doc, getDoc, getDocFromCache, setDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, getDocFromCache, getDocFromServer, setDoc } from 'firebase/firestore';
 import {
   linkInstitution as linkInstitutionAccount,
   completeInstitutionVerification as completeInstitutionVerificationAccount,
@@ -103,14 +106,13 @@ import { documentIsAuthoritative } from '../utils/cache-authority.ts';
 import { saveStoredOnboarding } from '../utils/user-scoped-storage.ts';
 import { adoptOnboardedProfile, closeAccountSession, openAccountSession } from './account-session.ts';
 import { forgetSettingsAnswers } from '../utils/profile-session-caches.ts';
-import { confirmOnboardingWrite, profileReadOutcome, profileServerConfirmed } from './profile-load.ts';
+import { confirmOnboardingWrite, profileReadOutcome, profileServerConfirmed, readAccountProfile } from './profile-load.ts';
 import { writeOptimistically } from './optimistic-write.ts';
 import { clearRewriteCache } from '../services/paper-rewrite-service.ts';
 import { forgetAccountToasts } from '../components/ui/toast.ts';
 import { accountLooksOnboarded } from '../utils/account-onboarding.ts';
 import { nextAdded, nextDeselected } from '../utils/interest-memory.ts';
-import { clearGuestInterests, guestDigestConsent, readGuestInterests } from '../utils/guest-interests.ts';
-import { DIGEST_CONSENT_FIRST_FOLLOW, DIGEST_CONSENT_FROM_SIGNUP } from '../utils/digest-consent.ts';
+import { clearGuestInterests, readGuestInterests } from '../utils/guest-interests.ts';
 import { toggleFollowedAuthor } from '../utils/followed-authors.ts';
 
 const PROFILE_CACHE_TIMEOUT_MS = 800;
@@ -137,11 +139,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [addedPreferences, setAddedPreferences] = useState<string[]>([]);
   const [followedAuthors, setFollowedAuthors] = useState<string[]>([]);
   const [readingPreferences, setReadingPreferences] = useState<ReadingPreferences>(DEFAULT_READING_PREFERENCES);
-  // A yes to the email digest given under the earlier welcome text ("Starts
-  // with your first follow"), saved on the account at onboarding and waiting
-  // for that follow: EmailNotificationsContext then asks the server to start
-  // the subscription and settles this flag. A yes given under the text that
-  // promises the email from sign-up never sets it (completeOnboarding).
+  // A yes to the email digest given in the guest welcome, saved on the
+  // account at onboarding and waiting for the first follow: the digest is
+  // built from follows, so EmailNotificationsContext turns the subscription
+  // on then and settles this flag.
   const [emailDigestPending, setEmailDigestPending] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const [profileConfirmed, setProfileConfirmed] = useState(false);
@@ -256,16 +257,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
           return true;
         };
 
-        const cached = await settleWithin(
-          getDocFromCache(userRef),
-          PROFILE_CACHE_TIMEOUT_MS,
-        );
-        if (!isCurrent()) return;
-
-        const hydratedFromCache = cached.status === 'fulfilled'
-          && !cached.value.metadata.hasPendingWrites && applyProfile(cached.value);
-        if (hydratedFromCache) setLoading(false);
-
         // The server is the authority on whether the document exists. A
         // remembered onboarding only decided the paint while this read was
         // in flight; it does not get to overrule a missing document.
@@ -285,8 +276,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
         // refuses the cache-served absence the kick flushes, which is not the
         // server's word on whether the document exists; and an answer that
         // lands after the verdict still applies, clearing the error itself.
-        const remote = await settleWithin(
-          patientRead(() => getDoc(userRef), {
+        const { remote, hydratedFromCache } = await readAccountProfile({
+          readCached: () => getDocFromCache(userRef),
+          applyCached: snapshot => {
+            if (!isCurrent() || snapshot.metadata.hasPendingWrites) return false;
+            const hydrated = applyProfile(snapshot);
+            if (hydrated) setLoading(false);
+            return hydrated;
+          },
+          readRemote: () => patientRead(() => getDoc(userRef), {
             attempts: 1,
             ms: PROFILE_NETWORK_TIMEOUT_MS,
             label: 'account profile',
@@ -299,8 +297,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
               setLoading(false);
             },
           }),
-          PROFILE_NETWORK_TIMEOUT_MS,
-        );
+          cacheTimeoutMs: PROFILE_CACHE_TIMEOUT_MS,
+          remoteTimeoutMs: PROFILE_NETWORK_TIMEOUT_MS,
+        });
         if (!isCurrent()) return;
 
         const outcome = profileReadOutcome(remote, hydratedFromCache);
@@ -377,6 +376,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return result;
   }, []);
 
+  const { openInBrowser: openInstitutionSettings } = useConnectionReturn(user?.uid || '', 'Institution', async session => {
+    const snapshot = await patientRead(() => getDocFromServer(doc(db, 'users', session.uid)), {
+      attempts: 1, ms: PROFILE_NETWORK_TIMEOUT_MS, label: 'University verification',
+    });
+    return normalizeInstitution(snapshot.data()?.institution);
+  }, institutionOnReturn => {
+    setInstitution(institutionOnReturn);
+    return true;
+  });
+
   // The Worker writes the field and answers with what it wrote; that answer is
   // applied here, guarded by uid like the profile writes below, so an account
   // switched during verification cannot inherit the other's.
@@ -405,15 +414,29 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const completeOrcidConnection = useCallback(async (code: string, state: string) => {
     const userId = user?.uid;
     const connection = await completeOrcid(code, state);
+    if (orcid) invalidateAuthorPortrait({ orcid: orcid.id });
+    invalidateAuthorPortrait({ orcid: connection.id });
     if (auth.currentUser?.uid === userId) setOrcid(connection);
     return connection;
-  }, [user?.uid]);
+  }, [orcid, user?.uid]);
+
+  const refreshOrcid = useCallback(async () => {
+    const session = auth.currentUser;
+    if (!session) return null;
+    const snapshot = await patientRead(() => getDocFromServer(doc(db, 'users', session.uid)), {
+      attempts: 1, ms: PROFILE_NETWORK_TIMEOUT_MS, label: 'ORCID connection',
+    });
+    const connection = normalizeOrcidConnection(snapshot.data()?.orcid);
+    if (auth.currentUser === session) setOrcid(connection);
+    return connection;
+  }, []);
 
   const disconnectOrcid = useCallback(async () => {
     const userId = user?.uid;
     await disconnectOrcidAccount();
+    if (orcid) invalidateAuthorPortrait({ orcid: orcid.id });
     if (auth.currentUser?.uid === userId) setOrcid(null);
-  }, [user?.uid]);
+  }, [orcid, user?.uid]);
 
   // `user?.uid` rather than `user`: Firebase re-emits `currentUser` on token
   // refresh with the same uid but a new object reference, and that must not
@@ -439,8 +462,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const completeOnboarding = useCallback(async (preferences: string[]) => {
     const guestAnswer = readGuestInterests();
     const guestLevel = guestAnswer?.readingLevel;
-    // Only an explicit yes, given in the last day, reaches the account.
-    const digestConsent = guestDigestConsent(guestAnswer);
+    // Only an explicit yes reaches the account.
+    const guestEmailDigest = guestAnswer?.emailDigest === true;
     const guestReading = guestLevel
       ? normalizeReadingPreferences({ ...readingPreferences, aiExplanationLevel: guestLevel })
       : null;
@@ -465,11 +488,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // and a refusal here (rules that do not know the field yet, a stalled
       // connection) must cost the reader the opt-in, not the account. They can
       // still turn email on in Settings.
-      // That write is only for a yes given under the earlier welcome text,
-      // which waits in the profile for the first follow. A yes given under the
-      // text that promises the email from sign-up is written nowhere: it is
-      // handed back to the caller, who sends it to the server once.
-      if (digestConsent === DIGEST_CONSENT_FIRST_FOLLOW) {
+      if (guestEmailDigest) {
         void settleWithin(
           setDoc(doc(db, 'users', userId), { emailDigestOptIn: true }, { merge: true }),
           PROFILE_NETWORK_TIMEOUT_MS,
@@ -487,7 +506,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
     }
     setUserPreferences(preferences);
     setOnboardingComplete(true);
-    return { welcomeDigest: userId && digestConsent === DIGEST_CONSENT_FROM_SIGNUP ? { uid: userId } : null };
   }, [readingPreferences, user?.uid]);
 
   const updatePreferences = useCallback(async (newPreferences: string[]) => {
@@ -582,11 +600,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
     signInWithGoogle,
     signInWithGitHub,
     linkSignInMethod,
+    openInstitutionSettings,
     linkInstitution,
     completeInstitutionVerification,
     unlinkInstitution,
     completeOrcidConnection,
     disconnectOrcid,
+    refreshOrcid,
     signOut,
     completeOnboarding,
     settleEmailDigestOptIn,
@@ -597,7 +617,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     retryProfileLoad,
   }), [
     addedPreferences, completeOnboarding, completeInstitutionVerification, completeOrcidConnection, deselectedPreferences, disconnectOrcid, emailDigestPending, error, followedAuthors, institution, linkInstitution,
-    linkSignInMethod, loading, onboardingComplete, orcid, profileConfirmed, profileLoadError, readingPreferences,
+    linkSignInMethod, loading, onboardingComplete, openInstitutionSettings, orcid, profileConfirmed, profileLoadError, readingPreferences, refreshOrcid,
     reopenSignIn, retryProfileLoad, setUserPreferences, settleEmailDigestOptIn, signInProviders, signInWithGitHub,
     signInWithGoogle, signOut, toggleFollowAuthor, unlinkInstitution, updatePreferences,
     updateReadingPreferences, user, userPreferences,

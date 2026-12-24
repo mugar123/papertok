@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderApp } from '../../../tests/dom/render-app.ts';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
 // After render-app, which makes the jsdom browser these queries read.
 import { screen, within } from '@testing-library/react';
 
@@ -32,6 +33,24 @@ test('a paper that fails to load offers Retry', async () => {
     assert.ok(state);
     assert.ok(within(state).getByRole('button', { name: 'Retry' }));
     assert.ok(within(state).getByRole('button', { name: 'Back' }));
+  } finally {
+    await app.stop();
+  }
+});
+
+test('desktop history does not show a previous account’s saved copy when the lookup fails', async t => {
+  mockDesktop(() => null);
+  Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); Reflect.deleteProperty(document, 'fonts'); });
+  const title = 'Saved in the previous reader’s library';
+  const app = await renderApp('/paper/ZG9pOjEwLjEwMDAvYWJj', {
+    paper: { id: 'previous-copy', doi: '10.1000/abc', title, abstract: 'A stored abstract.' },
+    stored: true, storedBy: 'previous-reader', fromLibrary: true,
+  });
+  try {
+    assert.ok(await screen.findByRole('heading', { name: 'The paper could not be loaded' }, { timeout: 15_000 }));
+    assert.equal(screen.queryByText(title), null);
+    assert.ok(!document.title.includes(title));
   } finally {
     await app.stop();
   }

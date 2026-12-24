@@ -1,0 +1,285 @@
+/* Settings › Agents (agents-settings-page.tsx), in the page's own panels and
+   rows (settings-page.css). Mono for what the agent or the bridge reported:
+   the state, the version and plan, the program's path, a usage value and its
+   reset. */
+
+/* The section's one action sits beside its title, as a row's does. */
+.agent-settings-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.agent-settings-heading .settings-section-heading {
+  margin-bottom: 0;
+}
+
+.agent-row {
+  align-items: start;
+}
+
+.agent-meta {
+  margin-top: var(--space-1);
+  color: var(--text-secondary);
+  font: 500 0.6875rem/1.5 var(--font-mono);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.settings-row-content > p.agent-meta {
+  color: var(--text-secondary);
+  font-size: 0.6875rem;
+}
+
+.agent-meta-quiet {
+  color: var(--text-tertiary);
+}
+
+.agent-code {
+  padding: 1px var(--space-1);
+  border: 1px solid var(--settings-panel-line, var(--border-subtle));
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: 500 0.75rem/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.agent-sign-in {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin-top: 2px;
+}
+
+.agent-sign-in > p {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}
+
+/* Path controls under the row's text, as quiet as the text around them. They
+   start at the text's edge: the ghost button's padding is taken back. */
+.agent-row-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-1) 0 calc(-1 * var(--space-1)) calc(-1 * var(--space-3));
+}
+
+.agent-row-tools:empty {
+  display: none;
+}
+
+/* The agent's own controls: Make default, the switch, and room for one more. */
+.agent-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ── Usage: name and window, the value, the meter, the reset ── */
+.settings-row.agent-usage-row {
+  grid-template-columns: minmax(0, 12rem) 3.5rem minmax(4rem, 1fr) 8.5rem;
+  min-height: 56px;
+}
+
+.agent-usage-value {
+  color: var(--text-primary);
+  font: 600 var(--fs-sm)/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* The track and the fill are the meter's own: full radius (design.md,
+   Shapes). The fill is scaled from its left edge; it holds still when it
+   arrives, and only a new value moves it. */
+.agent-meter {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+
+.agent-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent-primary);
+  transform-origin: 0 50%;
+  transition: transform var(--motion-base) var(--ease-out);
+}
+
+.agent-usage-reset {
+  color: var(--text-tertiary);
+  font: 500 0.6875rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.agent-usage-none {
+  grid-column: 2 / -1;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+/* ── Projects ── */
+.agent-danger.agent-danger {
+  color: var(--accent-danger);
+}
+
+.agent-settings-note {
+  margin-top: var(--space-3);
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+
+/* The page's state when the bridge did not answer: a status screen in the
+   section's panel, its glyph on the 56px red-tinted square (design.md, Status
+   Screens). */
+.agent-settings-status {
+  padding: var(--space-8) var(--space-5);
+}
+
+.agent-settings-status .empty-state-art--icon {
+  width: 56px;
+  height: 56px;
+  border-color: var(--tint-red-line);
+  background: var(--tint-red-bg);
+  color: var(--tint-red-fg);
+}
+
+.agent-settings-status .empty-state-art--icon > svg {
+  width: 28px;
+  height: 28px;
+}
+
+/* ── The path, rename and delete windows (portaled to <body>) ── */
+.agent-settings-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(28rem, calc(100vw - 2 * var(--space-4)));
+  padding: var(--space-6);
+}
+
+.agent-settings-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.agent-settings-path-input {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.agent-settings-dialog-hint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+.agent-settings-dialog-hint code {
+  font-family: var(--font-mono);
+}
+
+.agent-settings-dialog-error {
+  color: var(--tint-red-fg);
+  font-size: var(--fs-xs);
+}
+
+.agent-settings-dialog-error:empty {
+  display: none;
+}
+
+.agent-settings-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+@media (max-width: 720px) {
+  .settings-row.agent-usage-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--space-2);
+  }
+
+  .agent-usage-row .agent-meter {
+    grid-column: 1 / -1;
+  }
+
+  .agent-usage-row .agent-usage-reset {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+
+  .agent-usage-none {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-meter > span {
+    transition: none;
+  }
+}
+
+:root[data-platform='macos'] .settings-page {
+  .agent-settings-heading {
+    align-items: center;
+    margin-bottom: var(--space-3);
+
+    .settings-section-heading { flex: 1 1 18rem; min-width: 0; margin-bottom: 0; }
+  }
+  .agent-meta, .agent-usage-reset { font: var(--caption); letter-spacing: 0; }
+  .agent-usage-reset { white-space: normal; font-variant-numeric: tabular-nums; }
+  .agent-row { align-items: center; }
+  .agent-row-actions, .agent-row-tools {
+    [data-slot='button'] { font: 500 .8125rem/1.4 var(--font-body); }
+  }
+  /* Make default is a separate action, never the label of the Use switch. */
+  .agent-row .agent-row-actions { gap: var(--space-4); }
+  .agent-row .agent-row-actions [data-slot='button'], [data-project-open], .agent-row-tools a {
+    border: 1px solid var(--border-default);
+    background-color: var(--panel);
+    color: var(--text-primary);
+  }
+  .agent-row-tools button {
+    text-decoration: underline;
+    text-decoration-color: var(--text-tertiary);
+    text-underline-offset: .22em;
+  }
+  .agent-code, .agent-path { font-family: var(--font-code); }
+  .agent-meta-quiet { font-family: var(--font-body); }
+  .agent-danger { color: var(--tint-red-fg); }
+  .agent-settings-note { font: var(--body); color: var(--text-secondary); }
+
+  @media (max-width: 640px) {
+    .agent-row .agent-row-actions { justify-self: stretch; }
+    .agent-row .settings-toggle { margin-inline-start: auto; }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .agent-row-tools [data-slot='button']:hover, .agent-row-actions button[data-slot='button']:hover { background: var(--row-hover); }
+    .agent-row-actions .agent-danger[data-slot='button']:hover { background: var(--tint-red-bg); }
+  }
+}
+
+:root[data-platform='macos'] .agent-settings-dialog {
+  .agent-settings-path-input, .agent-settings-dialog-hint code { font-family: var(--font-code); }
+  .agent-settings-dialog-error, .agent-settings-dialog-hint { font: var(--caption); }
+  .agent-settings-dialog-field { margin-top: var(--space-1); }
+  .agent-settings-dialog-hint { color: var(--text-secondary); }
+}

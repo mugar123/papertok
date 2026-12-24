@@ -1,5 +1,4 @@
-import type { MouseEventHandler, PropsWithChildren, ReactNode } from 'react';
-import type { Variants } from 'framer-motion';
+import type { MouseEvent, MouseEventHandler, PropsWithChildren, ReactNode } from 'react';
 import type { Progress } from './progress-dots.tsx';
 interface WelcomeAction { label: string; onClick?: MouseEventHandler<HTMLButtonElement> }
 interface WelcomeShellProps extends PropsWithChildren {
@@ -8,47 +7,17 @@ interface WelcomeShellProps extends PropsWithChildren {
   dots: Progress; primary: WelcomeAction & { form?: string; disabled?: boolean; busy?: boolean };
   back?: WelcomeAction | null; skip?: WelcomeAction | null;
   barAction?: ReactNode; backdrop?: ReactNode; landing?: boolean;
-  onStepShown?: (key: string) => void;
 }
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, ArrowRight, CaretDown, Check, SkipForward } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
+import { MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import ThemeToggle from '../layout/theme-toggle.tsx';
 import ProgressDots from './progress-dots.tsx';
 import { Button } from '../ui/button.tsx';
 import { Toggle } from '../ui/toggle.ts';
 import './guest-welcome.css';
-
-// The welcome's page and its two pickers, shared by every flow drawn in the
-// welcome's layout. The styles stay in guest-welcome.css under `gw-*`.
-//
-// <WelcomeShell> draws, in order:
-// - `<main className="gw …">`.
-// - `onStepShown(stepKey)` fires when the leaving screen has gone and the next
-//   one mounts, with the key of the screen now shown: chrome that differs
-//   between screens switches then, not while the old screen is still on its
-//   way out (where it would shift it).
-// - `landing` marks the landing page, the one screen whose bar may wear a
-//   patterned (halftone) theme switch.
-// - `backdrop`, drawn first and outside the stage: decoration placed against
-//   the whole page, which a screen's own entrance must not carry with it.
-// - The bar: the wordmark, the theme toggle and `barAction` after it.
-// - The stage (`gw-stage`, plus `stageClassName`) with one `gw-step
-//   gw-step--{stepKey}` section per screen. Changing `stepKey` slides the old
-//   screen out and the new one in; `direction` is 1 forward and -1 back.
-// - The foot: `dots` ({ count, index, label(n, total), ariaLabel, max? }) with the
-//   current one marked `aria-current="step"`, then back, the primary button
-//   ({ label, onClick, disabled, busy, form }) and skip. `busy` keeps the
-//   button focusable but marks it `aria-disabled` while a save is in flight.
-//   With `form` (a form's id) the button submits that form instead and needs
-//   no `onClick`: the press is the form's own submit, a user gesture. `back`
-//   and `skip` are `{ onClick, label }` or null; an absent one keeps its slot,
-//   so the button never moves between screens.
-//
-// The caller renders each screen's content as `children`, starting with a
-// <WelcomeCopy>. The shell moves focus to that heading whenever a new screen
-// mounts, but not on first paint (see `focusNewHeading`).
 
 const AREA_ENTRIES = Object.entries(CATEGORIES);
 
@@ -77,49 +46,44 @@ export function WelcomeShell({
   barAction,
   backdrop,
   landing = false,
-  onStepShown,
   children,
 }: WelcomeShellProps) {
-  // The heading of a screen takes focus when the reader moves to it, so a
-  // screen reader starts reading the new screen and a keyboard user starts
-  // tabbing from its top. Not on the first paint: that is the page loading,
-  // and the route announcer already speaks for it. The shell owns this rather
-  // than each caller, because a new section mounting is exactly "the reader
-  // moved"; comparing elements, not counting calls, keeps StrictMode's second
-  // attach of the first section from counting as a move.
+  // The route announcer covers the first screen. Comparing section nodes
+  // keeps StrictMode's second ref attachment from moving focus on that screen.
   const shownSection = useRef<HTMLElement | null>(null);
   const focusNewHeading = useCallback((section: HTMLElement | null) => {
     if (!section) return;
     if (shownSection.current && shownSection.current !== section) {
+      section.parentElement?.scrollTo({ top: 0, behavior: 'instant' });
       section.querySelector<HTMLElement>('.gw-title')?.focus({ preventScroll: true });
     }
     shownSection.current = section;
   }, []);
 
-
-  const latestStepKey = useRef(stepKey);
-  useLayoutEffect(() => { latestStepKey.current = stepKey; }, [stepKey]);
-
-  // Variants with `custom`, so the screen that is leaving reads the direction
-  // of the move that is happening now — a prop captured when it last rendered
-  // would send it out the way the PREVIOUS move went.
-  const stepVariants: Variants = still
-    ? {
-      enter: { opacity: 1 },
-      center: { opacity: 1 },
-      exit: { opacity: 0, transition: { duration: 0 } },
+  // Some pointers send two single clicks for a double press. Only guard
+  // the button that just changed the step, so Back can reverse it at once.
+  const lastPress = useRef<{ button: HTMLButtonElement; step: string; time: number } | null>(null);
+  const activate = (event: MouseEvent<HTMLButtonElement>, action: WelcomeAction) => {
+    const previous = lastPress.current;
+    if (event.detail > 0 && previous?.button === event.currentTarget && previous.step !== stepKey
+      && (event.detail > 1 || event.timeStamp - previous.time < MOTION_BASE_S * 1000)) {
+      event.preventDefault();
+      shownSection.current?.querySelector<HTMLElement>('.gw-title')?.focus({ preventScroll: true });
+      return;
     }
-    : {
-      enter: (dir: number) => ({ opacity: 0, x: dir * 28 }),
-      center: { opacity: 1, x: 0, transition: { duration: 0.34, ease: [0.33, 1, 0.68, 1] } },
-      exit: (dir: number) => ({ opacity: 0, x: dir * -28, transition: { duration: 0.18, ease: [0.32, 0, 0.67, 0] } }),
-    };
+    lastPress.current = event.detail ? { button: event.currentTarget, step: stepKey, time: event.timeStamp } : null;
+    action.onClick?.(event);
+  };
 
   return (
-    <main className={`gw${className ? ` ${className}` : ''}`}>
-      {backdrop}
+    <main
+      className={`gw${className ? ` ${className}` : ''}`}
+      data-still={still || undefined}
+      data-instant={direction === 0 || undefined}
+    >
+      {landing && isDesktop() ? <div className="gw-backdrop" aria-hidden="true">{backdrop}</div> : backdrop}
       <header className="gw-bar">
-        <div className="gw-wordmark" aria-label="PaperTok">Paper<span>Tok</span></div>
+        <div className="gw-wordmark" role={isDesktop() ? 'img' : undefined} aria-label="PaperTok">Paper<span>Tok</span></div>
         <div className="gw-bar-actions">
           {/* Halftone on the landing only (design.md): elsewhere the bar stays quiet. */}
           <ThemeToggle className={`gw-bar-button${landing ? ' btn-halftone' : ''}`} />
@@ -128,30 +92,22 @@ export function WelcomeShell({
       </header>
 
       <div className={`gw-stage${stageClassName ? ` ${stageClassName}` : ''}`}>
-        {/* No `initial={false}` here: AnimatePresence hands it down to every
-            motion component inside, and the illustrations would mount already
-            finished. */}
-        <AnimatePresence mode="wait" custom={direction} onExitComplete={() => onStepShown?.(latestStepKey.current)}>
-          <motion.section
-            key={stepKey}
-            ref={focusNewHeading}
-            className={`gw-step gw-step--${stepKey}`}
-            custom={direction}
-            variants={stepVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-          >
-            {children}
-          </motion.section>
-        </AnimatePresence>
+        {/* Replace the section in one commit so the old form is gone when the
+            new heading gets focus and the footer changes its action. */}
+        <section
+          key={stepKey}
+          ref={focusNewHeading}
+          className={`gw-step gw-step--${stepKey}`}
+          data-direction={direction}
+        >
+          {children}
+        </section>
       </div>
 
-      <footer className="gw-foot">
-        {/* The dots on every screen, the areas' too: a running count of what
-            is picked used to sit here, and each tile already says whether it
-            is on (`aria-pressed`), to the eye and to a screen reader. */}
-        <ProgressDots dots={dots} still={still} />
+      {!landing && <footer className="gw-foot" onKeyDown={event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      }}>
+        <ProgressDots dots={dots} />
 
         {/* The way forward and the two quiet ways round it, in one row: back
             where there is somewhere to go back to, the skip wherever the
@@ -165,7 +121,7 @@ export function WelcomeShell({
                 variant="ghost"
                 size="icon"
                 className="gw-icon-action"
-                onClick={back.onClick}
+                onClick={event => activate(event, back)}
                 aria-label={back.label}
                 title={back.label}
               >
@@ -181,7 +137,7 @@ export function WelcomeShell({
             size="lg"
             type={primary.form ? 'submit' : 'button'}
             form={primary.form}
-            onClick={primary.form ? undefined : primary.onClick}
+            onClick={event => activate(event, primary)}
             disabled={primary.disabled}
             aria-disabled={primary.busy || undefined}
             className="gw-primary"
@@ -199,7 +155,7 @@ export function WelcomeShell({
                 variant="ghost"
                 size="icon"
                 className="gw-icon-action"
-                onClick={skip.onClick}
+                onClick={event => activate(event, skip)}
                 aria-label={skip.label}
                 title={skip.label}
               >
@@ -208,7 +164,7 @@ export function WelcomeShell({
             )}
           </span>
         </div>
-      </footer>
+      </footer>}
     </main>
   );
 }
@@ -230,7 +186,7 @@ export function WelcomeCopy({ kicker, title, lede }: { kicker?: ReactNode; title
 export function AreaPicker({ selected, onToggle, label }: { selected: Set<string>; onToggle: (key: string) => void; label: string }) {
   return (
     <div className="gw-areas" role="group" aria-label={label}>
-      {AREA_ENTRIES.map(([key, area], index) => (
+      {AREA_ENTRIES.map(([key, area]) => (
         // The shared Toggle: a native button carrying
         // `aria-pressed` and `data-pressed`, which the CSS reads.
         <Toggle
@@ -239,7 +195,7 @@ export function AreaPicker({ selected, onToggle, label }: { selected: Set<string
           className="gw-area"
           pressed={selected.has(key)}
           onPressedChange={() => onToggle(key)}
-          style={{ '--area-accent': area.gradient, '--i': index }}
+          style={{ '--area-accent': area.gradient }}
         >
           <span className="gw-area-icon" aria-hidden="true">
             <area.icon size={20} weight={selected.has(key) ? 'fill' : 'regular'} />
@@ -261,6 +217,23 @@ export function AreaPicker({ selected, onToggle, label }: { selected: Set<string
 // `onToggleTopic(id)` flips one; `expandedAreas` is a Set of area keys whose
 // fold is open and `onToggleExpanded(key)` opens or closes one.
 export function SubtopicsPicker({ selectedAreas, selectedTopics, onToggleTopic, expandedAreas, onToggleExpanded }: { selectedAreas: Set<string>; selectedTopics: Set<string>; onToggleTopic: (id: string) => void; expandedAreas: Set<string>; onToggleExpanded: (key: string) => void }) {
+  // Expanding moves Show less below the new topics. Keyboard users should
+  // reach the first revealed topic directly, even when selected topics
+  // already appeared among the folded choices.
+  const pending = useRef<{ button: HTMLButtonElement; gridId: string; firstNew: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!pending.current) return;
+    const { button, firstNew, gridId } = pending.current;
+    pending.current = null;
+    const grid = document.getElementById(gridId);
+    if (document.activeElement !== button && (button.isConnected || document.activeElement !== document.body)) return;
+    const target = firstNew >= 0 ? grid?.children.item(firstNew) : button.isConnected ? button : grid?.lastElementChild;
+    if (target instanceof HTMLElement) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    }
+  }, [expandedAreas]);
+
   return AREA_ENTRIES.filter(([key]) => selectedAreas.has(key)).map(([key, area], groupIndex) => {
     const areaLabel = area.label;
     const entries = Object.entries(area.subcategories);
@@ -308,7 +281,13 @@ export function SubtopicsPicker({ selectedAreas, selectedTopics, onToggleTopic, 
             className="gw-more"
             aria-expanded={expanded}
             aria-controls={gridId}
-            onClick={() => onToggleExpanded(key)}
+            onClick={event => {
+              if (isDesktop() && event.detail === 0) {
+                const firstNew = expanded ? -1 : entries.findIndex(([id], index) => index >= SUBTOPICS_SHOWN && !selectedTopics.has(id));
+                pending.current = { button: event.currentTarget, gridId, firstNew };
+              }
+              onToggleExpanded(key);
+            }}
           >
             {/* In its own span, like the main button's label: on a translated
                 page bare text would keep its old words when this changes. */}

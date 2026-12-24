@@ -6,6 +6,7 @@ import { placeNotableCards } from '../utils/feed-enrichment.ts';
 import { lastVisitAfterLoad, lastVisitOnFailedReset, type LastVisit } from '../utils/feed-loading-state.ts';
 import { resumeIndex } from '../utils/feed-mount-window.ts';
 import { createFeedResumeMemory, FEED_RESUME_STORAGE_PREFIX, forYouScrollKey } from '../utils/feed-resume-memory.ts';
+import { saveSeenPaperIds } from '../utils/user-scoped-storage.ts';
 import { joinFeedPage, notablePlaceAfterDismissal, reRankAfterReader } from './feed-notable-cards.ts';
 import { lastVisitCards, loadOverList, readFeedSnapshot, restoredReaderCardId, writeFeedSnapshot } from './feed-snapshot.ts';
 
@@ -45,6 +46,45 @@ const ids = (papers: Paper[]) => papers.map(paper => paper.id);
 const asBooks = (papers: Paper[], books: Set<string>) => papers.map(paper => (books.has(paper.id) ? { ...paper, publicationType: 'book' } : paper));
 // Where the reader meets each notable card, counted from 1.
 const notableMet = (papers: Paper[]) => papers.flatMap((paper, index) => (paper._notable ? [index + 1] : []));
+
+test('desktop resume and offline fallback require the journals that generated the saved page, including the last removal', t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const storage = memoryStorage();
+  const session = memoryStorage();
+  const resumeMemory = createFeedResumeMemory({ storage: session });
+  const read = () => readFeedSnapshot('a/b', 'cs.AI', { storage, resumeMemory });
+  const fallback = () => lastVisitCards('a/b', 'cs.AI', () => true, storage);
+  const choices = 'papertok_journalFollows:a%2Fb';
+  const old = { papers: [card('old')], page: 1, hasMore: true };
+  writeFeedSnapshot('a/b', 'cs.AI', old, storage);
+  assert.equal(read()?.papers[0].id, 'old', 'a pre-journal cache remains usable without local journals');
+  storage.setItem(choices, JSON.stringify({ S22: 'Nature', S11: 'Botany' }));
+  assert.equal(read(), null);
+  assert.equal(fallback(), null);
+  const fresh = { ...old, papers: [card('new')], journalIds: ['S11', 'S22'] };
+  writeFeedSnapshot('a/b', 'cs.AI', fresh, storage);
+  storage.setItem(choices, JSON.stringify({ S11: 'Renamed', S22: 'Nature' }));
+  writeFeedSnapshot('a/b', 'cs.AI', old, storage);
+  assert.equal(read()?.papers[0].id, 'new', 'a late merge from the old page cannot replace the new page');
+  assert.equal(fallback()?.papers[0].id, 'new');
+  storage.setItem(choices, JSON.stringify({ S11: 'Renamed', S33: 'Nature' }));
+  assert.equal(read(), null, 'two journals with the same name have different ids');
+  storage.removeItem(choices);
+  assert.equal(read(), null);
+  assert.equal(fallback(), null);
+  writeFeedSnapshot('a/b', 'cs.AI', old, storage);
+  writeFeedSnapshot('a/b', 'cs.AI', fresh, storage);
+  assert.equal(read()?.papers[0].id, 'old', 'a delayed write after unfollowing cannot restore that journal');
+});
+
+test('web snapshot access stays independent of journals on the device', () => {
+  const storage = memoryStorage();
+  storage.setItem('papertok_journalFollows:web', JSON.stringify({ S123: 'Botany' }));
+  writeFeedSnapshot('web', 'cs.AI', { papers: [card('web')], page: 1, hasMore: true }, storage);
+  assert.equal(readFeedSnapshot('web', 'cs.AI', { storage })?.papers[0].id, 'web');
+  assert.equal(lastVisitCards('web', 'cs.AI', () => true, storage)?.papers[0].id, 'web');
+});
 
 for (const past of [1, 2]) {
   test(`a notable card the reader passed stays behind them when cards before it are books in a restored snapshot (${past} card${past > 1 ? 's' : ''} past it)`, () => {
@@ -305,4 +345,43 @@ test('fresh papers join the last visit\'s cards below the card the reader is on'
   const joined = joinFeedPage(lastVisit, fresh, [], { reset: true, keepThroughVisible: true, visiblePaperId: 'b' });
   assert.deepEqual(ids(joined.slice(0, 4)), ['a', 'b', 'c', 'd'], 'the cards through the reader and the next ones stay in place');
   assert.deepEqual(ids(joined.slice(4)), ['x', 'y']);
+});
+
+
+test('a fresh visit restores unread cached cards without changing pagination or expiry', () => {
+  const storage = memoryStorage();
+  const resumeMemory = createFeedResumeMemory({ storage: memoryStorage() });
+  const savedAt = Date.now() - 60_000;
+  writeFeedSnapshot('reader', 'cs.AI', {
+    papers: [card('already-viewed'), card('next'), card('later')],
+    page: 2, hasMore: true, savedAt, excludedIds: ['prior-page'],
+  }, storage);
+  saveSeenPaperIds('reader', ['already-viewed'], storage);
+  const restored = readFeedSnapshot('reader', 'cs.AI', { storage, resumeMemory });
+  assert.deepEqual(restored?.papers.map(paper => paper.id), ['next', 'later']);
+  assert.equal(restored?.page, 2);
+  assert.equal(restored?.savedAt, savedAt);
+  assert.deepEqual(restored?.excludedIds, ['prior-page']);
+});
+
+test('reloading the same visit keeps its current card even after it was recorded as viewed', () => {
+  const storage = memoryStorage();
+  const resumeMemory = createFeedResumeMemory({ storage: memoryStorage() });
+  resumeMemory.remember(forYouScrollKey('reader'), { paperId: 'current', index: 1 });
+  writeFeedSnapshot('reader', 'cs.AI', { papers: [card('before'), card('current'), card('next')], page: 1, hasMore: true }, storage);
+  saveSeenPaperIds('reader', ['before', 'current'], storage);
+  const restored = readFeedSnapshot('reader', 'cs.AI', { storage, resumeMemory });
+  assert.deepEqual(restored?.papers.map(paper => paper.id), ['before', 'current', 'next']);
+  assert.equal(restoredReaderCardId('reader', restored.papers, resumeMemory), 'current');
+});
+
+test('fresh visits exclude only their own viewed papers and fetch again when the cache is exhausted', () => {
+  const storage = memoryStorage();
+  const resumeMemory = createFeedResumeMemory({ storage: memoryStorage() });
+  writeFeedSnapshot('reader', 'cs.AI', { papers: [card('only')], page: 1, hasMore: true }, storage);
+  saveSeenPaperIds('other-reader', ['only'], storage);
+  assert.deepEqual(readFeedSnapshot('reader', 'cs.AI', { storage, resumeMemory })?.papers.map(paper => paper.id), ['only']);
+  saveSeenPaperIds('reader', ['only'], storage);
+  assert.equal(readFeedSnapshot('reader', 'cs.AI', { storage, resumeMemory }), null);
+  assert.equal(resumeMemory.get(forYouScrollKey('reader')).paperId, null);
 });

@@ -13,12 +13,18 @@ const SHOWN_NAMES = 3;
  * as "Last, First" are joined with semicolons, so two people do not read as
  * four.
  */
-export function bylineText(names: string[]) {
+export function bylineParts(names: string[]) {
   const shown = names.slice(0, SHOWN_NAMES);
   const rest = names.length - shown.length;
   const cut = names.length === LEGACY_SAVED_AUTHOR_CAP || names.length === STORED_AUTHOR_CAP;
   return {
-    names: shown.join(shown.some(name => name.includes(',')) ? '; ' : ', '),
+    shown,
+    separator: shown.some(name => name.includes(',')) ? '; ' : ', ',
     more: rest > 0 ? (cut ? ' et al.' : ` +${rest}`) : null,
   };
+}
+
+export function bylineText(names: string[]) {
+  const { shown, separator, more } = bylineParts(names);
+  return { names: shown.join(separator), more };
 }

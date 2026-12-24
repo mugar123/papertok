@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>PaperTok sign-in</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>app-1-310243065214-ios-ebd9da5ab8cd4a9554c72f</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

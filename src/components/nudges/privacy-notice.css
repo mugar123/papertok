@@ -80,3 +80,12 @@
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
+
+:root[data-platform='macos'] .privacy-notice {
+  .privacy-notice-summary { padding: var(--space-4); background: var(--row); font: var(--body); border-radius: var(--radius-lg); }
+  .privacy-notice-policy { font: var(--caption); }
+  --privacy-notice-pad: min(var(--space-5), 6vw);
+  scroll-padding-block: var(--space-3);
+  .privacy-notice-policy a { display: inline-flex; min-height: 1.5rem; align-items: center; }
+  .privacy-notice-actions button { border-radius: var(--radius-md); min-height: 2rem; height: auto; font: var(--section); }
+}

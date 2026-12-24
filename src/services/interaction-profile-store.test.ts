@@ -39,7 +39,9 @@ test('a pre-2007 arXiv id and an empty id do not blank the rest of the Liked tab
 test('a library larger than one `in` query is read in full across its batches', async () => {
   const ids = Array.from({ length: 65 }, (_, index) => `2402.${String(index).padStart(5, '0')}`);
   ids.forEach(like);
-  const { records } = await fetchLibraryRecords(USER, ids);
+  let previewed = false;
+  const { records } = await fetchLibraryRecords(USER, ids, { paperId: ids.at(-1)!, onBatch() { previewed = true; } });
+  assert.equal(previewed, false, 'a cache-only answer must not announce a server batch');
   assert.equal(records.length, 65);
   assert.deepEqual(records.map(record => record.id).sort(), ids);
 });

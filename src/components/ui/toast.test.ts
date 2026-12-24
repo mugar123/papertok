@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toast } from 'sonner';
-import { actionStart, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount, toastStandingNotice } from './toast.ts';
+import { actionStart, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount } from './toast.ts';
 
 // Sonner announces the dismissal of one toast on the next frame; Node has no frames.
 globalThis.requestAnimationFrame ??= (callback) => Number(setTimeout(() => callback(0), 0));
@@ -43,6 +43,10 @@ class PageElement extends EventTarget {
     this.attributes.add(name);
   }
 
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+
   hasAttribute(name: string) {
     return this.attributes.has(name);
   }
@@ -79,7 +83,7 @@ class PageElement extends EventTarget {
   }
 }
 
-class PageDocument {
+class PageDocument extends EventTarget {
   readonly body: PageElement = new PageElement(this, 'body', null);
   activeElement = this.body;
   private toastList: PageElement | null = null;
@@ -204,14 +208,19 @@ test('Escape keeps the toasts that leave on their own, such as an Undo or a load
  * and Escape there closes the overlay, not the toast. Each overlay's portal
  * takes this ref, which Base UI calls with the portal's element as the overlay
  * opens, and whose returned cleanup it calls once the overlay has left.
- * `startLeaving` marks its popup closed, as Base UI does when the leave starts.
+ * `startLeaving` marks its popup closed, as Base UI does when the leave starts,
+ * and `stay` takes the mark off, as it does a moment after a kept one opens again.
  */
 function openOverlay() {
   const doc = new PageDocument();
   const portal = doc.element('portal');
   const popup = doc.element('dialog-content', portal);
   const close = trackModalOverlay(portal as unknown as HTMLElement)!;
-  return Object.assign(close, { startLeaving: () => { popup.setAttribute('data-closed'); } });
+  return Object.assign(close, {
+    popup: popup as unknown as Node,
+    startLeaving: () => { popup.setAttribute('data-closed'); },
+    stay: () => { popup.removeAttribute('data-closed'); },
+  });
 }
 
 test('opening an overlay puts away the toasts that stay until closed, keeping the ones that leave on their own', () => {
@@ -500,121 +509,43 @@ test('once the Toaster stops listening, Escape leaves the toast', () => {
   toast.dismiss();
 });
 
-/**
- * A standing notice waits for the reader's answer (`toastStandingNotice`): the
- * weekly email a yes on the welcome started says so with a "Turn off". An
- * overlay must not end it, as it ends an error: a new account can be shown
- * the privacy notice a moment after it, and whoever creates an account on a
- * shared device was never asked about the email.
- */
-const EMAIL_ON = 'Your weekly email is on';
-const standingNotice = () => toast.getToasts().find(shown => 'title' in shown && shown.title === EMAIL_ON);
-function raiseEmailNotice() {
+test('a project confirmation follows the account that started it, even when it has no action', () => {
   switchAccount();
-  let pressed = 0;
-  const end = toastStandingNotice(`reader-${readers}`, EMAIL_ON, { description: 'It goes to reader@example.com on Mondays.', action: { label: 'Turn off', onClick: () => { pressed += 1; } } });
-  // Sonner calls the action and then takes the toast away.
-  const press = () => {
-    const shown = standingNotice();
-    assert.ok(shown && 'action' in shown && shown.action && typeof shown.action === 'object' && 'onClick' in shown.action, 'the notice has no action to press');
-    shown.action.onClick({ defaultPrevented: false } as never);
-    toast.dismiss(shown.id);
-  };
-  return { press, pressed: () => pressed, end };
-}
+  const owner = actionStart();
+  const id = toastForAccount(owner, 'Opened Draft 1', { type: 'success' });
+  assert.ok(id && onScreen(id));
+  assert.ok(toast.getToasts().some(shown => shown.id === id && 'type' in shown && shown.type === 'success'));
+  switchAccount();
+  assert.ok(!onScreen(id));
+  assert.equal(toastForAccount(owner, 'Opened Draft 2', { type: 'success' }), undefined);
+});
 
-test('a notice that waits for the reader\'s answer stays until closed, and an overlay only puts it away while it is open', () => {
-  raiseEmailNotice();
-  const shown = standingNotice();
-  assert.ok(shown && 'duration' in shown, 'the notice is on screen');
-  assert.deepEqual([shown.duration, shown.closeButton], [Infinity, true]);
-
-  const closeDialog = openOverlay();
-  assert.ok(!standingNotice(), 'the notice sat over the dialog, outside its focus trap');
-  const closeSheet = openOverlay();
-  closeDialog();
-  assert.ok(!standingNotice(), 'the notice came back with an overlay still open');
-  closeSheet();
-  assert.ok(standingNotice(), 'the overlays ended the notice');
+// A note that failed belongs to the reader it was written in, not to the reference opened over it since.
+// Back can have just uncovered that reader, whose popup still reads as closed.
+test('an error about what one overlay holds waits for those opened over it and no other', () => {
+  const closeReader = openOverlay();
+  closeReader.startLeaving();
+  const uncovered = actionStart({ within: closeReader.popup });
+  closeReader.stay();
+  const first = toastError('Could not save your note', { startedAt: uncovered });
+  assert.ok(onScreen(first), 'nothing covers the reader');
+  const closeReference = openOverlay();
+  const second = toastError('Could not save your note', { startedAt: actionStart({ within: closeReader.popup }) });
+  assert.ok(!onScreen(second), 'the reference does');
+  closeReference();
+  assert.ok(onScreen(second));
+  closeReader();
   toast.dismiss();
 });
 
-test('a notice raised while an overlay is open waits for it to leave', () => {
-  const close = openOverlay();
-  raiseEmailNotice();
-  assert.ok(!standingNotice(), 'the notice was drawn over the overlay');
-  close();
-  assert.ok(standingNotice(), 'the notice never appeared');
-  toast.dismiss();
-});
-
-test('pressing the notice\'s action answers it: it runs once and no later overlay brings the notice back', () => {
-  const notice = raiseEmailNotice();
-  notice.press();
-  assert.equal(notice.pressed(), 1);
-  openOverlay()();
-  assert.ok(!standingNotice(), 'the answered notice came back');
-  assert.equal(notice.pressed(), 1);
-});
-
-test('an action pressed after the notice came back from an overlay still answers it', () => {
-  const notice = raiseEmailNotice();
-  openOverlay()();
-  notice.press();
-  assert.equal(notice.pressed(), 1);
-  openOverlay()();
-  assert.ok(!standingNotice());
-});
-
-test('Escape answers a notice on screen, and leaves one an overlay holds back', () => {
-  const { press, stop } = page();
-  raiseEmailNotice();
-  press('Escape');
-  assert.ok(!standingNotice(), 'Escape left the notice on screen');
-  openOverlay()();
-  assert.ok(!standingNotice(), 'the notice came back after Escape');
-
-  raiseEmailNotice();
-  const close = openOverlay();
-  press('Escape');
-  close();
-  assert.ok(standingNotice(), 'an Escape pressed for the overlay ended a notice the reader could not see');
-  stop();
-  toast.dismiss();
-});
-
-test('a notice is never shown to another account, on screen or held back by an overlay', () => {
-  raiseEmailNotice();
-  switchAccount();
-  assert.ok(!standingNotice(), 'the next reader sees the previous reader\'s notice');
-
-  raiseEmailNotice();
-  const close = openOverlay();
-  switchAccount();
-  close();
-  assert.ok(!standingNotice(), 'the notice held back was shown to the next reader');
-
-  const before = `reader-${readers}`;
-  switchAccount();
-  toastStandingNotice(before, EMAIL_ON, { action: { label: 'Turn off', onClick: () => {} } });
-  assert.ok(!standingNotice(), 'a notice for an account no longer signed in was shown');
-});
-
-test('the app can end a notice whose news stopped being true, on screen or held back by an overlay', () => {
-  const onScreenNotice = raiseEmailNotice();
-  onScreenNotice.end();
-  assert.ok(!standingNotice(), 'the ended notice is still on screen');
-  openOverlay()();
-  assert.ok(!standingNotice(), 'the ended notice came back');
-
-  const heldBack = raiseEmailNotice();
-  const close = openOverlay();
-  heldBack.end();
-  close();
-  assert.ok(!standingNotice(), 'a notice ended while an overlay held it back was shown');
-  // Ending it twice, or for an account that never saw it, does nothing.
-  heldBack.end();
-  switchAccount();
-  toastStandingNotice('nobody-signed-in', EMAIL_ON, { action: { label: 'Turn off', onClick: () => {} } })();
-  assert.ok(!standingNotice());
+test('an error waits for a new dialog even if it replaced the original at the same depth', () => {
+  const closeSearch = openOverlay();
+  const startedAt = actionStart();
+  closeSearch();
+  const closeEditor = openOverlay();
+  const id = toastError('Could not follow', { startedAt });
+  assert.equal(onScreen(id), false);
+  closeEditor();
+  assert.ok(onScreen(id));
+  toast.dismiss(id);
 });

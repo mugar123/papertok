@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
-import { Drawer, DrawerContent, DrawerDescription, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
+import { SettingsSheet } from '../settings/settings-sheet.tsx';
+import { Drawer, DrawerDescription, DrawerTitle } from '../ui/drawer.tsx';
+import { isDesktop } from '../../services/desktop.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import InstitutionLink from './institution-link.tsx';
 import PetriStamp from '../onboarding/petri-stamp.tsx';
@@ -22,13 +24,21 @@ const LEDE = 'Verify your university email to link your library. Papers behind a
  */
 export default function InstitutionDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const isPhone = useIsPhone();
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  // A linked account opens on its heading. Enter on Manage should never
+  // land straight on Unlink when the email field is absent.
+  const initialTarget = () => contentRef.current?.querySelector<HTMLInputElement>('.institution-link input') ?? titleRef.current ?? true;
 
   if (isPhone) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="settings-sheet institution-sheet" overlayClassName="settings-sheet-backdrop" initialFocus={titleRef}>
-          <DrawerHandle />
+        <SettingsSheet
+          ref={contentRef}
+          className="settings-sheet institution-sheet"
+          overlayClassName="settings-sheet-backdrop"
+          initialFocus={isDesktop() ? initialTarget : titleRef}
+        >
           <div className="settings-sheet-head">
             <DrawerTitle ref={titleRef} tabIndex={-1} render={<h2 />} className="institution-title"><PetriStamp />{TITLE}</DrawerTitle>
             <DrawerDescription>{LEDE}</DrawerDescription>
@@ -36,15 +46,20 @@ export default function InstitutionDialog({ open, onOpenChange }: { open: boolea
           <div className="settings-sheet-body" data-base-ui-swipe-ignore="">
             <InstitutionLink idPrefix="settings-institution" />
           </div>
-        </DrawerContent>
+        </SettingsSheet>
       </Drawer>
     );
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="institution-dialog" closeLabel="Close">
-        <DialogTitle className="institution-title"><PetriStamp />{TITLE}</DialogTitle>
+      <DialogContent
+        ref={contentRef}
+        className="institution-dialog"
+        closeLabel="Close"
+        initialFocus={isDesktop() ? initialTarget : undefined}
+      >
+        <DialogTitle className="institution-title" ref={titleRef} tabIndex={isDesktop() ? -1 : undefined}><PetriStamp />{TITLE}</DialogTitle>
         <DialogDescription className="institution-dialog-lede">{LEDE}</DialogDescription>
         <InstitutionLink idPrefix="settings-institution" />
       </DialogContent>

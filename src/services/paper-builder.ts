@@ -228,12 +228,22 @@ export class PaperBuilder {
     // Canonical ID preference: Original ID > DOI
     // Using Original ID ensures arXiv IDs remain stable for internal fetching and navigation.
     const canonicalId = data.id || doi || `unknown-${Date.now()}`;
+    let language: string | undefined;
+    if (typeof data.language === 'string' && data.language) {
+      try {
+        [language] = Intl.getCanonicalLocales(data.language);
+      } catch (error) {
+        // An invalid provider tag gives us no language for the title or abstract.
+        if (!(error instanceof RangeError)) throw error;
+      }
+    }
     const evidence = storedPaperEvidence(data);
     const trialRegistration = evidence.trialRegistration ?? trialRegistrationFromAbstract(data.abstract);
     return {
       id: canonicalId,
       sources: data.sources || { primary: 'unknown', enrichedBy: [] },
       title: data.title || 'Untitled',
+      ...(language && { language }),
       abstract: data.abstract || 'No abstract available.',
       ...(data.abstractSource && { abstractSource: data.abstractSource }),
       ...evidence,

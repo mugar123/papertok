@@ -1,4 +1,5 @@
 import { Sparkle, User } from '@phosphor-icons/react';
+import ScientificText from '../scientific-text.ts';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
 
 export interface NotePinData { number: number; label: string; note: string; kind?: string; origin: string; where: string }
@@ -21,7 +22,7 @@ export default function NotePin({ number, label, note, kind, origin, where }: No
       <PopoverContent side="top" align="center" className="rd-pin-pop">
         <p className="rd-pin-pop-note">
           <span className="rd-pin-pop-number">{number}</span>
-          {note}
+          <ScientificText source="note">{note}</ScientificText>
         </p>
         <span className="rd-pin-pop-source">
           {kind === 'ai' ? <Sparkle size={13} aria-hidden="true" /> : <User size={13} aria-hidden="true" />}

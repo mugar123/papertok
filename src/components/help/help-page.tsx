@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isDesktop } from '../../services/desktop.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import { lastKnownAIUses, subscribeAIUses } from '../../services/paper-rewrite-service.ts';
@@ -79,7 +80,10 @@ export default function HelpPage() {
   const hasNavbar = Boolean(user) && !loading && onboardingComplete && !profileLoadError;
   const { locale } = useLanguage();
   const uses = useSyncExternalStore(subscribeAIUses, () => lastKnownAIUses(user?.uid));
-  const usesLine = aiUsesLine(uses, locale);
+  const desktop = isDesktop();
+  const usesLine = desktop ? null : aiUsesLine(uses, locale);
+  const allowances = (Object.keys(HELP_ALLOWANCE_RULES) as HelpAllowance[]).filter(allowance =>
+    desktop ? allowance !== 'ai' && allowance !== 'ai-new' : allowance !== 'agent');
 
   return (
     <main className={`settings-page help-page${hasNavbar ? '' : ' help-page--bare'}`}>
@@ -101,7 +105,7 @@ export default function HelpPage() {
                 {usesLine && <p>{usesLine}</p>}
               </div>
               <dl className="help-legend">
-                {(Object.keys(HELP_ALLOWANCE_RULES) as HelpAllowance[]).map(allowance => (
+                {allowances.map(allowance => (
                   <div key={allowance}>
                     <dt><span className={`settings-status${allowance === 'free' ? '' : ' is-warning'}`}>{allowanceLabel(allowance)}</span></dt>
                     <dd>{HELP_ALLOWANCE_RULES[allowance]}</dd>

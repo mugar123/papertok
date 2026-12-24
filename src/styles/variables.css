@@ -14,6 +14,7 @@
 
   /* ── Surfaces ── */
   --bg-primary: #fbf8f0;
+  --desktop-selected: #e5e5e5;
   --bg-secondary: #ebeae5; /* ink 7% on paper: the wash */
   --bg-card: #fbf8f0;
   --bg-elevated: #fbf8f0;
@@ -245,7 +246,7 @@
   /* ── Transitions ── */
   --transition-fast: 120ms ease;
   --transition-base: 200ms ease;
-  --transition-slow: 320ms ease;
+  --transition-slow: 240ms ease;
   /* The arrival curve the app already runs on — rise, settle, the
      explorer's error — as a token, so the route transition names it instead
      of adding one more copy of the literal. */
@@ -279,7 +280,9 @@
   /* Motion durations: content arriving, and sheets or drawers moving. UI
      motion stays under 300ms. */
   --motion-base: 200ms;
-  --motion-sheet: 300ms;
+  --motion-sheet: 240ms;
+  /* Shared by AI Summary, Reader revisions and incoming LaTeX source edits. */
+  --rd-write-mask: linear-gradient(90deg, #000 0 40%, rgba(0, 0, 0, 0.5) 50%, transparent 64%);
   /* Unfolding in place (rows 0fr → 1fr): the card's author list opens and
      closes on these, so every fold in the app moves alike. ease-in-out because what sits below is already on screen
      and only moves. */
@@ -302,8 +305,12 @@
 
   /* ── Navbar height ── */
   /* 2026-10-15: 8px taller on desktop, 4px above and 4px below the content. */
-  --nav-height: 64px;
-  --nav-height-mobile: 52px;
+  --nav-bar-height: 64px;
+  --nav-bar-height-mobile: 52px;
+  /* What pages offset from: the bar's height here, the toolbar's in the Mac
+     app's sidebar shell (desktop-sidebar.css). */
+  --nav-height: var(--nav-bar-height);
+  --nav-height-mobile: var(--nav-bar-height-mobile);
   /* The bar's real rendered height, notch included. Every consumer that
      used to read --nav-height/--nav-height-mobile directly and also needed
      to clear the inset (the navbar itself, the feed's offset, the guest
@@ -353,10 +360,13 @@
    ============================================ */
 
 :root[data-theme='dark'] {
+  /* The reveal uses alpha, so its mask is identical on either surface. */
+  --rd-write-mask: linear-gradient(90deg, #000 0 40%, rgba(0, 0, 0, 0.5) 50%, transparent 64%);
   color-scheme: dark;
 
   /* ── Surfaces ── */
   --bg-primary: #14161d;
+  --desktop-selected: #2f2f30;
   --bg-secondary: #24252a;
   --bg-card: #1b1c23;
   --bg-elevated: #212328;
@@ -522,7 +532,7 @@
 
 /* Content arriving into place: a short rise with the fade. */
 @keyframes rise {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: var(--rise-from-opacity, 0); transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -571,6 +581,11 @@
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@keyframes rdWriteIn {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: 0 0; mask-position: 0 0; }
 }
 
 @keyframes shimmer {

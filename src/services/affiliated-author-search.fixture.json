@@ -1,0 +1,2252 @@
+{
+ "_note": "Captured 2026-11-26 from api.ror.org/v2 and api.openalex.org (anonymous). ROR pages cut to their first items; author pages trimmed to the selected fields, last_known_institutions to id, ror and display_name. The \"lopez\" page keeps its first 8 authors and every Luis/Luiz among its 200, in the order OpenAlex sent them. The pages for \"Jun Ho Kim\", \"Hui Min Sun\", \"Raj Kumar Das\", \"ana maria lima\", \"deep learning MIT\" and \"Luis lopez USA\" keep only the records whose acronym is the last word, in any case. \"deep @ nine MIT acronym institutions\" is the answer for the nine institutions ROR gave \"deep learning MIT\" on the live page; the fixture keeps three of them. \"autocomplete\" holds /autocomplete/authors answers (meta.count and the rows, cut to id and display_name) for Stanford (00f54p054); the \"machine learning Stanford University\" ROR page keeps its first three records.",
+ "ror": {
+  "Luis lopez USAL": [
+   {
+    "id": "https://ror.org/029efta16",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USAL"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Universidad del Salvador"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "label"
+      ],
+      "value": "Université del salvador"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "AR",
+       "country_name": "Argentina",
+       "name": "Buenos Aires"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/05qfavd56",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "acronym"
+      ],
+      "value": "USAL"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "University of Sciences & Arts in Lebanon"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "University of Sciences and Arts in Lebanon"
+     },
+     {
+      "lang": "ar",
+      "types": [
+       "label"
+      ],
+      "value": "جامعة العلوم والآداب اللبنانية"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "LB",
+       "country_name": "Lebanon",
+       "name": "Beirut"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/02f40zc51",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USAL"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Universidad de Salamanca"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "University of Salamanca"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Salamanca"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/03yn44v82",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "IGL"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Institut Georges Lopez"
+     }
+    ],
+    "types": [
+     "facility"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "FR",
+       "country_name": "France",
+       "name": "Lissieu"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/03r4w0b84",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "FALP"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Fundación Arturo López Pérez"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "label"
+      ],
+      "value": "Instituto Oncológico FALP"
+     }
+    ],
+    "types": [
+     "healthcare"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "CL",
+       "country_name": "Chile",
+       "name": "Santiago"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/02nzaav06",
+    "names": [
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Hospital Luis Vernaza"
+     }
+    ],
+    "types": [
+     "healthcare"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "EC",
+       "country_name": "Ecuador",
+       "name": "Guayaquil"
+      }
+     }
+    ]
+   }
+  ],
+  "Luiz Lopez University of salamanca": [
+   {
+    "id": "https://ror.org/02f40zc51",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USAL"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Universidad de Salamanca"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "University of Salamanca"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Salamanca"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/02jj93564",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "Pontifical University of Salamanca"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "UPSA"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Universidad Pontificia de Salamanca"
+     },
+     {
+      "lang": "ca",
+      "types": [
+       "label"
+      ],
+      "value": "Universitat Pontifícia de Salamanca"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Salamanca"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/05y8f1y23",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Polytechnic University of the Philippines-Lopez"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "PH",
+       "country_name": "Philippines",
+       "name": "Lopez"
+      }
+     }
+    ]
+   }
+  ],
+  "Universidad de Salamanca": [
+   {
+    "id": "https://ror.org/02f40zc51",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USAL"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Universidad de Salamanca"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "University of Salamanca"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Salamanca"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/02jj93564",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "Pontifical University of Salamanca"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "UPSA"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Universidad Pontificia de Salamanca"
+     },
+     {
+      "lang": "ca",
+      "types": [
+       "label"
+      ],
+      "value": "Universitat Pontifícia de Salamanca"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Salamanca"
+      }
+     }
+    ]
+   }
+  ],
+  "Jun Ho Kim": [
+   {
+    "id": "https://ror.org/0137qt802",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "KIM"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Knowledge Innovation Market"
+     }
+    ],
+    "types": [
+     "other"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "ES",
+       "country_name": "Spain",
+       "name": "Barcelona"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/03vhmm238",
+    "names": [
+     {
+      "lang": "hu",
+      "types": [
+       "acronym"
+      ],
+      "value": "KIM"
+     },
+     {
+      "lang": "hu",
+      "types": [
+       "label"
+      ],
+      "value": "Kulturális és Innovációs Minisztérium"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Ministry of Culture and Innovation of Hungary"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "Ministry of Innovation and Technology of Hungary"
+     }
+    ],
+    "types": [
+     "government"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "HU",
+       "country_name": "Hungary",
+       "name": "Budapest"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/038fyf011",
+    "names": [
+     {
+      "lang": "nl",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Kennisinstituut voor Mobiliteitsbeleid"
+     },
+     {
+      "lang": "nl",
+      "types": [
+       "acronym"
+      ],
+      "value": "KiM"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "Netherlands Institute for Transport Policy Analysis"
+     }
+    ],
+    "types": [
+     "government"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "NL",
+       "country_name": "The Netherlands",
+       "name": "The Hague"
+      }
+     }
+    ]
+   }
+  ],
+  "Hui Min Sun": [
+   {
+    "id": "https://ror.org/059s97738",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "SUN"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Skyline University Nigeria"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "NG",
+       "country_name": "Nigeria",
+       "name": "Kano"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/05xkxz718",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "SUN"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Soroti University"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "UG",
+       "country_name": "Uganda",
+       "name": "Soroti"
+      }
+     }
+    ]
+   }
+  ],
+  "Raj Kumar Das": [
+   {
+    "id": "https://ror.org/04xpvy130",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "DAS"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Difficult Airways Society"
+     }
+    ],
+    "types": [
+     "nonprofit"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "GB",
+       "country_name": "United Kingdom",
+       "name": "London"
+      }
+     }
+    ]
+   }
+  ],
+  "ana maria lima": [
+   {
+    "id": "https://ror.org/030d6wr93",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "LIMA"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "alias"
+      ],
+      "value": "LIMA - Laboratoire d'innovation moléculaire et applications"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Laboratoire d'innovation moléculaire et applications"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "alias"
+      ],
+      "value": "Laboratoire d’Innovation Moléculaire & Applications"
+     },
+     {
+      "lang": null,
+      "types": [
+       "alias"
+      ],
+      "value": "UMR 7042"
+     },
+     {
+      "lang": null,
+      "types": [
+       "alias"
+      ],
+      "value": "UMR7042"
+     }
+    ],
+    "types": [
+     "facility"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "FR",
+       "country_name": "France",
+       "name": "Strasbourg"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/00ndcyf15",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "label"
+      ],
+      "value": "Anti-icing Materials International Laboratory"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "LIMA"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Laboratoire international des matériaux antigivre"
+     },
+     {
+      "lang": "fr",
+      "types": [
+       "alias"
+      ],
+      "value": "Laboratoire international des matériaux antigivres"
+     }
+    ],
+    "types": [
+     "facility"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "CA",
+       "country_name": "Canada",
+       "name": "Saguenay"
+      }
+     }
+    ]
+   }
+  ],
+  "deep learning MIT": [
+   {
+    "id": "https://ror.org/02yyma482",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "ITI"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "International Tourism Institute"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "MIT"
+     },
+     {
+      "lang": "sl",
+      "types": [
+       "alias"
+      ],
+      "value": "Mednarodni Inštitut za Turizem"
+     }
+    ],
+    "types": [
+     "facility"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "SI",
+       "country_name": "Slovenia",
+       "name": "Ljubljana"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/04mtcj695",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "MIT"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "Mindanao Institute of Technology"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USM"
+     },
+     {
+      "lang": "tl",
+      "types": [
+       "label"
+      ],
+      "value": "Unibersidad ng Katimugang Mindanao"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "University of Southern Mindanao"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "PH",
+       "country_name": "Philippines",
+       "name": "Kabacan"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/047m6hg73",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "MIT"
+     },
+     {
+      "lang": null,
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Management Intelligenter Technologien (Germany)"
+     }
+    ],
+    "types": [
+     "company"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "DE",
+       "country_name": "Germany",
+       "name": "Aachen"
+      }
+     }
+    ]
+   }
+  ],
+  "Luis lopez USA": [
+   {
+    "id": "https://ror.org/02hda4733",
+    "names": [
+     {
+      "lang": "tl",
+      "types": [
+       "alias"
+      ],
+      "value": "Colegio de San Agustin de Iloilo"
+     },
+     {
+      "lang": "tl",
+      "types": [
+       "label"
+      ],
+      "value": "Pamantasan ng San Agustin"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USA"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "University of San Agustin"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "PH",
+       "country_name": "Philippines",
+       "name": "Iloilo City"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/01sfz7q36",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "National College of Computer Sciences"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USA"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "University of South Asia"
+     },
+     {
+      "lang": "ur",
+      "types": [
+       "label"
+      ],
+      "value": "جامعہ جنوبی ایشیا"
+     }
+    ],
+    "types": [
+     "education"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "PK",
+       "country_name": "Pakistan",
+       "name": "Lahore"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/00sx7n004",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USA"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "University Surgical Associates"
+     }
+    ],
+    "types": [
+     "healthcare"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "US",
+       "country_name": "United States",
+       "name": "Chattanooga"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/01s7b5y08",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USA"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "University of South Alabama"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "US",
+       "country_name": "United States",
+       "name": "Mobile"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/00afsp483",
+    "names": [
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "USA"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "United States Army"
+     }
+    ],
+    "types": [
+     "funder",
+     "government"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "US",
+       "country_name": "United States",
+       "name": "Arlington"
+      }
+     }
+    ]
+   }
+  ],
+  "machine learning Stanford University": [
+   {
+    "id": "https://ror.org/04p2fa809",
+    "names": [
+     {
+      "lang": "de",
+      "types": [
+       "label"
+      ],
+      "value": "Institut für Maschinelles Lernen"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Institute for Machine Learning"
+     }
+    ],
+    "types": [
+     "facility"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "CH",
+       "country_name": "Switzerland",
+       "name": "Zurich"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/00f54p054",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "alias"
+      ],
+      "value": "Leland Stanford Junior University"
+     },
+     {
+      "lang": null,
+      "types": [
+       "acronym"
+      ],
+      "value": "SU"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "ror_display",
+       "label"
+      ],
+      "value": "Stanford University"
+     },
+     {
+      "lang": "es",
+      "types": [
+       "label"
+      ],
+      "value": "Universidad Stanford"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "US",
+       "country_name": "United States",
+       "name": "Stanford"
+      }
+     }
+    ]
+   },
+   {
+    "id": "https://ror.org/02nfy3535",
+    "names": [
+     {
+      "lang": "en",
+      "types": [
+       "acronym"
+      ],
+      "value": "MCML"
+     },
+     {
+      "lang": "en",
+      "types": [
+       "label",
+       "ror_display"
+      ],
+      "value": "Munich Center for Machine Learning"
+     }
+    ],
+    "types": [
+     "education",
+     "funder"
+    ],
+    "status": "active",
+    "locations": [
+     {
+      "geonames_details": {
+       "country_code": "DE",
+       "country_name": "Germany",
+       "name": "Munich"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "openalex": {
+  "luis lopez @ 029efta16|05qfavd56|02f40zc51": [
+   {
+    "id": "https://openalex.org/A5033314276",
+    "display_name": "José Luís López-Campos",
+    "works_count": 622,
+    "cited_by_count": 12052,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I134820265",
+      "ror": "https://ror.org/02gfc7t72",
+      "display_name": "Consejo Superior de Investigaciones Científicas"
+     },
+     {
+      "id": "https://openalex.org/I2801357902",
+      "ror": "https://ror.org/00ca2c886",
+      "display_name": "Instituto de Salud Carlos III"
+     },
+     {
+      "id": "https://openalex.org/I4210099160",
+      "ror": "https://ror.org/0119pby33",
+      "display_name": "Centro de Investigación Biomédica en Red de Enfermedades Respiratorias"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210133602",
+      "ror": "https://ror.org/031zwx660",
+      "display_name": "Instituto de Biomedicina de Sevilla"
+     },
+     {
+      "id": "https://openalex.org/I4210153139",
+      "ror": "https://ror.org/04vfhnm78",
+      "display_name": "Hospital Universitario Virgen del Rocío"
+     },
+     {
+      "id": "https://openalex.org/I79238269",
+      "ror": "https://ror.org/03yxnpp24",
+      "display_name": "Universidad de Sevilla"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5041699958",
+    "display_name": "Luis Lopez-Diaz",
+    "works_count": 195,
+    "cited_by_count": 5222,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5078120676",
+    "display_name": "Eduardo Luis López",
+    "works_count": 115,
+    "cited_by_count": 4908,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I151201029",
+      "ror": "https://ror.org/03cqe8w59",
+      "display_name": "Consejo Nacional de Investigaciones Científicas y Técnicas"
+     },
+     {
+      "id": "https://openalex.org/I24354313",
+      "ror": "https://ror.org/0081fs513",
+      "display_name": "Universidad de Buenos Aires"
+     },
+     {
+      "id": "https://openalex.org/I4210166344",
+      "ror": "https://ror.org/05te51w08",
+      "display_name": "Hospital General de Niños Ricardo Gutierrez"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5055838937",
+    "display_name": "José Luis López‐Pérez",
+    "works_count": 181,
+    "cited_by_count": 3323,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I106845459",
+      "ror": "https://ror.org/0070j0q91",
+      "display_name": "Universidad de Panamá"
+     },
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     },
+     {
+      "id": "https://openalex.org/I4210134045",
+      "ror": "https://ror.org/03em6xj44",
+      "display_name": "Instituto de Investigación Biomédica de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5042385552",
+    "display_name": "Juan Luis López-Belmonte",
+    "works_count": 53,
+    "cited_by_count": 2043,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210093939",
+      "ror": "https://ror.org/00g51ew42",
+      "display_name": "Sanofi (Spain)"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5101849695",
+    "display_name": "Luis López-Fernández",
+    "works_count": 9,
+    "cited_by_count": 299,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5015096168",
+    "display_name": "Jorge Luis López-Lapo",
+    "works_count": 17,
+    "cited_by_count": 165,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5032958577",
+    "display_name": "Luis López-Mesonero",
+    "works_count": 26,
+    "cited_by_count": 309,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210099034",
+      "ror": "https://ror.org/0131vfw26",
+      "display_name": "Complejo Hospitalario de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5023249755",
+    "display_name": "Luis López-Urrutia Lorente",
+    "works_count": 6,
+    "cited_by_count": 78,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I2801357902",
+      "ror": "https://ror.org/00ca2c886",
+      "display_name": "Instituto de Salud Carlos III"
+     },
+     {
+      "id": "https://openalex.org/I4405268343",
+      "ror": "https://ror.org/00nd8zg79",
+      "display_name": "Centro de Investigación Biomédica en Red Enfermedades Infecciosas"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5009590476",
+    "display_name": "Carolina López",
+    "works_count": 14,
+    "cited_by_count": 106,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210152675",
+      "ror": "https://ror.org/041c71a74",
+      "display_name": "Fundacion CITA Alzheimer"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5074812398",
+    "display_name": "Alberto Luis López",
+    "works_count": 45,
+    "cited_by_count": 22,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I153718931",
+      "ror": "https://ror.org/03c4mmv16",
+      "display_name": "University of Ottawa"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5101754836",
+    "display_name": "Genaro Luis García López",
+    "works_count": 40,
+    "cited_by_count": 135,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5013758017",
+    "display_name": "Judith López",
+    "works_count": 33,
+    "cited_by_count": 346,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I21196054",
+      "ror": "https://ror.org/05nz0zp31",
+      "display_name": "Wellcome/MRC Cambridge Stem Cell Institute"
+     },
+     {
+      "id": "https://openalex.org/I241749",
+      "ror": "https://ror.org/013meh722",
+      "display_name": "University of Cambridge"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5112587771",
+    "display_name": "L. López",
+    "works_count": 8,
+    "cited_by_count": 12,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I74656192",
+      "ror": "https://ror.org/01y9bpm73",
+      "display_name": "University of Göttingen"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5135545815",
+    "display_name": "Luis Vecino",
+    "works_count": 4,
+    "cited_by_count": 1,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5125194653",
+    "display_name": "Victor del Carmen Avendaño Porras",
+    "works_count": 95,
+    "cited_by_count": 57,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   }
+  ],
+  "luiz lopez @ 02f40zc51": [],
+  "luiz @ 02f40zc51": [
+   {
+    "id": "https://openalex.org/A5100612359",
+    "display_name": "Luís R. Silva",
+    "works_count": 239,
+    "cited_by_count": 53591,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I161321875",
+      "ror": "https://ror.org/03nf36p02",
+      "display_name": "University of Beira Interior"
+     },
+     {
+      "id": "https://openalex.org/I4210103026",
+      "ror": "https://ror.org/02463v873",
+      "display_name": "Universidade Politécnica da Guarda"
+     },
+     {
+      "id": "https://openalex.org/I4405252762",
+      "ror": "https://ror.org/00qz2t575",
+      "display_name": "Centro de Investigação em Ciências da Saúde"
+     },
+     {
+      "id": "https://openalex.org/I56125125",
+      "ror": "https://ror.org/0235kxk33",
+      "display_name": "Universidade Politécnica de Viseu"
+     },
+     {
+      "id": "https://openalex.org/I76903346",
+      "ror": "https://ror.org/04z8k9a98",
+      "display_name": "University of Coimbra"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5079288330",
+    "display_name": "José Luis Lanciego",
+    "works_count": 224,
+    "cited_by_count": 11062,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I2801357902",
+      "ror": "https://ror.org/00ca2c886",
+      "display_name": "Instituto de Salud Carlos III"
+     },
+     {
+      "id": "https://openalex.org/I4210086696",
+      "ror": "https://ror.org/00zca7903",
+      "display_name": "Biomedical Research Networking Center on Neurodegenerative Diseases"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210153858",
+      "ror": "https://ror.org/053zwpg96",
+      "display_name": "Fundacion Centro De Investigacion De Enfermedades Neurologicas"
+     },
+     {
+      "id": "https://openalex.org/I4387154804",
+      "ror": "https://ror.org/03zj4c476",
+      "display_name": "Aligning Science Across Parkinson's"
+     },
+     {
+      "id": "https://openalex.org/I4392738196",
+      "ror": "https://ror.org/01qew8q20",
+      "display_name": "Centro de Investigación Médica Aplicada"
+     },
+     {
+      "id": "https://openalex.org/I88155538",
+      "ror": "https://ror.org/02rxc7m23",
+      "display_name": "Universidad de Navarra"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5019080581",
+    "display_name": "João Luís Garcia",
+    "works_count": 273,
+    "cited_by_count": 5316,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I127110123",
+      "ror": "https://ror.org/01585b035",
+      "display_name": "Universidade Estadual de Londrina"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5100644087",
+    "display_name": "José Luis Martínez",
+    "works_count": 99,
+    "cited_by_count": 1289,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I79189158",
+      "ror": "https://ror.org/05r78ng12",
+      "display_name": "University of Castilla-La Mancha"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5087436427",
+    "display_name": "Luis Félix Valero Juan",
+    "works_count": 62,
+    "cited_by_count": 873,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5029579636",
+    "display_name": "Pedro Curto-Risso",
+    "works_count": 65,
+    "cited_by_count": 741,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I180910786",
+      "ror": "https://ror.org/030bbe882",
+      "display_name": "Universidad de la República de Uruguay"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5090253937",
+    "display_name": "Fábio Luiz Gomes",
+    "works_count": 13,
+    "cited_by_count": 32,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5110852467",
+    "display_name": "Luiz Vázquez-Suárez",
+    "works_count": 3,
+    "cited_by_count": 25,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5089987571",
+    "display_name": "Luiz Henrique Sormani Barbugiani",
+    "works_count": 42,
+    "cited_by_count": 20,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I17974374",
+      "ror": "https://ror.org/036rp1748",
+      "display_name": "Universidade de São Paulo"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5056050844",
+    "display_name": "Fernando Manuel Pinto Duarte",
+    "works_count": 23,
+    "cited_by_count": 65,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4403386637",
+      "ror": "https://ror.org/02nxphm19",
+      "display_name": "Instituto de Investigação e Formação Avançada em Ciências e Tecnologias da Saúde"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5076555581",
+    "display_name": "Luiz Nilton Corrêa",
+    "works_count": 14,
+    "cited_by_count": 6,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5045347335",
+    "display_name": "Haroldo Luiz Bertoldo",
+    "works_count": 4,
+    "cited_by_count": 3,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I10824318",
+      "ror": "https://ror.org/056s65p46",
+      "display_name": "Universidade Federal de Ouro Preto"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5013682817",
+    "display_name": "André Luiz de Almeida Mendonça",
+    "works_count": 5,
+    "cited_by_count": 4,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5075137462",
+    "display_name": "Luiz Fernando Bandeira de Mello Filho",
+    "works_count": 4,
+    "cited_by_count": 1,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   }
+  ],
+  "lopez @ 02f40zc51": [
+   {
+    "id": "https://openalex.org/A5107982554",
+    "display_name": "R. López-Fernández",
+    "works_count": 1801,
+    "cited_by_count": 186142,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I59361560",
+      "ror": "https://ror.org/059sp8j34",
+      "display_name": "Instituto Politécnico Nacional"
+     },
+     {
+      "id": "https://openalex.org/I68368234",
+      "ror": "https://ror.org/009eqmr18",
+      "display_name": "Centro de Investigación y de Estudios Avanzados del Instituto Politécnico Nacional"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5034182883",
+    "display_name": "Joaquín Martínez‐López",
+    "works_count": 1528,
+    "cited_by_count": 31203,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I121748325",
+      "ror": "https://ror.org/02p0gd045",
+      "display_name": "Universidad Complutense de Madrid"
+     },
+     {
+      "id": "https://openalex.org/I4210086614",
+      "ror": "https://ror.org/002x1sg85",
+      "display_name": "Research Institute Hospital 12 de Octubre"
+     },
+     {
+      "id": "https://openalex.org/I4210089594",
+      "ror": "https://ror.org/00bvhmc43",
+      "display_name": "Spanish National Cancer Research Centre"
+     },
+     {
+      "id": "https://openalex.org/I4210101691",
+      "ror": "https://ror.org/00qyh5r35",
+      "display_name": "Hospital Universitario 12 De Octubre"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210158561",
+      "ror": "https://ror.org/04hya7017",
+      "display_name": "Centro de Investigación Biomédica en Red de Cáncer"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5033823934",
+    "display_name": "Angel Francisco Lopez",
+    "works_count": 405,
+    "cited_by_count": 18959,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I107656453",
+      "ror": "https://ror.org/01kvtm035",
+      "display_name": "South Australia Pathology"
+     },
+     {
+      "id": "https://openalex.org/I170239107",
+      "ror": "https://ror.org/01p93h210",
+      "display_name": "University of South Australia"
+     },
+     {
+      "id": "https://openalex.org/I4210140852",
+      "ror": "https://ror.org/03yg7hz06",
+      "display_name": "Centre for Cancer Biology"
+     },
+     {
+      "id": "https://openalex.org/I4405259444",
+      "ror": "https://ror.org/028g18b61",
+      "display_name": "Adelaide University"
+     },
+     {
+      "id": "https://openalex.org/I5681781",
+      "ror": "https://ror.org/00892tw58",
+      "display_name": "The University of Adelaide"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5074411698",
+    "display_name": "Manuela G. López",
+    "works_count": 368,
+    "cited_by_count": 18202,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I2801724371",
+      "ror": "https://ror.org/02s65tk16",
+      "display_name": "Spanish Biomedical Research Centre in Physiopathology of Obesity and Nutrition"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210149999",
+      "ror": "https://ror.org/04enqja79",
+      "display_name": "Andalusian Centre for Nanomedicine and Biotechnology"
+     },
+     {
+      "id": "https://openalex.org/I4210157481",
+      "ror": "https://ror.org/05xxs2z38",
+      "display_name": "Hospital Clínico Universitario Virgen de la Victoria"
+     },
+     {
+      "id": "https://openalex.org/I4210164724",
+      "ror": "https://ror.org/05n3asa33",
+      "display_name": "Instituto de Investigación Biomédica de Málaga"
+     },
+     {
+      "id": "https://openalex.org/I63634437",
+      "ror": "https://ror.org/01cby8j38",
+      "display_name": "Universidad Autónoma de Madrid"
+     },
+     {
+      "id": "https://openalex.org/I82767444",
+      "ror": "https://ror.org/036b2ww28",
+      "display_name": "Universidad de Málaga"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5005374126",
+    "display_name": "José Miguel López-Novoa",
+    "works_count": 493,
+    "cited_by_count": 17805,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210129891",
+      "ror": "https://ror.org/03b3qq257",
+      "display_name": "Hospital Padre Hurtado"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5033314276",
+    "display_name": "José Luís López-Campos",
+    "works_count": 622,
+    "cited_by_count": 12052,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I134820265",
+      "ror": "https://ror.org/02gfc7t72",
+      "display_name": "Consejo Superior de Investigaciones Científicas"
+     },
+     {
+      "id": "https://openalex.org/I2801357902",
+      "ror": "https://ror.org/00ca2c886",
+      "display_name": "Instituto de Salud Carlos III"
+     },
+     {
+      "id": "https://openalex.org/I4210099160",
+      "ror": "https://ror.org/0119pby33",
+      "display_name": "Centro de Investigación Biomédica en Red de Enfermedades Respiratorias"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210133602",
+      "ror": "https://ror.org/031zwx660",
+      "display_name": "Instituto de Biomedicina de Sevilla"
+     },
+     {
+      "id": "https://openalex.org/I4210153139",
+      "ror": "https://ror.org/04vfhnm78",
+      "display_name": "Hospital Universitario Virgen del Rocío"
+     },
+     {
+      "id": "https://openalex.org/I79238269",
+      "ror": "https://ror.org/03yxnpp24",
+      "display_name": "Universidad de Sevilla"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5108495649",
+    "display_name": "Antonio Jiménez‐López",
+    "works_count": 210,
+    "cited_by_count": 9376,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I82767444",
+      "ror": "https://ror.org/036b2ww28",
+      "display_name": "Universidad de Málaga"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5100774356",
+    "display_name": "Javier López",
+    "works_count": 307,
+    "cited_by_count": 8340,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I2801357902",
+      "ror": "https://ror.org/00ca2c886",
+      "display_name": "Instituto de Salud Carlos III"
+     },
+     {
+      "id": "https://openalex.org/I2960094004",
+      "ror": "https://ror.org/0111es613",
+      "display_name": "Hospital General Universitario Gregorio Marañón"
+     },
+     {
+      "id": "https://openalex.org/I4210095014",
+      "ror": "https://ror.org/00s29fn93",
+      "display_name": "Centro de Investigación en Red en Enfermedades Cardiovasculares"
+     },
+     {
+      "id": "https://openalex.org/I4210115082",
+      "ror": "https://ror.org/02g87qh62",
+      "display_name": "Centro de Investigación Biomédica en Red"
+     },
+     {
+      "id": "https://openalex.org/I4210157802",
+      "ror": "https://ror.org/04fffmj41",
+      "display_name": "Hospital Clínico Universitario de Valladolid"
+     },
+     {
+      "id": "https://openalex.org/I4210160856",
+      "ror": "https://ror.org/05q8kyc69",
+      "display_name": "UC Davis Health"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5041699958",
+    "display_name": "Luis Lopez-Diaz",
+    "works_count": 195,
+    "cited_by_count": 5222,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5055838937",
+    "display_name": "José Luis López‐Pérez",
+    "works_count": 181,
+    "cited_by_count": 3323,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I106845459",
+      "ror": "https://ror.org/0070j0q91",
+      "display_name": "Universidad de Panamá"
+     },
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     },
+     {
+      "id": "https://openalex.org/I4210134045",
+      "ror": "https://ror.org/03em6xj44",
+      "display_name": "Instituto de Investigación Biomédica de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5042385552",
+    "display_name": "Juan Luis López-Belmonte",
+    "works_count": 53,
+    "cited_by_count": 2043,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210093939",
+      "ror": "https://ror.org/00g51ew42",
+      "display_name": "Sanofi (Spain)"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5101849695",
+    "display_name": "Luis López-Fernández",
+    "works_count": 9,
+    "cited_by_count": 299,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5053290146",
+    "display_name": "MaLuisa López-Vázquez",
+    "works_count": 10,
+    "cited_by_count": 279,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5015096168",
+    "display_name": "Jorge Luis López-Lapo",
+    "works_count": 17,
+    "cited_by_count": 165,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I184999862",
+      "ror": "https://ror.org/02f40zc51",
+      "display_name": "Universidad de Salamanca"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5032958577",
+    "display_name": "Luis López-Mesonero",
+    "works_count": 26,
+    "cited_by_count": 309,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I4210099034",
+      "ror": "https://ror.org/0131vfw26",
+      "display_name": "Complejo Hospitalario de Salamanca"
+     }
+    ]
+   }
+  ],
+  "deep @ nine MIT acronym institutions": [
+   {
+    "id": "https://openalex.org/A5064385027",
+    "display_name": "Deep Chatterjee",
+    "works_count": 245,
+    "cited_by_count": 83358,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I2800369878",
+      "ror": "https://ror.org/0518wrr32",
+      "display_name": "LIGO Scientific Collaboration"
+     },
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5089511560",
+    "display_name": "Amar Deep Gupta",
+    "works_count": 333,
+    "cited_by_count": 2770,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I164936912",
+      "ror": "https://ror.org/04d5vba33",
+      "display_name": "The University of Texas at El Paso"
+     },
+     {
+      "id": "https://openalex.org/I4405258931",
+      "ror": "https://ror.org/01e85r662",
+      "display_name": "MIT Computer Science and Artificial Intelligence Laboratory"
+     },
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5072741449",
+    "display_name": "Deep Kothadiya",
+    "works_count": 39,
+    "cited_by_count": 813,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I244572783",
+      "ror": "https://ror.org/005r2ww51",
+      "display_name": "Symbiosis International (Deemed University)"
+     },
+     {
+      "id": "https://openalex.org/I33459947",
+      "ror": "https://ror.org/0442pkv24",
+      "display_name": "Charotar University of Science and Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5063868051",
+    "display_name": "Harsh Deep",
+    "works_count": 2,
+    "cited_by_count": 82,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5160127039",
+    "display_name": "Deep Chatterjee",
+    "works_count": 1,
+    "cited_by_count": 6,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5029054887",
+    "display_name": "Param Deep Singh",
+    "works_count": 3,
+    "cited_by_count": 5,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   },
+   {
+    "id": "https://openalex.org/A5069144143",
+    "display_name": "Deep Ghosh",
+    "works_count": 3,
+    "cited_by_count": 1,
+    "last_known_institutions": [
+     {
+      "id": "https://openalex.org/I63966007",
+      "ror": "https://ror.org/042nb2s44",
+      "display_name": "Massachusetts Institute of Technology"
+     }
+    ]
+   }
+  ]
+ },
+ "autocomplete": {
+  "machine learning @ 00f54p054": {
+   "count": 2,
+   "results": [
+    {
+     "id": "https://openalex.org/A5018875253",
+     "display_name": "Justin Johnson"
+    },
+    {
+     "id": "https://openalex.org/A5029924270",
+     "display_name": "Hui Lan"
+    }
+   ]
+  },
+  "learning @ 00f54p054": {
+   "count": 5,
+   "results": [
+    {
+     "id": "https://openalex.org/A5144440942",
+     "display_name": "Ideal Learning Lab"
+    },
+    {
+     "id": "https://openalex.org/A5069476228",
+     "display_name": "Joseph Jay Williams"
+    },
+    {
+     "id": "https://openalex.org/A5072052577",
+     "display_name": "David N. Plank"
+    },
+    {
+     "id": "https://openalex.org/A5018875253",
+     "display_name": "Justin Johnson"
+    },
+    {
+     "id": "https://openalex.org/A5029924270",
+     "display_name": "Hui Lan"
+    }
+   ]
+  },
+  "machine @ 00f54p054": {
+   "count": 5,
+   "results": [
+    {
+     "id": "https://openalex.org/A5150782382",
+     "display_name": "Association for Computing Machinery-Digital Library"
+    },
+    {
+     "id": "https://openalex.org/A5150790318",
+     "display_name": "Association for Computing Machinery-Digital Library"
+    },
+    {
+     "id": "https://openalex.org/A5109990155",
+     "display_name": "Jon Louis Bentley"
+    },
+    {
+     "id": "https://openalex.org/A5018875253",
+     "display_name": "Justin Johnson"
+    },
+    {
+     "id": "https://openalex.org/A5029924270",
+     "display_name": "Hui Lan"
+    }
+   ]
+  }
+ }
+}

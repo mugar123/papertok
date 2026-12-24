@@ -8,7 +8,7 @@ import { buildSavedPaperPayload } from '../utils/saved-paper-payload.ts';
 import { reviewTagForPaper } from '../utils/paper-status.ts';
 import { hydrateSeededPaper } from '../utils/paper-seed.ts';
 import { listPaperFromCopies } from '../utils/list-paper-copies.ts';
-import { serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
+import { mergeLibraryRecords, serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
 
 const throughFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const wakefield = { id: 'pmid:9500320', title: 'Ileal-lymphoid-nodular hyperplasia', journal: 'Lancet', publicationType: 'article' as const };
@@ -272,4 +272,37 @@ test('a newer corpus answer removes a stale mark across a like, save, reload and
   assert.deepEqual(loadedAfterInteraction(known, old.id, direct)[old.id].acceptedConference, mark);
   assert.deepEqual(hydrateSeededPaper(old, provider)?.acceptedConference, mark);
   assert.deepEqual(hydrateSeededPaper(saved, { ...old, corpusUpdatedAt: 300 })?.acceptedConference, mark);
+});
+
+test('opening a favorite during the library read keeps stored fields and explicit local clears', () => {
+  const id = wakefield.id;
+  const paper = serializeLibraryPaper(unmarked);
+  const stored = { [id]: { paperId: id, paper, readLater: true, note: 'Compare results', tags: ['review'] } };
+  const read = withLibraryCopy({}, id, paper, { readAt: 123 });
+  const result = libraryAfterLoad(read, stored, {})[id];
+  assert.equal(result.readAt, 123);
+  assert.equal(result.readLater, true);
+  assert.equal(result.note, 'Compare results');
+  assert.deepEqual(result.tags, ['review']);
+  const cleared = withLibraryCopy(read, id, paper, { readLater: false, note: '', tags: [] });
+  assert.deepEqual(libraryAfterLoad(cleared, stored, {})[id], cleared[id]);
+});
+
+test('the full Read later answer replaces sampled membership and keeps a concurrent removal', () => {
+  const empty = { personalLibrary: {}, libraryPapers: {} };
+  const saved = (id: string) => ({ id, data: { readLater: true, paperTitle: 'Study ' + id, libraryUpdatedAt: '2026-12-13' } });
+  const sample = mergeLibraryRecords(empty, empty, [saved('gone'), saved('removed'),
+    { id: 'added', data: { read: true, readLater: false, timestamp: '2021-01-01' } }], 'sample');
+  const opened = withLibraryCopy(sample.personalLibrary, 'added', {}, { readAt: 1 });
+  const noted = withLibraryCopy(opened, 'gone', {}, { note: 'Keep' });
+  const current = { ...sample, personalLibrary: withLibraryCopy(noted, 'removed', {}, { readLater: false }) };
+  const loaded = mergeLibraryRecords(current, sample, [saved('added'), saved('removed'), saved('outside')], { readLaterEdits: new Set(['removed']) });
+  const later = mergeLibraryRecords(loaded, empty, [saved('gone'), saved('stale')], 'sampleAfterReadLater');
+  for (const state of [loaded, later]) {
+    assert.deepEqual(Object.values(state.personalLibrary).filter(row => row.readLater).map(row => row.paperId).sort(), ['added', 'outside']);
+    assert.equal(state.libraryPapers.outside.title, 'Study outside');
+    assert.equal(state.personalLibrary.gone.note, 'Keep');
+    assert.equal(state.personalLibrary.added.readAt, 1);
+    assert.equal(state.personalLibrary.added.updatedAt, '2026-12-13');
+  }
 });

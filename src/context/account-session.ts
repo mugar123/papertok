@@ -1,7 +1,10 @@
 import { hydrateAccountCaches, resetAccountWarmup, warmAccountCaches } from '../services/account-warmup.ts';
+import { forgetSummaryHistory } from '../services/saved-summary-service.ts';
+import { forgetAgentSettings } from '../utils/agent-settings.ts';
 import { forgetSessionDismissed } from '../utils/custom-feed-dismissed.ts';
 import { forgetCustomFeedPages } from '../utils/custom-feed-pages.ts';
 import { clearGuestInterests } from '../utils/guest-interests.ts';
+import { forgetNoteDrafts } from '../utils/note-drafts.ts';
 import { forgetOwnLists, forgetListPapers, forgetSettingsAnswers } from '../utils/profile-session-caches.ts';
 import { forgetRecentPages } from '../utils/recent-feed-pages.ts';
 import { clearUserScopedStorage, readStoredOnboarding, saveStoredOnboarding } from '../utils/user-scoped-storage.ts';
@@ -28,9 +31,12 @@ export function openAccountSession(uid: string, devices: WarmupOptions = {}) {
 export function closeAccountSession(userId: string | undefined, storage?: DeviceStorage) {
   clearGuestInterests(storage);
   clearUserScopedStorage(userId, storage);
+  forgetAgentSettings(userId);
   forgetOwnLists(userId);
   forgetListPapers(userId);
   forgetSettingsAnswers(userId);
+  forgetSummaryHistory(userId);
+  forgetNoteDrafts(userId);
   forgetCustomFeedPages();
   forgetRecentPages();
   forgetSessionDismissed();

@@ -1,23 +1,38 @@
-import type { ComponentProps, MouseEvent, ReactNode } from 'react'
+import type { ExplorerVisit, PublicationPage } from './components/explorer/entity-explorer.tsx'
+import type { ListVisit } from './components/lists/lists-page.tsx'
+import type { SearchSnapshot } from './services/entity-search-service.ts'
+import { createSessionCache } from './utils/session-cache.ts'
+import { DesktopOverlayTarget } from './utils/desktop-navigation.ts';
+import type { ComponentProps, MouseEvent, PropsWithChildren, ReactNode } from 'react'
 import type { Paper } from './models/paper.ts'
 import type { ReaderMenu } from './components/feed/paper-menu.tsx'
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { flushSync } from 'react-dom'
+import { Routes, Route, Navigate, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { waitForPendingWrites } from 'firebase/firestore'
 import { db } from './services/firebase.ts'
 import { flushAllInteractionProfiles } from './services/interaction-profile-store.ts'
 import { primeAIUses } from './services/paper-rewrite-service.ts'
 import PageTransition from './components/layout/page-transition.tsx'
+import RoutePages from './components/layout/route-pages.tsx'
+import { isReaderPageRoute } from './components/pdf/cited-paper-route.ts'
+import { settingsRouteKey } from './components/settings/settings-pages.ts'
+import { ShellReaderContext, ToolbarSlotContext } from './context/contexts.ts'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
-import { useOverlayHistory } from './hooks/use-overlay-history.ts'
+import { useOverlayHistory, useOverlayState } from './hooks/use-overlay-history.ts'
+import { isSamePageVisit, type RouteVisit, useKeptRoutes } from './hooks/use-kept-routes.ts'
 import useIsPhone from './hooks/use-is-phone.ts'
 import { INITIAL_ACCOUNT_SCOPE, accountScopeKey, nextAccountScope } from './utils/account-scope.ts'
 import { feedResumeMemory } from './utils/feed-resume-memory.ts'
 import { clearAuthReturn, isInAppPath, offerAuthReturn, takeAuthReturn } from './utils/auth-return.ts'
 import RouteFallback from './components/layout/route-fallback.tsx'
 import RouteAnnouncer from './components/layout/route-announcer.tsx'
+import DesktopNavigationProvider from './components/layout/desktop-navigation-provider.tsx'
+import DesktopPageMenu from './components/layout/desktop-page-menu.tsx'
+import DesktopSidebar from './components/layout/desktop-sidebar.tsx'
+import { isDesktop } from './services/desktop.ts'
 import { Toaster } from './components/ui/sonner.tsx'
 import { TooltipProvider } from './components/ui/tooltip.tsx'
 import NotFoundPage from './components/layout/not-found-page.tsx'
@@ -28,9 +43,12 @@ import { PrivacyProvider } from './context/privacy-context.tsx'
 import { FeedProvider } from './context/feed-context.tsx'
 import { SimilarFeedProvider } from './context/similar-feed-context.tsx'
 import { FollowingProvider } from './context/following-context.tsx'
+import { useDesktopDeveloper } from './context/desktop-developer-context.ts'
+import PreviewAccessGate from './components/developer/preview-access-gate.tsx'
 import { FollowingUpdatesProvider } from './context/following-updates-context.tsx'
 import { EmailNotificationsProvider } from './context/email-notifications-context.tsx'
 import { CustomFeedsProvider } from './context/custom-feeds-provider.tsx'
+import { AgentSessionProvider } from './context/agent-session-provider.tsx'
 import ProtectedRoute from './components/auth/protected-route.tsx'
 import FeedContainer from './components/feed/feed-container.tsx'
 import Navbar from './components/layout/navbar.tsx'
@@ -41,6 +59,7 @@ import { normalizeAuthReason } from './components/public/auth-prompt-copy.ts'
 import { getPublicPaperPath, isPublicRoutePath, keepsNavbarPath, legacyPaperRedirect, readablePaperPath } from './utils/public-navigation.ts'
 import { routePageKey } from './utils/route-metadata.ts'
 import { connectionIsFrugal, lazyWithPreload } from './utils/lazy-preload.ts'
+import { AgentPanel, EditedReader, PdfPages } from './components/pdf/desktop-reader-parts.ts'
 import { reloadIfBehindDeploy } from './utils/service-worker-updates.ts'
 // Loaded eagerly: they remove the one-time OAuth values (Zotero's verifier,
 // ORCID's code and state) from the address before routing or analytics read it.
@@ -55,15 +74,10 @@ import './app.css'
 // The router commits a navigation synchronously (`useTransitions={false}` in
 // main.jsx), and `AnimatePresence mode="sync"` mounts the incoming screen in
 // that same commit, beside the outgoing one. A screen whose chunk is cold
-// suspends inside its own PageTransition's Suspense boundary, so the
-// RouteFallback (delayed 320 ms by its stylesheet) is drawn within the page
-// arriving. The page leaving does not wait for it: it is held for exactly as
-// long as the page on top takes to arrive (300 ms; 180 between tabs), then
-// hands itself back, so a cold chunk can leave a blank between the held page
-// going and the fallback revealing (up to ~140 ms between tabs) — still
-// sooner than the fallback ever appeared under `mode="wait"`. The
-// screens are preloadable (`lazyWithPreload`) so the ones prefetched below
-// never suspend at all.
+// suspends at its PageTransition boundary before the animation owner mounts.
+// RouteFallback appears after its CSS delay; the entrance starts when the
+// page content commits. The outgoing page still finishes its own exit without
+// waiting for the chunk. Preloaded screens (`lazyWithPreload`) skip the fallback.
 
 const InstitutionVerification = lazyWithPreload(() => import('./components/institution/institution-verification.tsx'))
 const ZoteroCallback = lazyWithPreload(() => import('./components/zotero/zotero-callback.tsx'))
@@ -71,6 +85,8 @@ const OrcidCallback = lazyWithPreload(() => import('./components/orcid/orcid-cal
 const ProfilePage = lazyWithPreload(() => import('./components/profile/profile-page.tsx'))
 const OnboardingFlow = lazyWithPreload(() => import('./components/onboarding/onboarding-flow.tsx'))
 const ListsPage = lazyWithPreload(() => import('./components/lists/lists-page.tsx'))
+const EditorProjectsPage = lazyWithPreload(() => import('./components/editor-projects/editor-projects-page.tsx'))
+const DeveloperReleasesPage = lazyWithPreload(() => import('./components/developer/developer-releases-page.tsx'))
 const PDFViewer = lazyWithPreload(() => import('./components/pdf/pdf-viewer.tsx'))
 const SaveToListModal = lazyWithPreload(() => import('./components/lists/save-to-list-modal.tsx'))
 const SearchPage = lazyWithPreload(() => import('./components/search/search-page.tsx'))
@@ -85,6 +101,14 @@ const HelpPage = lazyWithPreload(() => import('./components/help/help-page.tsx')
 const PublicPaperPage = lazyWithPreload(() => import('./components/public/public-paper-page.tsx'))
 const PublicListPage = lazyWithPreload(() => import('./components/lists/public-list-page.tsx'))
 const SearchCommand = lazyWithPreload(() => import('./components/search/search-command.tsx'))
+
+// Load the local sidebar routes together when their links become visible. A cold
+// Suspense boundary can otherwise outlast the previous page's exit animation.
+function prepareSidebarPages() {
+  for (const page of [ListsPage, SearchPage, ProfilePage, SettingsPage, EditorProjectsPage]) {
+    page.preload().catch(() => {})
+  }
+}
 
 // A paper's page was /public/paper/:key until ENG-44. vercel.json moves that
 // address permanently, but some visits never ask the server for it: the document
@@ -127,9 +151,61 @@ function LoginRedirect() {
   )
 }
 
+const pdfTarget = new DesktopOverlayTarget<{ paper: Paper; menu: ReaderMenu; fromReference: boolean; route: string; initialView?: 'editor' }>();
+// A paper opened from the Editor page or the sidebar's edited papers comes from no card, so the
+// reader's menu has no card's actions to offer.
+const NO_CARD_MENU: ReaderMenu = { snapshot: () => null, subscribe: () => () => {} };
+
+// The reader's own agent exists only in the Mac app: the web renders the tree as it is
+// and asks the bridge for nothing.
+function AgentSession({ children }: PropsWithChildren) {
+  const { user } = useAuth()
+  if (!isDesktop()) return children
+  return <AgentSessionProvider uid={user?.uid ?? null}>{children}</AgentSessionProvider>
+}
+
+function PageStack(props: ComponentProps<typeof RoutePages>) {
+  return isDesktop() ? <RoutePages {...props} /> :
+    <AnimatePresence mode="sync" initial={false} custom={props.custom}>{props.children}</AnimatePresence>
+}
+
 function AppContent() {
-  const [pdfOpen, setPdfOpen] = useState<{ paper: Paper; menu: ReaderMenu } | null>(null)
-  const pdfPaper = pdfOpen?.paper ?? null
+  const location = useLocation()
+  // Routes with an explicit location report POP inside the route, even for search URL edits.
+  const navigationType = useNavigationType()
+  const [explorerVisits] = useState(() => createSessionCache<ExplorerVisit>({ maxEntries: 24 }))
+  const [listVisits] = useState(() => isDesktop() ? createSessionCache<ListVisit>({ maxEntries: 8 }) : undefined)
+  const [searchVisits] = useState(() => isDesktop() ? createSessionCache<SearchSnapshot>({ maxEntries: 8 }) : undefined)
+  const [publicationPages] = useState(() => isDesktop() ? createSessionCache<PublicationPage>({ maxEntries: 24 }) : undefined)
+  const overReader = isReaderPageRoute(location)
+  const pageKey = isDesktop() && location.pathname.startsWith('/settings/')
+    ? settingsRouteKey(location.pathname)
+    : routePageKey(location.pathname, overReader ? location.key : undefined, location.state?.fromAgent === true)
+  const currentVisit: RouteVisit = {
+    key: location.key,
+    pathname: location.pathname,
+    search: location.search,
+    pageKey,
+    hasPaper: Boolean(location.state?.paper),
+  }
+  const [visit, setVisit] = useState({ current: currentVisit, sameVisit: false })
+  const sameVisit = visit.current.key !== currentVisit.key
+    ? isSamePageVisit(visit.current, currentVisit, navigationType)
+    : visit.sameVisit
+  if (visit.current.key !== currentVisit.key) setVisit({ current: currentVisit, sameVisit })
+  const { kept, keep } = useKeptRoutes(location.key, sameVisit)
+  // Capture the source before Activity disconnects the card. History can
+  // also reopen a discarded reader whose original graph is already gone.
+  const [graphRoute, setGraphRoute] = useState<string>()
+  const captureOrigin = useCallback(({ menu, route }: { menu: ReaderMenu; route: string }) => {
+    setGraphRoute(menu.hasGraphCard?.() ? route : undefined)
+  }, [])
+  const [pdfOpen, setPdfOpen, reopen] = useOverlayState(pdfTarget, captureOrigin)
+  const closePdf = useCallback(() => {
+    setGraphRoute(undefined)
+    setPdfOpen(null)
+  }, [setPdfOpen])
+  const readerIdentity = pdfOpen ? JSON.stringify([pdfOpen.paper.id, pdfOpen.initialView]) : null
   // Back closes the PDF viewer instead of leaving PaperTok: see use-overlay-history.ts.
   // Through the viewer's own close, the one the X uses — it owns `open` and
   // reports back only when its leave has played; `setPdfOpen(null)` is just
@@ -137,19 +213,37 @@ function AppContent() {
   const pdfCloseRef = useRef<(() => void) | null>(null)
   const requestPdfClose = useCallback(() => {
     if (pdfCloseRef.current) pdfCloseRef.current()
-    else setPdfOpen(null)
-  }, [])
-  useOverlayHistory(Boolean(pdfPaper), requestPdfClose, 'pdf')
+    else closePdf()
+  }, [closePdf])
+  const parkPdf = useOverlayHistory(Boolean(pdfOpen), requestPdfClose, 'pdf', reopen,
+    readerIdentity ? { identity: readerIdentity, mounted: true } : undefined)
   // Every pointer opens the PDF here, in the viewer. A touch screen used to be
   // sent to the browser's viewer in a new tab, because a framed PDF is
   // crippled there (2026-08-29); the viewer now draws the pages itself on a
   // touch screen (pdf-pages.tsx), so the paper stays in PaperTok on a phone as
   // it does on a desktop (2026-10-09).
-  const openPdf = useCallback((paper: Paper, menu: ReaderMenu) => setPdfOpen({ paper, menu }), [])
+  // A viewer that is not open to the reader (held under a page opened from it, parked under that
+  // page, or being uncovered by Back: pdf-viewer.tsx) is let go before another paper opens, its close
+  // committed first, so the new paper mounts a viewer and an entry of its own instead of taking over
+  // the one let go.
+  const pdfReleaseRef = useRef<(() => void) | null>(null)
+  const openPdf = useCallback((paper: Paper, menu: ReaderMenu, fromReference = false) => {
+    const release = pdfReleaseRef.current
+    if (release) flushSync(release)
+    const viewer = { paper, menu, fromReference, route: location.key }
+    captureOrigin(viewer)
+    setPdfOpen(viewer)
+  }, [setPdfOpen, location.key, captureOrigin])
+  // An edited paper opens in the reader on its Editor tab, with its original and its built version a tab away.
+  const openEditor = useCallback((paper: Paper) => {
+    const release = pdfReleaseRef.current
+    if (release) flushSync(release)
+    setPdfOpen({ paper, menu: NO_CARD_MENU, fromReference: false, route: location.key, initialView: 'editor' })
+  }, [setPdfOpen, location.key])
   // The paper the list picker is open for, with the surface of the card that
   // opened it: the picker's save carries it (forYouCardNotable). The lists
   // page also says where focus goes on close (`finalFocus`).
-  const [saveModal, setSaveModal] = useState<{ paper: Paper; surface?: string; finalFocus?: ComponentProps<typeof SaveToListModal>['finalFocus'] } | null>(null)
+  const [saveModal, setSaveModal] = useState<{ paper: Paper; notesOnly?: boolean; surface?: string; finalFocus?: ComponentProps<typeof SaveToListModal>['finalFocus'] } | null>(null)
   const openSaveModal = useCallback((paper: Paper, surface?: string) => setSaveModal({ paper, surface }), [])
   const [authPromptOpen, setAuthPromptOpen] = useState(false)
   const [authPromptReason, setAuthPromptReason] = useState('default')
@@ -170,16 +264,22 @@ function AppContent() {
   // read at close time, so a button that re-rendered meanwhile still counts.
   const searchOpenerRef = useRef<HTMLElement | null>(null)
   const [searchSlot, setSearchSlot] = useState<HTMLElement | null>(null)
+  // The Mac toolbar's trailing end, where a page puts its own actions (navbar.tsx).
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null)
+  const [readerToolbar, setReaderToolbar] = useState<HTMLElement | null>(null)
   const openSearch = useCallback(() => {
     searchOpenerRef.current = document.activeElement instanceof HTMLElement
       && document.activeElement !== document.body
       ? document.activeElement
-      : [...document.querySelectorAll<HTMLElement>('.navbar-search, .navbar-icon-btn--search-compact')]
+      : [...document.querySelectorAll<HTMLElement>('.dt-search, .navbar-search, .navbar-icon-btn--search-compact')]
         .find((el) => el.getClientRects().length > 0) ?? null
     setSearchMounted(true)
     setSearchOpen(true)
   }, [])
-  const location = useLocation()
+  const activePaper = pdfOpen?.route === location.key ? pdfOpen.paper : undefined
+  // A connection already has a card. Opening an editor project from the
+  // sidebar never selected a search result or a publication on this page.
+  const returnedPaper = graphRoute || pdfOpen?.initialView === 'editor' ? undefined : activePaper
   // A deploy this tab is behind on is applied when the reader changes page,
   // once Firestore has acknowledged every write issued by then, the
   // interaction aggregate flushed here included (utils/service-worker-updates.ts).
@@ -197,8 +297,9 @@ function AppContent() {
   const pageTransitionCustom = usePageTransitionCustom()
   const isPhone = useIsPhone()
   const { user, loading: authLoading, onboardingComplete, profileLoadError, reopenSignIn } = useAuth()
+  const developer = useDesktopDeveloper()
   const normalizedPathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '')
-  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following']
+  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following', ...(isDesktop() ? ['/settings/agents', '/editor'] : []), ...(developer ? ['/developer/releases'] : [])]
   // The paper, list and entity pages keep the app chrome for a signed-in
   // user — reaching a paper from a list, a list from someone's shared link,
   // or an author from a card, must not feel like leaving the app. Measured
@@ -206,11 +307,14 @@ function AppContent() {
   // tap and left an empty band over the card while it dissolved. Signed-out
   // visitors still get the standalone page (`user` gates below).
   const showNavbar = (navbarRoutes.includes(normalizedPathname)
+    || (isDesktop() && normalizedPathname.startsWith('/public/entity/'))
     || keepsNavbarPath(normalizedPathname))
     && Boolean(user)
     && !authLoading
     && onboardingComplete
     && !profileLoadError
+
+  const showFrame = showNavbar || (isDesktop() && normalizedPathname === '/feed' && authLoading)
 
   // A door opened from the page itself (Save, Like, the header's Sign in)
   // means "stay here": it drops any trip an earlier bounce left waiting.
@@ -284,19 +388,24 @@ function AppContent() {
   // unknown connection prefetches as before — guessing "slow" for every
   // iPhone would cost more than it saves.
   //
+  // Desktop chunks are bundled locally, so warm them on the first idle turn.
+  // Web sessions keep their network head start before speculative downloads.
   // Only with a session. A guest has none of the taps these chunks are for:
   // the avatar and the gear live in the Navbar, which renders only
   // for a signed-in user (`showNavbar` above), and the overlays open from
-  // cards a guest does not see. The 2.5 s count from the session arriving,
-  // which on a cold load is a few hundred ms after mount; a session that ends
-  // before the timer fires cancels it. Keyed on the uid, not the user object:
+  // cards a guest does not see. The web delay counts from the session arriving;
+  // ending the session cancels both the timer and queued idle work.
+  // Keyed on the uid, not the user object:
   // AuthContext calls setUser on every auth event, and a fresh object with
   // the same uid must not re-arm the timer.
   const sessionUid = user?.uid ?? null
   useEffect(() => {
     if (!sessionUid) return
+    let cancelled = false
+    let idle: number | undefined
+    let fallback: ReturnType<typeof setTimeout> | undefined
     const prefetch = () => {
-      if (connectionIsFrugal()) return
+      if (cancelled || (!isDesktop() && connectionIsFrugal())) return
       // Everything goes through `preload()`, not a bare `import()`: the
       // import warms the module cache, but the first render of a `lazy`
       // component still suspends on it (see utils/lazy-preload.ts), and React
@@ -311,6 +420,24 @@ function AppContent() {
       SaveToListModal.preload().catch(() => {})
       FollowingFeedPage.preload().catch(() => {})
       RecentFeedPage.preload().catch(() => {})
+      // The reader's own feeds are toolbar tabs too, and the agent opens the ones it makes;
+      // unpreloaded, the first of them in a session waited on its chunk behind the fallback.
+      CustomFeedPage.preload().catch(() => {})
+      // Every card links to authors, topics and projects; the first of those
+      // opened in a session used to pay the chunk and the fallback throttle.
+      EntityExplorer.preload().catch(() => {})
+      SearchCommand.preload().catch(() => {})
+      if (isDesktop()) {
+        // Load the reader from any card. The sidebar prepares its routes when shown.
+        PdfPages.preload().catch(() => {})
+        AgentPanel.preload().catch(() => {})
+        EditedReader.preload().catch(() => {})
+        // Chat links can open these routes before the sidebar has ever appeared.
+        ListsPage.preload().catch(() => {})
+        PublicListPage.preload().catch(() => {})
+        PublicPaperPage.preload().catch(() => {})
+        return
+      }
       // Settings is one tap from every screen, in the account menu. Fetched
       // on first visit instead, its chunk was what a deploy most often took
       // away from an open tab: a 404 on the chunk, the forced reload in
@@ -324,20 +451,44 @@ function AppContent() {
       // My lists is the account menu's other door; unpreloaded, its first
       // open slid in an empty page and filled it afterwards.
       ListsPage.preload().catch(() => {})
-      // Every card links to authors, topics and projects; the first of those
-      // opened in a session used to pay the chunk and the fallback throttle.
-      EntityExplorer.preload().catch(() => {})
+      // A paper's own page: the reader opens cited papers there (the Mac app's tray). Unpreloaded,
+      // the first one of a session travelled in empty and its card appeared after the travel.
+      PublicPaperPage.preload().catch(() => {})
       import('./components/reader/paper-reader.tsx').catch(() => {})
-      SearchCommand.preload().catch(() => {})
       // The palette hands a paper with no public page to the search page,
       // which opens it on arrival. Unpreloaded, the first one slid in an
       // empty page and showed the paper afterwards.
       SearchPage.preload().catch(() => {})
     }
-    const schedule = window.requestIdleCallback || (fn => setTimeout(fn, 0))
-    const timer = setTimeout(() => schedule(prefetch), 2500)
-    return () => clearTimeout(timer)
+    const timer = setTimeout(() => {
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(prefetch, { timeout: 1000 })
+      else fallback = setTimeout(prefetch, 0)
+    }, isDesktop() ? 0 : 2500)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      clearTimeout(fallback)
+      if (idle !== undefined) window.cancelIdleCallback(idle)
+    }
   }, [sessionUid])
+
+  // The first paper needs the same MathML font as later ones. Chromium can load the
+  // other bundled faces on demand, including scripts the user might never read.
+  useEffect(() => {
+    if (!isDesktop()) return
+    let idle: number | undefined
+    let fallback: ReturnType<typeof setTimeout> | undefined
+    const warm = () => {
+      import('./utils/temml-loader.ts').then(({ loadTemml }) => loadTemml())
+        .then(() => document.fonts.load('16px Temml')).catch(() => {})
+    }
+    if (window.requestIdleCallback) idle = window.requestIdleCallback(warm, { timeout: 1000 })
+    else fallback = setTimeout(warm, 0)
+    return () => {
+      clearTimeout(fallback)
+      if (idle !== undefined) window.cancelIdleCallback(idle)
+    }
+  }, [])
 
   useEffect(() => {
     if (sessionUid) return primeAIUses(sessionUid)
@@ -369,14 +520,20 @@ function AppContent() {
 
   return (
     <FeedProvider feedRouteActive={normalizedPathname === '/feed'}>
-    <SimilarFeedProvider onOpenPdf={openPdf} onSaveToList={openSaveModal}>
+    <ShellReaderContext value={Boolean(readerToolbar && pdfOpen?.route === location.key)}>
+    <SimilarFeedProvider kept={kept} keep={keep} onOpenPdf={openPdf} onSaveToList={openSaveModal}>
+    <AgentSession>
+      {/* Electron collects drag regions in document order. The title bar must
+          precede every control that cuts a clickable area out of it. */}
+      {isDesktop() && <div className="mac-titlebar" data-window-drag="" aria-hidden="true" />}
       <a className="skip-link" href="#main-content" onClick={handleSkipLinkClick}>
         {'Skip to content'}
       </a>
-      <RouteAnnouncer />
-      {/* The one place toasts render; anything calls `toast()` from 'sonner'. */}
-      <Toaster />
-      {showNavbar && <Navbar searchOpen={searchOpen} onOpenSearch={openSearch} onSearchSlot={setSearchSlot} />}
+      <RouteAnnouncer waitingForSession={isDesktop() && !showNavbar && !profileLoadError} />
+      {/* In the Mac app the bar becomes a sidebar with the window's controls
+          and a toolbar that keeps the feed tabs (desktop-sidebar.tsx). */}
+      {showFrame && isDesktop() && <DesktopSidebar onOpenEditor={openEditor} onOpenSearch={openSearch} onShow={prepareSidebarPages} />}
+      {showFrame && <Navbar shell={isDesktop()} searchOpen={searchOpen} onOpenSearch={openSearch} onSearchSlot={setSearchSlot} onToolbarSlot={setToolbarSlot} onReaderToolbar={setReaderToolbar} />}
       {/* Focus target for the skip link and for route changes (RouteAnnouncer).
           A div, not <main>: several routes render their own <main> inside. */}
       <div id="main-content" tabIndex={-1}>
@@ -388,9 +545,13 @@ function AppContent() {
           keeps the previous <Routes> element itself. `initial={false}` keeps
           the motion elements inside the first page from replaying their
           `initial` on the app's first render. */}
+      <ToolbarSlotContext.Provider value={toolbarSlot}>
       <PageTransitionCustomProvider value={pageTransitionCustom}>
-      <AnimatePresence mode="sync" initial={false} custom={pageTransitionCustom}>
-        <Routes location={location} key={routePageKey(location.pathname)}>
+      <PageStack route={location.key} sameVisit={sameVisit} kept={kept} keep={keep} custom={pageTransitionCustom}>
+        {/* The settings pages swap in place. In the Mac app they are toolbar
+            tabs, and each is its own route so a step between them moves as a
+            step between feeds does; Follows stays Discovery's, as it opens over it. */}
+        <Routes location={location} key={pageKey}>
           {/* The sign-in page is gone; the address still works for old links
               and bookmarks: the onboarding, with the sign-in dialog open. */}
           {/* The entry address, by its own route rather than the wildcard
@@ -442,8 +603,8 @@ function AppContent() {
             path="/lists/:listId?"
             element={
               <ProtectedRoute>
-                <PageTransition>
-                  <ListsPage key={user?.uid} onOpenPdf={openPdf} onEditPaper={(paper, finalFocus) => setSaveModal({ paper, finalFocus })} />
+                <PageTransition overReader={overReader}>
+                  <ListsPage key={user?.uid} visits={listVisits} onOpenPdf={openPdf} onEditPaper={(paper, finalFocus, organize) => setSaveModal({ paper, finalFocus, notesOnly: isDesktop() && !organize })} />
                 </PageTransition>
               </ProtectedRoute>
             }
@@ -484,7 +645,7 @@ function AppContent() {
             path="/feeds/:feedId"
             element={
               <ProtectedRoute>
-                <PageTransition>
+                <PageTransition overReader={overReader}>
                   <CustomFeedPage
                     onOpenPdf={openPdf}
                     onSaveToList={openSaveModal}
@@ -499,8 +660,8 @@ function AppContent() {
             path="/search"
             element={
               <ProtectedRoute>
-                <PageTransition>
-                  <SearchPage onSaveToList={openSaveModal} searchSlot={searchSlot} />
+                <PageTransition overReader={overReader}>
+                  <SearchPage navigationType={navigationType} onOpenPdf={openPdf} returnedPaper={returnedPaper} visits={searchVisits} onSaveToList={openSaveModal} searchSlot={searchSlot} />
                 </PageTransition>
               </ProtectedRoute>
             }
@@ -549,6 +710,48 @@ function AppContent() {
               </ProtectedRoute>
             }
           />
+          {/* The papers edited in the Mac app's editor, kept on that Mac; on
+              the web this address is an unknown one. */}
+          {isDesktop() && (
+            <Route
+              path="/editor"
+              element={
+                <ProtectedRoute>
+                  <PageTransition>
+                    <EditorProjectsPage key={user?.uid} onOpenEditor={openEditor} />
+                  </PageTransition>
+                </ProtectedRoute>
+              }
+            />
+          )}
+          {/* The app's own releases, for a developer the Worker confirmed in Preview.
+              The public app sends anyone else home; on the web the address is unknown. */}
+          {isDesktop() && (
+            <Route
+              path="/developer/releases"
+              element={developer ? (
+                <ProtectedRoute>
+                  <PageTransition>
+                    <DeveloperReleasesPage />
+                  </PageTransition>
+                </ProtectedRoute>
+              ) : <Navigate to="/feed" replace />}
+            />
+          )}
+          {/* The reader's own agents exist only in the Mac app; on the web
+              this address is an unknown one. */}
+          {isDesktop() && (
+            <Route
+              path="/settings/agents"
+              element={
+                <ProtectedRoute>
+                  <PageTransition>
+                    <SettingsPage page="agents" />
+                  </PageTransition>
+                </ProtectedRoute>
+              }
+            />
+          )}
           <Route
             path="/settings/notifications"
             element={
@@ -596,8 +799,12 @@ function AppContent() {
           <Route
             path="/explorer/:type/:id"
             element={
-              <PageTransition>
+              <PageTransition overReader={overReader}>
                 <EntityExplorer
+                  onOpenPdf={openPdf}
+                  returnedPaper={returnedPaper}
+                  visits={explorerVisits}
+                  publicationPages={publicationPages}
                   appChrome={showNavbar}
                   publicMode={!user}
                   onAuthRequired={requestAuthentication}
@@ -609,8 +816,13 @@ function AppContent() {
           <Route
             path="/public/entity/:type/:id"
             element={
-              <PageTransition>
+              <PageTransition overReader={overReader}>
                 <EntityExplorer
+                  appChrome={showNavbar}
+                  onOpenPdf={openPdf}
+                  returnedPaper={returnedPaper}
+                  visits={explorerVisits}
+                  publicationPages={publicationPages}
                   publicMode={!user}
                   onAuthRequired={requestAuthentication}
                   onSaveToList={user ? openSaveModal : requestAuthentication}
@@ -623,8 +835,9 @@ function AppContent() {
             path="/paper/:paperKey"
             element={
               <ReadablePaperRedirect>
-                <PageTransition>
+                <PageTransition overReader={overReader}>
                   <PublicPaperPage
+                    fromReader={overReader}
                     isAuthenticated={Boolean(user)}
                     onAuthRequired={requestAuthentication}
                     onOpenPdf={openPdf}
@@ -637,7 +850,7 @@ function AppContent() {
           <Route
             path="/public/list/:shareId"
             element={
-              <PageTransition>
+              <PageTransition overReader={overReader}>
                 <PublicListPage
                   buildPaperPath={getPublicPaperPath}
                   onAuthRequired={requestAuthentication}
@@ -654,17 +867,20 @@ function AppContent() {
             }
           />
         </Routes>
-      </AnimatePresence>
+      </PageStack>
       </PageTransitionCustomProvider>
+      </ToolbarSlotContext.Provider>
       </Suspense>
       </div>
 
       {user && searchMounted && (
         <Suspense fallback={null}>
-          <SearchCommand open={searchOpen} onOpenChange={setSearchOpen} finalFocus={searchOpenerRef} />
+          <SearchCommand open={searchOpen} onOpenChange={setSearchOpen} finalFocus={searchOpenerRef} readerPaperId={readerToolbar ? activePaper?.id : undefined} />
         </Suspense>
       )}
 
+      {/* Feed controls must precede reminders so CSS can anchor the stack to them. */}
+      <Toaster />
       <NudgeHost />
 
       <AnimatePresence>
@@ -686,23 +902,32 @@ function AppContent() {
       {/* Each overlay suspends on its own: while its chunk downloads (idle
           prefetch usually has it already) nothing flashes, and the rest of
           the screen stays interactive. */}
+      {/* The viewer reads the navigation too: it holds under a page opened from it and is
+          revealed on the way back (pdf-viewer.tsx). */}
+      <PageTransitionCustomProvider value={pageTransitionCustom}>
       <Suspense fallback={null}>
         {pdfOpen && (
-          <PDFViewer paper={pdfOpen.paper} menu={pdfOpen.menu} closeRef={pdfCloseRef} onClose={() => setPdfOpen(null)} />
+          <PDFViewer key={readerIdentity} readerToolbar={readerToolbar} paper={pdfOpen.paper} menu={pdfOpen.menu} initialView={pdfOpen.initialView} onPark={parkPdf} releaseRef={pdfReleaseRef}
+            onOrganize={user ? () => openSaveModal(pdfOpen.paper, 'reader') : undefined}
+            onReturnToFeed={pdfOpen.fromReference ? () => { void navigate('/feed', { replace: true }) } : undefined} closeRef={pdfCloseRef} onClose={closePdf} />
         )}
       </Suspense>
+      </PageTransitionCustomProvider>
 
       <Suspense fallback={null}>
         {saveModal && (
           <SaveToListModal
             paper={saveModal.paper}
+            notesOnly={saveModal.notesOnly}
             surface={saveModal.surface}
             finalFocus={saveModal.finalFocus}
             onClose={() => setSaveModal(null)}
           />
         )}
       </Suspense>
+    </AgentSession>
     </SimilarFeedProvider>
+    </ShellReaderContext>
     </FeedProvider>
   )
 }
@@ -728,15 +953,18 @@ function UserScopedAppContent() {
     if (scope.generation > 0) feedResumeMemory.clear()
   }, [scope.generation])
   return (
-    <FollowingProvider key={accountScopeKey(scope)}>
-      <FollowingUpdatesProvider>
-        <EmailNotificationsProvider>
-          <CustomFeedsProvider>
-            <AppContent />
-          </CustomFeedsProvider>
-        </EmailNotificationsProvider>
-      </FollowingUpdatesProvider>
-    </FollowingProvider>
+    // Inside the scope above, so an account change that closes Preview still counts as one.
+    <PreviewAccessGate>
+      <FollowingProvider key={accountScopeKey(scope)}>
+        <FollowingUpdatesProvider>
+          <EmailNotificationsProvider>
+            <CustomFeedsProvider>
+              {isDesktop() ? <DesktopNavigationProvider><DesktopPageMenu><AppContent /></DesktopPageMenu></DesktopNavigationProvider> : <AppContent />}
+            </CustomFeedsProvider>
+          </EmailNotificationsProvider>
+        </FollowingUpdatesProvider>
+      </FollowingProvider>
+    </PreviewAccessGate>
   )
 }
 

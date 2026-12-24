@@ -34,16 +34,31 @@ test('an author the route or the source paper identifies can be followed', () =>
   assert.equal(confirmed.follow?.id, 'https://openalex.org/A5023888391');
 });
 
-// Journal follows were retired: a source page offers no Follow. Its "Make it
-// a feed" still makes a feed of a journal, by its OpenAlex id. A repository's
+// The web still offers only "Make it a feed" for a journal. A repository's
 // firehose and the working-paper series OpenAlex types as journals make none
 // (D5). Source records shaped as OpenAlex returns them; the ids are real (AER
 // from `/sources/issn:0002-8282` on 2026-10-25).
-test('a source page offers no Follow', () => {
+test('the web source page offers no Follow', () => {
   assert.equal(explorerFollowEntity({
     type: 'source', routeId: 'S23254222', entity: { id: 'https://openalex.org/S23254222', type: 'journal' },
     authorIdentityUnverified: false, officialName: 'American Economic Review', displayName: 'American Economic Review',
   }), null);
+});
+
+test('desktop Follow requires a journal record with its own source id and title', () => {
+  const get = (id: string, type = 'journal', displayName = 'American Economic Review') => explorerFollowEntity({
+    desktop: true, type: 'source', routeId: 'S23254222', entity: { id, type },
+    authorIdentityUnverified: false, officialName: displayName, displayName,
+  });
+  assert.deepEqual(get('https://openalex.org/S23254222'), {
+    type: 'journal', id: 'S23254222', displayName: 'American Economic Review', source: 'openalex',
+  });
+  assert.equal(get('S23254222', 'journal', ' '), null);
+  assert.equal(get('S23254222', 'conference'), null);
+  assert.equal(get('S4306400194', 'repository'), null);
+  assert.equal(get('S4210171147'), null);
+  assert.equal(get('A45'), null);
+  assert.equal(get(''), null);
 });
 
 test('a journal page makes a feed of that journal; a repository or a working-paper series makes none', () => {

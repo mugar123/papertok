@@ -6,10 +6,10 @@ import type { Paper } from '../models/paper.ts';
 type Enrichment = OpenAlexEnrichment;
 type Entity = OpenAlexAuthor | OpenAlexInstitution | OpenAlexTopic;
 type RequestOptions = { language?: string; signal?: AbortSignal | null; throwOnError?: boolean; timeoutMs?: number; limit?: number; typeahead?: boolean };
-type EnrichmentOptions = RequestOptions & { onRequestFailed?: (ids: string[], error: unknown) => void };
+type EnrichmentOptions = RequestOptions & { retries?: number; onRequestFailed?: (ids: string[], error: unknown) => void };
 type InstitutionProminence = Pick<OpenAlexInstitution, 'ror' | 'works_count' | 'cited_by_count' | 'summary_stats'>;
 type InstitutionOptions = RequestOptions & { openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexPage<InstitutionProminence>>) => Promise<OpenAlexPage<InstitutionProminence>> };
-type WorksFilters = { peerReviewed?: boolean; category?: string; dateRange?: string };
+type WorksFilters = { peerReviewed?: boolean; category?: string; dateRange?: string; year?: number | null };
 type ImpactPeriod = ReturnType<typeof getRecentImpactPeriod>;
 // One work by id, or the one-work list a DOI with no path id is asked for as.
 type OpenAlexWorkOrPage = OpenAlexWork | OpenAlexPage<OpenAlexWork>;
@@ -25,7 +25,9 @@ export type RecentImpact = Partial<ReturnType<typeof calculateEntityRecentImpact
  */
 
 import { openAlexTypeaheadExpression } from './open-alex-search-query.ts';
-import { CATEGORIES } from '../data/categories.ts';
+import { authorIdentity, mergeAuthorIdentities } from '../utils/paper-author-identities.ts';
+import { mergeWorkInstitutions } from '../utils/paper-institutions.ts';
+import { CATEGORIES } from '../data/category-taxonomy.ts';
 import { areaKeyForCategory } from '../utils/area-accent.ts';
 import { openAlexLabelFilterForArea } from '../data/open-alex-areas.ts';
 import { OPENALEX_PEER_REVIEWED_FILTER, isListedWorkingPaperSeries } from '../utils/publication-status.ts';
@@ -39,14 +41,16 @@ import {
   getRecentImpactConfig,
   getRecentImpactPeriod,
 } from '../utils/entity-metadata.ts';
-import { OPENALEX_ENRICHMENT_SELECT, OPENALEX_WORK_SEARCH_FIELDS, doiPathId, formatOpenAlexWorkAsPaper, mapOpenAlexEnrichmentWork } from '../utils/open-alex-work.ts';
+import { MAX_ENRICHMENT_AUTHORS, OPENALEX_ENRICHMENT_SELECT, OPENALEX_WORK_SEARCH_FIELDS, doiPathId, formatOpenAlexWorkAsPaper, mapOpenAlexEnrichmentWork } from '../utils/open-alex-work.ts';
 import {
   getRorInstitution,
+  peekRorInstitution,
   mergeInstitutionWithRor,
   normalizeRorId,
   resolveRorInstitution,
   searchRorInstitutions,
 } from './ror-service.ts';
+import { isDesktop } from './desktop.ts';
 import {
   getInstitutionAuthorsFromCrossref,
   getInstitutionWorksFromCrossref,
@@ -68,6 +72,7 @@ import {
 } from '../utils/search-relevance.ts';
 
 const CACHE = new Map<string, Enrichment>();
+const enrichmentChanges = new EventTarget();
 const RECENT_IMPACT_CACHE = new Map<string, { data: RecentImpact; savedAt: number }>();
 const ENTITY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const ENTITY_STALE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -96,7 +101,7 @@ export function buildOpenAlexIdFilter(ids: unknown) {
  * started buffering inside the deadline. This one hands the response back
  * unread, so it needs the deadline to outlive the call the same way.
  */
-export async function fetchWithTimeout(url: string | URL, timeoutMs = 8000) {
+export async function fetchWithTimeout(url: string | URL, timeoutMs = 8000, retries?: number, { priority = false }: { priority?: boolean } = {}) {
   let hostname = '';
   try {
     hostname = new URL(url).hostname;
@@ -105,7 +110,7 @@ export async function fetchWithTimeout(url: string | URL, timeoutMs = 8000) {
   }
 
   if (hostname === 'api.openalex.org') {
-    return openAlexFetch(url, { timeoutMs, cacheTtlMs: 5 * 60 * 1000 });
+    return openAlexFetch(url, { timeoutMs, retries, cacheTtlMs: 5 * 60 * 1000, priority });
   }
 
   return fetch(url, withRequestDeadline({}, timeoutMs));
@@ -138,12 +143,60 @@ export function isOpenAlexEnrichmentId(id: unknown): boolean {
 
 // Reuse semantic/citation signals across sessions so a temporary outage does
 // not erase recommendation quality for papers the user has already encountered.
-function cachedEnrichment(id: string) {
+export function cachedEnrichment(id: string) {
   if (!CACHE.has(id)) {
-    const persisted = readOpenAlexPersistent<Enrichment>(`enrichment:${id}`, ENRICHMENT_CACHE_TTL_MS);
+    // Earlier patches omitted author ORCIDs, work institutions and affiliations.
+    const persisted = readOpenAlexPersistent<Enrichment>(`enrichment:v3:${id}`, ENRICHMENT_CACHE_TTL_MS);
     if (persisted && !persisted.stale) CACHE.set(id, persisted.data);
   }
   return CACHE.get(id);
+}
+
+// Only the reader follows the latest byline for a work. Each feed entry keeps
+// the citation and publication evidence returned for its own identifier.
+export function enrichmentStore(id: string, fallback: string) {
+  for (const key of [id, fallback]) {
+    if (!key) continue;
+    const entry = cachedEnrichment(key);
+    if (entry?.openAlexId) cachedEnrichment(`openalex:${entry.openAlexId}`);
+  }
+  return {
+    snapshot() {
+      const entry = CACHE.get(id) ?? CACHE.get(fallback);
+      return entry?.openAlexId ? CACHE.get(`openalex:${entry.openAlexId}`) ?? entry : entry;
+    },
+    subscribe(listener: () => void) {
+      if (!id) return () => {};
+      enrichmentChanges.addEventListener('change', listener);
+      return () => enrichmentChanges.removeEventListener('change', listener);
+    },
+  };
+}
+
+function authorIds(authors: Paper['authors']) {
+  return authors.flatMap(author => {
+    const { id, orcid } = authorIdentity(author);
+    return [id, orcid].filter((value): value is string => Boolean(value));
+  });
+}
+
+function mergeWorkAuthors(known: Paper['authors'], incoming: Paper['authors']) {
+  const identities = new Set(authorIds(incoming));
+  if (authorIds(known).every(id => identities.has(id))) return incoming;
+
+  // A partial byline can still identify authors omitted by the first response.
+  const authors = mergeAuthorIdentities(known, incoming);
+  const retained = new Set(authorIds(authors));
+  const additions = incoming.filter(author => {
+    if (typeof author === 'string') return false;
+    const ids = authorIds([author]);
+    if (!ids.length || ids.some(id => retained.has(id))) return false;
+    return !authors.some(existing => matchesAuthorName(
+      typeof existing === 'string' ? existing : existing.fullName || existing.name,
+      author.fullName || author.name,
+    ));
+  });
+  return additions.length ? [...authors, ...additions].slice(0, MAX_ENRICHMENT_AUTHORS) : authors;
 }
 
 // One work's enrichment, cached under every id the feed may look it up by,
@@ -152,9 +205,21 @@ function rememberEnrichment(work: OpenAlexWork, mapped = mapOpenAlexEnrichmentWo
   const remembered: Record<string, Enrichment> = {};
   if (!mapped) return remembered;
   const { arxivId, openAlexId, enrichment } = mapped;
+  // The other batch can have arrived via a different alias, even in a previous session.
+  const previous = cachedEnrichment(`openalex:${openAlexId}`);
+  enrichment.openAlexId = openAlexId;
+  if (previous?.institutions) {
+    enrichment.institutions = enrichment.institutions
+      ? mergeWorkInstitutions(previous.institutions, enrichment.institutions)
+      : previous.institutions;
+  }
+  if (previous?.authors) {
+    enrichment.authors = enrichment.authors
+      ? mergeWorkAuthors(previous.authors, enrichment.authors) : previous.authors;
+  }
   const remember = (id: string) => {
     CACHE.set(id, enrichment);
-    writeOpenAlexPersistent(`enrichment:${id}`, enrichment);
+    writeOpenAlexPersistent(`enrichment:v3:${id}`, enrichment);
     remembered[id] = enrichment;
   };
 
@@ -166,6 +231,7 @@ function rememberEnrichment(work: OpenAlexWork, mapped = mapOpenAlexEnrichmentWo
     .trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, '');
   if (workDoi) remember(`doi:${workDoi}`);
   remember(`openalex:${openAlexId}`);
+  enrichmentChanges.dispatchEvent(new Event('change'));
   return remembered;
 }
 
@@ -229,7 +295,7 @@ export async function enrichPapersBatch(arxivIds: string[], options: EnrichmentO
     let primaryFailed = false;
     let directError: unknown = null;
     try {
-      response = await fetchWithTimeout(url, options.timeoutMs ?? 10000);
+      response = await fetchWithTimeout(url, options.timeoutMs ?? 10000, options.retries);
       if (!response || !response.ok) primaryFailed = true;
     } catch (error) {
       directError = error;
@@ -361,7 +427,11 @@ export async function getAuthorProfileByOrcid(orcidId: string) {
 // (`works/doi:10.48550/arxiv.pmid:42774036`), which can only 404.
 function workUrlForReference(reference: ReturnType<typeof paperReferenceFor>) {
   if (!reference) return '';
-  if (reference.type === 'doi') return `https://api.openalex.org/works/doi:${reference.value}`;
+  if (reference.type === 'openalex') return `https://api.openalex.org/works/${reference.value}`;
+  if (reference.type === 'doi') {
+    const id = doiPathId(reference.value);
+    return id ? `https://api.openalex.org/works/${id}` : '';
+  }
   if (reference.type === 'pmid') return `https://api.openalex.org/works/pmid:${reference.value}`;
   return `https://api.openalex.org/works/doi:10.48550/arxiv.${reference.value.replace(/v\d+$/, '')}`;
 }
@@ -369,7 +439,7 @@ function workUrlForReference(reference: ReturnType<typeof paperReferenceFor>) {
 /**
  * The author a name names on a given paper, found through that paper's own
  * authorships on OpenAlex. `paperRef` is a paper reference
- * (`doi:…`, `pmid:…`, `arxiv:…`, or a bare arXiv id for older links).
+ * (`openalex:W…`, `doi:…`, `pmid:…`, `arxiv:…`, or a bare arXiv id for older links).
  *
  * A profile the paper confirms comes back `verified: true`; one found only by
  * the name (or the stub when nothing matched) does not, because a name is
@@ -400,6 +470,7 @@ export async function getAuthorProfileExact(authorName: string, paperRef: string
     // filter returned nothing -- so it was pure latency in front of the search
     // that could actually answer.
     const workUrl = workUrlForReference(reference);
+    if (!workUrl) return byName;
     const workResponse = await fetchWithTimeout(workUrl, 8000).catch(() => null);
 
     if (workResponse && workResponse.ok) {
@@ -427,9 +498,10 @@ export async function getAuthorProfileExact(authorName: string, paperRef: string
         // name search. The API address of the same author is built instead.
         const authorKey = String(bestMatch?.id || '').match(/A\d+$/i)?.[0]?.toUpperCase();
         if (bestMatch && authorKey) {
-           const profileResponse = await fetchWithTimeout(`https://api.openalex.org/authors/${authorKey}`, 10000);
-           if (profileResponse.ok) {
-              const author = await profileResponse.json() as OpenAlexAuthor;
+           const author = await fetchWithTimeout(`https://api.openalex.org/authors/${authorKey}`, 10000)
+             .then(response => response.ok ? response.json() as Promise<OpenAlexAuthor> : null)
+             .catch(() => null);
+           if (author) {
               return {
                 id: author.id,
                 display_name: author.display_name,
@@ -440,10 +512,21 @@ export async function getAuthorProfileExact(authorName: string, paperRef: string
                 institution: (author.last_known_institutions && author.last_known_institutions.length > 0)
                     ? author.last_known_institutions[0].display_name
                     : null,
+                ...(author.last_known_institutions && { last_known_institutions: author.last_known_institutions }),
+                ...(author.affiliations && { affiliations: author.affiliations }),
                 concepts: author.x_concepts ? author.x_concepts.slice(0, 5) : [],
                 verified: true,
               };
            }
+           // The paper establishes identity even when optional profile details are unavailable.
+           return {
+             id: `https://openalex.org/${authorKey}`,
+             display_name: bestMatch.display_name || authorName,
+             works_count: null,
+             cited_by_count: null,
+             h_index: null,
+             verified: true,
+           };
         }
         // The work named them but OpenAlex never linked an id to that
         // authorship. The search already in flight — from the name the reader
@@ -632,7 +715,7 @@ async function searchAuthorSuggestions(query: string, options: RequestOptions): 
   }
 }
 
-async function searchAuthorIndex(query: string, signal: AbortSignal): Promise<OpenAlexAuthor[]> {
+export async function searchAuthorIndex(query: string, signal: AbortSignal): Promise<OpenAlexAuthor[]> {
   const url = new URL('https://api.openalex.org/authors');
   // OpenAlex reads | as OR and an uppercase AND, OR or NOT as an operator;
   // without them, case and spacing do not change the answer, so variants
@@ -728,12 +811,13 @@ export async function searchAuthors(query: string, options: RequestOptions = {})
 type JournalAutocompleteRow = { id?: string; display_name?: string; hint?: string | null };
 
 /**
- * Journals by name, for the feed editor, in OpenAlex's order: one call to the
- * source autocomplete. The editor asks at every pause in typing, so the last
- * word is usually unfinished, and autocomplete matches it as a prefix where a
- * search does not ("physical rev" finds Physical Review Letters). The relay
- * also bills it as one list call instead of a ten-unit search. No name-score
- * filter as authors get: there it reranks a hundred namesakes.
+ * Journals by name, for the feed editor, search page and command palette, in
+ * OpenAlex's order: one call to the source autocomplete. The editor asks at
+ * every pause in typing, so the last word is usually unfinished, and
+ * autocomplete matches it as a prefix where a search does not ("physical rev"
+ * finds Physical Review Letters). The relay also bills it as one list call
+ * instead of a ten-unit search. No name-score filter as authors get: there it
+ * reranks a hundred namesakes.
  */
 export async function searchJournals(query: string, options: RequestOptions = {}): Promise<OpenAlexJournal[]> {
   // The same normalisation as the author index, so variants share one cached URL.
@@ -1035,7 +1119,7 @@ export async function searchConcepts(query: string, options: RequestOptions = {}
 }
 
 export function getLocalTopicEntity(id: string) {
-  const area = CATEGORIES[id as keyof typeof CATEGORIES];
+  const area = CATEGORIES[id];
   if (area) {
     return {
       id,
@@ -1130,17 +1214,29 @@ export async function findInstitution({ rorUrl, name, aliases = [] }: { rorUrl?:
  * a project's record is OpenAIRE's, not this cache's. Only a FRESH entry
  * qualifies — a stale one is `getEntityById`'s business, which revalidates.
  */
-export function peekEntity(type: string|undefined, id: string|undefined) {
+export function peekEntity(type: 'author', id: string | undefined): OpenAlexAuthor | null;
+export function peekEntity(type: string | undefined, id: string | undefined): Entity | null;
+export function peekEntity(type: string | undefined, id: string | undefined) {
   if (!id || (type !== 'author' && type !== 'institution')) return null;
   const cleanId = String(id).includes('/') ? String(id).split('/').pop()! : String(id);
   const cached = readOpenAlexPersistent<Entity>(`entity:${type}:${cleanId}`, ENTITY_CACHE_TTL_MS);
-  return cached && !cached.stale && cached.data ? cached.data : null;
+  if (!cached || cached.stale || !cached.data) return null;
+  // The saved OpenAlex snapshot may predate the current registry mapping.
+  // Match getEntityById, but leave the first lookup to a visible consumer.
+  if (type === 'institution' && isDesktop()) {
+    const institution = cached.data as OpenAlexInstitution;
+    if (institution.ror) {
+      const current = peekRorInstitution(institution.ror);
+      return current === undefined ? null : mergeInstitutionWithRor(institution, current);
+    }
+  }
+  return cached.data;
 }
 
 /**
  * Fetch entity metadata by ID
  */
-export async function getEntityById(type: string | undefined, id: string | undefined): Promise<Entity | null> {
+export async function getEntityById(type: string | undefined, id: string | undefined, { priority = false }: { priority?: boolean } = {}): Promise<Entity | null> {
   if (!id) return null;
   if (type === 'concept' || type === 'topic') {
     const localTopic = getLocalTopicEntity(id);
@@ -1172,7 +1268,7 @@ export async function getEntityById(type: string | undefined, id: string | undef
     const url = `https://api.openalex.org/institutions?filter=ror:${encodeURIComponent(rorUrl)}`;
     const rorPromise = getRorInstitution(rorUrl).catch(() => null);
     try {
-      const response = await fetchWithTimeout(url, 10000);
+      const response = await fetchWithTimeout(url, 10000, undefined, { priority });
       if (response.status === 404) return persistEntity(await rorPromise);
       if (!response.ok) throw new Error(`OpenAlex API error: ${response.status}`);
       const data = await response.json() as OpenAlexPage<OpenAlexInstitution>;
@@ -1216,7 +1312,7 @@ export async function getEntityById(type: string | undefined, id: string | undef
   const url = `https://api.openalex.org/${endpoint}/${cleanId}`;
   
   try {
-    const response = await fetchWithTimeout(url, 10000);
+    const response = await fetchWithTimeout(url, 10000, undefined, { priority });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`OpenAlex API error: ${response.status}`);
     let data = await response.json() as Entity;
@@ -1448,10 +1544,14 @@ export async function getEntityRecentImpact(type: string, entityOrId: string | (
   }
 }
 
-// What the entity screen waits before it paints without the list
-// (`ENTITY_PRIMARY_RENDER_BUDGET_MS`, entity-explorer.tsx). Every deadline below
-// is carved out of it.
-const ENTITY_SCREEN_BUDGET_MS = 7000;
+// What the Explorer screen waits before giving up on its primary list.
+// The Worker's own OpenAlex deadline is 8 s (`UPSTREAM_TIMEOUT_MS`), so cutting
+// an institution off at 3.5 s aborted cold queries (e.g. Royal Observatory at
+// ~4.5 s) just before the Worker finished and cached them, while Crossref
+// (~6 s) missed the remaining half-budget too. 9 s covers OpenAlex + transfer
+// and leaves ~5.75 s inside this budget for Crossref when OpenAlex stalls.
+export const ENTITY_SCREEN_BUDGET_MS = 15_000;
+const ENTITY_BACKGROUND_BUDGET_MS = 7_000;
 
 /**
  * Fetch works for a specific entity
@@ -1459,17 +1559,14 @@ const ENTITY_SCREEN_BUDGET_MS = 7000;
  * sortBy: 'cited_by_count:desc' or 'publication_date:desc'
  * filters: { category: string, peerReviewed: boolean, dateRange: string }
  */
-export async function getWorksByEntity(type: string|undefined, id: string|undefined, sortBy = 'cited_by_count:desc', page = 1, searchQuery = '', filters: WorksFilters = {}, entityName = '') {
+export async function getWorksByEntity(type: string|undefined, id: string|undefined, sortBy = 'cited_by_count:desc', page = 1, searchQuery = '', filters: WorksFilters = {}, entityName = '', { priority = false }: { priority?: boolean } = {}) {
   if (!id) return { papers: [], total: 0 };
 
-  // The screen cuts its own wait at 7000 ms (`ENTITY_PRIMARY_RENDER_BUDGET_MS`
-  // in entity-explorer.tsx), and OpenAlex used to be allowed all seven of them —
-  // so on an institution the Crossref fallback started AFTER the page had
-  // already given up, and the reader got the empty state on every institution
-  // OpenAlex was slow about. 3500 + 3250 leaves 250 ms of margin for the
-  // client's own queue.
   const startedAt = Date.now();
-  const primaryTimeoutMs = type === 'institution' ? 3500 : ENTITY_SCREEN_BUDGET_MS;
+  const budgetMs = priority ? ENTITY_SCREEN_BUDGET_MS : ENTITY_BACKGROUND_BUDGET_MS;
+  const primaryTimeoutMs = priority
+    ? (type === 'institution' ? 9_000 : 10_000)
+    : (type === 'institution' ? 3_500 : ENTITY_BACKGROUND_BUDGET_MS);
   
   const cleanId = id.includes('/') ? id.split('/').pop()! : id;
   const isRor = type === 'institution' && (id.includes('ror.org') || !cleanId.startsWith('I'));
@@ -1512,7 +1609,12 @@ export async function getWorksByEntity(type: string|undefined, id: string|undefi
     }
   }
   
-  let url = `https://api.openalex.org/works?filter=${filterParams}&sort=${sortBy}&per-page=30&page=${page}`;
+  // An author's `counts_by_year` counts works by publication year too, but
+  // OpenAlex computes it apart from this query and the two can disagree: on
+  // 2026-11-28 one author's 2024 was 150 there and 133 here.
+  if (filters.year) filterParams += `,publication_year:${filters.year}`;
+
+  let url = `https://api.openalex.org/works?filter=${filterParams}&sort=${sortBy}&per-page=30&page=${page}&select=${OPENALEX_WORK_SEARCH_FIELDS.join(',')}`;
   if (searchQuery) {
      url += `&search=${encodeURIComponent(searchQuery)}`;
   }
@@ -1534,6 +1636,7 @@ export async function getWorksByEntity(type: string|undefined, id: string|undefi
       persistentTtlMs: ENTITY_WORKS_CACHE_TTL_MS,
       staleIfError: true,
       persistentSlim: slimWorksPage,
+      priority,
     });
     if (data && data.papers) {
        return { papers: data.papers, total: data.total || 0 };
@@ -1542,9 +1645,10 @@ export async function getWorksByEntity(type: string|undefined, id: string|undefi
     console.error(`OpenAlex getWorksByEntity failed for ${type} ${id}`, err);
     if (type === 'institution') {
       try {
-        // Whatever is left of the screen's budget, never less than the 1500 ms
-        // below which asking is pointless.
-        const remainingMs = Math.max(1500, ENTITY_SCREEN_BUDGET_MS - (Date.now() - startedAt) - 250);
+        // Whatever is left of the screen's budget (capped at 8 s on a fast
+        // OpenAlex refusal), never less than the 1500 ms below which asking is
+        // pointless.
+        const remainingMs = Math.max(1500, Math.min(8_000, budgetMs - (Date.now() - startedAt) - 250));
         return await getInstitutionWorksFromCrossref(
           entityName,
           page,
@@ -1561,42 +1665,170 @@ export async function getWorksByEntity(type: string|undefined, id: string|undefi
   return { papers: [], total: 0 };
 }
 
+const AUTHORS_PER_PAGE = 30;
+const SOURCE_AUTHOR_GROUPS_LIMIT = 200;
+
+interface OpenAlexGroupEntry {
+  key?: string;
+  key_display_name?: string;
+  count?: number;
+}
+
+interface OpenAlexGroupPage {
+  group_by?: OpenAlexGroupEntry[];
+}
+
+const LATIN_FOLDS: Record<string, string> = {
+  ł: 'l', ø: 'o', đ: 'd', ð: 'd', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ı: 'i',
+};
+
+function normalizeAuthorSearch(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[łøđðßæœþı]/g, ch => LATIN_FOLDS[ch] ?? ch)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2010-\u2015\u2212'\u2018\u2019\u02bc.,-]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function matchesAuthorQuery(name: string, queryTokens: string[]) {
+  if (queryTokens.length === 0) return true;
+  const haystack = normalizeAuthorSearch(name);
+  const compact = haystack.replace(/ /g, '');
+  return queryTokens.every(token => haystack.includes(token) || compact.includes(token));
+}
+
+function slimSourceAuthorGroups(data: OpenAlexGroupPage | null | undefined) {
+  const seen = new Set<string>();
+  const groups: Array<{ id: string; name: string }> = [];
+  for (const entry of data?.group_by ?? []) {
+    const rawId = typeof entry?.key === 'string' ? entry.key.split('/').pop() ?? '' : '';
+    if (!/^A\d+$/.test(rawId) || seen.has(rawId)) continue;
+    seen.add(rawId);
+    groups.push({ id: rawId, name: typeof entry?.key_display_name === 'string' ? entry.key_display_name : '' });
+  }
+  return { groups };
+}
+
 /**
- * Fetch authors for a specific entity (e.g. institution or concept)
+ * Fetch authors for a specific entity (institution, topic, concept or source/journal).
  */
-export async function getAuthorsByEntity(type: string|undefined, id: string, page = 1, searchQuery = '', entityName = '') {
+export async function getAuthorsByEntity(type: string|undefined, id: string, page = 1, searchQuery = '', entityName = '', { priority = false }: { priority?: boolean } = {}) {
   if (!id || type === 'author') return { authors: [], total: 0 };
-  
+
   const cleanId = id.includes('/') ? id.split('/').pop()! : id;
+  if (!cleanId) return { authors: [], total: 0 };
+
+  // OpenAlex `/authors` has no source filter. Group the journal's works by author
+  // (up to OpenAlex's 200-group limit) and hydrate each 30-author page by ID,
+  // preserving the journal publication-count order within one shared deadline.
+  if (type === 'source') {
+    const startedAt = Date.now();
+    const totalBudgetMs = priority ? 11_000 : 7_000;
+    const groupParams = new URLSearchParams({
+      filter: `locations.source.id:${cleanId}`,
+      group_by: 'authorships.author.id',
+      'per-page': String(SOURCE_AUTHOR_GROUPS_LIMIT),
+    });
+    const groupUrl = `https://api.openalex.org/works?${groupParams}`;
+    try {
+      const grouped = await openAlexJson<ReturnType<typeof slimSourceAuthorGroups>, OpenAlexGroupPage>(groupUrl, {
+        timeoutMs: priority ? 9_000 : 5_000,
+        retries: 0,
+        cacheTtlMs: 5 * 60 * 1000,
+        persistentKey: `entity-source-authors-v1:${cleanId}`,
+        persistentTtlMs: ENTITY_WORKS_CACHE_TTL_MS,
+        staleIfError: true,
+        persistentSlim: slimSourceAuthorGroups,
+        priority,
+      });
+      const allGroups = grouped?.groups ?? [];
+      const normalizedQuery = normalizeAuthorSearch(searchQuery);
+      const queryTokens = normalizedQuery ? normalizedQuery.split(' ') : [];
+      const matched = queryTokens.length > 0
+        ? allGroups.filter(entry => matchesAuthorQuery(entry.name, queryTokens))
+        : allGroups;
+      const offset = (Math.max(1, page) - 1) * AUTHORS_PER_PAGE;
+      const pageIds = matched.slice(offset, offset + AUTHORS_PER_PAGE).map(entry => entry.id);
+      if (pageIds.length === 0) return { authors: [], total: matched.length };
+
+      const authorParams = new URLSearchParams({
+        filter: `ids.openalex:${pageIds.join('|')}`,
+        'per-page': String(pageIds.length),
+      });
+      const authorsUrl = `https://api.openalex.org/authors?${authorParams}`;
+      // Key by the exact IDs so refreshed groups never read an older page's slice.
+      const authorsCacheKey = `entity-authors-v3:source:${cleanId}:${pageIds.join('|')}`;
+      const remainingMs = Math.max(1_500, totalBudgetMs - (Date.now() - startedAt));
+      const data = await openAlexJson<ReturnType<typeof slimAuthorsPage>, OpenAlexPage<OpenAlexAuthor>>(authorsUrl, {
+        timeoutMs: remainingMs,
+        retries: 0,
+        cacheTtlMs: 5 * 60 * 1000,
+        persistentKey: authorsCacheKey,
+        persistentTtlMs: ENTITY_WORKS_CACHE_TTL_MS,
+        staleIfError: true,
+        persistentSlim: slimAuthorsPage,
+        priority,
+      });
+      const requested = new Set(pageIds);
+      const byId = new Map<string, ReturnType<typeof slimAuthorsPage>['authors'][number]>();
+      const extra: ReturnType<typeof slimAuthorsPage>['authors'] = [];
+      for (const author of data?.authors ?? []) {
+        if (!author?.id) continue;
+        const shortId = author.id.split('/').pop() ?? author.id;
+        if (requested.has(shortId) && !byId.has(shortId)) byId.set(shortId, author);
+        else extra.push(author);
+      }
+      const seenIds = new Set<string>();
+      const authors = [
+        ...pageIds.map(authorId => byId.get(authorId)).filter((author): author is NonNullable<typeof author> => Boolean(author)),
+        ...extra,
+      ].filter(author => {
+        if (seenIds.has(author.id)) return false;
+        seenIds.add(author.id);
+        return true;
+      });
+      return { authors, total: matched.length };
+    } catch (err) {
+      console.error(`OpenAlex getAuthorsByEntity failed for ${type} ${id}`, err);
+      throw err;
+    }
+  }
+
   const isRor = type === 'institution' && (id.includes('ror.org') || !cleanId.startsWith('I'));
-  
+
   let filterKey;
   if (type === 'institution') {
     filterKey = isRor ? 'last_known_institutions.ror' : 'last_known_institutions.id';
+  } else if (type === 'topic') {
+    filterKey = 'topics.id';
   } else {
     filterKey = 'x_concepts.id';
   }
-  
+
   const filterId = isRor ? (id.startsWith('http') ? id : `https://ror.org/${cleanId}`) : cleanId;
   const params = new URLSearchParams({
     filter: `${filterKey}:${filterId}`,
     sort: 'cited_by_count:desc',
-    'per-page': '30',
+    'per-page': String(AUTHORS_PER_PAGE),
     page: String(page),
   });
   if (searchQuery) params.set('search', searchQuery);
   const url = `https://api.openalex.org/authors?${params}`;
-  const authorsCacheKey = `entity-authors-v2:${type}:${cleanId}:${page}:${searchQuery.trim().toLowerCase()}`;
+  const authorsCacheKey = `entity-authors-v3:${type}:${cleanId}:${page}:${searchQuery.trim().toLowerCase()}`;
   
   try {
     const data = await openAlexJson<ReturnType<typeof slimAuthorsPage>, OpenAlexPage<OpenAlexAuthor>>(url, {
-      timeoutMs: 7000,
+      timeoutMs: priority ? 9_000 : 7_000,
       retries: 0,
       cacheTtlMs: 5 * 60 * 1000,
       persistentKey: authorsCacheKey,
       persistentTtlMs: ENTITY_WORKS_CACHE_TTL_MS,
       staleIfError: true,
       persistentSlim: slimAuthorsPage,
+      priority,
     });
     if (data && data.authors) {
        return { authors: data.authors, total: data.total || 0 };
@@ -1892,20 +2124,11 @@ export async function fetchPaperByArxivIdViaOpenAlex(arxivId: unknown, { timeout
  * interaction document as one made on the card. A paper opened by DOI keeps
  * the id the DOI list gave it.
  *
- * `priority` is for a reader waiting on the answer, as in search: the
- * request goes ahead of the feed's enrichment and followed-entity lookups in
- * the shared OpenAlex queue. It is not part of the cache key, so a request
- * already queued for the same URL is joined and keeps its place.
- *
- * `signal` cancels the request, and with it every caller that joined it in
- * flight; only search passes one. A paper page load that joined it fails with
- * it and offers its retry.
- *
  * `openAlexJson` is injectable for the test: the shared client binds
  * `globalThis.fetch` when the module loads, so swapping the global would not
  * reach it.
  */
-export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; priority?: boolean; signal?: AbortSignal; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
+export async function fetchPaperByWorkId(type: unknown, value: unknown, options: { timeoutMs?: number; openAlexJson?: (url: string, options: OpenAlexJsonOptions<OpenAlexWorkOrPage>) => Promise<OpenAlexWorkOrPage> } = {}) {
   const kind = String(type || '').toLowerCase();
   const clean = String(value || '').trim();
   const doi = kind === 'doi' ? normalizePublicDoi(clean) : '';
@@ -1926,8 +2149,6 @@ export async function fetchPaperByWorkId(type: unknown, value: unknown, options:
       timeoutMs: options.timeoutMs ?? 8000,
       retries: 0,
       cacheTtlMs: 5 * 60 * 1000,
-      priority: options.priority,
-      signal: options.signal,
     });
     const work = answer && 'results' in answer ? answer.results?.[0] : answer as OpenAlexWork | null;
     if (!work?.id) return null;
