@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { isPdfOnlyBuild, isUnreadableBuild, type EditorReaderBuild, type EditorReaderDocument, type EditorScope } from '../../models/latex-editor.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { startBackgroundLatexPdfSync } from '../../services/reader-latex-sync.ts';
 import { recoverReaderPassages } from '../../services/reader-passages-plan.ts';
@@ -137,7 +138,7 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     if (cached?.owner === owner && cached.pdfUrl) return cached.loaded;
     const answer = await latexEditor.readerPdf(target, buildId);
     if (!isCurrent()) return null;
-    if (!answer || answer.buildId !== buildId) throw new Error('The PDF for this version is no longer on this Mac. Choose My version for the newest.');
+    if (!answer || answer.buildId !== buildId) throw new Error(`The PDF for this version is no longer on ${thisComputer()}. Choose My version for the newest.`);
     const url = URL.createObjectURL(base64Blob(answer.pdfBase64, 'application/pdf'));
     const loaded = { buildId, rootFile: answer.rootFile, source: answer.source, hasPdf: true, builtAt: answer.builtAt, sourceRevision: answer.sourceRevision, doc: null, publication: answer.publication, annotationsRevision: answer.annotationsRevision };
     resources.current.get(buildId)?.urls.forEach(old => URL.revokeObjectURL(old));
@@ -234,7 +235,7 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
       if (!answer && !(build && isPdfOnlyBuild(build))) {
         if (selectPrepared) throw new Error('The saved build is no longer available. Update Reader again.');
         // Pruned by a newer build: say so, and learn which build there is now.
-        update(owner, previous => ({ ...previous, selected: previous.displayed, failureAttempt: asked, failedBuild: buildId, error: 'That version is no longer on this Mac. Choose My version for the newest.' }));
+        update(owner, previous => ({ ...previous, selected: previous.displayed, failureAttempt: asked, failedBuild: buildId, error: `That version is no longer on ${thisComputer()}. Choose My version for the newest.` }));
         refreshLatest();
         return;
       }

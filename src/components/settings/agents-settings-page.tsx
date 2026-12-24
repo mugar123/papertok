@@ -10,6 +10,7 @@ import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import type { AgentId, AgentProject, AgentStatus, AgentUsageWindow } from '../../models/agent-bridge.ts';
 import { agentBridge } from '../../services/agent-bridge.ts';
+import { fileManagerName, showInFileManagerLabel, thisComputer } from '../../services/desktop.ts';
 import { openExternalUrl } from '../../services/desktop-links.ts';
 import { AGENT_SITES, agentStateLabel, agentUsageView, agentVersionLine, usagePercentText, usageResetText, usageWindowName } from '../../utils/agent-display.ts';
 import { type AgentPermissions, saveAgentBinaryOverride, saveAgentSettings } from '../../utils/agent-settings.ts';
@@ -50,7 +51,7 @@ type OpenDialog =
 
 /** What a finished check found, in one sentence for the live region. */
 function checkSummary(list: AgentStatus[]) {
-  if (list.length === 0) return 'No agent found on this Mac.';
+  if (list.length === 0) return `No agent found on ${thisComputer()}.`;
   return list.map(status => `${AGENT_NAMES[status.id]}: ${agentStateLabel(status, false).text.toLowerCase()}.`).join(' ');
 }
 
@@ -106,7 +107,7 @@ function BridgeUnreachable({ onRetry }: { onRetry?: () => void }) {
         title="PaperTok could not look for your agents"
         actions={onRetry && <Button variant="outline" onClick={onRetry}><ArrowClockwise size={15} aria-hidden="true" />Check again</Button>}
       >
-        Nothing was checked on this Mac. Check again in a moment, or restart PaperTok if it keeps happening.
+        Nothing was checked on {thisComputer()}. Check again in a moment, or restart PaperTok if it keeps happening.
       </EmptyState>
     </section>
   );
@@ -124,7 +125,7 @@ function AgentsSection({ session, uid, onCheck }: { session: AgentSessionValue; 
   return (
     <section className="settings-section" aria-labelledby="settings-agents-heading">
       <div className="agent-settings-heading">
-        <SectionHeading id="settings-agents-heading" title="Agents" description="The agents PaperTok found on this Mac. They run here, with your own plan." />
+        <SectionHeading id="settings-agents-heading" title="Agents" description={`The agents PaperTok found on ${thisComputer()}. They run here, with your own plan.`} />
         <RowAction
           Icon={ArrowClockwise}
           label="Check again for agents"
@@ -207,7 +208,7 @@ function AgentRow({ id, status, checking, enabled, isDefault, override, onEnable
           </p>
         )}
         {settled && status.state === 'signed_out' && <SignInHint name={name} command={status.signInCommand} />}
-        {settled && status.state === 'not_installed' && !byHand && <p>Not found on this Mac. Install it, then check again.</p>}
+        {settled && status.state === 'not_installed' && !byHand && <p>Not found on {thisComputer()}. Install it, then check again.</p>}
         {settled && status.state === 'not_installed' && byHand && <p>Nothing runs at the path you set. Change it, or let PaperTok find {name}.</p>}
         {settled && status.state === 'error' && (
           <p>
@@ -365,7 +366,7 @@ function ProjectsSection({ session, uid }: { session: AgentSessionValue; uid: st
   const projects = session.projects;
   const created = (iso: string) => new Date(iso).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
   const reveal = (project: AgentProject) => {
-    agentBridge.revealProject({ uid, projectId: project.id }).catch(() => toastError('The folder could not be shown in Finder'));
+    agentBridge.revealProject({ uid, projectId: project.id }).catch(() => toastError(`The folder could not be shown in ${fileManagerName()}`));
   };
   // After a deletion: Rename on the project that took its place, else on the one before, else the heading.
   const focusAfterDelete = (index: number) => () => {
@@ -375,7 +376,7 @@ function ProjectsSection({ session, uid }: { session: AgentSessionValue; uid: st
   return (
     <section className="settings-section" aria-labelledby="settings-agent-projects-heading">
       <div className="agent-settings-heading">
-        <SectionHeading id="settings-agent-projects-heading" tabIndex={-1} title="Projects" description="Each project keeps its chats, notes and documents in a folder on this Mac." />
+        <SectionHeading id="settings-agent-projects-heading" tabIndex={-1} title="Projects" description={`Each project keeps its chats, notes and documents in a folder on ${thisComputer()}.`} />
         <RowAction ref={newProject} Icon={Plus} label="New project" aria-haspopup="dialog" onClick={() => setNaming(true)} />
       </div>
       <ul className="settings-list" id="settings-agent-projects">
@@ -416,8 +417,8 @@ function ProjectsSection({ session, uid }: { session: AgentSessionValue; uid: st
               >
                 Open
               </Button>
-              <Button variant="ghost" size="sm" aria-label={`Show in Finder: ${project.name}`} onClick={() => reveal(project)}>
-                <FolderOpen size={15} aria-hidden="true" />Show in Finder
+              <Button variant="ghost" size="sm" aria-label={`${showInFileManagerLabel()}: ${project.name}`} onClick={() => reveal(project)}>
+                <FolderOpen size={15} aria-hidden="true" />{showInFileManagerLabel()}
               </Button>
               {project.editable && (
                 <>

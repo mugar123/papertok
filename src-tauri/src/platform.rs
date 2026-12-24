@@ -214,14 +214,13 @@ fn wide(path: &Path) -> Vec<u16> {
 /// `&`, spaces, Unicode and long paths are passed literally with no shell expansion.
 #[cfg(windows)]
 pub(crate) fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
-    use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        ptr,
+    };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-        Storage::FileSystem::{
-            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            OPEN_EXISTING,
-        },
+        Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT},
         System::{Ioctl::FSCTL_SET_REPARSE_POINT, IO::DeviceIoControl},
     };
 
@@ -273,29 +272,23 @@ pub(crate) fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
     buffer.extend_from_slice(&0u16.to_le_bytes());
 
     fs::create_dir(link)?;
-    let link_wide = wide(link);
-    // SAFETY: `link_wide` is NUL-terminated; handle is closed before returning.
-    let handle = unsafe {
-        CreateFileW(
-            link_wide.as_ptr(),
-            FILE_GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            ptr::null_mut(),
-        )
+    // Open via std so paths longer than MAX_PATH automatically receive the `\\?\` prefix.
+    let file = match OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(link)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_dir(link);
+            return Err(error);
+        }
     };
-    if handle == INVALID_HANDLE_VALUE {
-        let error = io::Error::last_os_error();
-        let _ = fs::remove_dir(link);
-        return Err(error);
-    }
     let mut returned = 0u32;
-    // SAFETY: `buffer` is valid for `buffer.len()` bytes and `handle` is open.
+    // SAFETY: `buffer` is valid for `buffer.len()` bytes and `file` holds an open directory handle.
     let ok = unsafe {
         DeviceIoControl(
-            handle,
+            file.as_raw_handle(),
             FSCTL_SET_REPARSE_POINT,
             buffer.as_ptr() as *const c_void,
             buffer.len() as u32,
@@ -305,13 +298,8 @@ pub(crate) fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
             ptr::null_mut(),
         )
     };
-    let error = if ok == 0 {
-        Some(io::Error::last_os_error())
-    } else {
-        None
-    };
-    // SAFETY: `handle` is valid and owned by this function.
-    unsafe { CloseHandle(handle) };
+    let error = (ok == 0).then(io::Error::last_os_error);
+    drop(file);
     if let Some(error) = error {
         let _ = fs::remove_dir(link);
         return Err(error);

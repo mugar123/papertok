@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { ArrowsClockwise, Broadcast, SignIn, SignOut } from '@phosphor-icons/react';
 import type { EditorOverleafAccount, EditorOverleafProject, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../../models/latex-editor.ts';
 import { useOverleafAccount, type OverleafAccountState } from '../../hooks/use-overleaf-account.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { overleafFailure, readOverleafProjects } from '../../services/overleaf-account.ts';
 import { overleafProjectsAnswer } from '../../utils/profile-session-caches.ts';
@@ -55,7 +56,7 @@ function Account({ overleaf, busy, onSignOut }: { overleaf: OverleafAccountState
       ) : (
         <div className="le-overleaf-who">
           <p className="le-overleaf-name">{overleaf.account ? 'Not signed in' : 'Your Overleaf account could not be checked'}</p>
-          <p className="le-note-line">Sign-in opens Overleaf’s own page in a separate window. Your session is saved on this Mac.</p>
+          <p className="le-note-line">Sign-in opens Overleaf’s own page in a separate window. Your session is saved on {thisComputer()}.</p>
         </div>
       )}
       <div className="le-overleaf-actions">

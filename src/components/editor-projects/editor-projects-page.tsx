@@ -4,6 +4,7 @@ import { FolderOpen, MagnifyingGlass, PencilSimpleLine, X } from '@phosphor-icon
 import type { Paper } from '../../models/paper.ts';
 import { editorLibrary } from '../../services/editor-library.ts';
 import { useAuth } from '../../context/auth-context.tsx';
+import { desktopShortcut, showInFileManagerLabel, thisComputer } from '../../services/desktop.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { dayKey, dayLabel } from '../../utils/day-label.ts';
 import { PaperListRow } from '../lists/list-row.tsx';
@@ -102,7 +103,7 @@ export function EditorProjectsList({ state, slow, locale, onOpen, onReveal, onRe
   if (projects.length === 0) {
     return (
       <EmptyState icon art={<PencilSimpleLine size={28} />} title="No edited papers yet">
-        {'Open a paper in Editor to edit the LaTeX source of the original or My version. Edited papers stay on this Mac.'}
+        {`Open a paper in Editor to edit the LaTeX source of the original or My version. Edited papers stay on ${thisComputer()}.`}
       </EmptyState>
     );
   }
@@ -142,7 +143,7 @@ export function EditorProjectsList({ state, slow, locale, onOpen, onReveal, onRe
           />
           {query
             ? <Button variant="ghost" size="icon-sm" aria-label="Clear query" title="Clear query (Esc)" onClick={clear}><X size={14} aria-hidden="true" /></Button>
-            : <kbd aria-hidden="true">⌘ F</kbd>}
+            : <kbd aria-hidden="true">{desktopShortcut('⌘F')}</kbd>}
         </div>
         <Select
           items={ORDER_ITEMS}
@@ -191,7 +192,7 @@ export function EditorProjectsList({ state, slow, locale, onOpen, onReveal, onRe
                       onReveal={() => onReveal(paperKey)}
                       aside={!Number.isNaN(at.valueOf()) && <time className="edp-row-time" dateTime={at.toISOString()}>{`Edited ${clock.format(at)}`}</time>}
                       actions={(
-                        <Button variant="ghost" size="icon-sm" aria-label={`Show in Finder: ${title}`} title="Show in Finder" onClick={(event) => { event.stopPropagation(); onReveal(paperKey); }}>
+                        <Button variant="ghost" size="icon-sm" aria-label={`${showInFileManagerLabel()}: ${title}`} title={showInFileManagerLabel()} onClick={(event) => { event.stopPropagation(); onReveal(paperKey); }}>
                           <FolderOpen size={16} aria-hidden="true" />
                         </Button>
                       )}
@@ -233,7 +234,7 @@ export default function EditorProjectsPage({ onOpenEditor }: { onOpenEditor: (pa
     <main className="edp-page">
       <header className="edp-header">
         <h1>Editor</h1>
-        <p>Papers you edited on this Mac.</p>
+        <p>Papers you edited on {thisComputer()}.</p>
       </header>
       <EditorProjectsList
         state={state}

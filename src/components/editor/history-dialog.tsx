@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ClockCounterClockwise } from '@phosphor-icons/react';
 import type { EditorHistory } from '../../models/latex-editor.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { dayKey, dayLabel } from '../../utils/day-label.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.tsx';
@@ -142,7 +143,7 @@ export function HistoryDialog({ open, instant = false, finalFocus, onOpenChange,
               }}>Try again</Button>
             </div>
           )}
-          {versions?.length === 0 && <p className="le-history-note le-history-wide">No versions yet. Versions are kept on this Mac as the project is saved.</p>}
+          {versions?.length === 0 && <p className="le-history-note le-history-wide">No versions yet. Versions are kept on {thisComputer()} as the project is saved.</p>}
           {history && viewed && (
             <>
               <div className="le-history-versions" role="region" aria-label="Versions">

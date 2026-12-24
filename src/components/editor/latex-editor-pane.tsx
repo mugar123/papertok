@@ -4,6 +4,7 @@ import type { EditorFile, EditorOverleafStatus, EditorReaderAnnotationSnapshot, 
 import type { EditorReaderAnnotationSync } from '../../hooks/use-editor-reader-annotations.ts';
 import type { HighlightReadProblem } from '../../services/user-highlight-service.ts';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
+import { desktopShortcut, thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { buildReaderPreview, openReaderSource } from '../../services/reader-latex-sync.ts';
 import { warmOverleafProjects } from '../../services/overleaf-account.ts';
@@ -1180,7 +1181,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
           : null;
   // What the bar says about saving. It changes in place, without motion: it follows every keystroke.
   const saveLabel = readOnly ? { state: 'read-only', text: 'Read-only' }
-    : !keptOnMac ? { state: 'failed', text: 'Not kept on this Mac' }
+    : !keptOnMac ? { state: 'failed', text: `Not kept on ${thisComputer()}` }
       : conflicts.size > 0 ? { state: 'conflict', text: 'Waiting for your choice' }
       : saveState.kind === 'saving' ? { state: 'saving', text: 'Saving…' }
         : saveState.kind === 'failed' ? { state: 'failed', text: 'Not saved' }
@@ -1205,7 +1206,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
         meta={(
           <>
             <span>{SOURCE_NAMES[project.source]}</span>
-            {saveLabel.text && <span className="le-save-state" data-state={saveLabel.state} title="Edits save on this Mac as you type (⌘S saves at once)">
+            {saveLabel.text && <span className="le-save-state" data-state={saveLabel.state} title={`Edits save on ${thisComputer()} as you type (${desktopShortcut('⌘S')} saves at once)`}>
               {saveLabel.text}
             </span>}
           </>
@@ -1270,7 +1271,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
             {openPath !== null && openPath === project.rootFile && <span className="le-file-tag">main</span>}
             {sourceOpen && (
               <Button variant="ghost" size="icon-sm" className="le-source-find" onClick={() => editor.current?.find()}
-                aria-label="Find in source" aria-keyshortcuts="Meta+f" title="Find in source (⌘F)">
+                aria-label="Find in source" aria-keyshortcuts="Meta+f" title={`Find in source (${desktopShortcut('⌘F')})`}>
                 <MagnifyingGlass size={15} aria-hidden="true" />
               </Button>
             )}
@@ -1309,7 +1310,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
             <AlertDialogContent className="le-discard" overlayClassName="le-dialog-scrim">
               <AlertDialogTitle render={<h2 />}>Discard the set-aside drafts?</AlertDialogTitle>
               <AlertDialogDescription>
-                The drafts of {discarding} that were set aside for newer versions are deleted from this Mac. The text in the editor stays as it is.
+                The drafts of {discarding} that were set aside for newer versions are deleted from {thisComputer()}. The text in the editor stays as it is.
               </AlertDialogDescription>
               <div className="le-note-actions le-reconstruct-foot">
                 <Button variant="outline" onClick={() => setDiscarding(null)}>Cancel</Button>
@@ -1401,7 +1402,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
         <p className="le-foot-line" aria-hidden="true">{status}</p>
         {!keptOnMac && (
           <p className="le-foot-line le-error" role="alert">
-            Your unsaved edits are too large to keep on this Mac in case the app closes. They save to the project as usual; keep the app open until the bar says Saved.
+            Your unsaved edits are too large to keep on {thisComputer()} in case the app closes. They save to the project as usual; keep the app open until the bar says Saved.
           </p>
         )}
         {error && <p className="le-foot-line le-error" role="alert">{error}</p>}

@@ -6,6 +6,7 @@ import { motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { ArrowSquareOut, FolderOpen } from '@phosphor-icons/react';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { showInFileManagerLabel } from '../../services/desktop.ts';
 import { isDesktop } from '../../services/desktop.ts';
 import { getAbsoluteShareUrl, getPublicPaperUrl } from '../../utils/public-navigation.ts';
 import { copyText } from '../../utils/clipboard.ts';
@@ -58,7 +59,7 @@ export function ListRow({ meta, metaPlaceholder, title, titleLang, menuPaper, me
       <ContextMenuItem aria-keyshortcuts={paperShortcuts.open} onClick={onOpen}>
         <ArrowSquareOut size={15} />{onReveal ? 'Open in Editor' : menuPaper ? 'Open paper' : 'Open'}
       </ContextMenuItem>
-      {onReveal && <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />Show in Finder</ContextMenuItem>}
+      {onReveal && <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />{showInFileManagerLabel()}</ContextMenuItem>}
       {menuBeforeCopy?.()}
       {menuPaper && <PaperCopyItems paper={menuPaper} />}
       {menuItems?.(trigger)}

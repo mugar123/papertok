@@ -16,6 +16,7 @@ import type { requestAgentMcpAccess } from './agent-token.ts';
 import type { EditorPublicationCode, EditorReaderPublicationProgress, EditorScope } from '../models/latex-editor.ts';
 import { isEditorConversionRefusal } from '../models/latex-editor.ts';
 import { OFFER_WAIT_MS, readerBaseBuild, rememberReaderNativeBase, type ReaderAvailability, type ReaderOriginal } from './reader-version-publish.ts';
+import { thisComputer } from './desktop.ts';
 import { ReaderPublicationError } from './latex-editor.ts';
 import type { ReaderVersion } from '../utils/reader-version.ts';
 import { leavesVersionUnfinished, offeredReaderVersion, readerVersionText, unfinishedPlan } from '../utils/reader-version.ts';
@@ -871,7 +872,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
         unsaved.delete(chat.id);
         void loadThreads(projectId);
       },
-      () => deps.notify('This chat could not be saved on this Mac.'),
+      () => deps.notify(`This chat could not be saved on ${thisComputer()}.`),
     );
   };
 
@@ -968,7 +969,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
         const meta: StoredChat = { agent: thread.agent, ...(thread.sessionId ? { sessionId: thread.sessionId } : {}), ...(thread.paperKey ? { paperKey: thread.paperKey } : {}) };
         await deps.bridge.writeThread({ uid, projectId, thread: threadOf(chat, meta) });
       });
-      void guarded(written, () => { void loadThreads(projectId); }, () => deps.notify('This chat could not be saved on this Mac.'));
+      void guarded(written, () => { void loadThreads(projectId); }, () => deps.notify(`This chat could not be saved on ${thisComputer()}.`));
     }
   };
 
@@ -1499,7 +1500,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       (thread) => {
         if (file.stale || opening !== offerCheck || answeringHere() || state.projectId !== projectId) return;
         if (!thread) {
-          deps.notify('That chat is no longer on this Mac.');
+          deps.notify(`That chat is no longer on ${thisComputer()}.`);
           void loadThreads(projectId);
           return;
         }

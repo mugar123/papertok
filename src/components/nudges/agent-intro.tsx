@@ -4,6 +4,7 @@ import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { AGENT_NAMES, AgentSessionContext } from '../../context/agent-session-context.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import type { AgentId, AgentStatus } from '../../models/agent-bridge.ts';
+import { desktopShortcut, thisComputer, yourComputer } from '../../services/desktop.ts';
 import { openExternalUrl } from '../../services/desktop-links.ts';
 import { AGENT_SITES, agentStateLabel, agentVersionLine } from '../../utils/agent-display.ts';
 import { saveAgentSettings } from '../../utils/agent-settings.ts';
@@ -34,7 +35,7 @@ export default function AgentIntro({ open, onClose, onPresented }: Props) {
           <div>
             <DialogTitle ref={title} tabIndex={-1} className="agent-intro-title">Connect your agent</DialogTitle>
             <DialogDescription className="agent-intro-body">
-              Ask about a passage or edit LaTeX with an agent on your Mac, using your own plan.
+              Ask about a passage or edit LaTeX with an agent on {yourComputer()}, using your own plan.
             </DialogDescription>
           </div>
           <Petri pose="key" className="agent-intro-petri" />
@@ -67,7 +68,7 @@ function AgentChoice({ onClose }: { onClose: () => void }) {
     saveAgentSettings(uid, { defaultAgent: selected, enabledAgents: { [selected]: true } });
     onClose();
     toastForAccount(uid, `${name} is your default agent`, {
-      type: 'success', description: 'Press ⌘J in a paper to start a chat.',
+      type: 'success', description: `Press ${desktopShortcut('⌘J')} in a paper to start a chat.`,
     });
   }
 
@@ -88,10 +89,10 @@ function AgentChoice({ onClose }: { onClose: () => void }) {
           {state === 'ready' && selected !== 'antigravity' && (
             <>
               <span className="visually-hidden">{name} is ready. </span>
-              {disabled ? `This turns on ${name} for new chats on this Mac.` : 'Change this in Settings › Agents.'}
+              {disabled ? `This turns on ${name} for new chats on ${thisComputer()}.` : 'Change this in Settings › Agents.'}
             </>
           )}
-          {state === 'checking' && 'Looking for installed agents on this Mac…'}
+          {state === 'checking' && `Looking for installed agents on ${thisComputer()}…`}
           {state === 'unavailable' && `PaperTok couldn’t check ${name}. Try again in a moment.`}
           {state === 'not_installed' && `Install ${name} and sign in, then check again.`}
           {state === 'signed_out' && (command ? <>Run <code>{command}</code> in Terminal, then check again.</> : `Sign in to ${name} in Terminal, then check again.`)}

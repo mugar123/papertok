@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { ArrowsOut, BookOpen, Copy, FilePdf, FileText, WarningCircle } from '@phosphor-icons/react';
+import { thisComputer } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.tsx';
 import { useCopyNotice } from '../ui/use-copy-notice.ts';
@@ -299,7 +300,7 @@ export function LatexPreview({ view, onViewChange, build, building, file, shownF
             {restore.message}
           </EmptyState>
         ) : building ? (
-          <PreviewWait soon note="TeX is running on this Mac.">Building the PDF…</PreviewWait>
+          <PreviewWait soon note={`TeX is running on ${thisComputer()}.`}>Building the PDF…</PreviewWait>
         ) : (
           <EmptyState
             className="le-empty"
@@ -309,7 +310,7 @@ export function LatexPreview({ view, onViewChange, build, building, file, shownF
             title={build ? 'The build made no PDF' : 'No PDF built yet'}
           >
             {build ? 'TeX stopped before writing a PDF. The Errors tab lists what it reported.'
-              : 'Build PDF runs TeX on this Mac and shows the result here. Saving comes first.'}
+              : `Build PDF runs TeX on ${thisComputer()} and shows the result here. Saving comes first.`}
           </EmptyState>
         )}
       </TabsContent>
@@ -365,7 +366,7 @@ export function LatexPreview({ view, onViewChange, build, building, file, shownF
             art={<FileText size={26} aria-hidden="true" />}
             title={building ? 'Building the PDF' : 'No build yet'}
           >
-            {building ? 'TeX’s log appears here when the build finishes.' : 'Build PDF runs TeX on this Mac. Its full log appears here.'}
+            {building ? 'TeX’s log appears here when the build finishes.' : `Build PDF runs TeX on ${thisComputer()}. Its full log appears here.`}
           </EmptyState>
         ) : (
           <>

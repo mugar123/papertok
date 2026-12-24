@@ -3,6 +3,7 @@ import type { AgentSessionValue } from '../../context/agent-session-context.ts';
 import type { EditorReaderPublicationEvent, EditorReaderUndo, EditorScope } from '../../models/latex-editor.ts';
 import type { ReaderChangeReport } from '../../services/agent-session.ts';
 import type { FullText } from '../../utils/full-text.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { countPdfPassages, parseReaderBuild } from '../editor/editor-reader-document.ts';
 import { changedReaderPassage, type ReaderChangeLocation } from './reader-change-location.ts';
@@ -88,7 +89,7 @@ export function useReaderChangeMessages({ scope, publication, doc, pdfOnlyBuild,
     try {
       const answer = await latexEditor.readerDocument(target, prior);
       if (!lease.active || generation !== lease.publication || records.current.get(changeId) !== record || !record.comparison) return null;
-      if (!answer) return 'The previous Reader version is no longer available on this Mac.';
+      if (!answer) return `The previous Reader version is no longer available on ${thisComputer()}.`;
       if (answer.buildId !== prior) return 'The saved Reader version does not match this change.';
       record.location = changedReaderPassage(parseReaderBuild(answer, urls), after);
       record.comparison = undefined;

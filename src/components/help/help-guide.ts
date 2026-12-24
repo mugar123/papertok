@@ -1,5 +1,5 @@
 import type { Icon } from '@phosphor-icons/react';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop } from '../../services/desktop.ts';
 import {
   ArrowClockwise,
   ArrowLeft,
@@ -45,9 +45,10 @@ import {
 import { MAX_ACCOUNT_ENTITIES, MAX_ACCOUNT_KEYWORDS, MAX_CUSTOM_FEEDS, MAX_FEED_INGREDIENTS } from '../../utils/custom-feeds.ts';
 import type { AIUses } from '../../services/paper-rewrite-service.ts';
 
-// The Mac app draws a paper's options as a menu and a pane (feed/paper-menu.tsx), so the guide says so there.
+// The desktop app draws a paper's options as a menu and a pane (feed/paper-menu.tsx), so the guide says so there.
 const macApp = isDesktop();
 const externalIcon = macApp ? LinkSimple : ArrowSquareOut;
+const key = desktopShortcut;
 
 /**
  * What the Worker allows each account per day, as wrangler.toml sets it:
@@ -126,7 +127,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         `Saves the paper to Read later at once and offers Add to list in a message. Press again to take it out of Read later and every list; the message offers Undo. On a touch screen, holding the button for half a second opens the list picker instead. Taking the paper out of a public list, or adding it to one from the picker, updates that list’s public copy, and each update counts toward ${LIST_PUBLISHES_PER_DAY} public-list changes a day. Read later is never public.`,
         { allowance: 'publish-if-public', needsAccount: true }),
       entry('connections', 'Connections', Graph,
-        macApp ? 'Select a star to see its paper in Connections. Select a paper in that panel to see its actions, and select it again to open it. Back to citations returns to your place on the map. Press ⌘F to find a paper or author. Select a number to see papers grouped at that point. Pinch or double-click to zoom, and press ⌘0 to fit the map. List keeps your filters and compares years and citations. Select a star in List to locate that paper on the map. Right-click a paper to open it, centre the graph on it, save it or copy a citation.' : 'Shows the paper’s citation map when one is available. On a wide screen the map takes the abstract’s place until you press the button again. On a phone it opens as a sheet.',
+        macApp ? `Select a star to see its paper in Connections. Select a paper in that panel to see its actions, and select it again to open it. Back to citations returns to your place on the map. Press ${key('⌘F')} to find a paper or author. Select a number to see papers grouped at that point. Pinch or double-click to zoom, and press ${key('⌘0')} to fit the map. List keeps your filters and compares years and citations. Select a star in List to locate that paper on the map. Right-click a paper to open it, centre the graph on it, save it or copy a citation.` : 'Shows the paper’s citation map when one is available. On a wide screen the map takes the abstract’s place until you press the button again. On a phone it opens as a sheet.',
         { needsAccount: true }),
       entry('similar', 'Similar papers', Intersect,
         'Opens a feed of recommended papers like this one, in a full-screen layer. Go back to return to the card. Not shown on public paper pages.',
@@ -238,7 +239,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('viewer-contents', 'Contents', ListBullets,
         'Opens the paper’s outline while the text is shown. Pick a section to jump to it.'),
       entry('viewer-notes', 'Notes', NotePencil,
-        macApp ? 'Select text and right-click to highlight it or add a note. In Notes, New highlight marks the words you have selected or drag over next, and New note writes on the text or highlight you pick; press Esc when you finish. Write math between $ signs and save a note with ⌘↩. A note you have not saved stays in Notes until you sign out, reload or quit. Each highlight in Notes has Add note and Ask AI. Select a quote to return to its exact location. In chat, select the highlighted words to find them in the paper or use Undo to remove the highlight.'
+        macApp ? `Select text and right-click to highlight it or add a note. In Notes, New highlight marks the words you have selected or drag over next, and New note writes on the text or highlight you pick; press Esc when you finish. Write math between $ signs and save a note with ${key('⌘↩')}. A note you have not saved stays in Notes until you sign out, reload or quit. Each highlight in Notes has Add note and Ask AI. Select a quote to return to its exact location. In chat, select the highlighted words to find them in the paper or use Undo to remove the highlight.`
           : 'Opens the panel of your highlights and notes, with a count. Shows while the text is shown. Select text in the paper to add one.',
         { needsAccount: true }),
       ...(macApp ? [
@@ -248,7 +249,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           'Right-click a selection or a highlight and choose Ask AI about this, or choose Ask AI on a highlight in Notes. The chat opens with the passage attached, and you write the question. Choose Add note to keep the answer in Notes.',
           { allowance: 'agent', needsAccount: true }),
         entry('viewer-explain', 'Explain selection', Sparkle,
-          'Select text and right-click or press Shift+F10. Choose Explain selection (⌘J) to ask your agent. In a PDF this opens Text when the words match a single passage in the same version. Other PDF selections offer Copy selected text. Choose Add note below the answer to save it with the passage.',
+          `Select text and right-click or press Shift+F10. Choose Explain selection (${key('⌘J')}) to ask your agent. In a PDF this opens Text when the words match a single passage in the same version. Other PDF selections offer Copy selected text. Choose Add note below the answer to save it with the passage.`,
           { allowance: 'agent', needsAccount: true }),
       ] : []),
       entry('zotero-send', 'Send to Zotero', 'zotero',
@@ -282,7 +283,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('new-feed', 'New feed', Plus,
         'The plus after the tabs. Opens a form to name a feed and choose what goes in it.'),
       entry('search', 'Search', MagnifyingGlass,
-        macApp ? 'Press ⌘K or / for quick search. Select a result to open it. Press Enter or choose More results to see the full search.'
+        macApp ? `Press ${key('⌘K')} or / for quick search. Select a result to open it. Press Enter or choose More results to see the full search.`
           : 'Searches papers, authors, institutions, topics and projects. The keys / or Ctrl+K (⌘K on a Mac) open it from most screens.'),
     ],
   },
@@ -400,19 +401,19 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('tab-menu', 'Right-click or hold a feed tab', undefined,
         'Opens the tab’s menu: Edit feed, Move left, Move right and Delete feed. The Menu key or Shift+F10 opens it from a keyboard. The Feeds window in Settings, opened from Discovery, has buttons for the same.',
         { needsAccount: true }),
-      entry('search-key', macApp ? '⌘K and /' : '/ or Ctrl+K (⌘K)', undefined,
-        macApp ? '⌘K opens quick search. You can also press / when you’re outside a text field. Press Enter or choose More results to open Search.'
+      entry('search-key', macApp ? `${key('⌘K')} and /` : '/ or Ctrl+K (⌘K)', undefined,
+        macApp ? `${key('⌘K')} opens quick search. You can also press / when you’re outside a text field. Press Enter or choose More results to open Search.`
           : 'Opens search. The slash does nothing while you are typing in a field.',
         { needsAccount: true }),
       ...(macApp ? [
         entry('paper-keys', 'On a feed card', undefined,
-          'Press ⌘O to read, ⌘L to add or remove a favorite, ⇧⌘M to mark the paper read or unread, and ⌘G for Connections. ⌘S saves to Read later or opens the organizer if the paper is already saved.',
+          `Press ${key('⌘O')} to read, ${key('⌘L')} to add or remove a favorite, ${key('⇧⌘M')} to mark the paper read or unread, and ${key('⌘G')} for Connections. ${key('⌘S')} saves to Read later or opens the organizer if the paper is already saved.`,
           { needsAccount: true }),
         entry('reader-keys', 'In Reader', undefined,
-          'Switch to PDF with ⇧⌘P or to Text with ⇧⌘T when both are available. ⌘J opens or closes the agent panel.',
+          `Switch to PDF with ${key('⇧⌘P')} or to Text with ${key('⇧⌘T')} when both are available. ${key('⌘J')} opens or closes the agent panel.`,
           { needsAccount: true }),
         entry('paper-menu-keys', 'On a card or in Reader', undefined,
-          'With the menu closed, press ⌘I for paper information and ⇧⌘S to organize the paper. ⇧⌘C copies a link and ⌥⌘C copies the DOI when available. Export BibTeX with ⌥⌘B or RIS with ⌥⌘R. Press ⌥⌘Z to send to Zotero or connect your library. If Cite opens while PaperTok checks the connection, press Return once the Zotero button shows the action you want. These keys leave your typing and text selections alone.',
+          `With the menu closed, press ${key('⌘I')} for paper information and ${key('⇧⌘S')} to organize the paper. ${key('⇧⌘C')} copies a link and ${key('⌥⌘C')} copies the DOI when available. Export BibTeX with ${key('⌥⌘B')} or RIS with ${key('⌥⌘R')}. Press ${key('⌥⌘Z')} to send to Zotero or connect your library. If Cite opens while PaperTok checks the connection, press Return once the Zotero button shows the action you want. These keys leave your typing and text selections alone.`,
           { needsAccount: true }),
       ] : []),
       entry('paragraph-enter', 'Enter on a paragraph', undefined,

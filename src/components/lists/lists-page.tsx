@@ -1,5 +1,5 @@
 import { useDesktopPaperNotes } from '../../hooks/use-desktop-paper-notes.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, thisComputer } from '../../services/desktop.ts';
 import type { QuerySnapshot } from 'firebase/firestore';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
@@ -376,7 +376,7 @@ function useLibraryOrder(uid: string | undefined, listId?: string) {
         libraryChanges.dispatchEvent(new Event(key));
       });
     } catch {
-      toastError('The order could not be saved on this Mac.');
+      toastError(`The order could not be saved on ${thisComputer()}.`);
     }
   }
   return { order: saved.order, move };

@@ -2,6 +2,7 @@ import type { FormEvent } from 'react';
 import { useId, useRef, useState } from 'react';
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { AgentProjectBusyError } from '../../services/agent-session.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { agentBinaryPathProblem } from '../../utils/agent-settings.ts';
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from '../ui/alert-dialog.tsx';
 import { Button } from '../ui/button.tsx';
@@ -52,7 +53,7 @@ export function AgentPathDialog({ agentName, initial, onSave, onClosed }: {
       <DialogContent desktopInitialFocus={field} className="agent-settings-dialog">
         <DialogTitle>Path to {agentName}</DialogTitle>
         <DialogDescription>
-          The full path to the {agentName} program on this Mac. PaperTok checks that it runs when you save.
+          The full path to the {agentName} program on {thisComputer()}. PaperTok checks that it runs when you save.
         </DialogDescription>
         <form onSubmit={submit} noValidate>
           <div className="agent-settings-dialog-field">
@@ -118,7 +119,7 @@ export function ProjectRenameDialog({ name, onRename, onClosed }: {
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) requestClose(); }} onOpenChangeComplete={(next) => { if (!next) onClosed(); }}>
       <DialogContent desktopInitialFocus={field} className="agent-settings-dialog">
         <DialogTitle>Rename “{name}”</DialogTitle>
-        <DialogDescription>Its folder on this Mac takes the new name too.</DialogDescription>
+        <DialogDescription>Its folder on {thisComputer()} takes the new name too.</DialogDescription>
         <form onSubmit={submit} noValidate>
           <div className="agent-settings-dialog-field">
             <Label htmlFor={fieldId}>Name</Label>
@@ -185,7 +186,7 @@ export function ProjectDeleteDialog({ name, onDelete, focusAfterDelete, onClosed
       <AlertDialogContent desktopInitialFocus={cancelRef} className="agent-settings-dialog" aria-busy={busy || undefined} finalFocus={() => (deleted.current && focusAfterDelete()) || true}>
         <AlertDialogTitle render={<h2 />}>Delete “{name}”?</AlertDialogTitle>
         <AlertDialogDescription>
-          Its chats, its notes and the copies of its documents are deleted from this Mac. Your original files stay where they are, and lists and feeds your agent made stay in your account.
+          Its chats, its notes and the copies of its documents are deleted from {thisComputer()}. Your original files stay where they are, and lists and feeds your agent made stay in your account.
         </AlertDialogDescription>
         <p className="agent-settings-dialog-error" role="alert">{error}</p>
         <div className="agent-settings-dialog-actions">

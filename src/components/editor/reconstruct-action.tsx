@@ -3,6 +3,7 @@ import { Sparkle } from '@phosphor-icons/react';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import type { EditorReconstruction, EditorScope } from '../../models/latex-editor.ts';
 import type { FullText } from '../../utils/full-text.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
@@ -107,7 +108,7 @@ export function ReconstructAction({ scope, source, onPrepared }: {
         <DialogContent className="le-reconstruct-dialog" overlayClassName="le-dialog-scrim" desktopInitialFocus={heading}>
           <DialogTitle ref={heading} tabIndex={-1}>Rebuild this paper as LaTeX?</DialogTitle>
           <DialogDescription>
-            {agentName} rewrites the paper’s full text, as PaperTok loaded it, into a LaTeX project on this Mac, with the paper’s images copied in. It works in the chat beside the editor, on your own plan.
+            {agentName} rewrites the paper’s full text, as PaperTok loaded it, into a LaTeX project on {thisComputer()}, with the paper’s images copied in. It works in the chat beside the editor, on your own plan.
           </DialogDescription>
           <ul className="le-reconstruct-points">
             <li>PaperTok found no LaTeX source for this paper. That does not tell why: the authors may not have shared it, or it may be somewhere PaperTok does not look.</li>

@@ -629,4 +629,43 @@ mod tests {
         assert_eq!(folder_name(".hidden\ttitle."), "hidden title");
         assert!(folder_name(&"palabra ".repeat(80)).len() <= NAME_BYTES);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junction_handles_percent_vars_and_long_paths() {
+        let temporary = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let base = temporary
+            .path()
+            .join("café & %TEMP%")
+            .join("nested_segment_".repeat(6));
+        files::private_dir(&base).unwrap();
+        let root = project(&base);
+        let library = base.join("papers");
+        let long_title = "palabra ".repeat(80);
+        let folder = arrange(&library, "arxiv:long", &paper(&long_title), &root, &[]).unwrap();
+        let junction = folder.join(SOURCE);
+        assert!(
+            junction.to_string_lossy().len() > 260,
+            "expected junction path longer than MAX_PATH: {}",
+            junction.display()
+        );
+        let target = fs::read_link(&junction).unwrap();
+        assert!(
+            target.to_string_lossy().contains("%TEMP%"),
+            "junction target must preserve literal %TEMP%: {}",
+            target.display()
+        );
+        fs::write(junction.join("main.tex"), "Edited through long junction").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("main.tex")).unwrap(),
+            "Edited through long junction"
+        );
+        // Removing the junction must not delete the original project files.
+        link_source(&folder, SOURCE, None).unwrap();
+        assert!(!exists(&junction));
+        assert_eq!(
+            fs::read_to_string(root.join("main.tex")).unwrap(),
+            "Edited through long junction"
+        );
+    }
 }

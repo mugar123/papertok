@@ -1,6 +1,7 @@
 import type { AgentId, AgentStatus } from '../../models/agent-bridge.ts';
 import type { AgentReplyMessage } from '../../models/agent-thread.ts';
 import { AGENT_NAMES } from '../../context/agent-session-context.ts';
+import { thisComputer } from '../../services/desktop.ts';
 import { editorSourceWrite } from '../../utils/agent-tools.ts';
 import { leavesVersionUnfinished } from '../../utils/reader-version.ts';
 
@@ -75,7 +76,7 @@ export function agentAvailability(agents: { status: 'checking' | 'ready' | 'fail
       tone: 'red',
       glyph: 'warning',
       title: 'PaperTok could not look for your agents',
-      body: 'Nothing was checked on this Mac. Check again in a moment.',
+      body: `Nothing was checked on ${thisComputer()}. Check again in a moment.`,
       actions: [CHECK],
       lock: 'No agent to ask yet',
     };
@@ -83,7 +84,7 @@ export function agentAvailability(agents: { status: 'checking' | 'ready' | 'fail
   return {
     tone: 'neutral',
     glyph: 'chat',
-    title: 'No agent on this Mac yet',
+    title: `No agent on ${thisComputer()} yet`,
     body: 'Install Claude Code, Codex or Antigravity and sign in to it. PaperTok finds it on its own.',
     actions: [CHECK],
     lock: 'Set up an agent to ask about this paper',
@@ -127,7 +128,7 @@ export function turnFailureView(reply: AgentReplyMessage, agents: AgentStatus[],
       return {
         tone: 'neutral',
         glyph: 'chat',
-        title: `${name} is not on this Mac`,
+        title: `${name} is not on ${thisComputer()}`,
         body: 'PaperTok could not find it to start it. Install it, or check again if you moved it.',
         actions: [CHECK],
       };

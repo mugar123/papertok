@@ -8,6 +8,7 @@ import type { AgentDocument, AgentProject, AgentProjectDocuments, AgentThreadSum
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { openedWriteState } from '../../utils/agent-open-seed.ts';
 import { paperAccents, removedWrites } from '../../utils/agent-tools.ts';
+import { fileManagerName, showInFileManagerLabel, showProjectInFileManagerLabel, thisComputer, trashName } from '../../services/desktop.ts';
 import { copyText } from '../../utils/clipboard.ts';
 import { finderSize, homeShort } from '../../utils/finder-format.ts';
 import { Button } from '../ui/button.tsx';
@@ -45,7 +46,7 @@ export function ProjectMenuItems({ project, onOpen, onReveal, onRename, onDelete
 }) {
   return <>
     <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={onOpen}><Folder size={15} />Open project</ContextMenuItem>
-    {onReveal && <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />Show in Finder</ContextMenuItem>}
+    {onReveal && <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />{showInFileManagerLabel()}</ContextMenuItem>}
     <ContextMenuCopy value={project.name}>Copy project name</ContextMenuCopy>
     {project.editable && <ContextMenuItem aria-keyshortcuts="Meta+E" onClick={onRename}><PencilSimple size={15} />Rename project</ContextMenuItem>}
     {project.editable && onDelete && <ContextMenuItem aria-keyshortcuts="Meta+Backspace" onClick={onDelete}><Trash size={15} />Delete project…</ContextMenuItem>}
@@ -246,7 +247,7 @@ export default function AgentProjectsWindow({ session, locale, initialProjectId,
 
   const reveal = (id: string) => {
     const startedAt = actionStart();
-    session.revealProject(id).catch(() => toastError('The folder could not be shown in Finder.', { startedAt }));
+    session.revealProject(id).catch(() => toastError(`The folder could not be shown in ${fileManagerName()}.`, { startedAt }));
   };
   const named = projects.filter(candidate => candidate.editable);
   const fixed = projects.filter(candidate => !candidate.editable);
@@ -402,7 +403,7 @@ export default function AgentProjectsWindow({ session, locale, initialProjectId,
                           onClick={() => reveal(viewed)}
                         >
                           <FolderOpen size={16} aria-hidden="true" />
-                          Show in Finder
+                          {showInFileManagerLabel()}
                         </Button>
                         <Button
                           variant="ghost"
@@ -637,7 +638,7 @@ function ChatReading({ projectId, thread, session, when, onBack, onLeaveTo }: {
             <Button variant="outline" size="sm" onClick={stored.retry}>Retry</Button>
           </div>
         )}
-        {!isOpen && stored.status === 'ready' && !stored.value && <p className="agp-reading-none" role="alert">That chat is no longer on this Mac.</p>}
+        {!isOpen && stored.status === 'ready' && !stored.value && <p className="agp-reading-none" role="alert">That chat is no longer on {thisComputer()}.</p>}
         {messages && messages.length === 0 && <p className="agp-reading-none">This chat has nothing saved to show.</p>}
         {messages && messages.length > 0 && (
           <AgentTranscript messages={messages} links={links} onOpenWrite={write => onLeaveTo(write.path, openedWriteState(write))} />
@@ -712,7 +713,7 @@ function ProjectNotes({ projectId, session }: { projectId: string; session: Agen
     <div className="agp-notes">
       <Label htmlFor={fieldId}>Notes</Label>
       <p id={hintId} className="agp-hint">
-        Your agent reads these notes at the start of every chat in this project. They stay on this Mac until a chat sends them to your agent.
+        Your agent reads these notes at the start of every chat in this project. They stay on {thisComputer()} until a chat sends them to your agent.
       </p>
       <Textarea
         id={fieldId}
@@ -788,8 +789,8 @@ function ProjectDocuments({ projectId, session, listing, onReveal }: {
     session.removeProjectDocument(projectId, document.name).then((answer) => {
       focusAt.current = index;
       listing.replace(answer);
-      toastForAccount(startedAt, `Moved ${document.name} to the Trash`, { type: 'success' });
-    }, () => toastError('That document could not be moved to the Trash.', { startedAt })).finally(() => setRemoving(null)).catch(() => undefined);
+      toastForAccount(startedAt, `Moved ${document.name} to the ${trashName()}`, { type: 'success' });
+    }, () => toastError(`That document could not be moved to the ${trashName()}.`, { startedAt })).finally(() => setRemoving(null)).catch(() => undefined);
   };
 
   const documents = listing.value?.documents ?? [];
@@ -825,10 +826,10 @@ function ProjectDocuments({ projectId, session, listing, onReveal }: {
               <li key={document.name} className="agp-row agp-doc" data-new={fresh.has(document.name) ? '' : undefined}
                 {...menu('Document actions', (trigger, afterClose) => <>
                   <ContextMenuCopy value={document.name}>{document.kind === 'folder' ? 'Copy folder name' : 'Copy file name'}</ContextMenuCopy>
-                  <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />Show project in Finder</ContextMenuItem>
+                  <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={onReveal}><FolderOpen size={15} />{showProjectInFileManagerLabel()}</ContextMenuItem>
                   <ContextMenuItem aria-keyshortcuts="Meta+Backspace" disabled={removing === document.name}
                     onClick={() => afterClose(() => trigger.querySelector<HTMLButtonElement>('.agp-row-tool')?.click())}>
-                    <Trash size={15} />Move to the Trash
+                    <Trash size={15} />Move to the {trashName()}
                   </ContextMenuItem>
                 </>)}>
                 <Icon size={16} className="agp-doc-icon" aria-hidden="true" />
@@ -839,8 +840,8 @@ function ProjectDocuments({ projectId, session, listing, onReveal }: {
                   variant="ghost"
                   size="icon-sm"
                   className="agp-row-tool"
-                  aria-label={`Move ${document.name} to the Trash`}
-                  title="Move to the Trash"
+                  aria-label={`Move ${document.name} to the ${trashName()}`}
+                  title={`Move to the ${trashName()}`}
                   disabled={removing === document.name}
                   focusableWhenDisabled
                   onClick={() => remove(document, index)}

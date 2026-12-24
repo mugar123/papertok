@@ -5,6 +5,7 @@ import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { NO_PROJECT_ID, type AgentDocument, type AgentProject } from '../../models/agent-bridge.ts';
 import type { EditorProject, EditorScope } from '../../models/latex-editor.ts';
+import { fileManagerName, showInFileManagerLabel, showProjectInFileManagerLabel, thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { finderSize, homeShort } from '../../utils/finder-format.ts';
 import AgentProjectsWindow from '../agent/agent-projects-window.tsx';
@@ -316,8 +317,8 @@ function ProjectDocuments({ session, project, visits, onManage }: {
               <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={() => onManage(trigger)}><Folders size={15} />Manage documents…</ContextMenuItem>
               <ContextMenuCopy value={document.name}>{document.kind === 'folder' ? 'Copy folder name' : 'Copy file name'}</ContextMenuCopy>
               <ContextMenuItem aria-keyshortcuts="Shift+Meta+R" onClick={() => {
-                session.revealProject(project.id).catch(() => toastError('The project folder could not be shown in Finder.'));
-              }}><FolderOpen size={15} />Show project in Finder</ContextMenuItem>
+                session.revealProject(project.id).catch(() => toastError(`The project folder could not be shown in ${fileManagerName()}.`));
+              }}><FolderOpen size={15} />{showProjectInFileManagerLabel()}</ContextMenuItem>
             </>);
             return (
               <li key={document.name} className="le-file le-rail-row le-rail-row--still" title={document.name} tabIndex={actions && 0} {...actions}>
@@ -350,11 +351,11 @@ function SourceFolder({ scope }: { scope: EditorScope }) {
       <ContextMenuReveal scope={scope} />
       {folder && <ContextMenuCopy value={folder}>Copy folder path</ContextMenuCopy>}
     </>)}>
-      <span className="le-label">On this Mac</span>
+      <span className="le-label">On {thisComputer()}</span>
       {folder && <p className="le-rail-path" title={folder}>{homeShort(folder)}</p>}
       <Button variant="outline" size="sm" onClick={() => revealEditorProject(scope)}>
         <FolderOpen size={15} aria-hidden="true" />
-        Show in Finder
+        {showInFileManagerLabel()}
       </Button>
     </div>
   );
