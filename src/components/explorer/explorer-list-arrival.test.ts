@@ -37,7 +37,7 @@ function observePageEnds(t: TestContext) {
   };
 }
 
-function renderExplorer(loaded: Awaited<ReturnType<typeof loadEntityExplorer>>) {
+function renderExplorer(loaded: Awaited<ReturnType<typeof loadEntityExplorer>>, session: { visits?: ReturnType<typeof createSessionCache>; publicationPages?: ReturnType<typeof createSessionCache> } = {}) {
   const { Explorer, contexts, CustomFeedsContext } = loaded;
   const values: Record<string, unknown> = {
     AuthContext: { user: null },
@@ -50,7 +50,7 @@ function renderExplorer(loaded: Awaited<ReturnType<typeof loadEntityExplorer>>) 
   let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
     createElement(BrowserRouter, null,
       createElement(Routes, null, createElement(Route, {
-        path: '/explorer/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode: false }),
+        path: '/explorer/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), ...session, publicMode: false }),
       }))));
   for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
     if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
@@ -186,4 +186,101 @@ test('inserting a more cited paper preserves an existing row, its keyboard focus
   assert.equal(document.activeElement === first, true);
   assert.equal(within(row).getByRole('button', { name: /^Authors:/ }).getAttribute('aria-expanded'), 'true');
   assert.equal(inserted.closest('.list-row')?.hasAttribute('data-arriving'), true);
+});
+
+/** Each row's title or name with the step it arrives on, or null when it stays still. */
+const arrivals = (container: HTMLElement, rows: string, name: string) => [...container.querySelectorAll<HTMLElement>(rows)]
+  .map(row => [row.querySelector(name)?.textContent, row.hasAttribute('data-arriving') ? row.style.getPropertyValue('--arrival-step') : null]);
+
+function onDesktop(t: TestContext) {
+  localStorage.clear();
+  sessionStorage.clear();
+  Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } });
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: { zoomFactor: () => 1, invoke: async () => ({ value: null }), listen: () => () => {} } });
+  t.after(() => {
+    Reflect.deleteProperty(document, 'fonts');
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+  });
+}
+
+test('on desktop a further page of papers cascades like the first, while a new order and a return stay still', async t => {
+  onDesktop(t);
+  const enterPageEnd = observePageEnds(t);
+  const entity = { id: 'https://openalex.org/A999918392', display_name: 'Test Person', works_count: 60, cited_by_count: 100 };
+  const work = (index: number) => ({
+    id: `https://openalex.org/W991840${index}`, title: `Test Paper ${index}`, display_name: `Test Paper ${index}`,
+    publication_date: `202${index}-01-01`, publication_year: 2020 + index, cited_by_count: 100 - index, type: 'article',
+    authorships: [{ author: { id: entity.id, display_name: entity.display_name } }],
+  });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/authors/A999918392')) return Response.json(entity);
+    const sort = url.searchParams.get('sort');
+    if (url.pathname.endsWith('/works') && sort) {
+      if (url.searchParams.get('page') === '2') return Response.json({ results: [work(3), work(4), work(5)], meta: { count: 60 } });
+      // Ordered by date, the first page has nothing to show and the list asks for the next one itself.
+      return Response.json({ results: sort.startsWith('publication_date') ? [] : [work(1), work(2)], meta: { count: 60 } });
+    }
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await loaded.close(); });
+  window.history.replaceState({ usr: { entity, entityType: 'author' }, key: 'desktop-papers' }, '', '/explorer/author/A999918392');
+  const session = { visits: createSessionCache(), publicationPages: createSessionCache() };
+  const { container } = renderExplorer(loaded, session);
+  const rows = () => arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn');
+  await screen.findByRole('button', { name: 'Test Paper 1' });
+  const first = [['Test Paper 1', '0'], ['Test Paper 2', '1']];
+  assert.deepEqual(rows(), first);
+
+  await enterPageEnd();
+  await screen.findByRole('button', { name: 'Test Paper 5' });
+  const both = [...first, ['Test Paper 3', '0'], ['Test Paper 4', '1'], ['Test Paper 5', '2']];
+  assert.deepEqual(rows(), both, 'the new rows start their own cascade and the shown ones keep their place');
+
+  cleanup();
+  const returned = renderExplorer(loaded, session);
+  await within(returned.container).findByRole('button', { name: 'Test Paper 5' });
+  assert.deepEqual(arrivals(returned.container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    both.map(([title]) => [title, null]), 'rows restored by Back stay still');
+
+  fireEvent.click(within(returned.container).getByRole('combobox', { name: /sort/i }));
+  const recent = await screen.findByRole('option', { name: 'Most recent' });
+  fireEvent.mouseMove(recent);
+  fireEvent.pointerDown(recent);
+  fireEvent.click(recent);
+  await waitFor(() => assert.equal(returned.container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 0));
+  await waitFor(() => assert.equal(returned.container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 3), { timeout: 3_000 });
+  assert.ok(arrivals(returned.container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn').every(([, step]) => step === null),
+    'a list in another order comes back still');
+});
+
+test('on desktop each page of authors cascades, and the list shown again by its tab stays still', async t => {
+  onDesktop(t);
+  const enterPageEnd = observePageEnds(t);
+  const entity = { id: 'https://openalex.org/I999918393', display_name: 'Test Institution', works_count: 0, cited_by_count: 0 };
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/institutions/I999918393')) return Response.json(entity);
+    if (url.pathname.endsWith('/authors')) return Response.json({
+      results: url.searchParams.get('page') === '2' ? [author(3), author(4)] : [author(1), author(2)], meta: { count: 60 },
+    });
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await loaded.close(); });
+  window.history.replaceState({ usr: { entity, entityType: 'institution' }, key: 'desktop-authors' }, '', '/explorer/institution/I999918393');
+  const { container } = renderExplorer(loaded);
+  const cards = () => arrivals(container, '.ee-author-card:not(.ex-skel-row)', '.ee-author-name');
+  fireEvent.click(await screen.findByRole('button', { name: 'Authors' }));
+  await screen.findByText('Test Author 1');
+  assert.deepEqual(cards(), [['Test Author 1', '0'], ['Test Author 2', '1']]);
+  await enterPageEnd();
+  await screen.findByText('Test Author 4');
+  assert.deepEqual(cards(), [['Test Author 1', '0'], ['Test Author 2', '1'], ['Test Author 3', '0'], ['Test Author 4', '1']]);
+
+  fireEvent.click(screen.getByRole('button', { name: /^Papers/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Authors/ }));
+  await screen.findByText('Test Author 4');
+  assert.ok(cards().every(([, step]) => step === null));
 });

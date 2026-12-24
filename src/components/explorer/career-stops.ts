@@ -25,6 +25,9 @@ export function careerInstitution(stop: Pick<CareerStop, 'ror' | 'organization'>
   return matches.size === 1 ? matches.values().next().value : null;
 }
 
+/** The latest records the inspector lists before the reader asks for the rest. */
+export const CAREER_RECORDS_SHOWN = 3;
+
 const year = (value: string | undefined, missing: number) => (value ? Number(value) : missing);
 
 // Undated records go first rather than being given a year.

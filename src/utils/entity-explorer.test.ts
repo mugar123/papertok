@@ -13,6 +13,7 @@ import {
   nextExplorerRowBudget,
   explorerArrivalSteps,
   explorerLandingRowBudget,
+  explorerListOpening,
   explorerShownBefore,
   entityPapersRequestKey,
   filterAndSortEntityPapers,
@@ -344,6 +345,16 @@ test('a list shown again by its tab arrives only with what it gained while hidde
   const landedHidden = explorerShownBefore({ shownBefore: NONE, previousRows: [], previousRowsOnScreen: false, reloading: true });
   const opened = explorerShownBefore({ shownBefore: landedHidden, previousRows: ['a', 'b'], previousRowsOnScreen: false, reloading: false });
   assert.deepEqual(explorerArrivalSteps(['a', 'b'], opened), [0, 1]);
+});
+
+test('a desktop list is opening until its first rows have landed, once', () => {
+  const list = { opening: true, previousRows: 0, reloading: false, rows: 0, onScreen: true };
+  assert.equal(explorerListOpening(list), true, 'its first page is still to be asked for, or came back empty');
+  assert.equal(explorerListOpening({ ...list, onScreen: false }), true, 'an unopened tab keeps its opening');
+  assert.equal(explorerListOpening({ ...list, reloading: true, rows: 30 }), true, 'the rows land');
+  assert.equal(explorerListOpening({ ...list, reloading: true, rows: 30, onScreen: false }), false, 'they land behind the other tab');
+  assert.equal(explorerListOpening({ ...list, previousRows: 30, rows: 60 }), false, 'a further page');
+  assert.equal(explorerListOpening({ ...list, opening: false, reloading: true, rows: 30 }), false, 'a sort or a filter');
 });
 
 test('a further page mounts its first chunk with it, onto a list whose rows were all mounted', () => {

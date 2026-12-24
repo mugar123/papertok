@@ -361,6 +361,10 @@
     }
     .ee-facts-toggle { display: none; }
     .ee-overview:not(:has(.ehc-stat-box,.ehc-timeline)) { display: none; }
+    .ee-skel-heading { width: 5rem; height: 12px; margin: 4px 0 calc(var(--space-3) + 3.5px); }
+    [data-pending] .ex-skel-stat-value { width: 2.5rem; height: 12px; }
+    [data-pending] .ex-skel-stat-label { width: 6rem; height: 12px; }
+    [data-pending] .ehc-stat-box { align-items: center; }
     h2, .project-section-title {
       display: block;
       font: var(--section);
@@ -470,21 +474,35 @@
   }
   &.explorer-skeleton .explorer-inspector { height: auto; }
   .ee-facts-list :is(.ehc-stat-box,.ehc-timeline,.project-links-menu,.project-summary-box,.ehc-about,.project-participants) { animation: none; }
-  &:not([data-skip-entrance]) {
-    .ee-facts-list, .explorer-grid > .list-row[data-arriving] {
-      animation: ee-enter 200ms var(--ease-out) backwards;
-      @media (prefers-reduced-motion: reduce) { animation-name: ee-fade; }
-    }
-    .explorer-grid > .list-row[data-arriving] {
-      animation-delay: calc(var(--arrival-step, 0) * 30ms);
-      &[data-arrival-held] { animation-play-state: paused; }
-    }
-    .ee-facts-list[data-entered] > :not(:has(.ehc-about)),
-    .ee-facts-list[data-entered] .ehc-about {
-      transition: opacity 160ms var(--ease-out);
-      @starting-style { opacity: 0; }
-    }
+  &:not([data-skip-entrance]) .ee-facts-list, :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
+    animation: ee-enter 200ms var(--ease-out) backwards;
+    @media (prefers-reduced-motion: reduce) { animation-name: ee-fade; }
   }
+  /* A list's first rows and those of each further page take the skeleton's
+     place in the same cascade. Restored rows do not carry the attribute, so a
+     page come back to needs no exception. */
+  :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
+    animation-delay: calc(min(var(--arrival-step, 0), 8) * 30ms);
+    &[data-arrival-held] { animation-play-state: paused; }
+  }
+  /* The facts take the skeleton's place. The two cards it drew stay put and
+     only their contents fade in; any card after them arrives whole. */
+  .ee-facts-list[data-pending], .ee-facts-list[data-revealed] { animation: none; }
+  .ee-facts-list[data-revealed]:not([data-entered]) {
+    & > :nth-child(-n + 2) > *, & > :nth-child(n + 3) { animation: ee-fade 200ms var(--ease-out) backwards; }
+  }
+  /* Late facts: what a provider answers after the panel stopped waiting for it
+     (use-inspector-ready.ts) opens its own room, so nothing under it jumps. */
+  .ee-facts-list[data-entered] > *,
+  .ee-facts-list[data-entered] :is(.ehc-about, .ehc-stat-box--impact) {
+    interpolate-size: allow-keywords;
+    transition: height 240ms var(--ease-out), min-height 240ms var(--ease-out), padding-block 240ms var(--ease-out),
+      margin-top 240ms var(--ease-out), opacity 200ms var(--ease-out), overflow 240ms step-end allow-discrete;
+    @starting-style { height: 0; min-height: 0; padding-block: 0; opacity: 0; overflow: clip; }
+    @media (prefers-reduced-motion: reduce) { transition: opacity 160ms var(--ease-out); }
+  }
+  .ee-facts-list[data-entered] > * { @starting-style { margin-top: calc(-1 * var(--space-3)); } }
+  .ee-facts-list[data-entered] .ehc-stat-box--impact { @starting-style { margin-top: calc(-1 * var(--space-2)); } }
   @media (hover: hover) and (pointer: fine) {
     .ee-author-card:not(.ex-skel-row):hover, .ee-author-order:hover, .ee-filters:hover, .ee-chip:hover,
     .ehc-actions > button:not(.follow-toggle,.ehc-share):hover,
@@ -539,7 +557,11 @@
         .ee-facts-list { visibility: visible; interactivity: auto; opacity: 1; }
       }
     }
-    &.explorer-skeleton .explorer-inspector { height: 28px; overflow: hidden; }
+    &.explorer-skeleton .explorer-inspector {
+      height: 28px;
+      overflow: hidden;
+      .ee-facts-list { visibility: visible; opacity: 1; }
+    }
   }
 }
 

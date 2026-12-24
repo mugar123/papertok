@@ -1,12 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { ProfileMark } from './profile-mark.tsx';
+import { INSPECTOR_MARK_SIZE } from './use-inspector-ready.ts';
 import { CaretRight } from '@phosphor-icons/react';
 import { isDesktop } from '../../services/desktop.ts';
 import { AnimatePresence, MotionConfig, animate, motion, useIsPresent, usePresenceData, useReducedMotion } from 'framer-motion';
 import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S, MOTION_SHEET_S } from '../../utils/motion-curves.ts';
 import type { CareerStop, LineSlot, CareerInstitutions } from './career-stops.ts';
-import { careerInstitution, foldYears, isCurrent, lineStops, stopWidth, stopYears } from './career-stops.ts';
+import { CAREER_RECORDS_SHOWN, careerInstitution, foldYears, isCurrent, lineStops, stopWidth, stopYears } from './career-stops.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { OpenEntityItems } from './entity-menu-items.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.tsx';
@@ -147,7 +148,7 @@ function CareerRecord({ stop, institutions, onOrganization }: Pick<CareerProps, 
   const content = (
     <>
       <span className="career-mark" aria-hidden="true">
-        <ProfileMark type="institution" entity={careerInstitution(stop, institutions)} size={32} />
+        <ProfileMark type="institution" entity={careerInstitution(stop, institutions)} size={INSPECTOR_MARK_SIZE} />
       </span>
       <span className="career-position">
         <span className="visually-hidden">{`${KIND_LABEL[stop.kind]}, `}</span>
@@ -179,7 +180,7 @@ function CareerList({ career, institutions, onOrganization, onHeightChange }: Ca
   const [expanded, setExpanded] = useState(false);
   const section = useRef<HTMLElement | null>(null);
   const recent = [...career].reverse();
-  const visible = expanded ? recent : recent.slice(0, 3);
+  const visible = expanded ? recent : recent.slice(0, CAREER_RECORDS_SHOWN);
 
   useLayoutEffect(() => {
     if (!section.current) return;
@@ -192,9 +193,9 @@ function CareerList({ career, institutions, onOrganization, onHeightChange }: Ca
     <section ref={section} className="career career--list" aria-labelledby={`${id}-title`}>
       <header className="career-head">
         <h2 id={`${id}-title`} className="career-title">Career</h2>
-        {recent.length > 3 && (
+        {recent.length > CAREER_RECORDS_SHOWN && (
           <button type="button" className="career-toggle" aria-expanded={expanded} aria-controls={`${id}-line`} onClick={() => setExpanded(value => !value)}>
-            {expanded ? 'Show fewer' : `+${recent.length - 3} more`}
+            {expanded ? 'Show fewer' : `+${recent.length - CAREER_RECORDS_SHOWN} more`}
           </button>
         )}
       </header>
