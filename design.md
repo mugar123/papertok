@@ -1201,6 +1201,21 @@ beside Retry. Placeholder rows give way to the new papers with a short
 stagger across the first few rows. With Reduce Motion the rows fade in
 without rising. Reopening a loaded list shows its rows immediately.
 
+While a paper's first connections load, the index and List show
+placeholders in the layout of their own rows, with the shimmer going down them.
+On entry the map shows grey stars with bars for their labels, or the stars alone
+in a narrow plot. A new centre chosen on the map keeps the last map on view
+instead. The counts stay out of the tabs and headings until the answer
+gives them. When it lands, the placeholder rows give way as Search's do: each
+dissolves over 160ms on a 32ms step from the top, and the words under it start
+40ms later. The last delay is shared from the eighth step. The map's
+placeholders dissolve together over 160ms while its branches grow.
+
+This happens once per wait. Changing the filter, the view or the centre ends
+it, and a graph already loaded opens on its papers. From the keyboard the
+papers replace the placeholders at once. With Reduce Motion the placeholders are
+still and fade together over 120ms, and the map's branches do not grow.
+
 The Mac **View** menu zooms the whole app. ⌃⌘= zooms in, ⌃⌘− zooms out,
 ⌃⌘0 resets the zoom and ⌃⌘2 sets it to 200%. The PDF and citation map
 keep their own shortcuts with ⌘ alone.

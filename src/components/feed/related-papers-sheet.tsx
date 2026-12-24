@@ -34,10 +34,11 @@ import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ContextMenuItem, ContextMenuCopy } from '../ui/context-menu.tsx';
 import { PaperCopyItems } from './paper-copy-items.tsx';
 import { isDesktop } from '../../services/desktop.ts';
-import { combineCitationGraphPages, storeCitationGraphPage, citationGraphExportPapers, getCitationGraph, getCitationGraphDoi } from '../../services/citation-graph-service.ts';
+import { combineCitationGraphPages, storeCitationGraphPage, cachedCitationGraphPages, citationGraphExportPapers, getCitationGraph, getCitationGraphDoi } from '../../services/citation-graph-service.ts';
 import type { ConnectionEntry, ConnectionFilter } from './citation-index.ts';
 import { ALL_CONNECTIONS, authorsLine, indexConnections, filterConnections, relationInk, scopeRelation } from './citation-index.ts';
 import { CitationIndexPanel, ConnectionControls } from './citation-index-panel.tsx';
+import { MapSkeleton, PlaceholderRow, TableColumns, TableSkeleton } from './connection-skeleton.tsx';
 import { citationArcs, citationChart, citationLabels, citationTitle, publicationYears } from './citation-chart.ts';
 import { downloadCitationFile, papersToBibTeX } from '../../utils/reading-library.ts';
 import { normalizedProviderId, paperIdentities } from '../../utils/interaction-aliases.ts';
@@ -57,6 +58,7 @@ import {
 import { MOTION_SHEET_S } from '../../utils/motion-curves.ts';
 import { shellTakesEscape, useCoveredHost } from '../../hooks/use-shell-layer.ts';
 import { useCitationMapZoom } from '../../hooks/use-citation-map-zoom.ts';
+import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
 import type { CitationTimelineHandle } from './citation-timeline.tsx';
 import { CitationTimeline } from './citation-timeline.tsx';
 import { STAR_PATH } from '../../utils/star-path.ts';
@@ -81,7 +83,6 @@ import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from '../ui/drawer.tsx';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog.tsx';
-import './skeleton-card.css';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 
 const INITIAL_GRAPH: CitationGraph = {
@@ -111,13 +112,22 @@ function withoutCentre(page: CitationGraph, center: Partial<Paper>) {
   };
 }
 
+/** A desktop graph asked for a moment ago opens with its papers instead of waiting for them again. */
+function withKnownGraph(graphs: Record<string, GraphLoad>, center: Partial<Paper>): Record<string, GraphLoad> {
+  const doi = getCitationGraphDoi(center);
+  if (graphs[doi]) return graphs;
+  const pages = cachedCitationGraphPages(center).map(page => withoutCentre(page, center));
+  return pages.length ? { ...graphs, [doi]: { status: 'done', pages } } : graphs;
+}
+
 /**
  * On the web, centring on a neighbour is a move inside one space:
  * the node travels up to the rule while everything else fades, and the new
  * neighbourhood is drawn around it. `LEAVE` is how long that trip takes;
  * `PLACEHOLDER` is how long the sheet waits, after the node lands, before it
  * admits it is waiting — with the answer in the service cache the skeleton
- * never appears at all.
+ * never appears at all. On the desktop the skeleton stands from the start and
+ * hands over to the papers.
  */
 const WALK = { SETTLE: 40, LEAVE: 40 + MOTION_SHEET_S * 1000, PLACEHOLDER: 320 };
 
@@ -245,7 +255,7 @@ function ZoomReadout({ percent }: { percent: number }) {
 }
 
 function CitationTableSection({ relation, summary, entries, filter, placeholders, hasMore, emptyPage, children }: {
-  relation: keyof typeof RELATION_LABEL; summary?: string; entries: readonly ConnectionEntry[]; filter: ConnectionFilter;
+  relation: keyof typeof RELATION_LABEL; summary: string; entries: readonly ConnectionEntry[]; filter: ConnectionFilter;
   placeholders: number; hasMore: boolean; emptyPage?: boolean; children: ReactNode;
 }) {
   const rows = useRef<HTMLUListElement>(null);
@@ -289,12 +299,7 @@ function CitationTableSection({ relation, summary, entries, filter, placeholders
     <motion.div key={count} aria-hidden="true" className="graph-table-skeleton"
       exit={{ opacity: 0 }} transition={{ duration: 0.12, ease: 'easeOut' }}>
       {Array.from({ length: placeholders }, (_, i) => (
-        <div key={i} className="graph-placeholder-row">
-          <span className="sk-block" />
-          <span className="graph-row-description"><span className="sk-block" /><span className="sk-block" /></span>
-          <span className="sk-block graph-row-journal" />
-          <span className="sk-block graph-row-year" /><span className="sk-block" />
-        </div>
+        <PlaceholderRow key={i} />
       ))}
     </motion.div>
   );
@@ -302,11 +307,9 @@ function CitationTableSection({ relation, summary, entries, filter, placeholders
     <section data-relation={relation} aria-label={RELATION_LABEL[relation]} style={{ '--node-accent': relationInk(relation) }}>
       <div className="graph-table-head">
         <h4 className="graph-table-section">
-          {RELATION_LABEL[relation]} {summary && <span>{summary}</span>}
+          {RELATION_LABEL[relation]} <span>{summary}</span>
         </h4>
-        <span className="graph-row-journal" aria-hidden="true">Journal</span>
-        <span className="graph-row-year" aria-hidden="true">Year</span>
-        <span className="graph-row-count" aria-hidden="true">Citations</span>
+        <TableColumns />
       </div>
       <ul ref={rows}>{children}</ul>
       {emptyPage && <p className="graph-page-gap">No linked records on this page. Scroll down for the next page.</p>}
@@ -320,6 +323,8 @@ interface CitationTableProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   filter: ConnectionFilter;
   loading: boolean;
+  /** No paper to show yet, only their skeleton. */
+  waiting: boolean;
   canLoad: boolean;
   emptyPage: number;
   onNearEnd: () => void;
@@ -384,9 +389,9 @@ class CitationTable extends Component<CitationTableProps> {
   }
 
   render() {
-    const { scrollRef, emptyPage, children } = this.props;
+    const { scrollRef, waiting, emptyPage, children } = this.props;
     return (
-      <div className="related-list graph-table" ref={scrollRef} tabIndex={emptyPage ? 0 : undefined} role="region" aria-label="Citation list">
+      <div className="related-list graph-table" ref={scrollRef} tabIndex={emptyPage ? 0 : undefined} role="region" aria-label="Citation list" aria-busy={waiting}>
         {children}
       </div>
     );
@@ -474,7 +479,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const search = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const locate = useRef<{ key: string; scroll: number } | null>(null);
-  const [graphs, setGraphs] = useState<Record<string, GraphLoad>>({});
+  const [graphs, setGraphs] = useState<Record<string, GraphLoad>>(() => (windowed ? withKnownGraph({}, paper) : {}));
   const [isSelectionReady, setIsSelectionReady] = useState(false);
   const [selectedPaperKey, setSelectedPaperKey] = useState<string | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -717,14 +722,14 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     setGraphs(previous => ({ ...previous, [centerDoi]: { status: 'pending', pages, page: page ?? undefined } }));
   }
 
-  // A fast desktop response should never flash the placeholder.
+  // On the web, a fast response to a new centre should never flash the placeholder.
   useEffect(() => {
-    if (graphStatus !== 'loading') return undefined;
+    if (windowed || graphStatus !== 'loading') return undefined;
     const timer = setTimeout(() => {
       if (mountedRef.current) setPlaceholderFor(centerDoi);
     }, WALK.PLACEHOLDER);
     return () => clearTimeout(timer);
-  }, [graphStatus, centerDoi]);
+  }, [windowed, graphStatus, centerDoi]);
   // Keep the old plot inert while the heading and fetch follow the new visit.
   const previous = history.entries[history.index - 1];
   const pendingPages = windowed && view === 'map' && graphStatus === 'loading' && previous?.view === 'map'
@@ -732,7 +737,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const retaining = Boolean(pendingPages?.length);
   const plotCenter = retaining ? previous.paper : center;
   const plotGraph = useMemo(() => pendingPages ? combineCitationGraphPages(pendingPages) ?? graph : graph, [pendingPages, graph]);
-  const showPlaceholder = !retaining && graphStatus === 'loading' && ((!windowed && trail.length === 1) || placeholderFor === centerDoi);
+  const showPlaceholder = !retaining && graphStatus === 'loading' && (windowed || trail.length === 1 || placeholderFor === centerDoi);
   const measurePlot = useCallback((node: HTMLDivElement | null) => {
     resizeRef.current?.disconnect();
     resizeRef.current = null;
@@ -926,11 +931,14 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     const left = scrollRef.current?.scrollLeft ?? 0;
     const nextLength = windowed ? history.index + 2 : stepRelatedPaperTrail(history.entries.slice(0, history.index + 1).map(visit => visit.paper), targetPaper).length;
     track(nextLength > history.index + 1 ? 'centre' : 'back');
-    const appendToTrail = () => setHistory(previous => {
-      const parents = previous.entries.slice(0, nextLength - 1);
-      if (windowed) parents[parents.length - 1] = { ...parents[parents.length - 1], scroll, left, trigger, openedPaper: undefined };
-      return { entries: [...parents, { paper: targetPaper, view: windowed ? view : 'map', scroll: 0, left: 0 }], index: parents.length };
-    });
+    const appendToTrail = () => {
+      if (windowed) setGraphs(previous => withKnownGraph(previous, targetPaper));
+      setHistory(previous => {
+        const parents = previous.entries.slice(0, nextLength - 1);
+        if (windowed) parents[parents.length - 1] = { ...parents[parents.length - 1], scroll, left, trigger, openedPaper: undefined };
+        return { entries: [...parents, { paper: targetPaper, view: windowed ? view : 'map', scroll: 0, left: 0 }], index: parents.length };
+      });
+    };
     setIsMapReturning(false);
     walkTimersRef.current.forEach(clearTimeout);
     walkTimersRef.current = [];
@@ -1013,6 +1021,12 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const chipOnLeft = layout.chipSide === 'left';
   const isMap = view === 'map';
   const isList = view === 'list';
+  const awaitingFirstPage = !pages?.length && visibleStatus === 'loading';
+  const instant = !pointerMotion || covered;
+  const arrivingRows = useSkeletonHandover(current, windowed && (isMap ? visibleStatus === 'loading' : awaitingFirstPage), instant,
+    () => (isMap ? rows : [...orderedSections.references, ...orderedSections.citations]).map(entry => entry.key));
+  // A map kept from the last centre never showed the placeholders.
+  const mapHandover = useSkeletonHandover(current, windowed && isMap && showPlaceholder, instant, () => []);
   // Only the short states shrink the sheet: a map that is still loading keeps
   // its frame, because the frame is what the loading state is made of.
   const sheetStatus = visibleStatus === 'loading' ? 'ready' : visibleStatus;
@@ -1506,7 +1520,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
         onPointerMove={hoverLink}
         onPointerLeave={() => setHoveredKey(null)}
       >
-        {layout.ready && showPlaceholder && Array.from({ length: 12 }, (_, index) => {
+        {windowed && (showPlaceholder || mapHandover) && <MapSkeleton leaving={!showPlaceholder} />}
+        {!windowed && layout.ready && showPlaceholder && Array.from({ length: 12 }, (_, index) => {
           const before = index < 6;
           const columns = 6;
           const half = Math.max(0, box.width / 2 - 70);
@@ -1761,7 +1776,6 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // The Mac window's list: a table. A row already says what the strip would,
   // so pressing it opens the paper; centring the graph on it is the row's
   // second button, shown when the pointer or the keyboard is on the row.
-  const awaitingFirstPage = !pages?.length && visibleStatus === 'loading';
   const lastPage = pages?.at(-1);
   // The Worker names the sections its next page can add to. Before it did,
   // the totals were the only guess, and a total above the papers that can be
@@ -1783,34 +1797,39 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const moreMatches = restricted && !filter.group && graph.nextPage && !canRetryPage && status !== 'signin';
   const table = windowed && isList && (
     <>
-      <ConnectionControls variant="list" filter={filter} counts={counts} count={entries.length} shown={rows.length}
+      <ConnectionControls variant="list" filter={filter} counts={awaitingFirstPage ? null : counts} count={entries.length} shown={rows.length}
         search={search} locale={locale} onChange={changeFilter}
         openFirst={() => scrollRef.current?.querySelector<HTMLButtonElement>('.graph-row-open')?.click()} />
-      <CitationTable key={`${history.index}:${centerDoi}`} scrollRef={scrollRef} filter={filter} loading={fetchingPage}
+      <CitationTable key={`${history.index}:${centerDoi}`} scrollRef={scrollRef} filter={filter} loading={fetchingPage} waiting={awaitingFirstPage}
         emptyPage={restricted ? 0 : emptyPage}
         canLoad={Boolean(!restricted && open && graph.nextPage && !fetchingPage && status === 'done' && !(unresolved && lastPage.degraded))}
         onNearEnd={() => loadPage(false)}>
+        {(awaitingFirstPage || arrivingRows) && <TableSkeleton leaving={!awaitingFirstPage}
+          sections={(['reference', 'citation'] as const).filter(relation => !scopeRelation(filter.scope) || scopeRelation(filter.scope) === relation)
+            .map(relation => ({ relation, label: RELATION_LABEL[relation] }))} />}
         {([
           { relation: 'reference', entries: orderedSections.references, total: graph.counts.references, more: moreReferences },
           { relation: 'citation', entries: orderedSections.citations, total: reportedCitations, more: moreCitations },
         ] as const).map(({ relation, entries, total, more }) => {
-          if (filter.scope === (relation === 'reference' ? 'citations' : 'references')) return null;
+          if (awaitingFirstPage || filter.scope === (relation === 'reference' ? 'citations' : 'references')) return null;
           const hasMore = Boolean(!restricted && graph.nextPage && (more || (!moreReferences && !moreCitations && relation === (fallbackReference ? 'reference' : 'citation'))));
-          if (!awaitingFirstPage && !entries.length && (restricted || (!total && !hasMore))) return null;
+          if (!entries.length && (restricted || (!total && !hasMore))) return null;
           const count = entries.length.toLocaleString(locale);
           const summary = restricted ? `${count} ${entries.length === 1 ? 'match' : 'matches'}`
             : total > entries.length ? `${count} of ${total.toLocaleString(locale)} reported papers loaded` : `${count} loaded`;
           return (
             <CitationTableSection key={relation} relation={relation} entries={entries} filter={filter}
-              summary={awaitingFirstPage ? undefined : summary}
+              summary={summary}
               hasMore={hasMore} emptyPage={Boolean(emptyPage && hasMore)}
-              placeholders={awaitingFirstPage ? 4 : fetchingPage && hasMore ? Math.min(4, total > entries.length ? total - entries.length : 4) : 0}>
+              placeholders={fetchingPage && hasMore ? Math.min(4, total > entries.length ? total - entries.length : 4) : 0}>
               {entries.map(({ paper: related, key, authors, mapped }) => {
                 const canCentre = Boolean(getCitationGraphDoi(related));
                 const citations = related.citationCountKnown ? related.citationCount : null;
                 const actions = connectionMenu(related, key, mapped);
+                const line = arrivingRows?.get(key);
                 return (
-                  <li key={key} className={`graph-row ${selectedPaperKey === key ? 'is-selected' : ''}`}>
+                  <li key={key} className={`graph-row ${selectedPaperKey === key ? 'is-selected' : ''}`}
+                    data-arriving={line === undefined ? undefined : ''} style={line === undefined ? undefined : { '--line': line }}>
                     <button type="button" className="graph-row-open" {...actions} data-open-key={key}
                       onClick={event => requestPaper(related, key, event.currentTarget)} disabled={Boolean(selectedPaperKey)}>
                       <span className="graph-row-description">
@@ -2182,7 +2201,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                 <button className="graph-off-map" type="button" onClick={showList}>View full list</button>
               </footer>
             </div>
-            <CitationIndexPanel filter={filter} rows={rows} counts={counts} count={entries.length} offMap={unmapped}
+            <CitationIndexPanel filter={filter} rows={rows} counts={graphStatus === 'loading' ? null : counts} count={entries.length} offMap={unmapped}
+              arriving={arrivingRows}
               search={search} locale={locale} busy={fetchingPage} onChange={changeFilter}
               canLoad={Boolean(graph.nextPage && !canRetryPage && status !== 'signin')} onLoad={() => loadPage(false)}
               rowProps={entry => ({

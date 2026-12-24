@@ -2,6 +2,7 @@ import type { RefObject, MouseEvent as ReactMouseEvent, HTMLAttributes } from 'r
 import { memo, useCallback, useId, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, CaretDown, Crosshair, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { authorsLine, relationInk } from './citation-index.ts';
+import { IndexSkeleton } from './connection-skeleton.tsx';
 import { getCitationGraphDoi } from '../../services/citation-graph-service.ts';
 import { doubleClickInterval } from '../../utils/double-click.ts';
 import { STAR_PATH } from '../../utils/star-path.ts';
@@ -13,7 +14,14 @@ import { Tabs, TabsList, TabsTrigger } from '../ui/tabs.tsx';
 import type { ConnectionEntry, ConnectionFilter, filterConnections } from './citation-index.ts';
 import './citation-index.css';
 
-type IndexProps = ReturnType<typeof filterConnections> & {
+type Results = ReturnType<typeof filterConnections>;
+
+type IndexProps = {
+  rows: Results['rows'];
+  /** `null` until the first papers are in, when nothing has been counted. */
+  counts: Results['counts'] | null;
+  /** Each row's place in the cascade while the skeleton gives way to it. */
+  arriving: ReadonlyMap<string, number> | null;
   filter: ConnectionFilter;
   selection?: ConnectionEntry;
   onOpen: (entry: ConnectionEntry, origin: HTMLElement) => void;
@@ -83,7 +91,7 @@ export function ConnectionControls({ variant, filter, counts, count, shown, sear
         {(['all', 'references', 'citations'] as const).map(name => (
           <TabsTrigger key={name} value={name}>
             {name === 'all' ? 'All' : name === 'references' ? 'References' : 'Citations'}
-            <span>{counts[name].toLocaleString(locale)}</span>
+            {counts && <span>{counts[name].toLocaleString(locale)}</span>}
           </TabsTrigger>
         ))}
       </TabsList>
@@ -110,7 +118,7 @@ export function ConnectionControls({ variant, filter, counts, count, shown, sear
   return (
     <>
       <div className="graph-index-heading">
-        {subset ? back : <h3>Connections <span>{count.toLocaleString(locale)}</span></h3>}
+        {subset ? back : <h3>Connections {counts && <span>{count.toLocaleString(locale)}</span>}</h3>}
         {sort}
       </div>
       {description}
@@ -145,7 +153,7 @@ const IndexEntryBody = memo(function IndexEntryBody({ entry, locale, titleId }: 
   );
 });
 
-export function CitationIndexPanel({ rows, counts, count, offMap, filter, busy, canLoad, search, locale, onChange, onLoad, onSelect, rowProps, selection, onOpen, onCentre, centreDisabled }: IndexProps) {
+export function CitationIndexPanel({ rows, counts, arriving, count, offMap, filter, busy, canLoad, search, locale, onChange, onLoad, onSelect, rowProps, selection, onOpen, onCentre, centreDisabled }: IndexProps) {
   const scroller = useRef<HTMLUListElement>(null);
   const pressed = useRef<{ entry: ConnectionEntry; at: number }>(null);
   const lastPageFocus = useCallback((button: HTMLButtonElement | null) => {
@@ -180,67 +188,72 @@ export function CitationIndexPanel({ rows, counts, count, offMap, filter, busy, 
         }} />
       <span className="sr-only" role="status">{busy ? 'Loading connections…'
         : `${rows.length} ${rows.length === 1 ? 'connection' : 'connections'} shown.`}</span>
-      <ul className="graph-index-rows" aria-label="Connection results" ref={scroller} aria-busy={busy}
-        onClickCapture={event => {
-          // Selecting moves the rows, so the second half of a double click can land
-          // on another control. It opens the row that the first half pressed.
-          const first = pressed.current;
-          pressed.current = null;
-          if (event.detail < 2 || !first || event.timeStamp - first.at > doubleClickInterval()) return;
-          event.stopPropagation();
-          onOpen(first.entry, event.currentTarget);
-        }}>
-        {rows.map(entry => {
-          const titleId = id + encodeURIComponent(entry.key);
-          const selected = entry.key === selectedKey;
-          return (
-            <li key={entry.key} className={selected ? 'graph-picked' : undefined}
-              onTransitionEnd={event => {
-                if (selected && event.propertyName === 'grid-template-rows') event.currentTarget.scrollIntoView({ block: 'nearest' });
-              }}>
-              <button type="button" className="graph-index-entry" data-open-key={entry.key} data-centre={entry.key}
-                aria-current={selected || undefined} aria-expanded={selected}
-                style={{ '--node-accent': relationInk(entry.relation) }}
-                {...rowProps(entry)}
-                onKeyDownCapture={event => {
-                  // A held key repeats. The repeat must not count as the second press.
-                  if (event.repeat && event.key === 'Enter') event.preventDefault();
-                }}
-                onClick={event => {
-                  if (selected) {
-                    onOpen(entry, event.currentTarget);
-                    return;
-                  }
-                  pressed.current = { entry, at: event.timeStamp };
-                  onSelect(entry, event);
+      <div className="graph-index-results">
+        <ul className="graph-index-rows" aria-label="Connection results" ref={scroller} aria-busy={busy}
+          onClickCapture={event => {
+            // Selecting moves the rows, so the second half of a double click can land
+            // on another control. It opens the row that the first half pressed.
+            const first = pressed.current;
+            pressed.current = null;
+            if (event.detail < 2 || !first || event.timeStamp - first.at > doubleClickInterval()) return;
+            event.stopPropagation();
+            onOpen(first.entry, event.currentTarget);
+          }}>
+          {rows.map(entry => {
+            const titleId = id + encodeURIComponent(entry.key);
+            const selected = entry.key === selectedKey;
+            const line = arriving?.get(entry.key);
+            return (
+              <li key={entry.key} className={selected ? 'graph-picked' : undefined}
+                data-arriving={line === undefined ? undefined : ''} style={line === undefined ? undefined : { '--line': line }}
+                onTransitionEnd={event => {
+                  if (selected && event.propertyName === 'grid-template-rows') event.currentTarget.scrollIntoView({ block: 'nearest' });
                 }}>
-                <IndexEntryBody titleId={titleId} entry={entry} locale={locale} />
-              </button>
-              <div className="graph-index-fold" inert={!selected} aria-hidden={!selected}>
-                <div>
-                  <div className="graph-picked-actions">
-                    <Button size="sm" className="graph-picked-open" aria-describedby={titleId} onClick={event => onOpen(entry, event.currentTarget)}>
-                      Open paper
-                    </Button>
-                    {getCitationGraphDoi(entry.paper) && (
-                      <Button size="sm" variant="ghost" disabled={centreDisabled} onClick={() => onCentre(entry)}>
-                        <Crosshair size={15} aria-hidden="true" />Centre here
+                <button type="button" className="graph-index-entry" data-open-key={entry.key} data-centre={entry.key}
+                  aria-current={selected || undefined} aria-expanded={selected}
+                  style={{ '--node-accent': relationInk(entry.relation) }}
+                  {...rowProps(entry)}
+                  onKeyDownCapture={event => {
+                    // A held key repeats. The repeat must not count as the second press.
+                    if (event.repeat && event.key === 'Enter') event.preventDefault();
+                  }}
+                  onClick={event => {
+                    if (selected) {
+                      onOpen(entry, event.currentTarget);
+                      return;
+                    }
+                    pressed.current = { entry, at: event.timeStamp };
+                    onSelect(entry, event);
+                  }}>
+                  <IndexEntryBody titleId={titleId} entry={entry} locale={locale} />
+                </button>
+                <div className="graph-index-fold" inert={!selected} aria-hidden={!selected}>
+                  <div>
+                    <div className="graph-picked-actions">
+                      <Button size="sm" className="graph-picked-open" aria-describedby={titleId} onClick={event => onOpen(entry, event.currentTarget)}>
+                        Open paper
                       </Button>
-                    )}
+                      {getCitationGraphDoi(entry.paper) && (
+                        <Button size="sm" variant="ghost" disabled={centreDisabled} onClick={() => onCentre(entry)}>
+                          <Crosshair size={15} aria-hidden="true" />Centre here
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            </li>
-          );
-        })}
-        {!rows.length && !busy && <li className="graph-index-empty">
-          <p>{count ? 'No matching papers in the loaded connections.' : 'No linked papers on this page.'}</p>
-          {count > 0 && <Button variant="outline" size="sm" onClick={event => {
-            onChange({ order, scope: 'all', query: '' }, event.detail > 0);
-            search.current?.focus();
-          }}>Clear filters</Button>}
-        </li>}
-      </ul>
+              </li>
+            );
+          })}
+          {!rows.length && !busy && <li className="graph-index-empty">
+            <p>{count ? 'No matching papers in the loaded connections.' : 'No linked papers on this page.'}</p>
+            {count > 0 && <Button variant="outline" size="sm" onClick={event => {
+              onChange({ order, scope: 'all', query: '' }, event.detail > 0);
+              search.current?.focus();
+            }}>Clear filters</Button>}
+          </li>}
+        </ul>
+        {(!counts || arriving) && <IndexSkeleton leaving={Boolean(counts)} />}
+      </div>
       {((offMap > 0 && !group && !unmapped) || canLoad) && <div className="graph-index-foot">
         {offMap > 0 && !group && !unmapped && <Button size="sm" variant="ghost" title="Missing a year or citation count" onClick={event => {
           onChange({ ...filter, query: '', scope: 'unmapped' }, event.detail > 0);

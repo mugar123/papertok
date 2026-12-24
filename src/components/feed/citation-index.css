@@ -92,6 +92,14 @@
   padding: 0;
 }
 
+.graph-index-results {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
 .graph-index-rows li + li { border-top: 1px solid var(--border-subtle); }
 
 .graph-index-entry {
@@ -558,6 +566,7 @@
     border-radius: var(--radius-xl);
     padding-block: var(--space-3);
   }
+  .graph-placeholder-row > .sk-block:first-child { height: 36px; border-radius: var(--radius-md); }
   .graph-row-title { font: 550 .9375rem/1.35 var(--font-body); }
   .graph-row-locate, .graph-row-unmapped { left: var(--space-3); width: 36px; height: 36px; }
   .graph-row-locate { background: color-mix(in srgb, var(--node-accent) 10%, var(--row)); }
@@ -587,7 +596,6 @@
         @starting-style { opacity: 0; }
       }
       .graph-node.is-revealed { @starting-style { opacity: var(--graph-from, 0); } }
-      .graph-index-rows[aria-busy=true]:empty { opacity: 0; }
       .graph-mark {
         transition: opacity 160ms var(--ease-out), transform var(--motion-base) var(--ease-out);
         @starting-style { transform: scale(.95); }
@@ -680,7 +688,7 @@
     .graph-table { --graph-table-columns: 28px minmax(0, 1fr) 62px; }
     .graph-row-locate, .graph-row-unmapped { width: 28px; height: 28px; }
     .graph-row-open { grid-template-columns: 28px max-content minmax(0, 1fr) 62px; }
-    .graph-row-description { display: contents; }
+    .graph-row-open .graph-row-description { display: contents; }
     .graph-row-authors { font: var(--caption); }
   }
   @media (max-width: 360px) {
@@ -769,4 +777,83 @@
   font-weight: var(--fw-medium);
   padding: 1px 6px;
   border-radius: var(--radius-sm);
+}
+
+/* ─── The wait ───
+   The papers' own rows with bars for words, laid over the place the papers
+   take and cut off at the panel's foot. The shimmer goes down them. */
+.graph-index-skeleton,
+.graph-table-wait,
+.graph-map-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+
+  .sk-block::after { animation-delay: calc(var(--line) * 60ms); }
+  .graph-card-star { --node-accent: var(--border-default); }
+}
+
+.graph-index-skeleton {
+  .graph-index-title { display: block; }
+  /* Each bar is centred in a line as tall as the text it stands for. */
+  :is(.graph-index-title > span, .graph-index-authors) { display: flex; align-items: center; height: 1lh; }
+  .graph-index-meta { height: 1lh; }
+  .sk-block { height: 9px; }
+  .graph-index-title .sk-block { height: 11px; }
+  .graph-index-meta .sk-block { width: 2rem; }
+  .graph-index-meta .sk-block + .sk-block { width: 5rem; }
+}
+
+.graph-table-wait {
+  padding-inline: var(--graph-table-side);
+  .graph-table-head { position: static; }
+  > div + div { margin-top: var(--space-3); }
+}
+
+.graph-map-skeleton {
+  container-type: inline-size;
+  > span { position: absolute; display: flex; align-items: center; gap: var(--space-2); translate: -9px -50%; }
+  .graph-card-star { width: 18px; height: 18px; }
+  .sk-block { width: 5.5rem; height: 9px; margin-block: 5px; }
+  .sk-block + .sk-block { width: 3.25rem; height: 8px; }
+  @container (width < 34rem) { .sk-block { display: none; } }
+}
+
+/* ─── The papers arriving ───
+   As in Search (search-page.css): each row of the skeleton dissolves over the
+   row that replaces it, from the top down, and the words under it start 40ms
+   later. The rows' surfaces hold still. Rows have different heights, so a
+   surface also waits for its turn instead of showing in a gap. The map keeps
+   its own arrival, the branches growing from the centre, as its stars dissolve. */
+.graph-index-skeleton[data-leaving] > li,
+.graph-table-wait[data-leaving] > div > * {
+  animation: vanish 160ms var(--ease-out) calc(min(var(--line), 8) * 32ms) forwards;
+}
+.graph-map-skeleton[data-leaving] { animation: vanish 160ms var(--ease-out) forwards; }
+
+:is(.graph-index-rows > li, .graph-row)[data-arriving] {
+  animation: appear 1ms step-end calc(min(var(--line), 8) * 32ms) backwards;
+}
+:is(.graph-index-entry > *, .graph-row-open > *, .graph-row-locate, .graph-row-unmapped, .graph-row-centre):is([data-arriving] *) {
+  --rise-from-opacity: 1;
+  animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+  animation-delay: calc(40ms + min(var(--line), 8) * 32ms);
+}
+/* A narrow row lays out the title and authors itself (display: contents). */
+@media (max-width: 480px) {
+  .graph-row-description > *:is([data-arriving] *) {
+    --rise-from-opacity: 1;
+    animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+    animation-delay: calc(40ms + min(var(--line), 8) * 32ms);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.graph-index-skeleton, .graph-table-wait, .graph-map-skeleton)[data-leaving] { animation: vanish 120ms linear forwards; }
+  .graph-index-skeleton[data-leaving] > li,
+  .graph-table-wait[data-leaving] > div > *,
+  :is(.graph-index-rows > li, .graph-row)[data-arriving],
+  :is(.graph-index-entry > *, .graph-row-open > *, .graph-row-description > *, .graph-row-locate, .graph-row-unmapped, .graph-row-centre):is([data-arriving] *) { animation: none; }
 }
