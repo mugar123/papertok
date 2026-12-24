@@ -1452,6 +1452,21 @@ test('figures stops one address at 20 misses a minute while other addresses shar
   });
 });
 
+test('figures kept at the edge before captions carried TeX are not served again', async () => {
+  const stored = new Response(JSON.stringify({ id: '2401.00001', figures: [{ url: 'https://arxiv.org/html/a.png', caption: '0.06 ′′ 0.06^{\\prime\\prime}' }], source: 'arxiv' }));
+  const page = '<figure><img src="a.png"><figcaption><math alttext="0.06^{\\prime\\prime}"><mn>0.06</mn></math></figcaption></figure>';
+  const response = await withWorkerFetchMock(async () => new Response(page, { headers: { 'content-type': 'text/html' } }), () => {
+    (globalThis as TestGlobals).caches!.default.match = async (key: unknown) => (
+      (key as Request).url === 'https://papertok.internal/cache/resources/figures?arxiv_id=2401.00001' ? stored : null
+    );
+    return reportApi.fetch(new Request(FIGURES_URL, { headers: CALLER }), {
+      PDF_RATE_LIMIT_SECRET: CALLER_SECRET, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding,
+    });
+  });
+  const { figures } = await response.json<{ figures: { caption: string }[] }>();
+  assert.equal(figures[0].caption, '\\(0.06^{\\prime\\prime}\\)');
+});
+
 test('a figures miss without a caller address or a rate-limit secret is refused with 503 and asks no renderer', async () => {
   const fetched: string[] = [];
   const responses = await withWorkerFetchMock(
