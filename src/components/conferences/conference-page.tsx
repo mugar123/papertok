@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowUpRight, CalendarBlank, MapPin } from '@phosphor-icons/react';
+import { ArrowLeft, CalendarBlank, MapPin } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { Link, useParams } from 'react-router-dom';
 import { buttonVariants } from '../ui/button-variants.ts';
 import PrivacyPopover from '../public/privacy-popover.tsx';
@@ -128,7 +129,7 @@ export default function ConferencePage() {
                 <h2>Dates and location</h2>
                 <Dates edition={edition} />
                 {edition.url && <a className={buttonVariants({ variant: 'outline' })} href={edition.url}>
-                  Official website <ArrowUpRight aria-hidden="true" />
+                  Official website <ExternalLinkIcon diagonal aria-hidden="true" />
                 </a>}
                 <p className="conference-source">
                   <a href={edition.sourceUrl ?? edition.url}>

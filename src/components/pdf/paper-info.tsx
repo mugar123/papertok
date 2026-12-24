@@ -2,38 +2,47 @@ import type { ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { FullText } from '../../utils/full-text.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { ZoteroAction } from './use-zotero-action.ts';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PopoverChangeDetails } from '../ui/popover.tsx';
 import { Popover, PopoverPopup, PopoverPortal, PopoverPositioner, PopoverTitle, PopoverTrigger } from '../ui/popover.tsx';
+import { isDesktop } from '../../services/desktop.ts';
 import { DotsThree, ListBullets } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { useScrollFrame } from './use-scroll-frame.ts';
 import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import { readingMinutes } from '../../utils/full-text.ts';
-import { PaperMenuBody } from '../feed/paper-menu.tsx';
-import { paperActions, shareMethod } from '../feed/paper-actions.ts';
+import { PaperMenuBody, PaperOptionsMenu } from '../feed/paper-menu.tsx';
+import { PaperRecordDetails, PaperRecordLinks } from '../feed/paper-record.tsx';
+import { AboutPaperDialog, type PaperDialogState } from '../feed/about-paper-dialog.tsx';
+import { ReaderActiveContext } from '../../context/reader-close-context.ts';
+import { useReadingMinutes } from '../../hooks/use-reading-minutes.ts';
+import { getPaperFieldClassification } from '../../utils/paper-topic-tags.ts';
+import { aboutAction, citationActions, citationCommands, paperActions, paperShareUrl, shareMethod } from '../feed/paper-actions.ts';
+import { paperDialogShortcuts, paperLinkShortcut, usePaperShortcuts } from '../feed/paper-shortcuts.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { areaAccentForPaper } from '../../utils/area-accent.ts';
 import './paper-dock.css';
 
 type DockView = 'closed' | 'contents' | 'actions' | 'about';
-import type { PaperMenuAction } from '../feed/paper-menu.tsx';
 
-/** `viewActions` lead the options: the viewer's own, such as switching between the text and the PDF. */
-type DockMenuSource = { paper: Paper; doc: FullText | null | undefined; fromCard: ReaderMenu; onLeave: (then: () => void) => void; viewActions?: PaperMenuAction[] };
+type DockMenuSource = { crossing?: boolean; paper: Paper; doc?: FullText | null; fromCard: ReaderMenu; onLeave: (then: () => void) => void };
 
 // The card is clipped to the bar's outline when closed (`--dock-w`, `--dock-h`, measured here).
-export function PaperDock({ scroll, contents, menu, pinned = false, children }: {
+export function PaperDock({ scroll, contents, menu, pinned = false, leading = null, children }: {
   scroll: HTMLElement | null;
   /** Kept on screen while scrolling, for controls that are in use, such as the read-aloud player. */
   pinned?: boolean;
   contents: ((close: () => void) => ReactNode) | null;
   menu?: DockMenuSource;
+  /** The first control of the bar, before Contents, such as the Mac app's agent chat. */
+  leading?: ReactNode;
   children: ReactNode;
 }) {
   const [view, setView] = useState<DockView>('closed');
   const open = view !== 'closed';
+  const desktop = isDesktop();
   const [shows, setShows] = useState<'contents' | 'menu'>('menu');
   const [stowed, setStowed] = useState(false);
   const lastTop = useRef(0);
@@ -115,19 +124,20 @@ export function PaperDock({ scroll, contents, menu, pinned = false, children }: 
           >
             <PopoverPopup ref={panel} className="pdf-info" data-shows={shows} aria-label={shows === 'contents' ? 'Contents' : undefined}>
               <div className="pdf-info-body">
-                {shows === 'contents' && contents ? contents(close) : menu && <DockMenu {...menu} view={view} setView={setView} />}
+                {shows === 'contents' && contents ? contents(close) : menu && !desktop && <DockMenu {...menu} view={view} setView={setView} />}
               </div>
             </PopoverPopup>
           </PopoverPositioner>
         </PopoverPortal>
         <div className="pdf-dock" role="group" aria-label="Paper tools" ref={dock} data-info-open={open || undefined}>
+          {leading}
           {contents && (
             <PopoverTrigger data-shows="contents" render={<Button variant="ghost" size="icon" className="ft-outline-button" aria-label="Contents" title="Contents" />}>
               <ListBullets size={18} aria-hidden="true" />
             </PopoverTrigger>
           )}
           {children}
-          {menu && (
+          {menu && !desktop && (
             <PopoverTrigger data-shows="menu" render={<Button variant="ghost" size="icon" aria-label="More actions" title="More actions" />}>
               <DotsThree size={18} weight="bold" aria-hidden="true" />
             </PopoverTrigger>
@@ -138,28 +148,92 @@ export function PaperDock({ scroll, contents, menu, pinned = false, children }: 
   );
 }
 
-function DockMenu({ paper, doc, fromCard, onLeave, viewActions = [], view, setView }: DockMenuSource & { view: DockView; setView: (view: DockView) => void }) {
-  const card = useSyncExternalStore(fromCard.subscribe, fromCard.snapshot);
-  const signedIn = Boolean(useAuth().user);
+function useDockOptions(fromCard: ReaderMenu) {
+  const record = useSyncExternalStore(fromCard.subscribe, fromCard.snapshot);
   const { trackEvent } = useAnalyticsConsent();
+  const onShared = (method: string) => { void trackEvent('share', { method: shareMethod(method), content_type: 'paper', surface: 'reader' }); };
+  return { record, onShared };
+}
+
+export function DockOptions({ zotero, ...source }: DockMenuSource & { zotero: ZoteroAction | null }) {
+  const { paper, doc } = source;
+  const [open, setOpen] = useState(false);
+  const [about, setAbout] = useState<PaperDialogState>({ open: false, instant: false });
+  const { record, onShared } = useDockOptions(source.fromCard);
+  const actions = [
+    aboutAction(event => setAbout({ open: true, instant: event.detail === 0 })),
+    ...(zotero ? [zotero] : []),
+    ...citationActions(paper, { copy: true }),
+  ];
+  const active = useContext(ReaderActiveContext);
+  // Back resumes the same dialog, even if its original opening was animated.
+  if (!active && about.open && !about.instant) setAbout({ ...about, instant: true });
+  const minutes = useReadingMinutes(paper, open || (about.open && !about.focusZotero), doc);
+  const more = useRef<HTMLButtonElement | null>(null);
+  const url = record?.shareUrl ?? paperShareUrl(paper);
+  usePaperShortcuts(more, active, {
+    ...citationCommands(paper),
+    ...paperDialogShortcuts(setAbout, zotero),
+    link: paperLinkShortcut(url, onShared),
+  });
+  return (
+    <>
+      <PaperOptionsMenu
+        url={url}
+        onShared={onShared}
+        actions={actions}
+        open={open}
+        onOpenChange={setOpen}
+        side="top"
+        positionerClassName="pdf-menu-positioner"
+        trigger={(
+          <Button ref={more} variant="ghost" size="icon" aria-label="More actions" title="More actions">
+            <DotsThree size={18} weight="bold" aria-hidden="true" />
+          </Button>
+        )}
+      />
+      <AboutPaperDialog
+        {...about}
+        onOpenChange={(next, byPointer) => setAbout({ open: next, instant: !byPointer })}
+        readerActive={active}
+        crossing={source.crossing}
+        paper={paper}
+        accent={areaAccentForPaper(paper)}
+        field={getPaperFieldClassification(paper)?.label}
+        minutes={minutes}
+        links={record ? record.links : <PaperRecordLinks paper={paper} />}
+        about={record ? record.about : <PaperRecordDetails paper={paper} analyticsSurface="reader" />}
+        zotero={zotero}
+        finalFocus={more}
+      />
+    </>
+  );
+}
+
+function DockMenu({ view, setView, ...source }: DockMenuSource & { view: DockView; setView: (view: DockView) => void }) {
+  const { paper, doc, onLeave } = source;
+  const { record, onShared } = useDockOptions(source.fromCard);
+  const card = record && 'isRead' in record ? record : null;
+  const signedIn = Boolean(useAuth().user);
+  const actions = card ? paperActions({
+    paper,
+    isRead: card.isRead,
+    onAbout: () => setView('about'),
+    onToggleRead: () => { if (signedIn && card.isRead) card.toggleRead(); else onLeave(card.toggleRead); },
+    onNotInterested: () => onLeave(card.notInterested),
+    notInterestedHint: card.notInterestedHint,
+  }) : citationActions(paper);
   const close = () => setView('closed');
   return (
     <PaperMenuBody
       title={paper.title}
-      url={card.shareUrl}
-      onShared={method => { void trackEvent('share', { method: shareMethod(method), content_type: 'paper', surface: 'reader' }); }}
-      actions={[...viewActions, ...paperActions({
-        paper,
-        isRead: card.isRead,
-        onAbout: () => setView('about'),
-        onToggleRead: () => { if (signedIn && card.isRead) card.toggleRead(); else onLeave(card.toggleRead); },
-        onNotInterested: () => onLeave(card.notInterested),
-        notInterestedHint: card.notInterestedHint,
-      })]}
+      url={card?.shareUrl}
+      onShared={onShared}
+      actions={actions}
       open={view === 'actions' || view === 'about'}
       onClose={close}
       ShareHeading="h3"
-      panel={view === 'about' ? {
+      panel={view === 'about' && card ? {
         id: 'about',
         title: 'About this paper',
         subtitle: doc && `${readingMinutes(doc)} min read`,

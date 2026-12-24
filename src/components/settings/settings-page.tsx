@@ -1,7 +1,7 @@
-import type { ComponentProps } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import { patientRead } from '../../utils/bounded-read.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   CircleNotch,
@@ -12,12 +12,13 @@ import {
   PencilSimple,
   Trash,
 } from '@phosphor-icons/react';
-import { toast } from 'sonner';
-import { toastError } from '../ui/toast.ts';
+import { actionStart, toastError, toastForAccount, type ActionStart } from '../ui/toast.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
+import { useConnectionReturn } from '../../hooks/use-connection-return.ts';
+import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { usePageRestored } from '../../hooks/use-page-restored.ts';
 import { useEmailNotifications } from '../../context/email-notifications-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
@@ -25,6 +26,7 @@ import { ANALYTICS_CONSENT } from '../../services/analytics-service.ts';
 import { readAuthorMetricsConsent, writeAuthorMetricsConsent } from '../../services/author-metrics-service.ts';
 import { emailDownStatus, emailServiceState } from '../../utils/email-health.ts';
 import { PAPER_REWRITE_LEVELS } from '../../services/paper-rewrite-service.ts';
+import { warmSummaryHistory } from '../../services/saved-summary-service.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { SIGN_IN_PROVIDERS } from '../../services/auth-identity-service.ts';
 import { popupReadiness } from '../../services/firebase.ts';
@@ -38,21 +40,22 @@ import SummaryHistory from './summary-history.tsx';
 import { LEVEL_DETAILS } from './reading-levels.ts';
 import { FollowingDialog, FollowingSheet } from './following-settings-page.tsx';
 import FeedsDialog from './feeds-dialog.tsx';
+import AgentsSettingsPage from './agents-settings-page.tsx';
+import { OverleafSection } from './overleaf-section.tsx';
 import DeleteAccountDialog from './delete-account-dialog.tsx';
 import { DELETE_ACCOUNT_DESCRIPTION } from './delete-account-description.ts';
 import EmailNotificationModal from '../following/email-notification-modal.tsx';
 import { Button } from '../ui/button.tsx';
-import { connectZotero, disconnectZotero, zoteroStatus, type ZoteroStatus } from '../../services/zotero-service.ts';
+import { connectZotero, disconnectZotero, zoteroStatus } from '../../services/zotero-service.ts';
 import { authorMetricsAnswer, zoteroAnswer } from '../../utils/profile-session-caches.ts';
 import { GithubMark } from '../ui/github-mark.tsx';
-import { Label } from '../ui/label.tsx';
 import { ZoteroMark } from '../pdf/zotero-mark.tsx';
 import { RadioGroup, RadioGroupItem } from '../ui/radio-group.tsx';
-import { Switch } from '../ui/switch.tsx';
 import { readShowAbstract, saveShowAbstract, subscribeShowAbstract } from '../../utils/reader-preferences.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { SETTINGS_PAGES, isFollowsPath } from './settings-pages.ts';
 import { SettingsRail, SettingsSwitcher } from './settings-pages-nav.tsx';
+import { ConnectionRow, RowAction, SectionHeading, SettingsSwitch } from './settings-section.tsx';
 import usePopupReady from '../../hooks/use-popup-ready.ts';
 import './settings-page.css';
 
@@ -75,7 +78,10 @@ const SETTINGS_COPY = {
   editInterests: 'Edit interests',
   readingAi: 'Reading & AI',
   readingAiDescription: 'Adjust the depth of your AI explanations.',
+  desktopReadingDescription: 'Choose a reading level for your account. Desktop agents follow their own instructions.',
   aiLevelLabel: 'Default AI level, preselected when you ask AI to explain a paper',
+  accountLevelLabel: 'Preferred reading level',
+  accountLevelSaved: (label: string) => ({ title: 'Reading level saved', description: `Your account now uses the ${label} level.` }),
   levelSaved: (label: string) => ({ title: 'Explanation level set', description: `New AI explanations start at the ${label} level.` }),
   levelError: { title: 'Level not saved', description: 'Your previous level is still in use. Try again.' },
   readAloudFromPosition: 'Start reading aloud from where I am',
@@ -120,61 +126,31 @@ const SETTINGS_COPY = {
 
 const copy = SETTINGS_COPY;
 
+const notify = (startedAt: ActionStart, kind: 'success' | 'error', { title, description }: { title: string; description: string }) => (kind === 'error'
+  ? toastError(title, { description, startedAt })
+  : toastForAccount(startedAt, title, { description, type: kind }));
 
-// Errors stay until dismissed (ui/toast.js); successes leave on their own.
-const notify = (kind: 'success' | 'error', { title, description }: { title: string; description: string }) => (kind === 'error'
-  ? toastError(title, { description })
-  : toast[kind](title, { description }));
-
-function SectionHeading({ id, title, description }: { id: string; title: string; description?: string }) {
-  return (
-    <div className="settings-section-heading">
-      <h2 id={id}>{title}</h2>
-      {description && <p>{description}</p>}
-    </div>
-  );
-}
-
-/**
- * A row's action. The visible text is short because the row's heading says
- * what it acts on; the accessible name repeats that subject, and starts with
- * the visible text so speech input can still reach it (WCAG 2.5.3).
- */
-function RowAction({ label, text = label, Icon, variant = 'outline', ...props }: ComponentProps<typeof Button> & { label: string; text?: string; Icon: Icon }) {
-  return (
-    <Button variant={variant} size="sm" className="settings-row-action" aria-label={label === text ? undefined : label} {...props}>
-      <Icon size={15} aria-hidden="true" />
-      {text}
-    </Button>
-  );
-}
-
-/**
- * Keyed by the account where it is used, so a new account starts from its own
- * last answer or from an unchecked state. The check runs on every visit; a
- * failed one leaves the last answer on screen.
- */
 function ZoteroSection({ uid }: { uid: string }) {
-  const [status, setStatus] = useState<ZoteroStatus | null>(() => zoteroAnswer.get(uid) ?? null);
+  const status = useSyncExternalStore(zoteroAnswer.subscribe, () => zoteroAnswer.get(uid));
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const trip = useConnectionReturn(uid, 'Zotero', () => zoteroStatus(), next => {
+    zoteroAnswer.startChange(uid)(next);
+    return next.connected;
+  });
+
   useEffect(() => {
     let live = true;
-    const keep = zoteroAnswer.startRead(uid);
-    zoteroStatus().then(next => {
-      // A left visit's check may be older than the next visit's.
-      if (!live) return;
-      // A disconnect that finished while this check was out is newer than its answer.
-      const shown = keep(next) ? next : zoteroAnswer.get(uid);
-      if (shown) setStatus(shown);
-    }, () => { if (live) setFailed(true); });
+    void zoteroAnswer.refresh(uid, () => zoteroStatus()).catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [uid]);
 
   usePageRestored(() => setBusy(false));
 
   async function connectOrDisconnect() {
+    if (!status?.connected && trip.openInBrowser()) return;
+    const startedAt = actionStart();
     setBusy(true);
     try {
       if (status?.connected) {
@@ -182,44 +158,41 @@ function ZoteroSection({ uid }: { uid: string }) {
         await disconnectZotero();
         const disconnected = { connected: false, username: null, sentAt: null };
         record(disconnected);
-        setStatus(disconnected);
-        toast.success('Zotero is disconnected.');
+        toastForAccount(startedAt, 'Zotero is disconnected.', { type: 'success' });
         setBusy(false);
       } else {
         await connectZotero(uid, null);
       }
     } catch (error) {
       setBusy(false);
-      toastError(getUiErrorMessage(error, 'ZOTERO_FAILED'));
+      toastError(getUiErrorMessage(error, 'ZOTERO_FAILED'), { startedAt });
     }
   }
 
   const description = status?.connected ? `Connected${status.username ? ` as ${status.username}` : ''}. Papers you send while reading go to your personal library.`
-    : status ? 'Send the papers you read, with your highlights, to your Zotero library.'
+    : trip.waiting ? 'In your browser, sign in to the same PaperTok account and choose Connect under Zotero.'
+      : status ? 'Send the papers you read, with your highlights, to your Zotero library.'
       : failed ? 'The Zotero connection could not be checked. You can still connect it.'
         : 'Checking your Zotero connection…';
 
   return (
-    <section className="settings-section" aria-labelledby="settings-zotero-heading">
-      <SectionHeading id="settings-zotero-heading" title="Zotero" description={description} />
-      <div className="settings-list">
-        <div className="settings-row settings-row-side">
-          <div className="settings-row-content">
-            <h3 className="settings-method-name"><span className="settings-brand-plate"><ZoteroMark size={18} /></span>Zotero</h3>
-          </div>
-          {(status || failed) && (
-            <RowAction
-              Icon={status?.connected ? LinkBreak : LinkSimple}
-              label={status?.connected ? 'Disconnect Zotero' : 'Connect Zotero'}
-              text={status?.connected ? 'Disconnect' : 'Connect'}
-              onClick={() => { void connectOrDisconnect(); }}
-              disabled={busy}
-              focusableWhenDisabled
-            />
-          )}
-        </div>
-      </div>
-    </section>
+    <ConnectionRow
+      id="settings-zotero-heading"
+      title="Zotero"
+      description={description}
+      mark={<span className="settings-brand-plate"><ZoteroMark size={18} /></span>}
+    >
+      {(status || failed) && (
+        <RowAction
+          Icon={status?.connected ? LinkBreak : LinkSimple}
+          label={status?.connected ? 'Disconnect Zotero' : trip.waiting ? 'Check connection with Zotero' : 'Connect Zotero'}
+          text={status?.connected ? 'Disconnect' : trip.waiting ? 'Check connection' : 'Connect'}
+          onClick={() => { if (trip.waiting && !status?.connected) trip.check(); else void connectOrDisconnect(); }}
+          disabled={busy}
+          focusableWhenDisabled
+        />
+      )}
+    </ConnectionRow>
   );
 }
 
@@ -276,22 +249,23 @@ function ProfileAccountPage() {
   const onlyMethod = [gitHubLinked, googleLinked].filter(Boolean).length === 1;
 
   const handleLink = async (method: { id: string; providerId: string; label: string }) => {
+    const startedAt = actionStart();
     setLinking(method.id);
     try {
       const result = await linkSignInMethod(method.providerId);
-      notify('success', result.alreadyLinked ? copy.alreadyLinked(method.label) : copy.linkSuccess(method.label));
+      notify(startedAt, 'success', result.alreadyLinked ? copy.alreadyLinked(method.label) : copy.linkSuccess(method.label));
     } catch (linkError) {
       // The identity already opens a different uid. Two Firestore trees are
       // never merged behind somebody's back (03-AUTH.md), so the honest move
       // is to say so and let them decide which account they keep.
       if ((linkError as { code?: string } | null)?.code === 'AUTH_IDENTITY_TAKEN') {
-        notify('error', copy.linkTaken(method.label));
+        notify(startedAt, 'error', copy.linkTaken(method.label));
       } else if ((linkError as { code?: string } | null)?.code === 'auth/popup-closed-by-user'
         || (linkError as { code?: string } | null)?.code === 'auth/cancelled-popup-request') {
         // Closing the popup is an answer, not a failure: nothing to say.
       } else {
         console.error(`Error linking ${method.label}:`, linkError);
-        toastError(copy.linkFailed(method.label), { description: getUiErrorMessage(linkError, 'AUTH_LINK_FAILED') });
+        toastError(copy.linkFailed(method.label), { startedAt, description: getUiErrorMessage(linkError, 'AUTH_LINK_FAILED') });
       }
     } finally {
       setLinking(null);
@@ -315,6 +289,29 @@ function ProfileAccountPage() {
     { id: 'google', providerId: SIGN_IN_PROVIDERS.google, label: 'Google', Icon: GoogleMark, linked: googleLinked },
     { id: 'github', providerId: SIGN_IN_PROVIDERS.github, label: 'GitHub', Icon: GithubMark, linked: gitHubLinked },
   ];
+
+  const connections = (
+    <>
+      <ConnectionRow
+        id="settings-university-heading"
+        title={copy.institution}
+        description={institution ? copy.institutionLinked(institution.name) : copy.institutionDescription}
+        mark={<GraduationCap size={16} aria-hidden="true" />}
+        details={institution && <InstitutionPill institution={institution} className="settings-row-pill" />}
+      >
+        <RowAction
+          Icon={institution ? GearSix : LinkSimple}
+          label={institution ? copy.institutionManage : copy.institutionLink}
+          text={institution ? copy.manage : copy.link}
+          onClick={() => setInstitutionOpen(true)}
+          aria-haspopup="dialog"
+        />
+      </ConnectionRow>
+      <InstitutionDialog open={institutionOpen} onOpenChange={setInstitutionOpen} />
+      {user && <ZoteroSection key={user.uid} uid={user.uid} />}
+      {user && isDesktop() && <OverleafSection key={`overleaf ${user.uid}`} uid={user.uid} />}
+    </>
+  );
 
   return (
     <>
@@ -364,31 +361,12 @@ function ProfileAccountPage() {
         </div>
       </section>
 
-      <section className="settings-section" aria-labelledby="settings-university-heading">
-        <SectionHeading
-          id="settings-university-heading"
-          title={copy.institution}
-          description={institution ? copy.institutionLinked(institution.name) : copy.institutionDescription}
-        />
-        <div className="settings-list">
-          <div className="settings-row settings-row-side">
-            <div className="settings-row-content">
-              <h3 className="settings-method-name"><GraduationCap size={16} aria-hidden="true" />{copy.institution}</h3>
-              {institution && <InstitutionPill institution={institution} className="settings-row-pill" />}
-            </div>
-            <RowAction
-              Icon={institution ? GearSix : LinkSimple}
-              label={institution ? copy.institutionManage : copy.institutionLink}
-              text={institution ? copy.manage : copy.link}
-              onClick={() => setInstitutionOpen(true)}
-              aria-haspopup="dialog"
-            />
-          </div>
-          <InstitutionDialog open={institutionOpen} onOpenChange={setInstitutionOpen} />
-        </div>
-      </section>
-
-      {user && <ZoteroSection key={user.uid} uid={user.uid} />}
+      {isDesktop() ? (
+        <section className="settings-section" aria-labelledby="settings-connections-heading">
+          <SectionHeading id="settings-connections-heading" title="Connections" />
+          <div className="settings-list">{connections}</div>
+        </section>
+      ) : connections}
 
       <section className="settings-section" aria-labelledby="settings-danger-heading">
         <SectionHeading id="settings-danger-heading" title={copy.dangerZone} description={copy.dangerZoneDescription} />
@@ -424,20 +402,14 @@ function PrivacyPage() {
       <section className="settings-section" aria-labelledby="settings-analytics-heading">
         <SectionHeading id="settings-analytics-heading" title={copy.usageAnalytics} description={copy.usageAnalyticsDescription} />
         <div className="profile-fields">
-          <Label className="profile-switch">
-            <span className="profile-switch-copy">
-              <span className="profile-switch-label">{copy.analyticsToggleLabel}</span>
-              <span className="profile-switch-hint">{copy.analyticsHint}</span>
-            </span>
-            <Switch
-              className="settings-toggle"
-              checked={analyticsConsent !== ANALYTICS_CONSENT.DENIED}
-              aria-label={copy.analyticsToggleLabel}
-              onCheckedChange={checked => { void updateAnalyticsConsent(
-                checked ? ANALYTICS_CONSENT.ENABLED : ANALYTICS_CONSENT.DENIED,
-              ); }}
-            />
-          </Label>
+          <SettingsSwitch
+            label={copy.analyticsToggleLabel}
+            hint={copy.analyticsHint}
+            checked={analyticsConsent !== ANALYTICS_CONSENT.DENIED}
+            onCheckedChange={checked => { void updateAnalyticsConsent(
+              checked ? ANALYTICS_CONSENT.ENABLED : ANALYTICS_CONSENT.DENIED,
+            ); }}
+          />
         </div>
       </section>
       {user && <AuthorMetricsSetting key={user.uid} uid={user.uid} />}
@@ -447,75 +419,55 @@ function PrivacyPage() {
 
 const LOADING_PREFERENCE = 'Loading your preference…';
 
-/** Shows the account's last answer at once and reads it again; a failed read leaves that answer on screen. */
 function AuthorMetricsSetting({ uid }: { uid: string }) {
-  const hintId = useId();
-  const [enabled, setEnabled] = useState<boolean | null>(() => authorMetricsAnswer.get(uid) ?? null);
+  const enabled = useSyncExternalStore(authorMetricsAnswer.subscribe, () => authorMetricsAnswer.get(uid));
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState(() => authorMetricsAnswer.get(uid) === undefined ? LOADING_PREFERENCE : '');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    const keep = authorMetricsAnswer.startRead(uid);
-    void readAuthorMetricsConsent(uid).then(value => {
-      // A left visit's read may be older than the next visit's.
-      if (!active) return;
-      // A choice saved while this read was out is newer than its answer.
-      const shown = keep(value) ? value : authorMetricsAnswer.get(uid);
-      if (shown === undefined) return;
-      setEnabled(shown);
-      // Clears only the loading line; a save's own message stays.
-      setStatus(previous => previous === LOADING_PREFERENCE ? '' : previous);
-    }, () => {
-      // Only a section still waiting for its first answer reports the failure.
-      if (active) setStatus(previous => previous === LOADING_PREFERENCE ? 'Could not load your preference.' : previous);
+    const read = () => readAuthorMetricsConsent(uid, isDesktop() ? 'server' : 'default');
+    void authorMetricsAnswer.refresh(uid, () => patientRead(read, { attempts: 1 })).catch(() => {
+      if (active && authorMetricsAnswer.get(uid) === undefined) setLoadFailed(true);
     });
     return () => { active = false; };
   }, [uid, attempt]);
 
   async function change(value: boolean) {
+    const startedAt = actionStart();
     setSaving(true);
-    setStatus('Saving your preference…');
     try {
       const record = authorMetricsAnswer.startChange(uid);
       await writeAuthorMetricsConsent(uid, value);
       record(value);
-      setEnabled(value);
-      setStatus('Preference saved.');
+      toastForAccount(startedAt, 'Author statistics preference saved.', { type: 'success' });
     } catch {
-      setStatus('Could not save your preference. Try again.');
+      toastError('Could not save your author statistics preference. Try again.', { startedAt });
     } finally {
       setSaving(false);
     }
   }
 
-  const label = "Count my saves in weekly paper totals";
   return (
     <section className="settings-section" aria-labelledby="settings-author-metrics-heading">
       <SectionHeading id="settings-author-metrics-heading" title="Author statistics" />
       <div className="profile-fields">
-        <Label className="profile-switch">
-          <span className="profile-switch-copy">
-            <span className="profile-switch-label">{label}</span>
-            <span className="profile-switch-hint" id={hintId}>
-              On by default once your email is verified. Turn off to exclude future saves.
-            </span>
-          </span>
-          <Switch
-            className="settings-toggle"
-            checked={enabled === true}
-            aria-label={label}
-            aria-describedby={hintId}
-            disabled={enabled === null}
-            aria-disabled={saving || undefined}
-            onCheckedChange={value => { if (!saving) void change(value); }}
-          />
-        </Label>
-        <div role="status">{status}</div>
-        {enabled === null && status.startsWith('Could not') && (
+        <SettingsSwitch
+          label="Count my saves in weekly paper totals"
+          hint="On by default once your email is verified. Turn off to exclude future saves."
+          checked={enabled === true}
+          disabled={enabled === undefined}
+          aria-disabled={saving || undefined}
+          onCheckedChange={value => { if (!saving) void change(value); }}
+        />
+        <div role="status">
+          {saving && 'Saving your preference…'}
+          {enabled === undefined && (loadFailed ? 'Could not load your preference.' : LOADING_PREFERENCE)}
+        </div>
+        {enabled === undefined && loadFailed && (
           <Button variant="outline" onClick={() => {
-            setStatus(LOADING_PREFERENCE);
+            setLoadFailed(false);
             setAttempt(previous => previous + 1);
           }}>Try again</Button>
         )}
@@ -604,16 +556,19 @@ function DiscoveryPage() {
 
 function ReadingPage() {
   const { user, readingPreferences, updateReadingPreferences } = useAuth();
+  const desktop = isDesktop();
   const [savingLevel, setSavingLevel] = useState<string | null>(null);
 
   const handleLevelChange = async (level: ReadingLevel) => {
     if (level === readingPreferences.aiExplanationLevel || savingLevel) return;
+    const startedAt = actionStart();
     setSavingLevel(level);
     try {
       await updateReadingPreferences({ aiExplanationLevel: level });
-      notify('success', copy.levelSaved(LEVEL_DETAILS[level].label));
+      const saved = desktop ? copy.accountLevelSaved : copy.levelSaved;
+      notify(startedAt, 'success', saved(LEVEL_DETAILS[level].label));
     } catch {
-      notify('error', copy.levelError);
+      notify(startedAt, 'error', copy.levelError);
     } finally {
       setSavingLevel(null);
     }
@@ -622,11 +577,11 @@ function ReadingPage() {
   return (
     <>
       <section className="settings-section" aria-labelledby="settings-reading-heading">
-        <SectionHeading id="settings-reading-heading" title={copy.readingAi} description={copy.readingAiDescription} />
+        <SectionHeading id="settings-reading-heading" title={copy.readingAi} description={desktop ? copy.desktopReadingDescription : copy.readingAiDescription} />
         {/* A ruled list of the three levels, like the rows on the other pages. */}
         <RadioGroup
           className="settings-levels"
-          aria-label={copy.aiLevelLabel}
+          aria-label={desktop ? copy.accountLevelLabel : copy.aiLevelLabel}
           value={readingPreferences.aiExplanationLevel}
           onValueChange={(level: ReadingLevel) => { void handleLevelChange(level); }}
           // Busy, not disabled: disabling the radio that holds focus dropped a
@@ -656,9 +611,8 @@ function ReadingPage() {
         </RadioGroup>
       </section>
       <ReaderSection />
-      {/* Keyed by account: another account starts from an empty list, and a
-          page still loading for the previous one is dropped with it. */}
-      {user && <SummaryHistory key={user.uid} uid={user.uid} />}
+      {/* Only the web edition lists saved summaries in Settings. */}
+      {!isDesktop() && user && <SummaryHistory key={user.uid} uid={user.uid} />}
     </>
   );
 }
@@ -666,54 +620,34 @@ function ReadingPage() {
 function ReaderSection() {
   const { readingPreferences, updateReadingPreferences } = useAuth();
   const showAbstract = useSyncExternalStore(subscribeShowAbstract, readShowAbstract);
-  const label = 'Show the abstract';
   return (
     <section className="settings-section" aria-labelledby="settings-reader-heading">
       <SectionHeading id="settings-reader-heading" title="Reader" description="How a paper's full text opens and is read aloud." />
       <div className="profile-fields">
-        <Label className="profile-switch">
-          <span className="profile-switch-copy">
-            <span className="profile-switch-label">{label}</span>
-            <span className="profile-switch-hint" id="settings-reader-abstract-hint">Start each paper with its abstract, above the first section. Saved in this browser.</span>
-          </span>
-          <Switch className="settings-toggle" checked={showAbstract} aria-label={label} aria-describedby="settings-reader-abstract-hint" onCheckedChange={saveShowAbstract} />
-        </Label>
-        <Label className="profile-switch">
-          <span className="profile-switch-copy">
-            <span className="profile-switch-label">{copy.readAloudFromPosition}</span>
-            <span className="profile-switch-hint">{copy.readAloudFromPositionHint}</span>
-          </span>
-          <Switch
-            className="settings-toggle"
-            checked={readingPreferences.readAloudFromPosition}
-            aria-label={copy.readAloudFromPosition}
-            onCheckedChange={(checked) => {
-              updateReadingPreferences({ readAloudFromPosition: checked }).catch(() => notify('error', copy.readAloudError));
-            }}
-          />
-        </Label>
+        <SettingsSwitch
+          label="Show the abstract"
+          hint="Start each paper with its abstract, above the first section. Saved in this browser."
+          checked={showAbstract}
+          onCheckedChange={saveShowAbstract}
+        />
+        <SettingsSwitch
+          label={copy.readAloudFromPosition}
+          hint={copy.readAloudFromPositionHint}
+          checked={readingPreferences.readAloudFromPosition}
+          onCheckedChange={(checked) => {
+            const startedAt = actionStart();
+            updateReadingPreferences({ readAloudFromPosition: checked }).catch(() => notify(startedAt, 'error', copy.readAloudError));
+          }}
+        />
       </div>
     </section>
   );
 }
 
 function NotificationsPage() {
-  const { preferences, health, loading, refreshPreferences } = useEmailNotifications();
+  const { preferences, health, loading } = useEmailNotifications();
   const [isOpen, setIsOpen] = useState(false);
   const status = emailStatus(preferences, health, loading);
-
-  // Another tab or device may have turned the email on or off since this tab
-  // read it: read again on arriving here and whenever the tab comes back into
-  // view. A read that fails leaves the last state on screen.
-  useEffect(() => {
-    const keepShown = () => {};
-    refreshPreferences().catch(keepShown);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refreshPreferences({ background: true }).catch(keepShown);
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refreshPreferences]);
 
   return (
     <>
@@ -741,6 +675,7 @@ const PAGE_COMPONENTS = {
   profile: ProfileAccountPage,
   discovery: DiscoveryPage,
   reading: ReadingPage,
+  agents: AgentsSettingsPage,
   notifications: NotificationsPage,
   privacy: PrivacyPage,
 };
@@ -753,6 +688,16 @@ export default function SettingsPage({ page = 'profile' }) {
   // while it is open, as RouteAnnouncer does (route-metadata.ts).
   const title = `${isFollowsPath(useLocation().pathname) ? 'Follows' : active.label} · Settings | PaperTok`;
 
+  // On a direct load, switching toolbar tabs replaces a history entry
+  // with no direction. PageTransition leaves the scroll position untouched
+  // in that case. Start a newly mounted tab at its heading. Opening Follows
+  // keeps Discovery mounted and preserves its scroll and focus.
+  const { lateral, historyDirection } = usePageTransitionCustomValue();
+  const [resetOnArrival] = useState(isDesktop() && lateral && historyDirection === 0);
+  useLayoutEffect(() => {
+    if (resetOnArrival) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [resetOnArrival]);
+
   // The tab keeps saying which page this is; restored on the way out so the
   // pages that manage their own metadata are not affected.
   useEffect(() => {
@@ -762,6 +707,13 @@ export default function SettingsPage({ page = 'profile' }) {
     // stays mounted ~200ms into the next one under AnimatePresence).
     return () => { if (document.title === title) document.title = previous; };
   }, [title]);
+
+  // On the web, warm the history when another Settings page opens first.
+  const uid = useAuth().user?.uid;
+  const onReading = active.slug === 'reading';
+  useEffect(() => {
+    if (!isDesktop() && uid && !onReading) warmSummaryHistory(uid);
+  }, [uid, onReading]);
 
   return (
     <main className="settings-page">

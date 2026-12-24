@@ -7,6 +7,7 @@
    ============================================ */
 
 .rd {
+  container: reader-shell / inline-size;
   position: fixed;
   inset: 0;
   /* One above the Base UI scrim (12050): the shell is the popup of a modal
@@ -124,10 +125,6 @@ button.rd-tag {
   flex-direction: column;
 }
 
-@media (max-width: 719px) {
-  .rd-stage[data-notes-open] .rd-scroll { visibility: hidden; }
-}
-
 @media (max-width: 767px) {
   /* As wide as its tools, up to the screen; a second row only for tools that do not fit. */
   /* Its own width, not the half of the stage its centred root leaves it. */
@@ -136,6 +133,12 @@ button.rd-tag {
     max-width: calc(100vw - 2 * var(--space-4));
     flex-wrap: wrap;
     justify-content: center;
+  }
+}
+
+@media (min-width: 720px) and (max-width: 767px) {
+  :root[data-platform='macos'] .rd-stage:is([data-notes-open], [data-agent-open]) .pdf-dock:not(:has(.rd-listen)) {
+    max-width: 100%;
   }
 }
 
@@ -175,6 +178,8 @@ button.rd-tag {
   align-self: flex-start;
   margin-bottom: var(--space-12);
 }
+
+:root[data-platform='macos'] .rd-doc { flex-basis: auto; width: 100%; max-width: var(--ft-measure); }
 
 .rd-doc-title {
   font-family: var(--font-serif);
@@ -541,9 +546,6 @@ button.rd-tag {
    same pen the marks are drawn with. It was one idea too many: the reveal is
    already the whole effect, and the colour turned a piece of pacing into a
    thing to look at. The wipe stays; the pen is gone. */
-.rd {
-  --rd-write-mask: linear-gradient(90deg, #000 0 40%, rgba(0, 0, 0, 0.5) 50%, transparent 64%);
-}
 
 /* ── The reader's arrival and leave ──
    Base UI marks the popup `data-open` while it is up and `data-closed` for
@@ -618,12 +620,104 @@ button.rd-tag {
   }
 }
 
+/* Native animations in use-reader-motion.ts own ordinary entry and exit, including Base UI's
+   close lifetime. Move the bounded panel or toolbar, never the long scrolling document. */
+:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded)) {
+  transform: none;
+  opacity: 1;
+  transition: none;
+}
+:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded)):is([data-open], [data-closed]) { animation: none; }
+:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded))[data-closed] { opacity: 0; }
+
+/* Back from a page opened over the reader: the reader was there all
+   along, so it is uncovered, not opened. The page leaves to the right over it
+   while the reader's text brightens where it is. It does not travel as a page
+   revealed on the way back does (page-transition.css): a transform on the
+   reader, whose text scrolls inside it, leaves the Mac app's engine without a
+   frame for most of the travel when the paper is long (below). */
+:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer {
+  animation: pageUncover var(--page-enter-ms) var(--ease-out-cubic) both;
+}
+/* Parked under a page opened from it (pdf-viewer.tsx), the reader keeps its layout and paint, clipped
+   by `readerCovered`'s last frame below, though the primitive marks the closed popup `hidden`. Back
+   then uncovers it where it is: no starting fade or travel, as for a viewer restored by Back. */
+:root[data-platform='macos'] .pdf-overlay[data-parked][hidden] {
+  display: block;
+}
+/* The shared toolbar already clears the Mac window controls. */
+:root[data-platform='macos'] .pdf-overlay {
+  --inset-top: 0px;
+}
+:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'][data-starting-style] {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+/* Uncovered by Back, it is seen before it wakes (pdf-viewer.tsx, `unpark`), and the primitive marks it
+   open a commit or two after it wakes (`data-parked` lasts until then): closed for the primitive all
+   that while, it keeps the open reader's place and look instead of easing towards the closed one, a
+   fade and a transform over its long text that left the engine without a frame for 1.5 s. */
+:root[data-platform='macos'] .pdf-overlay[data-closed]:is([data-uncovering], [data-parked]) {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+/* The way there: the page travels over the reader (`data-over-reader`), and
+   the reader holds underneath, dimmed on the page's enter clock where it is.
+   A long document stays in its own scrollport. Base UI
+   keeps it mounted for as long as `readerCovered` runs. It hides on that last
+   frame: the page drops its stacking once it settles, and a reader still
+   painted then would cover it until it unmounts. A sheet over it takes the
+   pointer meanwhile, in the strip the arriving page has not covered yet, and
+   it hides by clipping to nothing, which takes painting and pointer alike. */
+:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] {
+  opacity: 1;
+  transform: none;
+  transition: none;
+  animation: readerCovered var(--page-enter-ms) step-end both;
+}
+/* Changing the inherited pointer-events value makes WebKit restyle every formula in the paper.
+   Keep it steady as the reader closes, waits under a page and reopens. The sheet takes clicks. */
+:root[data-platform='macos'] .pdf-overlay[data-closed] {
+  pointer-events: auto;
+}
+:root[data-platform='macos'] .pdf-overlay[data-closed]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2147483647;
+}
+:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer {
+  animation: pageDim var(--page-enter-ms) linear both;
+}
+@keyframes readerCovered {
+  to { clip-path: inset(50%); }
+}
+/* Hold the reader on its first keyframe until its first painted frame
+   (start-on-first-frame.ts). */
+:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']),
+:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']) > .pdf-viewer,
+:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal']:not([data-closed], [data-live='reveal']) > .pdf-viewer,
+:root[data-platform='macos'] .pdf-overlay[data-uncovering]:not([data-live='reveal']) > .pdf-viewer {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer { animation: pageUncover var(--page-reduced-ms) linear both; }
+  :root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] { animation-duration: var(--page-reduced-ms); }
+  :root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer { animation: pageDim var(--page-reduced-ms) linear both; }
+}
+
+:root[data-platform='macos'] .rd:is([data-open], [data-closed]) .rd-topbar { animation: none; }
+
 .rd-section[data-reveal] .rd-section-head,
-.rd-section[data-reveal] .rd-section-title {
+.rd-section[data-reveal] .rd-section-title,
+.ft-scroll [data-revision-reveal='heading'] {
   animation: rise var(--motion-base) var(--ease-out);
 }
 
-.rd-section[data-reveal] .rd-p {
+.rd-section[data-reveal] .rd-p,
+.ft-scroll [data-revision-reveal='sweep'] {
   -webkit-mask-image: var(--rd-write-mask);
   mask-image: var(--rd-write-mask);
   -webkit-mask-size: 260% 100%;
@@ -639,10 +733,22 @@ button.rd-tag {
   animation-delay: calc((min(var(--i, 0), 4) + 1) * 40ms);
 }
 
-@keyframes rdWriteIn {
-  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  to { -webkit-mask-position: 0 0; mask-position: 0 0; }
+/* A revision is written over faint ink: the new words are in their place from the first paint,
+   at the 0.2 an arriving line of the chat starts from, and the sweep writes them to full ink.
+   It has to be seen to travel, so it takes longer than AI Summary's and rides the curve that
+   keeps moving. */
+.ft-scroll [data-revision-reveal='heading'] { --rise-from-opacity: 0.2; }
+.ft-scroll [data-revision-reveal='sweep'] {
+  -webkit-mask-image: var(--rd-write-mask), linear-gradient(#0003, #0003);
+  mask-image: var(--rd-write-mask), linear-gradient(#0003, #0003);
+  animation-duration: var(--rd-revision-sweep, 420ms);
+  animation-timing-function: var(--rd-revision-ease, var(--ease-out-cubic));
 }
+
+/* A revision starts after its replacement layout, using the same ink as AI Summary. */
+.ft-scroll [data-revision-reveal='sweep'],
+.ft-scroll [data-revision-reveal='heading'] { animation-play-state: paused; }
+.ft-scroll [data-revision-running] { animation-play-state: running; }
 
 .rd-notice {
   display: flex;
@@ -740,6 +846,13 @@ button.rd-tag {
     animation: fadeIn 120ms;
   }
 
+  /* A preference change during a running sweep settles it immediately. */
+  .ft-scroll :is([data-revision-reveal='heading'], [data-revision-reveal='sweep']) {
+    animation: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
   .rd-ghost-stage {
     animation: none;
   }
@@ -780,4 +893,17 @@ body[data-reader-open] #root {
 
 .rd-scroll {
   padding-top: var(--space-10);
+}
+
+/* The Mac app: the reader covers the window, so its bar keeps the window's
+   buttons' corner free, as the paper viewer's does (pdf-viewer.css). */
+:root[data-platform='macos'] .rd-topbar {
+  padding-left: 96px;
+}
+
+/* Above the reader and its tray, below the page sliding off them (page-transition.css). */
+.pdf-uncover-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 12111;
 }

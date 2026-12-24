@@ -62,6 +62,15 @@ test('the history index decides: up is forward, down is back, level is a replace
   assert.equal(directionForHistoryIndex(2, memory), 1, 'forward through history arrives again');
 });
 
+test('a profile opened after the reader closes can reuse the index of the last Back', () => {
+  const memory = {};
+  directionForHistoryIndex(2, memory);
+  assert.equal(directionForHistoryIndex(1, memory, 'POP'), -1);
+  assert.equal(directionForHistoryIndex(1, memory, 'PUSH'), 1);
+  assert.equal(directionForHistoryIndex(1, memory, 'POP'), 1, 'a render of that entry keeps its direction');
+  assert.equal(directionForHistoryIndex(0, memory, 'POP'), -1);
+});
+
 test('a reload deep in history is still an arrival, and a replace is not a step', () => {
   const memory = {};
   assert.equal(directionForHistoryIndex(3, memory), 0);

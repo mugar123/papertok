@@ -43,6 +43,7 @@ export function serializeLibraryPaper(paper: Partial<Paper> & { venue?: string; 
     id: paper.id || paper.arxivId || paper.doi || '',
     title: typeof paper.title === 'string' ? paper.title : '',
     authors: (paper.authors || []).slice(0, STORED_AUTHOR_CAP),
+    ...(paper.institutions?.length && { institutions: paper.institutions }),
     ...storedClassification(paper),
     ...storedPaperEvidence(paper),
     published: paper.published || paper.publicationDate || '',

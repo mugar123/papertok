@@ -27,6 +27,16 @@
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 @source '../**/*.{js,jsx,ts,tsx}';
 
+/* Base UI writes these on a dialog's or drawer's popup whenever one opens or closes inside it, and
+   the drawer's heights on every resize of its popup. Inherited, as unregistered custom properties
+   are, each write restyled everything in the popup: opening a citation's tray restyled the whole
+   paper in the reader (112 ms before the tray moved, on a short paper, in the Mac app). Nothing
+   reads them from inside a popup; `*` keeps an unset value unset, so a `var()` fallback still works. */
+@property --nested-dialogs { syntax: '*'; inherits: false; }
+@property --nested-drawers { syntax: '*'; inherits: false; }
+@property --drawer-height { syntax: '*'; inherits: false; }
+@property --drawer-frontmost-height { syntax: '*'; inherits: false; }
+
 /* shadcn expects semantic token names. Rather than a parallel palette, they are
    aliases onto the design system above, so there is one source of colour. */
 @theme inline {
@@ -124,7 +134,7 @@
 
   /* ── Selection ── */
   ::selection {
-    background: var(--brand-yellow);
+    background: var(--selection-wash, var(--brand-yellow));
     color: var(--text-on-brand);
   }
 
@@ -171,6 +181,12 @@
   button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  /* Whatever answers a press shows the hand, in the browser and in the Mac
+     app alike: the controls that are not a button or a link by tag. */
+  :is([role='button'], [role='tab'], [role='link'], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [role='switch'], [role='checkbox'], [role='radio'], summary, select, input:is([type='checkbox'], [type='radio'], [type='range'])):not(:disabled, [aria-disabled='true'], [data-disabled]) {
+    cursor: pointer;
   }
 
   /* ── Inputs ── */
@@ -265,6 +281,37 @@
   font-size: 1.12em;
 }
 
+.note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A wide formula scrolls within the note, keeping the rest of the panel in view. */
+.note-math, .note-equation {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  white-space: normal;
+}
+
+.note-math {
+  /* KaTeX draws accents and subscripts just outside its measured box. */
+  padding: 0.25em 0.25em 0.5em;
+  margin: -0.25em -0.25em -0.5em;
+}
+
+.note-equation {
+  width: 100%;
+}
+
+.note-equation .katex-display {
+  min-width: max-content;
+  margin: 0.4em 0;
+}
+
 /* KaTeX renders every formula twice: the visual copy, and a MathML copy for
    screen readers that it hides by clipping rather than by removing. Clipped is
    still selectable, so a selection or a copy that crosses a formula picks up
@@ -275,6 +322,38 @@
 .katex-mathml.katex-mathml {
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Keep a drag ending inside a formula from separating a base from its exponent. */
+:root[data-platform='macos'] .katex-html {
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+/* Give WebKit's selection the same wash in both themes. */
+:where(:root[data-platform='macos']) {
+  --selection-wash: color-mix(in srgb, var(--brand-yellow) 80%, transparent);
+}
+
+:root[data-platform='macos'] .pc-selection-painted {
+  position: relative;
+  isolation: isolate;
+}
+
+:root[data-platform='macos'] .pc-selection-painted::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--brand-yellow);
+  clip-path: var(--abstract-selection, inset(100%));
+}
+
+:root[data-platform='macos'] .pc-selection-painted .scientific-text::selection,
+:root[data-platform='macos'] .pc-selection-painted .scientific-text *::selection {
+  background: transparent;
+  color: var(--text-on-brand);
 }
 
 /* ============================================

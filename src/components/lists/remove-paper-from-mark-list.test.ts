@@ -68,6 +68,26 @@ const silenced = async (run: () => Promise<unknown>) => {
 };
 
 for (const listId of ['__read__', '__favorites__', '__read_later__']) {
+  for (const accepted of [true, false]) {
+    test(`${listId}: removing the same row on a return visit reports one ${accepted ? 'success' : 'failure'}`, async () => {
+      const { rows, writes, answer, marks } = markedLists();
+      const notices: string[] = [];
+      const remove = () => removePaperFromMarkList(listId, 'p1', { id: 'p1' }, {
+        ...marks, onRemoved: () => { notices.push('removed'); }, onFailed: () => { notices.push('failed'); },
+      });
+      const first = remove();
+      const second = remove();
+      assert.deepEqual(writes, [`${listId}:p1=false`]);
+      assert.deepEqual(notices, []);
+      if (accepted) answer().accept();
+      else answer().refuse(new Error('permission-denied'));
+      await silenced(() => Promise.all([first, second]));
+      assert.equal(rows[listId].has('p1'), !accepted);
+      if (accepted) await remove();
+      assert.deepEqual(notices, [accepted ? 'removed' : 'failed']);
+    });
+  }
+
   test(`${listId}: a refused removal never moves the row, and says so`, async () => {
     const { rows, answer, marks } = markedLists();
     const failures: unknown[] = [];
@@ -83,9 +103,14 @@ for (const listId of ['__read__', '__favorites__', '__read_later__']) {
 
   test(`${listId}: an accepted removal takes the row out`, async () => {
     const { rows, answer, marks } = markedLists();
-    const removal = removePaperFromMarkList(listId, 'p2', { id: 'p2' }, { ...marks, onFailed: () => assert.fail('accepted') });
+    let notices = 0;
+    const removal = removePaperFromMarkList(listId, 'p2', { id: 'p2' }, {
+      ...marks, onRemoved: () => { notices++; }, onFailed: () => assert.fail('accepted'),
+    });
+    assert.equal(notices, 0);
     answer().accept();
     await removal;
+    assert.equal(notices, 1);
     assert.deepEqual([...rows[listId]], ['p1']);
   });
 

@@ -1,0 +1,559 @@
+/* Keep the chat at the window edge. Notes slide out from behind it when
+   both fit. During a resize the transparent border holds the scrollport
+   steady while agent-column.ts fits the blocks in view. */
+.pdf-stage {
+  --agent-user-w: 24rem;
+  --agent-col: clamp(320px, var(--agent-user-w), min(640px, 45vw));
+}
+
+@container reader-shell (min-width: 720px) {
+  .pdf-stage[data-agent-open] {
+    padding-right: var(--agent-col);
+  }
+  .pdf-stage[data-agent-open] > :is(.ft-scroll, .rd-scroll) { margin-right: calc(-1 * var(--agent-col)); }
+  .pdf-stage[data-agent-open] > :is(.ft-scroll:not([inert]), .rd-scroll) { border-right: var(--agent-col) solid transparent; }
+  .pdf-stage[data-agent-open]:has(> :is(.ft-scroll, .rd-scroll):focus-visible) > .ag-panel { box-shadow: -2px 0 0 var(--focus-ring); }
+  .pdf-stage[data-agent-open] .pdf-dock-root {
+    left: calc((100% - var(--agent-col)) / 2);
+    width: max-content;
+    max-width: calc(100% - var(--agent-col) - 2 * var(--space-3));
+  }
+  .pdf-stage[data-agent-open] .pdf-dock { flex-wrap: wrap; justify-content: center; }
+  .pdf-stage[data-agent-open] .rd-podcast,
+  .pdf-stage[data-agent-open] > .pdf-loading { right: var(--agent-col); }
+  .pdf-stage[data-agent-open] > .pdf-view-layer { --pdf-layer-right: var(--agent-col); }
+
+  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] {
+    --notes-edge: var(--agent-col);
+  }
+  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] .pdf-dock-root {
+    left: calc((100% - var(--agent-col) - var(--notes-w)) / 2);
+    max-width: calc(100% - var(--agent-col) - var(--notes-w) - 2 * var(--space-3));
+    translate: -50% 0;
+  }
+}
+
+/* Open, the dock's button reads apart by ink and a filled glyph, not by a fill behind it. */
+.pdf-dock-agent[aria-pressed='true'] { color: var(--text-primary); }
+
+/* Only the stage's own children read the column's width. What they hold does not inherit it, so a
+   new width at every frame of a drag restyles neither the paper nor the chat. */
+.pdf-stage :is(.ft-scroll, .rd-scroll, .pdf-pages, .ag-panel, .le-pane) > * { --agent-col: initial; --agent-user-w: initial; }
+
+/* While the edge is dragged, a layer over the stage keeps the resize arrows and nothing under the
+   pointer answers. The cursor and selection set on the stage itself, both inherited, restyled the
+   whole paper as a drag began and again as it ended. */
+.pdf-stage[data-agent-resizing]::before { content: ''; position: absolute; inset: 0; z-index: 6; cursor: col-resize; }
+
+.ag-panel {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  /* The editor is at 4: keep the chat above it until the closing slide has finished. */
+  z-index: 5;
+  width: var(--agent-col);
+  display: flex;
+  flex-direction: column;
+  background: var(--inspector);
+  border-inline-start: 1px solid var(--border-subtle);
+  transition: opacity 170ms linear, visibility 0s;
+}
+.ag-panel[data-hidden] { opacity: 0; visibility: hidden; transition: opacity 180ms var(--ease-out), visibility 0s 180ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .ag-panel { transform: translateX(0); transition: opacity 170ms linear, transform 240ms var(--ease-drawer), visibility 0s; }
+  .ag-panel[data-hidden] { transform: translateX(100%); transition: opacity 130ms linear, transform 200ms var(--ease-out), visibility 0s 200ms; }
+  @starting-style {
+    .ag-panel:not([data-hidden], [data-instant]) { opacity: 0; transform: translateX(100%); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-panel { transition: opacity 110ms linear, visibility 0s; }
+  .ag-panel[data-hidden] { transition: opacity 90ms linear, visibility 0s 90ms; }
+}
+/* The shortcut opens and closes it on the spot. */
+.ag-panel.ag-panel[data-instant] { transition: none; }
+/* Until the first frame after it opens or closes is drawn, it keeps the look it had
+   (agent-panel.tsx): the slide then starts from there, whatever that commit cost. Opening, it
+   is only transparent: visible, so its field takes the focus at once, and so the restyle of a
+   whole chat that `visibility` brings, being inherited, is done before the slide begins. */
+.ag-panel.ag-panel[data-hold] { transition: none; }
+.ag-panel[data-hold='open'] { opacity: 1; visibility: visible; }
+.ag-panel[data-hold='hidden'] { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .ag-panel[data-hold='open'] { transform: translateX(0); }
+  .ag-panel[data-hold='hidden'] { transform: translateX(100%); }
+}
+
+/* The editor's changing column widths need layout. Paint the panel on those
+   same frames, even if a PDF render delays the next update. Keep the offset
+   at its endpoint on other tabs so entering the editor starts no new slide. */
+@property --le-chat-offset { syntax: '<number>'; inherits: false; initial-value: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  @container reader-shell (min-width: 720px) {
+    .ag-panel[data-hidden], .ag-panel[data-hold='hidden'] { --le-chat-offset: 1; }
+    .ag-panel[data-hold='open'] { --le-chat-offset: 0; }
+    .pdf-stage[data-covered='source'] > .ag-panel {
+      transform: translateX(calc(100% * var(--le-chat-offset)));
+      opacity: calc(1 - var(--le-chat-offset));
+    }
+    .pdf-stage[data-covered='source'] > .ag-panel:not([data-instant], [data-hold]) {
+      transition: --le-chat-offset 240ms var(--ease-drawer), visibility 0s;
+    }
+    .pdf-stage[data-covered='source'] > .ag-panel[data-hidden]:not([data-instant], [data-hold]) {
+      transition: --le-chat-offset 200ms var(--ease-out), visibility 0s 200ms;
+    }
+    @starting-style {
+      .pdf-stage[data-covered='source'] > .ag-panel:not([data-hidden], [data-instant]) { --le-chat-offset: 1; }
+    }
+  }
+}
+
+/* ── Header: the project, the chat's title, and the utilities behind a rule (design.md, rule 6) ── */
+.ag-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 40px;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+}
+.ag-head .ag-project {
+  flex: none;
+  height: 28px;
+  gap: 2px;
+  padding: 0 6px;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  font: var(--control);
+  color: var(--text-secondary);
+}
+.ag-head button[data-popup-open] { color: var(--text-primary); background: var(--selected); }
+.ag-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  /* The title field's padding and frame: its words line up with the header's. */
+  margin: 0 auto 0 0;
+  font: var(--section);
+  color: var(--text-primary);
+}
+.ag-title > .ag-tf { width: 100%; }
+
+/* A name edited where it is read (agent-title-field.tsx): no frame at rest, the
+   sunken wash under a fine pointer, and a field of the same type and box. Its
+   padding and frame sit 5px around the words; the caller pulls its box back. */
+.ag-tf {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button.ag-tf:focus-visible { outline-offset: 0; }
+.ag-tf-input { width: 100%; border-color: var(--border-default); background: var(--bg-card); cursor: text; }
+.ag-tf-input[aria-busy='true'] { color: var(--text-secondary); cursor: progress; }
+@media (hover: hover) and (pointer: fine) {
+  button.ag-tf { transition: background-color 120ms linear; }
+  button.ag-tf:hover { background: var(--bg-sunken); }
+}
+.ag-utils { display: flex; align-items: center; gap: 2px; flex: none; }
+.ag-utils > button { width: 28px; height: 28px; border-radius: var(--radius-md); }
+.ag-utils > button svg { width: 14px; height: 14px; }
+@media (hover: hover) and (pointer: fine) {
+  .ag-project:hover { border-color: var(--border-strong); color: var(--text-primary); }
+}
+
+/* Menus and dialogs opened from the panel sit over the viewer, which is the app's top layer.
+   A scrim shares its dialog's layer: a dialog opened from another one comes later in the
+   document, so its scrim covers the first dialog and its sheet covers its scrim. */
+.ag-menu-positioner { z-index: 12110; }
+.ag-dialog-scrim.ag-dialog-scrim { z-index: 12112; }
+.ag-dialog.ag-dialog { z-index: 12112; width: min(26rem, calc(100vw - 2rem)); padding: var(--space-6); }
+.ag-dialog-body { margin-top: var(--space-2); }
+.ag-dialog-field { display: grid; gap: var(--space-2); margin-top: var(--space-5); }
+.ag-dialog-error { margin: 0; font-size: 0.8125rem; color: var(--tint-red-fg); }
+.ag-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+.ag-menu-meta { margin-left: auto; padding-left: var(--space-3); font: 400 0.6875rem/1.4 var(--font-body); color: var(--text-tertiary); white-space: nowrap; text-transform: uppercase; }
+.ag-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-menu { max-width: min(19rem, 100vw - 1rem); }
+/* The chosen model's check, in the green the tool rows use for a call that answered. */
+.ag-menu [data-slot='dropdown-menu-radio-indicator'] svg { color: var(--tint-green-fg); }
+/* The provider's mark, in the ink, before its name in the menu and before the model in the foot. */
+.ag-logo { flex: none; color: var(--text-primary); }
+
+/* ── The conversation ── */
+.ag-panel > .ag-log {
+  /* Keep offscreen labels within the log. Otherwise each message can
+     extend the panel's scroll range beyond the composer. */
+  position: relative;
+  overflow-anchor: none;
+}
+.ag-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.ag-log:focus-visible { outline-offset: -2px; }
+
+/* Reader messages keep their native text selection and menus. */
+.ag-user {
+  margin: 0;
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 10px var(--space-3);
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
+  background: var(--panel);
+  font-size: .875rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@keyframes agArriveFade { from { opacity: 0; } }
+
+.ag-quoted-passage {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  border-inline-start: 2px solid var(--brand-yellow);
+  margin-block-end: var(--space-2);
+  padding-inline-start: var(--space-2);
+  color: var(--text-secondary);
+  font-family: var(--font-serif);
+  white-space: normal;
+}
+/* The reply and tool states. */
+.ag-turn { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.ag-ended {
+  margin: 0;
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+/* Said in the controls' voice: a sentence for the reader, not machine data. */
+.ag-notice { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-secondary); }
+
+/* The fold (rows 0fr to 1fr), on the author list's clocks. */
+.ag-fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows var(--unfold-close) var(--unfold-ease), visibility 0s var(--unfold-close); }
+.ag-fold[data-open] { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows var(--unfold-open) var(--unfold-ease), visibility 0s; }
+.ag-fold-inner { min-height: 0; overflow: hidden; opacity: 0; transition: opacity 120ms linear; }
+.ag-fold[data-open] > .ag-fold-inner { opacity: 1; transition: opacity var(--motion-base) linear 60ms; }
+@media (prefers-reduced-motion: reduce) {
+  .ag-fold { transition: visibility 0s 120ms; }
+  .ag-fold[data-open] { transition: visibility 0s; }
+}
+
+/* Rich text, scientific formulas, links and code. */
+.ag-prose { font: 400 .875rem/1.6 var(--font-body); color: var(--text-primary); overflow-wrap: anywhere; }
+.ag-prose > * + * { margin-top: var(--space-3); }
+.ag-prose p { margin-bottom: 0; }
+.ag-prose :is(h3, h4) { font: 600 1.0625rem/1.3 var(--font-serif); letter-spacing: -0.01em; text-wrap: balance; }
+.ag-prose h4 { font-size: 1rem; }
+.ag-prose :is(ul, ol):not(.ag-links, .ag-papers) { display: grid; gap: var(--space-1); padding-left: 1.4em; }
+.ag-prose ul:not(.ag-links, .ag-papers) { list-style: disc; }
+.ag-prose ol:not(.ag-papers) { list-style: decimal; }
+.ag-prose li > * + * { margin-top: var(--space-1); }
+.ag-prose code { padding: 1px 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-sunken); font: 500 0.8125rem/1.4 var(--font-body); }
+.ag-prose pre {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  font: 400 0.75rem/1.6 var(--font-body);
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+.ag-prose pre code { padding: 0; border: 0; background: none; font: inherit; }
+.ag-prose pre:focus-visible { outline-offset: -2px; }
+
+/* A link on its own gets the same full-width target as a tool receipt.
+   Links within a sentence keep its baseline, wrapping and selection. */
+.ag-prose .ag-links { display: grid; gap: var(--space-2); padding: 0; list-style: none; }
+.ag-links > li { min-width: 0; }
+.ag-result {
+  position: relative;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 10px var(--space-3);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+  font: var(--section);
+  color: var(--text-primary);
+  text-align: start;
+  text-decoration: none;
+  transition: background-color var(--transition-fast);
+}
+/* The pseudo-element extends the title's hit area over the tile, inset
+   and subtitle. Keep the title above it for native drag selection. */
+.ag-result .ag-link {
+  position: static;
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.ag-result .ag-link::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-xl);
+}
+.ag-result .scientific-text { position: relative; }
+.ag-result:has(:focus-visible) { background: var(--row-hover); }
+.ag-result .ag-link:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.ag-link-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  color: var(--area-accent, var(--accent-secondary));
+  background: var(--inset);
+  font: var(--section);
+  user-select: none;
+}
+.ag-link-mark > img { width: 100%; height: 100%; object-fit: cover; }
+.ag-link-title { min-width: 0; overflow-wrap: anywhere; }
+.ag-link-detail {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font: var(--caption);
+}
+.ag-link-detail > span { font-variant-numeric: tabular-nums; }
+.ag-link-caret { color: var(--text-secondary); }
+.ag-result .ag-link[aria-busy], .ag-link-inline[aria-busy] { cursor: progress; }
+.ag-result[data-pending] { color: var(--text-secondary); }
+.ag-result[data-pending] .ag-link-detail { height: 1.5em; align-items: center; }
+.ag-result[data-pending] .ag-link-detail::before {
+  content: '';
+  width: 4em;
+  height: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--row-hover);
+}
+.ag-link-inline {
+  font: inherit;
+  font-weight: 500;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 28%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 120ms ease;
+}
+/* Papers an answer recommends: one frame, a rule between them, and what the answer says of each. */
+.ag-papers { display: grid; margin-bottom: 0; padding: 0; list-style: none; border: var(--seam); border-radius: var(--radius-xl); background: var(--panel); overflow: hidden; }
+.ag-papers > li { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; padding: 10px 12px; transition: background-color 120ms ease; }
+.ag-papers > li + li { border-top: var(--seam); }
+.ag-prose .ag-papers > li > * { grid-column: 2; margin: 0; }
+.ag-prose .ag-papers > li > .ag-papers-mark { grid-column: 1; }
+.ag-papers-mark { padding-top: 2px; font: 500 .75rem/1.25rem var(--font-body); text-align: center; color: var(--area-accent, var(--text-secondary)); font-variant-numeric: tabular-nums; }
+ol.ag-papers .ag-papers-mark { color: var(--text-tertiary); }
+.ag-papers-title { font: 550 .8125rem/1.25rem var(--font-body); color: var(--text-primary); text-decoration: none; text-wrap: pretty; }
+a.ag-papers-title::before { content: ''; position: absolute; inset: 0; }
+.ag-prose .ag-papers > li > .ag-papers-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 3px; font: var(--caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ag-prose .ag-papers > li > .ag-papers-why { margin-top: 5px; font: 400 .8125rem/1.5 var(--font-body); }
+.ag-link-ico {
+  display: inline-block;
+  margin-inline-end: var(--space-1);
+  vertical-align: -.1em;
+  color: var(--area-accent, var(--accent-secondary));
+}
+.ag-link[data-removed], .ag-link[data-removed] .ag-link-ico { color: var(--text-secondary); }
+.ag-link-inline[data-removed] { text-decoration: line-through; }
+.ag-turn > .orb-stream:has(> .ag-prose:empty) { display: none; }
+@keyframes agResultIn { from { opacity: 0; transform: translateY(6px); } }
+.ag-user[data-new], .ag-result[data-live] { animation: agResultIn 200ms var(--ease-out) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .ag-user[data-new], .ag-result[data-live] { animation-name: agArriveFade; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ag-prose :is(.scientific-text, code)::highlight(ag-arriving) { color: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+  .ag-prose :is(.scientific-text, code)::highlight(ag-writing) { color: color-mix(in srgb, var(--text-primary) 26%, transparent); }
+  .ag-prose :is(.scientific-text, code)::highlight(ag-setting) { color: color-mix(in srgb, var(--text-primary) 52%, transparent); }
+  .ag-prose :is(.scientific-text, code)::highlight(ag-settling) { color: color-mix(in srgb, var(--text-primary) 75%, transparent); }
+  .ag-prose :is(.scientific-text, code)::highlight(ag-dry) { color: color-mix(in srgb, var(--text-primary) 92%, transparent); }
+}
+.ag-ext { color: var(--accent-secondary); text-decoration: underline; text-underline-offset: 3px; }
+.ag-ext svg { display: inline-block; margin-left: 2px; vertical-align: -1px; }
+:root[data-platform='macos'] .ag-ext svg[data-external-mark] { margin-left: var(--space-1); vertical-align: -.2em; }
+@media (hover: hover) and (pointer: fine) {
+  a.ag-link-inline:hover { text-decoration-color: currentColor; }
+  .ag-result:not([data-pending]):hover { background: var(--row-hover); }
+  .ag-papers > li:not([data-pending]):hover { background: var(--row); }
+  .ag-result:hover .ag-link-caret { color: var(--text-primary); }
+}
+
+/* ── The empty chat and the states: the app's empty state, sized for the column ── */
+.ag-empty { margin-block: auto; padding: var(--space-4) 0; }
+
+/* A state: a glyph on a 56px tinted square, a serif heading, one sentence, labelled buttons (design.md, Status Screens). */
+.ag-status { margin-block: auto; }
+.ag-log > :is(.ag-user, .ag-turn) ~ .ag-status { margin-top: var(--space-2); margin-bottom: auto; }
+.ag-status-glyph {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--tint-neutral-line);
+  border-radius: var(--radius-md);
+  background: var(--tint-neutral-bg);
+  color: var(--tint-neutral-fg);
+}
+.ag-status-glyph[data-tone='red'] { border-color: var(--tint-red-line); background: var(--tint-red-bg); color: var(--tint-red-fg); }
+.ag-cmd { padding: 2px 6px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-sunken); font: 500 0.75rem/1.5 var(--font-body); color: var(--text-primary); user-select: all; -webkit-user-select: all; }
+
+/* ── The foot: what the agent reads, the message, who answers ── */
+.ag-foot { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: 6px 16px 16px; }
+.ag-context { display: flex; align-items: center; gap: var(--space-2); min-height: 24px; margin: 0; }
+.ag-context { color: var(--text-secondary); font: var(--caption); }
+.ag-context > svg { flex: none; width: 14px; height: 14px; }
+.ag-context-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-context-scope { flex: none; max-width: 50%; text-align: right; }
+/* An answer is running in another chat: what the composer waits for, and the way to that chat. */
+.ag-elsewhere { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: 0; font-size: var(--fs-sm); line-height: 1.4; color: var(--text-secondary); }
+.ag-elsewhere > button { flex: none; }
+.ag-input.ag-input { min-height: 4rem; max-height: 30dvh; overflow-y: auto; font-size: var(--fs-sm); line-height: 1.6; resize: none; }
+.ag-input[readonly] { opacity: 0.5; cursor: not-allowed; }
+/* Reserve the whole target inside the chat. The adjacent scrollbar and
+   the first control in each row must still take pointer input. */
+@container reader-shell (min-width: 720px) {
+  .ag-panel > :is(.ag-head,.ag-log,.ag-foot) { padding-inline-start: 24px; }
+}
+.ag-handle { position: absolute; inset-block: 0; left: -1px; z-index: 4; width: 24px; cursor: col-resize; touch-action: none; }
+.ag-handle::after { content: ''; position: absolute; inset-block: 0; left: 0; width: 1px; background: var(--border-ink); opacity: 0; transition: opacity 120ms linear; }
+.ag-handle:is([data-dragging], :focus-visible)::after { opacity: 1; }
+.ag-handle:focus-visible { outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .ag-handle:hover::after { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-handle::after { transition: none; }
+}
+
+/* Leave the paper painted behind the arriving panel. It cannot receive focus or clicks. */
+@container reader-shell (max-width: 719px) {
+  .pdf-stage { --agent-col: 100%; }
+  .pdf-stage[data-agent-open] :is(.ft-scroll, .rd-scroll, .le-pane, .pdf-view-layer, .pdf-dock-root, .rd-podcast, .pdf-text-failed) {
+    interactivity: inert;
+  }
+  @supports not (interactivity: inert) {
+    .pdf-stage[data-agent-open] :is(.ft-scroll, .rd-scroll, .le-pane, .pdf-view-layer, .pdf-dock-root, .rd-podcast, .pdf-text-failed) {
+      visibility: hidden;
+    }
+  }
+  .ag-panel { border-inline-start: 0; }
+  .ag-handle { display: none; }
+}
+
+@media (max-height: 500px) {
+  /* A confirmation can still be on screen when the chat opens. Scroll
+     focused suggestions below it without moving them when it expires. */
+  :root[data-shell='sidebar'] .ag-log:has(> .ag-empty) {
+    padding-block: var(--space-1);
+    scroll-padding-block: var(--space-2);
+    .ag-empty { padding-block: var(--space-1); }
+  }
+  /* When the panel itself scrolls, Sonner places the notice above it.
+     In that case the entire log can be shorter than the reserved strip. */
+  @media (height > 400px) {
+    :root[data-shell='sidebar']:has(.toaster [data-sonner-toast][data-front='true']) .ag-log:has(> .ag-empty) {
+      --alert-space: 3.5rem;
+      scroll-padding-top: calc(var(--alert-space) + var(--space-2));
+      clip-path: inset(var(--alert-space) 0 0);
+    }
+  }
+  .ag-foot { padding-block: var(--space-2); gap: var(--space-1); }
+  .ag-input.ag-input { min-height: 2.5rem; max-height: 14dvh; padding-block: var(--space-2); }
+}
+
+@media (max-height: 379px) and (min-width: 290px) {
+  /* Keep a whole suggestion and its focus ring visible below a notice. */
+  .ag-panel:has(.ag-empty) .ag-foot:not(:has(.ag-elsewhere)) {
+    flex-direction: row;
+    align-items: center;
+    padding-block: 4px;
+    gap: var(--space-2);
+    .ag-context { flex: none; gap: var(--space-1); }
+    .ag-context-title { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    .ag-context-scope { max-width: 6.5rem; text-align: left; }
+    @container reader-shell (max-width: 359px) {
+      padding-inline: var(--space-2);
+      .ag-context > svg { display: none; }
+      .ag-context-scope { max-width: 5rem; }
+    }
+    .orb-prompt { flex: 1; min-width: 0; padding: 4px 4px 4px 8px; }
+  }
+}
+
+/* At 200% zoom the reader's two toolbars can leave only 52px for the
+   chat. Scroll the whole panel as well as the conversation. */
+@media (max-height: 400px) {
+  .ag-panel {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: var(--space-1);
+  }
+  .ag-panel > .ag-log {
+    min-height: min(100% - var(--space-2), 6rem);
+    padding-block: 6px;
+    overscroll-behavior-y: auto;
+  }
+  .ag-panel .ag-foot { padding-block: var(--space-1); }
+  .ag-foot .orb-prompt { padding: var(--space-1); }
+}
+
+/* Two lines and their focus ring fit in the shortest log (44px). */
+@media (max-height: 210px) {
+  :root[data-shell='sidebar'] .ag-log:has(> .ag-empty) { scroll-padding-block: 5px; }
+  .ag-panel .orb-chips button[data-slot] {
+    padding: 0 var(--space-1);
+    gap: var(--space-1);
+    font: var(--control);
+  }
+}
+
+@container reader-shell (max-width: 250px) {
+  .ag-panel > :is(.ag-head, .ag-log, .ag-foot) { padding-inline: 6px; }
+  .ag-head { gap: 2px; }
+  .ag-head .ag-project { width: 26px; padding: 0; }
+  .ag-project > svg:last-child { display: none; }
+  .ag-utils > button { width: 24px; }
+  .ag-elsewhere { flex-wrap: wrap; }
+  .ag-panel .ag-result { padding: 6px; gap: var(--space-1); }
+}

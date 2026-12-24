@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ListBullets, X } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import type { SpokenPassage } from './read-aloud.ts';
 import type { useReadAloud } from './use-read-aloud.ts';
@@ -45,13 +46,55 @@ function spokenSentence(item: SpokenPassage, word: number) {
   return null;
 }
 
+/** The chapter rail and chat move the player's centre. Fit the ends of the
+ * timeline on the same clock, without stretching buttons or reflowing text
+ * as the panels travel. A reversal carries the unfinished part of the fit. */
+function fitPlayer(player: HTMLElement | null) {
+  if (!player) return;
+  const body = player.closest('.rd-podcast-body');
+  const session = body?.parentElement;
+  if (!body || !session) return;
+  let previous = player.offsetWidth;
+  let extra = 0;
+  let moves: Animation[] = [];
+  const clear = () => {
+    for (const move of moves) move.cancel();
+    moves = [];
+  };
+  const observer = new ResizeObserver(() => {
+    const width = player.offsetWidth;
+    if (previous === width) return;
+    const remaining = 1 - (moves[0]?.effect?.getComputedTiming().progress ?? 1);
+    extra = previous + extra * remaining - width;
+    previous = width;
+    clear();
+    const slide = body.getAnimations().find(animation => 'transitionProperty' in animation && animation.transitionProperty === 'translate')
+      ?? session.getAnimations().find(animation => animation.id === 'reader-column');
+    if (!slide?.effect || width < 1 || Math.abs(extra) < 1) return;
+    const { duration, easing } = slide.effect.getTiming();
+    const fit = (node: Element, transform: string, pseudoElement?: string) => {
+      const move = node.animate([{ transform }, { transform: 'none' }], { duration, easing, pseudoElement });
+      move.startTime = slide.startTime ?? document.timeline.currentTime;
+      moves.push(move);
+    };
+    fit(player, `scaleX(${1 + extra / width})`, '::before');
+    const track = player.querySelector<HTMLElement>('.rd-listen-track');
+    if (track?.offsetWidth) fit(track, `scaleX(${1 + extra / track.offsetWidth})`);
+    for (const end of player.querySelectorAll('.rd-podcast-buttons > :is(:first-child, :last-child), .rd-listen-time')) {
+      fit(end, `translateX(${end.matches(':first-child') ? -extra / 2 : extra / 2}px)`);
+    }
+  });
+  observer.observe(player);
+  return () => { observer.disconnect(); clear(); };
+}
+
 /**
  * The paper as a podcast, in a tab of the viewer beside its text, always on night paper:
  * a cloud of particles flowing between scientific forms, the sentence being read as a large caption, one row of
  * controls round the timeline (which shows the audio still to come, then where the voice
  * is), and the paper's sections as chapters in a drawer.
  */
-export default function ReadAloudListen({ title, queue, player, onPlayPause, arrivalFrom = 0, voice = null, onBrowserVoice }: {
+export default function ReadAloudListen({ title, queue, player, onPlayPause, arrivalFrom = 0, voice = null, onBrowserVoice, speechError = null, lang }: {
   title: string;
   queue: readonly SpokenPassage[];
   /** The voice the dock plays: where it is, how much is ready, and its controls. */
@@ -61,10 +104,29 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
   /** Whether the day's papers allow PaperTok's voice for this one: being asked, or refused. */
   voice?: { state: 'checking' | 'blocked'; dailyPapers?: number } | null;
   onBrowserVoice: () => void;
+  speechError?: string | null;
+  lang?: string;
 }) {
+  const desktop = isDesktop();
   const { timeline, startup, buffering, paragraph, position, playing, speed, timings, live, setSpeed: onSpeed, seek } = player;
+  const playButton = useRef<HTMLButtonElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const retriedWithKeyboard = useRef(false);
   const blocked = voice?.state === 'blocked';
   const preparing = !blocked && (voice?.state === 'checking' || (!startup.failed && startup.ready < startup.total));
+  useEffect(() => {
+    if (!retriedWithKeyboard.current) return undefined;
+    if (preparing) {
+      const movedFocus = () => { retriedWithKeyboard.current = false; };
+      document.addEventListener('focusin', movedFocus);
+      return () => document.removeEventListener('focusin', movedFocus);
+    }
+    retriedWithKeyboard.current = false;
+    if (document.activeElement === document.body) {
+      (speechError ? retryButton.current : playButton.current)?.focus({ preventScroll: true });
+    }
+    return undefined;
+  }, [speechError, preparing]);
   // The visual settles from the full tab into its place once, after a preparation this tab showed.
   const [showedPreparing, setShowedPreparing] = useState(preparing);
   if (preparing && !showedPreparing) setShowedPreparing(true);
@@ -96,7 +158,7 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
   // as a region that arrives holding its words is not reliably spoken.
   const reading = chapterAt(timeline, now);
   const usedUp = `You’ve used today’s ${voice?.dailyPapers ?? ''} papers with PaperTok’s voice. More tomorrow.`.replace('today’s  papers', 'today’s papers');
-  const status = blocked ? usedUp : preparing ? PREPARING : buffering ? 'Loading this passage' : playing ? `Reading ${[reading.number, reading.title].filter(Boolean).join(' ')}` : 'Paused';
+  const status = speechError ?? (blocked ? usedUp : preparing ? PREPARING : buffering ? 'Loading this passage' : playing ? `Reading ${[reading.number, reading.title].filter(Boolean).join(' ')}` : 'Paused');
   const statusRegion = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
     if (statusRegion.current) statusRegion.current.textContent = status;
@@ -128,7 +190,7 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
     returnFocus.current = true;
     setDrawerOpen(false);
   };
-  useEffect(() => {
+  const focusChapters = useEffectEvent(() => {
     if (!drawerOpen) {
       if (returnFocus.current) drawerButton.current?.focus();
       returnFocus.current = false;
@@ -137,7 +199,25 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
     const panel = drawer.current;
     (panel?.querySelector<HTMLElement>('button[aria-current]') ?? panel?.querySelector<HTMLElement>('ol button'))?.focus({ preventScroll: true });
     panel?.querySelector('button[aria-current]')?.scrollIntoView({ block: 'center' });
-  }, [drawerOpen]);
+  });
+  useLayoutEffect(() => {
+    if (desktop) focusChapters();
+  }, [desktop, drawerOpen]);
+  useEffect(() => {
+    if (!desktop) focusChapters();
+  }, [desktop, drawerOpen]);
+  // On desktop the paper can have the sidebar and the chat beside it.
+  // Ask the layout whether the chapters cover the whole listening pane.
+  useLayoutEffect(() => {
+    const panel = drawer.current;
+    const shell = panel?.parentElement;
+    if (!desktop || !drawerOpen || !panel || !shell) return;
+    const fit = () => setDrawerCovers(panel.offsetWidth >= shell.clientWidth - 1);
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [desktop, drawerOpen]);
   const drawerId = useId();
 
   const item = paragraph === null ? null : queue[paragraph] ?? null;
@@ -164,10 +244,8 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
   }, [item, live, playing, span, starts]);
   const sentence = item ? spokenSentence(item, word) : null;
 
-  return (
-    <section style={{ '--view-from': `${arrivalFrom}px` }} className="rd-podcast" aria-labelledby="rd-podcast-paper" data-chapters-open={drawerOpen || undefined} data-preparing={preparing || undefined}>
-      {/* The paper heads the tab, as a player names the album over its cover. */}
-      <span ref={statusRegion} className="visually-hidden" role="status" />
+  const content = (
+    <>
       <header className="rd-podcast-header">
         <p id="rd-podcast-paper" className="rd-podcast-header-title">{title}</p>
       </header>
@@ -195,8 +273,17 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
             <Button variant="outline" onClick={onBrowserVoice}>Listen with this browser’s voice</Button>
           </div>
         )}
-        <div ref={caption} className="rd-podcast-caption" hidden={preparing || blocked}>
-          <p className="rd-podcast-text" lang="en">
+        {speechError && (
+          <div className="rd-podcast-wait">
+            <p className="rd-podcast-wait-what">{speechError}</p>
+            <Button ref={retryButton} variant="outline" onClick={event => {
+              retriedWithKeyboard.current = event.detail === 0;
+              onPlayPause();
+            }}>Try again</Button>
+          </div>
+        )}
+        <div ref={caption} className="rd-podcast-caption" hidden={preparing || blocked || Boolean(speechError)}>
+          <p className="rd-podcast-text" lang={buffering || !sentence ? 'en' : item?.lang ?? lang ?? 'en'}>
             {buffering ? 'Loading this passage…'
               : !sentence ? 'Press play to listen.' : (
                 <span key={`${paragraph}:${sentence.first}`} className="rd-podcast-piece">
@@ -211,16 +298,16 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
 
       {/* The controls: under the caption on a wide screen; on a phone, a bar fixed to the bottom of the
           tab, ruled off from the forms and the caption, which scroll behind it. */}
-      {!preparing && !blocked && (
-        <div className="rd-podcast-player" inert={drawerOpen && drawerCovers}>
+      {!preparing && !blocked && !speechError && (
+        <div ref={desktop ? fitPlayer : undefined} className="rd-podcast-player" inert={drawerOpen && drawerCovers}>
           <div className="rd-podcast-dock">
             {/* As a music player lays them out: the transport centred, the speed and the chapters at its sides. */}
             <div className="rd-podcast-buttons">
               <SpeedButton speed={speed} onSpeed={onSpeed} />
-              <ReadAloudTransport position={now} playing={playing} speed={speed} onPlayPause={onPlayPause} onSeek={onSeek} />
+              <ReadAloudTransport playButton={playButton} position={now} playing={playing} speed={speed} onPlayPause={onPlayPause} onSeek={onSeek} />
               {timeline.chapters.length > 1 ? (
                 <Button ref={drawerButton} variant="ghost" size="icon" aria-label="All chapters" title="All chapters" aria-expanded={drawerOpen} aria-controls={drawerId} onClick={() => {
-                  setDrawerCovers(window.matchMedia(PHONE).matches);
+                  if (!desktop) setDrawerCovers(window.matchMedia(PHONE).matches);
                   setDrawerOpen(open => !open);
                 }}>
                   <ListBullets size={20} aria-hidden="true" />
@@ -236,6 +323,18 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
           </div>
         </div>
       )}
+    </>
+  );
+
+  return (
+    <section style={{ '--view-from': `${arrivalFrom}px` }} className="rd-podcast" aria-labelledby="rd-podcast-paper" data-chapters-open={drawerOpen || undefined} data-preparing={preparing || undefined}>
+      {/* The paper heads the tab, as a player names the album over its cover. */}
+      <span ref={statusRegion} className="visually-hidden" role="status" />
+      {desktop ? (
+        <div className="rd-podcast-session" inert={drawerOpen && drawerCovers}>
+          <div className="rd-podcast-body">{content}</div>
+        </div>
+      ) : content}
 
       {/* Every chapter at once, with its length, in a drawer from the side. */}
       {timeline.chapters.length > 1 && (
@@ -271,15 +370,15 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
                   onClick={() => {
                     onSeek(part.start);
                     // Beside the tab the panel stays open to pick again; full screen on a phone it gives way to the player.
-                    if (window.matchMedia(PHONE).matches) closeDrawer();
+                    if (desktop ? drawerCovers : window.matchMedia(PHONE).matches) closeDrawer();
                   }}
-                  aria-label={`${[part.number, part.title].filter(Boolean).join(' ')}, from ${clock(part.start / speed)}`}
+                  title={part.number.includes(' ') ? part.number : undefined}
                 >
-                  <span className="rd-podcast-drawer-time">{clock(part.start / speed)}</span>
+                  <span className="rd-podcast-drawer-time">{clock(part.start / speed)}</span>{' '}
                   <span className="rd-podcast-drawer-dot" aria-hidden="true" />
                   {/* "Appendix A" is shown as "A", so a long label stays short beside its title. */}
                   <span className="rd-podcast-drawer-title">
-                    {part.number && <span className="rd-podcast-drawer-number">{part.number.split(/\s+/).pop()}</span>}
+                    {part.number && <><span className="rd-podcast-drawer-number">{part.number.split(/\s+/).pop()}</span>{' '}</>}
                     {part.title}
                   </span>
                 </button>

@@ -1,0 +1,7 @@
+.pc-entity-menu-name {
+  max-inline-size: 32ch;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-secondary);
+  font: var(--fw-medium) var(--fs-xs)/1.4 var(--font-body);
+  overflow-wrap: anywhere;
+}

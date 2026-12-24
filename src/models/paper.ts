@@ -518,6 +518,7 @@ export function paperLegacyAdapter(legacyPaper: StoredPaperInput): Paper | Store
     ...(abstractSource && { abstractSource }),
     ...storedPaperEvidence(legacyPaper),
     authors,
+    institutions: legacyPaper.institutions || openAlexData.institutions,
     arxivId: arxivId || undefined,
     doi: doi || undefined,
     journal: journal || undefined,

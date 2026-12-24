@@ -1,0 +1,109 @@
+.dt-bar {
+  position: absolute;
+  inset: 0 var(--caption-right) auto 0;
+  height: var(--title-height);
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) min(21rem, 38vw) minmax(0, 1fr);
+  align-items: center;
+  font: var(--body);
+  background: var(--window);
+  pointer-events: auto;
+}
+
+.dt-left, .dt-bar button, .graph-window-title .dt-back, .dt-subject {
+  display: flex;
+  align-items: center;
+}
+
+.dt-left {
+  min-width: var(--dt-leading, 0px);
+  padding-left: calc(var(--shell-toggle-left) + var(--shell-toggle-size) + 4px);
+}
+
+.dt-bar button, .graph-window-title .dt-back {
+  justify-content: center;
+  height: var(--title-control-height);
+  min-width: 28px;
+  border-radius: var(--radius-md);
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font: inherit;
+  padding: 0;
+}
+
+.dt-brand, .dt-subject { white-space: nowrap; }
+.dt-bar .dt-brand { font-weight: 600; color: var(--text-primary); padding-inline: 6px; gap: 10px; }
+.dt-brand svg { color: var(--text-secondary); }
+.dt-subject { margin-left: var(--space-3); }
+:is(.dt-bar, .graph-window-title) .dt-back {
+  gap: 5px;
+  padding-inline: 7px 10px;
+  font: var(--control);
+  background: var(--bg-glass);
+  color: var(--text-primary);
+}
+.dt-back svg { color: var(--text-secondary); }
+:is(.dt-bar, .graph-window-title) .dt-back:active { background: var(--selected); }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.dt-bar, .graph-window-title) .dt-back { transition: background-color var(--transition-fast); }
+}
+.dt-field { justify-self: center; width: min(38rem, 48vw); }
+.dt-bar .dt-search {
+  anchor-name: --quick-search;
+  justify-content: flex-start;
+  background: var(--bg-glass);
+  border: var(--seam);
+  padding-inline: 10px 7px;
+  gap: 7px;
+  font: var(--caption);
+}
+.dt-bar .dt-search[aria-expanded='true'] {
+  border-color: var(--focus-ring);
+  color: var(--text-primary);
+}
+.dt-search > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.dt-search svg, .dt-search kbd { flex: none; }
+.dt-search kbd {
+  margin-left: auto;
+  padding: 0 4px;
+  border: var(--seam);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font: 500 .6875rem/1rem var(--font-body);
+}
+
+.dt-chat { justify-self: end; margin-right: 10px; }
+.dt-bar button[data-popup-open] { background: var(--bg-glass-hover); }
+@media (hover: hover) and (pointer: fine) {
+  .dt-bar button:hover, .graph-window-title .dt-back:hover { background: var(--bg-glass-hover); color: var(--text-primary); }
+}
+
+@media (max-width: 660px) {
+  .dt-back > span { display: none; }
+  :is(.dt-bar, .graph-window-title) .dt-back { padding-inline: 0; }
+}
+@media (max-width: 860px) {
+  .dt-bar { grid-template-columns: max-content minmax(0, 1fr) var(--dt-trailing, auto); gap: 10px; }
+  .dt-field { width: 100%; }
+}
+@media (max-width: 660px) {
+  .dt-left { padding-left: var(--shell-controls); }
+  .dt-bar .dt-brand, .dt-search kbd { display: none; }
+  .dt-subject { margin: 0; padding: 0; border: 0; }
+}
+@media (max-width: 480px) {
+  .dt-bar .dt-search { justify-self: end; padding-inline: 6px; }
+  /* When the field becomes an icon, its label still names the button. */
+  .dt-search > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
+
+/* At 200% zoom in the minimum window, leave room for both reader
+   actions or a usable field with its clear and scope buttons. */
+@media (max-width: 260px) {
+  :root[data-shell='sidebar'] {
+    --shell-controls: calc(var(--shell-toggle-left) + var(--shell-toggle-size) + 2px);
+  }
+  .dt-bar { gap: 2px; }
+  .dt-bar .dt-search { min-width: 24px; padding-inline: 4px; }
+  .dt-bar .dt-chat { min-width: 24px; width: 24px; margin-right: 2px; }
+}

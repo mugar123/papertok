@@ -74,6 +74,14 @@ export function isArrivalMotion(motion: unknown) {
   return motion === 'enter' || motion === 'enter-lateral' || motion === 'reveal';
 }
 
+/**
+ * Whether a page running this motion is on its way out. What it still has to do (an Explorer
+ * page's rows, read through the leaving context) would land on the frames of its own leave.
+ */
+export function isLeavingMotion(motion: unknown) {
+  return motion === 'leave' || motion === 'hold' || motion === 'hold-lateral' || motion === 'fade';
+}
+
 export function pageMotionFor({ direction, lateral, present }: { direction?: unknown; lateral?: unknown; present?: unknown } = {}) {
   const sign = typeof direction === 'number' && Number.isFinite(direction) ? Math.sign(direction) : 0;
   const isLateral = lateral === true;

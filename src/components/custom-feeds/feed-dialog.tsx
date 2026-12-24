@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { X } from '@phosphor-icons/react';
+import { Check, X } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
@@ -14,6 +14,7 @@ import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { newFeedId } from '../../services/custom-feeds-store.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import {
   CustomFeedError,
   ingredientKey,
@@ -71,7 +72,9 @@ export default function FeedDialog({ feedId, preset, onClosed }: { feedId?: stri
   const { feeds, createFeed, updateFeed } = useCustomFeeds();
   const { userPreferences } = useAuth();
   const navigate = useNavigate();
-  const isPhone = useIsPhone();
+  // Resizing an app window must not remount the picker and discard its query.
+  const desktop = isDesktop();
+  const isPhone = useIsPhone() && !desktop;
 
   const [opened] = useState(() => {
     const editing = feedId ? feeds.find(feed => feed.id === feedId) ?? null : null;
@@ -118,6 +121,10 @@ export default function FeedDialog({ feedId, preset, onClosed }: { feedId?: stri
     if (refusal === 'feed-limit') formNotice = COPY.feedLimit;
     else if (refusal !== 'taken') formNotice = COPY.failed;
   } else if (problem === 'feed-limit') formNotice = COPY.feedLimit;
+
+  useEffect(() => {
+    if (desktop && state.failed && refusal === 'taken') nameRef.current?.focus();
+  }, [desktop, refusal, state.failed]);
 
   const requestClose = () => {
     if (!inFlight.current) closeWindow();
@@ -187,56 +194,68 @@ export default function FeedDialog({ feedId, preset, onClosed }: { feedId?: stri
   if (opened.missing) return null;
 
   const title = opened.editing ? COPY.editTitle : COPY.newTitle;
-  const body: ReactNode = (
-    <>
-      <div className="feed-field">
-        <Label className="feed-field-label" htmlFor={nameId}>{COPY.name}</Label>
-        <Input
-          id={nameId}
-          ref={nameRef}
-          className="feed-input"
-          value={state.name}
-          maxLength={MAX_FEED_NAME_LENGTH}
-          autoComplete="off"
-          aria-invalid={nameTaken ? 'true' : undefined}
-          aria-describedby={nameTaken ? nameErrorId : undefined}
-          onChange={event => dispatch({ type: 'name', value: event.target.value })}
-          onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submit(); }}
-        />
-        {nameTaken && <p id={nameErrorId} className="feed-notice" role="alert">{COPY.taken}</p>}
-      </div>
-
-      <IngredientPicker
-        ingredients={state.ingredients}
-        suggestions={opened.suggestions}
-        notice={notice}
-        onToggle={toggle}
-        onRemove={remove}
+  const name = (
+    <div className="feed-field">
+      <Label className="feed-field-label" htmlFor={nameId}>{COPY.name}</Label>
+      <Input
+        id={nameId}
+        ref={nameRef}
+        className="feed-input"
+        placeholder={desktop ? 'Feed name' : undefined}
+        value={state.name}
+        maxLength={MAX_FEED_NAME_LENGTH}
+        autoComplete="off"
+        aria-invalid={nameTaken ? 'true' : undefined}
+        aria-describedby={nameTaken ? nameErrorId : undefined}
+        onChange={event => dispatch({ type: 'name', value: event.target.value })}
+        onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submit(); }}
       />
-
-      <div className="feed-field">
-        <span id={orderLabelId} className="feed-field-label">{COPY.order}</span>
-        <RadioGroup
-          className="feed-orders"
-          aria-labelledby={orderLabelId}
-          value={state.order}
-          onValueChange={(value: CustomFeedOrder) => dispatch({ type: 'order', value })}
-        >
-          {COPY.orders.map(order => (
-            <RadioGroupItem key={order.value} value={order.value} nativeButton render={<button type="button" className="feed-order" />}>
-              <span className="feed-order-title">{order.title}</span>
-              <span className="feed-order-description">{order.description}</span>
-            </RadioGroupItem>
-          ))}
-        </RadioGroup>
-      </div>
+      {nameTaken && <p id={nameErrorId} className="feed-notice" role="alert">{COPY.taken}</p>}
+    </div>
+  );
+  const order = (
+    <div className="feed-field">
+      <span id={orderLabelId} className="feed-field-label">{COPY.order}</span>
+      <RadioGroup
+        className="feed-orders"
+        aria-labelledby={orderLabelId}
+        value={state.order}
+        onValueChange={(value: CustomFeedOrder) => dispatch({ type: 'order', value })}
+      >
+        {COPY.orders.map(order => (
+          <RadioGroupItem key={order.value} value={order.value} nativeButton render={<button type="button" className="feed-order" title={desktop ? order.description : undefined} />}>
+            <span className="feed-order-title">
+              {desktop && order.value === 'best' ? 'Best match' : order.title}
+              {desktop && <Check size={15} weight="bold" aria-hidden="true" />}
+            </span>
+            <span className={desktop ? 'visually-hidden' : 'feed-order-description'}>{order.description}</span>
+          </RadioGroupItem>
+        ))}
+      </RadioGroup>
+    </div>
+  );
+  const sources = (
+    <IngredientPicker
+      ingredients={state.ingredients}
+      suggestions={opened.suggestions}
+      notice={notice}
+      onToggle={toggle}
+      onRemove={remove}
+    />
+  );
+  const body: ReactNode = desktop ? (
+    <>
+      <div className="feed-setup">{name}{order}</div>
+      {sources}
     </>
+  ) : (
+    <>{name}{sources}{order}</>
   );
   const footer = (
     <div className="feed-dialog-foot">
       {formNotice && <p className="feed-notice" role="alert">{formNotice}</p>}
       <div className="feed-dialog-actions">
-        <Button variant="outline" disabled={state.busy} focusableWhenDisabled onClick={requestClose}>{COPY.cancel}</Button>
+        <Button variant={desktop ? "ghost" : "outline"} disabled={state.busy} focusableWhenDisabled onClick={requestClose}>{COPY.cancel}</Button>
         <Button
           disabled={state.busy || Boolean(problem)}
           focusableWhenDisabled

@@ -29,7 +29,7 @@ test('an arXiv failure reaches the search notice with its source and clears on r
           },
         },
       }),
-      authors: async () => [], topics: async () => [], institutions: async () => [], projects: async () => [],
+      authors: async () => [], topics: async () => [], institutions: async () => [], journals: async () => [], projects: async () => [],
     },
   }).ask('papers');
   const failed = await run();
@@ -58,10 +58,10 @@ function startRun(scope: SearchScope, sources: Partial<SearchProviders>): Search
       signal: controller.signal,
       onUpdate() {},
       sources: {
-        papers: async () => [], authors: async () => [], institutions: async () => [], topics: async () => [], projects: async () => [],
+        papers: async () => [], authors: async () => [], institutions: async () => [], topics: async () => [], journals: async () => [], projects: async () => [],
         ...sources,
       },
-      timeouts: { papers: 1000, authors: 1000, institutions: 1000, topics: 1000, projects: 1000 },
+      timeouts: { papers: 1000, authors: 1000, institutions: 1000, topics: 1000, journals: 1000, projects: 1000 },
     }),
   };
 }

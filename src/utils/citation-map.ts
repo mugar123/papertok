@@ -2,7 +2,7 @@ import type { Paper } from '../models/paper.ts';
 type Geometry = typeof CITATION_MAP_GEOMETRY;
 interface Box { left: number; right: number; top: number; bottom: number }
 /**
- * Geometry for the citation map: where every neighbour of a paper sits.
+ * Geometry for the citation map.
  *
  * Horizontal is time: each paper stands at its year, so what the paper cites
  * gathers to the left of it and what cites it to the right, with the centre
@@ -12,31 +12,23 @@ interface Box { left: number; right: number; top: number; bottom: number }
  * follow a power law: on a linear axis one heavily cited neighbour pins every
  * other node to the floor and the axis stops saying anything.
  *
- * Both coordinates are data, so a node is never moved up or down to make
- * room. Two papers that want the same spot (same year, similar count) are
- * spread sideways within their own year; one that finds no free spot there is
- * left out. Every node is a 24px pointer target (WCAG 2.2 SC 2.5.8, Target
- * Size Minimum), and two targets never overlap.
+ * A star can shift sideways within its year. Its height always matches its
+ * citation count. In the Mac app, papers without room for a separate target
+ * share the nearest one and keep their own coordinates for the plot.
  *
- * A node is placed only when both coordinates are known. A paper resolved
- * from OpenCitations metadata rather than OpenAlex arrives with
- * `citationCountKnown: false` and sometimes without a year, and an unknown
- * count is not a count of zero: placing it would be an invention. Both kinds
- * of leftover, unmappable and unfit, stay in the list view, which shows
- * everything the map fetched.
+ * The list includes papers missing a year or citation count. Only papers
+ * with both measurements appear on the map.
  */
 
 export const CITATION_MAP_GEOMETRY = {
   /** Room on the left for the citation scale's labels. */
   scalePadding: 44,
+  /** Height of the year labels below the plot. */
+  yearRailHeight: 24,
   sidePadding: 26,
   topPadding: 14,
   bottomPadding: 14,
-  /**
-   * WCAG 2.2 SC 2.5.8 (Target Size Minimum) floor: every node is a 24px
-   * square target, and no two targets share a pixel. A node that cannot get
-   * a free square in its own year is omitted, never shrunk.
-   */
+  /** Each star has a 24px square target (WCAG 2.2 SC 2.5.8). */
   minGap: 24,
   labelWidth: 104,
   labelHeight: 14,
@@ -60,12 +52,155 @@ export const CITATION_MAP_GEOMETRY = {
   minYearSpan: 4,
   /** Year labels stand at least this far apart. */
   minYearTickGap: 44,
+  /** A decade this tall has room for the 2 and 5 steps between its powers of ten. */
+  roomyDecade: 220,
 };
 
-export function isMappableCitationPaper(paper: Partial<Paper> | null | undefined) {
-  if (!paper) return false;
-  const year = Number(paper.year);
-  return Number.isFinite(year) && year > 0 && Boolean(paper.citationCountKnown);
+export const DESKTOP_CITATION_MAP = { maxZoomX: 10, maxZoomY: 8, step: 1.6 };
+
+export interface CitationMapZoom { x: number; y: number }
+
+/**
+ * The stretch of a plot that carries data along one axis, as the layout below
+ * lays it out: where it starts and how long it is. The paddings are fixed
+ * while the plot grows, so a zoom scales this stretch and nothing else.
+ * Fractions of it run left to right and top to bottom. `reserve` is the room
+ * the layout keeps at the far end for a centre with no year or no known count
+ * (the layout's own `reserve`), which shortens the stretch by as much.
+ */
+export function citationMapSpan(size: number, axis: 'x' | 'y', reserve = 0) {
+  const geometry = CITATION_MAP_GEOMETRY;
+  const half = geometry.minGap / 2;
+  const lead = axis === 'x' ? geometry.scalePadding : geometry.topPadding;
+  const trail = axis === 'x' ? geometry.sidePadding : geometry.bottomPadding;
+  return { start: lead + half, length: Math.max(1, size - lead - trail - half - reserve) };
+}
+
+/** The fraction of the plot that stands `pointer` pixels into a view scrolled to `scroll`. */
+export function citationMapFractionAt(scroll: number, pointer: number, size: number, axis: 'x' | 'y', reserve = 0) {
+  const span = citationMapSpan(size, axis, reserve);
+  return (scroll + pointer - span.start) / span.length;
+}
+
+/** The scroll offset that puts fraction `at` of the plot `pointer` pixels into the view. */
+export function citationMapScrollFor(at: number, pointer: number, size: number, axis: 'x' | 'y', reserve = 0) {
+  const span = citationMapSpan(size, axis, reserve);
+  return span.start + at * span.length - pointer;
+}
+
+/**
+ * The years in view, as a window over the whole range drawn `viewport` pixels
+ * wide (the timeline under the map, which is the fitted map flattened).
+ */
+export function citationMapWindow(scrollLeft: number, size: number, viewport: number, reserve = 0) {
+  const fit = citationMapSpan(viewport, 'x', reserve);
+  const toFit = (pointer: number) => fit.start + citationMapFractionAt(scrollLeft, pointer, size, 'x', reserve) * fit.length;
+  const clamp = (value: number) => Math.min(viewport, Math.max(0, value));
+  return { start: clamp(toFit(0)), end: clamp(toFit(viewport)) };
+}
+
+/** The reverse: the time zoom and the scroll offset that show a window of the timeline. */
+export function citationMapZoomToWindow(start: number, end: number, viewport: number, reserve = 0) {
+  const fit = citationMapSpan(viewport, 'x', reserve);
+  const from = (start - fit.start) / fit.length;
+  const to = (end - fit.start) / fit.length;
+  const wanted = (viewport / Math.max(to - from, 1e-6) + viewport - fit.length) / viewport;
+  const zoom = Math.min(DESKTOP_CITATION_MAP.maxZoomX, Math.max(1, wanted));
+  return { zoom, scrollLeft: citationMapScrollFor((from + to) / 2, viewport / 2, Math.round(viewport * zoom), 'x', reserve) };
+}
+
+/**
+ * What a press on the timeline under the Mac map takes hold of: a handle of
+ * the window (a 24px target, WCAG 2.2 SC 2.5.8, kept inside the strip where
+ * the window meets its end; a window too narrow for both gives each the
+ * nearer half), the window itself, or the strip outside it.
+ */
+export function citationTimelineZone(x: number, window: { start: number; end: number }, width: number, handle = 24) {
+  const { start, end } = window;
+  const startZone = Math.min(Math.max(0, start - handle / 2), width - handle);
+  const endZone = Math.max(Math.min(width, end + handle / 2), handle);
+  const onStart = x >= startZone && x <= startZone + handle;
+  const onEnd = x >= endZone - handle && x <= endZone;
+  if (onStart && onEnd) return x - start < end - x ? 'start' : 'end';
+  if (onStart) return 'start';
+  if (onEnd) return 'end';
+  return x > start && x < end ? 'slide' : 'jump';
+}
+
+/** What a zoomed map shows: how far each axis is zoomed and where its view is scrolled to. */
+export interface CitationMapView extends CitationMapZoom { left: number; top: number }
+
+/** The whole map in its view: where it opens, and what 0, Fit and All go back to. */
+export const CITATION_MAP_FITTED: CitationMapView = Object.freeze({ x: 1, y: 1, left: 0, top: 0 });
+
+/**
+ * The places a zoomed map holds for its next layout: every star keeps the
+ * sideways shift it has now, and one the zoom has taken off the map keeps the
+ * one it had, so it comes back where it stood. Returns `held` itself when
+ * nothing moved.
+ */
+export function heldCitationMapSlots(held: ReadonlyMap<string, number>, nodes: { key: string; offset: number }[]) {
+  if (nodes.every(node => held.get(node.key) === node.offset)) return held;
+  const next = new Map(held);
+  for (const node of nodes) next.set(node.key, node.offset);
+  return next;
+}
+
+/** A view the map can actually take: zooms inside their limits, scrolled no further than the plot reaches. */
+export function clampCitationMapView(view: CitationMapView, viewport: { width: number; height: number }): CitationMapView {
+  const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+  // Zooming in and out by the same steps lands a rounding error off the
+  // fitted map (1.6 × 1 / 1.6 is 1.0000000000000002): that is the fitted map.
+  const snap = (value: number) => (Math.abs(value - 1) < 1e-6 ? 1 : value);
+  const x = clamp(snap(view.x), 1, DESKTOP_CITATION_MAP.maxZoomX);
+  const y = clamp(snap(view.y), 1, DESKTOP_CITATION_MAP.maxZoomY);
+  return {
+    x,
+    y,
+    left: clamp(view.left, 0, Math.max(0, Math.round(viewport.width * x) - viewport.width)),
+    top: clamp(view.top, 0, Math.max(0, Math.round(viewport.height * y) - viewport.height)),
+  };
+}
+
+/**
+ * The view that frames a set of papers, given as fractions of the plot: what
+ * "References" and "Citations" jump to. It keeps room at the edges for the
+ * scale on the left and a label on the right.
+ */
+export function citationMapFrame(
+  points: { x: number; y: number }[],
+  viewport: { width: number; height: number },
+  reserve: { x: number; y: number } = { x: 0, y: 0 },
+): CitationMapView {
+  if (!points.length) return CITATION_MAP_FITTED;
+  const xs = points.map(point => point.x);
+  const ys = points.map(point => point.y);
+  const fitted = (low: number, high: number, room: number, size: number, axis: 'x' | 'y') => {
+    const fit = citationMapSpan(size, axis, reserve[axis]);
+    return (Math.max(room, 1) / Math.max(high - low, 1e-6) + size - fit.length) / size;
+  };
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const { x, y } = clampCitationMapView({
+    x: fitted(left, right, viewport.width - 260, viewport.width, 'x'),
+    y: fitted(top, bottom, viewport.height - 120, viewport.height, 'y'),
+    left: 0,
+    top: 0,
+  }, viewport);
+  return clampCitationMapView({
+    x,
+    y,
+    left: citationMapScrollFor((left + right) / 2, viewport.width / 2, Math.round(viewport.width * x), 'x', reserve.x),
+    top: citationMapScrollFor((top + bottom) / 2, viewport.height / 2, Math.round(viewport.height * y), 'y', reserve.y),
+  }, viewport);
+}
+
+function hasCount<T extends Partial<Paper>>(paper: T | null | undefined): paper is T & { citationCount: number } {
+  return paper?.citationCountKnown === true && typeof paper.citationCount === 'number'
+    && Number.isFinite(paper.citationCount) && paper.citationCount >= 0;
+}
+
+export function isMappableCitationPaper<T extends Partial<Paper>>(paper: T | null | undefined): paper is T & { citationCount: number } {
+  return Boolean(yearOf(paper) && hasCount(paper));
 }
 
 export function formatCitationTick(value: number) {
@@ -74,17 +209,12 @@ export function formatCitationTick(value: number) {
   return String(value);
 }
 
-function impactOf(paper: Partial<Paper> | null | undefined) {
-  return Math.max(1, Number(paper?.citationCount) || 0);
-}
-
 function yearOf(paper: Partial<Paper> | null | undefined) {
   const year = Number(paper?.year);
   return Number.isFinite(year) && year > 0 ? year : null;
 }
 
-function logDomain(papers: Partial<Paper>[], geometry: Geometry) {
-  const logs = papers.map(paper => Math.log10(impactOf(paper)));
+function logDomain(logs: number[], geometry: Geometry) {
   if (!logs.length) return { low: 0, high: geometry.minDomainSpan };
 
   let low = Math.min(...logs);
@@ -97,24 +227,19 @@ function logDomain(papers: Partial<Paper>[], geometry: Geometry) {
   return { low: low - geometry.domainPadding, high: high + geometry.domainPadding };
 }
 
-function yearDomain(years: number[], geometry: Geometry) {
-  if (!years.length) return { first: 0, last: geometry.minYearSpan };
+function yearDomain(years: number[], geometry: Geometry, minimumSpan: number) {
+  if (!years.length) return { first: 0, last: minimumSpan };
   let first = Math.min(...years);
   let last = Math.max(...years);
-  if (last - first < geometry.minYearSpan) {
-    const missing = (geometry.minYearSpan - (last - first)) / 2;
+  if (last - first < minimumSpan) {
+    const missing = (minimumSpan - (last - first)) / 2;
     first -= missing;
     last += missing;
   }
   return { first: first - geometry.yearPadding, last: last + geometry.yearPadding };
 }
 
-/**
- * Alternates the two neighbourhoods in the order the Worker ranked them (most
- * cited first for references, most recent first for citations), so a map
- * that runs out of room keeps the leading papers of both rather than all of
- * one and none of the other.
- */
+// Give both relations a chance at their own targets when one year is crowded.
 function interleave<T>(references: T[], citations: T[]) {
   const order: Array<{ paper: T; relation: 'reference' | 'citation'; rank: number }> = [];
   for (let index = 0; index < Math.max(references.length, citations.length); index += 1) {
@@ -124,7 +249,15 @@ function interleave<T>(references: T[], citations: T[]) {
   return order;
 }
 
-const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+const overlaps = (a: Box, b: Box, touch = 0) => a.left < b.right - touch && b.left < a.right - touch
+  && a.top < b.bottom - touch && b.top < a.bottom - touch;
+
+// On the Mac map, boxes that only touch do not overlap. Neighbours stand a
+// whole target apart, and the rounding of sums such as `x + 24 - 12` decided
+// by a fraction of a pixel's millionth whether they collided. That map is laid
+// out again at every step of a zoom, where the answer could change from one
+// step to the next and send a star sideways. Elsewhere the rule is unchanged.
+const TOUCH = 1e-6;
 
 export function buildCitationMapLayout<T extends Partial<Paper>>({
   width = 0,
@@ -132,8 +265,21 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
   center = null,
   references = [],
   citations = [],
+  mostCited = false,
+  slots,
+  fittedWidth,
   geometry = CITATION_MAP_GEOMETRY,
-}: { width?: number; height?: number; center?: T | null; references?: T[]; citations?: T[]; geometry?: Geometry } = {}) {
+}: {
+  width?: number; height?: number; center?: T | null; references?: T[]; citations?: T[]; geometry?: Geometry; mostCited?: boolean;
+  /** The sideways shift each star had on the map before this one, by node
+      key. A zoomed map tries it first, so a star keeps its place as the map
+      grows instead of hopping back to its year the moment there is room. */
+  slots?: ReadonlyMap<string, number>;
+  /** The width of the fitted map a zoomed one grows from. The narrowest year
+      range a narrow map allows is worked out from it, so a zoom never changes
+      the years the map spans. */
+  fittedWidth?: number;
+} = {}) {
   const ready = width > 0 && height > 0;
   // Until the neighbourhood lands there is no scale, so the centre stands at
   // the middle of the plot; it then moves to where its own year and count put it.
@@ -146,78 +292,186 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
     bottom: Math.max(geometry.topPadding, height - geometry.bottomPadding),
   };
 
-  const mappableReferences = references.filter(isMappableCitationPaper);
-  const mappableCitations = citations.filter(isMappableCitationPaper);
-
-  const centerImpactKnown = Boolean(center?.citationCountKnown);
+  const candidates = (papers: T[]) => {
+    const mappable = papers.filter(isMappableCitationPaper);
+    return mostCited ? mappable.sort((a, b) => b.citationCount - a.citationCount) : mappable;
+  };
+  const mappableReferences = candidates(references);
+  const mappableCitations = candidates(citations);
+  const centerImpactKnown = hasCount(center);
   const centerYear = yearOf(center);
   const scaled = [...mappableReferences, ...mappableCitations];
-  if (centerImpactKnown) scaled.push(center!);
-  const { low, high } = logDomain(scaled, geometry);
-  const years = scaled.map(yearOf).filter(Boolean) as number[];
+  if (centerImpactKnown) scaled.push(center);
+  // A measured zero needs its own height. Keep the usual log axis on maps
+  // whose smallest measured count is positive.
+  const showZero = mostCited && scaled.some(paper => paper.citationCount === 0);
+  const scale = (count: number) => Math.log10(showZero ? count + 1 : Math.max(1, count));
+  const { low, high } = logDomain(scaled.map(paper => scale(paper.citationCount)), geometry);
+  const years = scaled.map(yearOf).filter(year => year !== null);
   if (centerYear && !centerImpactKnown) years.push(centerYear);
-  const { first, last } = yearDomain(years, geometry);
 
   // Each node is a 24px square. The scale starts half of one in from the
   // left and the top, where its labels are, so a star at the first year or
   // the top count stands inside the plot rather than on them. The right and
   // bottom keep their room: that is where recent papers crowd the centre.
   const half = geometry.minGap / 2;
+  const unknownX = width - geometry.scalePadding - half;
+  const unknownY = plot.bottom;
+  const showUnknownYear = mostCited && center && !centerYear;
+  const showUnknownCount = mostCited && center && !centerImpactKnown;
+  // The room kept at the plot's far end for a centre that has no year or no
+  // known count: what `citationMapSpan` needs to find the data's stretch again.
+  const reserve = { x: 0, y: 0 };
+  if (showUnknownYear) {
+    reserve.x = plot.right - (unknownX - geometry.minYearTickGap * 1.5);
+    plot.right -= reserve.x;
+  }
+  if (showUnknownCount) {
+    reserve.y = geometry.minGap * 1.5;
+    plot.bottom -= reserve.y;
+  }
   const plotWidth = Math.max(0, plot.right - plot.left - half);
   const plotHeight = Math.max(0, plot.bottom - plot.top - half);
+  // Keep room for a second target in the centre's year on a narrow map,
+  // judged on the fitted map so that its zoom spans the same years.
+  const spanWidth = fittedWidth === undefined ? plotWidth : Math.max(0, plotWidth - (width - fittedWidth));
+  const minimumYearSpan = mostCited
+    ? Math.min(geometry.minYearSpan, Math.max(1, Math.floor(spanWidth / (2 * (geometry.minGap + 1)) - 2 * geometry.yearPadding)))
+    : geometry.minYearSpan;
+  const { first, last } = yearDomain(years, geometry, minimumYearSpan);
   const xForYear = (year: number) => plot.left + half + ((year - first) / (last - first)) * plotWidth;
-  const yForImpact = (impact: number) => {
-    const fraction = Math.min(1, Math.max(0, (Math.log10(impact) - low) / (high - low)));
-    return plot.bottom - fraction * plotHeight;
-  };
+  const impactFraction = (count: number) => Math.min(1, Math.max(0, (scale(count) - low) / (high - low)));
+  const yForImpact = (count: number) => plot.bottom - impactFraction(count) * plotHeight;
   const pxPerYear = plotWidth / (last - first);
 
-  const centerX = ready && centerYear ? xForYear(centerYear) : midX;
-  const centerY = ready && centerImpactKnown ? yForImpact(impactOf(center)) : midY;
+  const centerX = ready && centerYear ? xForYear(centerYear) : ready && showUnknownYear ? unknownX : midX;
+  const centerY = ready && centerImpactKnown ? yForImpact(center.citationCount) : ready && showUnknownCount ? unknownY : midY;
 
   const ticks = [];
-  const yearTicks = [];
+  const yearTicks: { year: number | string; x: number }[] = [];
   if (ready) {
     // Powers of ten; a neighbourhood narrower than two of them gets the 2
     // and 5 steps between as well, so the scale always has more than one mark.
     const powers = [];
-    for (let exponent = Math.ceil(low); exponent <= Math.floor(high); exponent += 1) powers.push(10 ** exponent);
-    const values = powers.length >= 2 ? powers : [];
+    for (let exponent = Math.ceil(low); exponent <= Math.floor(high); exponent += 1) {
+      const value = 10 ** exponent;
+      if (scale(value) <= high) powers.push(value);
+    }
+    // A zoomed desktop map gives each decade room for the steps as well.
+    const roomy = mostCited && plotHeight / (high - low) >= geometry.roomyDecade;
+    const values = powers.length >= 2 && !roomy ? powers : [];
     if (!values.length) {
       for (let exponent = Math.floor(low); exponent <= Math.ceil(high); exponent += 1) {
         for (const step of [1, 2, 5]) {
           const value = step * 10 ** exponent;
-          if (value >= 1 && Math.log10(value) >= low && Math.log10(value) <= high) values.push(value);
+          if (value >= 1 && scale(value) >= low && scale(value) <= high) values.push(value);
         }
       }
     }
-    for (const value of values) ticks.push({ value, y: yForImpact(value), label: formatCitationTick(value) });
+    if (showZero) values.unshift(0);
+    if (!mostCited || scaled.length) {
+      for (const value of values) {
+        const y = yForImpact(value);
+        if (mostCited && ticks.length && ticks[ticks.length - 1].y - y < geometry.labelHeight) continue;
+        ticks.push({ value, y, label: formatCitationTick(value) });
+      }
+    }
     const step = [1, 2, 5, 10, 20, 50].find(candidate => candidate * pxPerYear >= geometry.minYearTickGap) || 100;
-    for (let year = Math.ceil(first / step) * step; year <= last; year += step) {
+    for (let year = Math.ceil(first / step) * step; year <= last && (years.length > 0 || !mostCited); year += step) {
       yearTicks.push({ year, x: xForYear(year) });
     }
+    if (showUnknownYear) yearTicks.push({ year: 'Year unknown', x: unknownX });
+    if (showUnknownCount) ticks.push({ value: -1, label: 'Unknown', y: unknownY });
   }
 
   // The centre mark claims a square too.
   const square = (x: number, y: number) => ({ left: x - half, right: x + half, top: y - half, bottom: y + half });
-  const taken = [square(centerX, centerY)];
+  const clash = (a: Box, b: Box) => overlaps(a, b, mostCited ? TOUCH : 0);
+  type Neighbor = { paper: T; relation: 'reference' | 'citation'; x: number; y: number };
+  type Target = { x: number; y: number; box: Box; neighbors: Neighbor[] };
+  // Every target and label fits in one target's height. Only its row and the
+  // two adjacent rows can obstruct a new target, even on a zoomed map.
+  const rows = new Map<number, Target[]>();
+  const rowOf = (y: number) => Math.floor(y / geometry.minGap);
+  const occupy = (box: Box) => {
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    const row = rowOf(y);
+    const targets = rows.get(row) ?? [];
+    const neighbors: Neighbor[] = [];
+    targets.push({ x, y, box, neighbors });
+    rows.set(row, targets);
+    return neighbors;
+  };
+  const nearest = (box: Box) => {
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    const row = rowOf(y);
+    let distance = Infinity;
+    let found: Target | undefined;
+    for (let r = row - 1; r <= row + 1; r++) {
+      const targets = rows.get(r);
+      if (!targets) continue;
+      for (const target of targets) {
+        if (!clash(box, target.box)) continue;
+        const d = (x - target.x) ** 2 + (y - target.y) ** 2;
+        // At an exact midpoint, keep the same group when slots change the
+        // order in which the two stars are placed.
+        if (d < distance - TOUCH || (found && Math.abs(d - distance) <= TOUCH && target.x < found.x)) {
+          distance = d;
+          found = target;
+        }
+      }
+    }
+    return found;
+  };
+  const centerNeighbors = occupy(square(centerX, centerY));
   // Sideways only, and never past the middle of the gap to the next year.
   const maxShift = Math.max(0, pxPerYear / 2 - 1);
   const offsets = [0];
   for (let step = geometry.minGap; step <= maxShift; step += geometry.minGap) offsets.push(step, -step);
 
+  const keyOf = (entry: { paper: T; relation: string; rank: number }) =>
+    `${entry.relation}:${entry.paper.doi || entry.paper.id || entry.rank}`;
   const placed = [];
   if (ready) {
-    for (const entry of interleave(mappableReferences, mappableCitations)) {
+    // Stars that already have a place take it first, in rank order; the rest,
+    // in rank order too, take what is left. Zooming in only moves the held
+    // stars apart, so each finds its place free again, and a layout handed the
+    // places it has just given out gives out the same ones.
+    const order = interleave(mappableReferences, mappableCitations);
+    const queue = slots
+      ? [...order.filter(entry => slots.has(keyOf(entry))), ...order.filter(entry => !slots.has(keyOf(entry)))]
+      : order;
+    const crowded: Neighbor[] = [];
+    for (const entry of queue) {
       const wantedX = xForYear(yearOf(entry.paper)!);
-      const y = yForImpact(impactOf(entry.paper));
-      const x = offsets
-        .map(offset => wantedX + offset)
-        .find(candidate => candidate - half >= 0 && candidate + half <= width
-          && !taken.some(box => overlaps(box, square(candidate, y))));
-      if (x === undefined) continue;
-      taken.push(square(x, y));
-      placed.push({ ...entry, x, y });
+      const y = yForImpact(entry.paper.citationCount);
+      // A place held from a roomier map is kept only while it stays this
+      // side of the middle of the gap to the next year.
+      const kept = slots?.get(keyOf(entry));
+      const held = kept !== undefined && Math.abs(kept) <= maxShift ? kept : undefined;
+      const offset = (held === undefined ? offsets : [held, ...offsets.filter(other => other !== held)])
+        .find(candidate => wantedX + candidate - half >= 0 && wantedX + candidate + half <= width
+          && !nearest(square(wantedX + candidate, y)));
+      if (offset === undefined) {
+        if (mostCited) crowded.push({ paper: entry.paper, relation: entry.relation, x: wantedX, y });
+        continue;
+      }
+      const x = wantedX + offset;
+      const neighbors = occupy(square(x, y));
+      placed.push({ ...entry, x, y, offset, neighbors });
+    }
+    if (slots) {
+      // Held places affect placement only. Keep label priority and keyboard
+      // traversal in the same order before and after the new places settle.
+      const side = { reference: 0, citation: 1 };
+      placed.sort((a, b) => a.rank - b.rank || side[a.relation] - side[b.relation]);
+    }
+    // A later star may be closer than the one that first blocked this point.
+    for (const point of crowded) {
+      const group = nearest(square(point.x, point.y))?.neighbors ?? centerNeighbors;
+      group.push(point);
     }
   }
 
@@ -226,58 +480,81 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
   // A label never covers another node's target or another label.
   const flipAt = width - geometry.labelWidth - geometry.flipMargin;
   // The centre's chip is placed first, so no star's label lands on it.
-  const chipSide = centerX > width - geometry.chipFlipAt ? 'left' : 'right';
-  const chipLeft = chipSide === 'right'
-    ? centerX + geometry.chipGap
-    : centerX - geometry.chipGap - geometry.chipWidth;
-  const labels = [{
-    left: chipLeft,
-    right: chipLeft + geometry.chipWidth,
-    top: centerY - geometry.chipHeight / 2,
-    bottom: centerY + geometry.chipHeight / 2,
-  }];
+  const preferredChipSide = centerX > width - geometry.chipFlipAt ? 'left' : 'right';
+  const chipBox = (side: string) => {
+    const left = side === 'right' ? centerX + geometry.chipGap : centerX - geometry.chipGap - geometry.chipWidth;
+    return { left, right: left + geometry.chipWidth, top: centerY - half, bottom: centerY + half };
+  };
+  const chipSide = mostCited ? [preferredChipSide, preferredChipSide === 'right' ? 'left' : 'right'].find(side => {
+    const box = chipBox(side);
+    return box.left >= plot.left && box.right <= width && !nearest(box);
+  }) : preferredChipSide;
+  if (chipSide) occupy(chipBox(chipSide));
   const labelBox = (node: { x: number; y: number }, side: string) => {
-    const top = node.y - geometry.labelHeight / 2;
-    const bottom = node.y + geometry.labelHeight / 2;
+    const labelHalf = mostCited ? half : geometry.labelHeight / 2;
+    const top = node.y - labelHalf;
+    const bottom = node.y + labelHalf;
     return side === 'right'
       ? { left: node.x + half, right: node.x + half + geometry.labelWidth, top, bottom }
       : { left: node.x - half - geometry.labelWidth, right: node.x - half, top, bottom };
   };
-  const labelFits = (box: Box) => box.left >= 0 && box.right <= width
-    && !taken.some(other => overlaps(other, box)) && !labels.some(other => overlaps(other, box));
+  const labelFits = (box: Box) => box.left >= 0 && box.right <= width && !nearest(box);
 
   const counters = { reference: 0, citation: 0 };
   const nodes = placed.map((node) => {
     const preferred = node.x > flipAt ? 'left' : 'right';
     const other = preferred === 'right' ? 'left' : 'right';
     const side = [preferred, other].find(s => labelFits(labelBox(node, s)));
-    if (side) labels.push(labelBox(node, side));
-    // The stagger restarts for each relation, so a full map does not queue
-    // twenty nodes behind each other.
-    const index = counters[node.relation];
+    if (side) occupy(labelBox(node, side));
+    // On desktop, reveal the rest with the sixth star regardless of page size.
+    const index = mostCited ? Math.min(5, counters[node.relation]) : counters[node.relation];
     counters[node.relation] += 1;
     return {
-      key: `${node.relation}:${node.paper.doi || node.paper.id || node.rank}`,
+      key: keyOf(node),
       paper: node.paper,
       relation: node.relation,
       x: node.x,
       y: node.y,
+      offset: node.offset,
       side: side ?? preferred,
       labelHidden: !side,
-      delay: geometry.nodeDelayBase + index * geometry.nodeDelayStep,
-      edgeDelay: geometry.edgeDelayBase + index * geometry.edgeDelayStep,
+      neighbors: node.neighbors,
+      delay: (mostCited ? 0 : geometry.nodeDelayBase) + index * geometry.nodeDelayStep,
+      edgeDelay: (mostCited ? 0 : geometry.edgeDelayBase) + index * geometry.edgeDelayStep,
     };
   });
+
+  // Every paper the scales were drawn for, as fractions of the plot (left to
+  // right, top to bottom): the timeline under the desktop map, and what its
+  // "References" and "Citations" jumps frame. The centre comes last and only
+  // with the coordinates it has.
+  const overview = [];
+  if (ready && mostCited) {
+    const fractionOf = (paper: T & { citationCount: number }) => ({
+      x: (yearOf(paper)! - first) / (last - first),
+      y: 1 - impactFraction(paper.citationCount),
+    });
+    for (const relation of ['reference', 'citation'] as const) {
+      for (const paper of relation === 'reference' ? mappableReferences : mappableCitations) {
+        overview.push({ relation, paper, ...fractionOf(paper) });
+      }
+    }
+    if (centerYear && centerImpactKnown) overview.push({ relation: 'center' as const, paper: center, ...fractionOf(center) });
+  }
 
   return {
     ready,
     centerX,
     centerY,
+    centerNeighbors,
     chipSide,
     plot,
     ticks,
     yearTicks,
     nodes,
+    overview,
+    years: { first, last },
+    reserve,
   };
 }
 

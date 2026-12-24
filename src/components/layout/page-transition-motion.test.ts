@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PAGE_MOTIONS, isArrivalMotion, pageMotionFor } from './page-motion.ts';
+import { PAGE_MOTIONS, isArrivalMotion, isLeavingMotion, pageMotionFor } from './page-motion.ts';
 
 /**
  * A height settle inside a page carries a datum that lands LATE on a page the
@@ -42,4 +42,19 @@ test('no motion of a page on its way out is an arrival', () => {
       assert.equal(isArrivalMotion(motion), false, `${motion} is a leaving motion`);
     }
   }
+});
+
+/**
+ * What a page still has to do in steps (an Explorer page's rows) waits while it leaves: those steps
+ * landed on the frames of its own leave, and Back over the Mac app's reader was painted in none.
+ */
+test('every motion of a page on its way out is leaving, and no motion of a present page is', () => {
+  assert.deepEqual(PAGE_MOTIONS.filter(isLeavingMotion), ['hold', 'hold-lateral', 'leave', 'fade']);
+  for (const direction of [1, -1, 0]) {
+    for (const lateral of [true, false]) {
+      assert.ok(isLeavingMotion(pageMotionFor({ direction, lateral, present: false })));
+      assert.equal(isLeavingMotion(pageMotionFor({ direction, lateral, present: true })), false);
+    }
+  }
+  assert.equal(isLeavingMotion(undefined), false, 'a page with no motion is not leaving');
 });

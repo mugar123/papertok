@@ -1,0 +1,522 @@
+name: Desktop release
+# The Worker reads the channel and version of a manual run from this title. A
+# push leaves it empty, so GitHub shows the commit message.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Desktop {0} {1}', inputs.channel, inputs.channel == 'stable' && inputs.version || '') || '' }}
+
+# Every merge to main that touches the desktop app publishes a Preview to a
+# private repository. Stable is only ever published by hand, to this one.
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      # `*` stops at a slash, so the directory needs its own pattern.
+      - 'scripts/electron*'
+      - 'scripts/electron/**'
+      - 'scripts/build-desktop.ts'
+      - 'scripts/build-mac.ts'
+      - 'electron-builder.config.mjs'
+      - 'src-tauri/**'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel.'
+        type: choice
+        options: ['preview', 'stable']
+        default: 'preview'
+        required: true
+      version:
+        description: 'SemVer version for stable release (e.g. 0.4.0). Auto-generated for preview.'
+        type: string
+        required: false
+      release_notes:
+        description: 'Release notes for stable publication.'
+        type: string
+        required: false
+      head_sha:
+        description: 'Optional commit SHA reviewed before dispatching a stable release.'
+        type: string
+        required: false
+      publish:
+        description: 'Publish to release channel (false = upload build artifacts only).'
+        type: boolean
+        default: true
+        required: false
+
+permissions:
+  contents: read
+
+# A newer Preview replaces the one being built. A stable release always finishes.
+concurrency:
+  group: desktop-release-${{ inputs.channel || 'preview' }}
+  cancel-in-progress: ${{ (inputs.channel || 'preview') == 'preview' }}
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+      version: ${{ steps.release.outputs.version }}
+      commit_sha: ${{ steps.release.outputs.commit_sha }}
+      publish: ${{ steps.release.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve the channel and version
+        id: release
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel || 'preview' }}
+          INPUT_VERSION: ${{ inputs.version }}
+          EXPECTED_HEAD_SHA: ${{ inputs.head_sha }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          base=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d '"' -f 2)
+          if [[ ! "$base" =~ $semver ]]; then
+            echo "::error::src-tauri/Cargo.toml needs a MAJOR.MINOR.PATCH version, found '$base'."
+            exit 1
+          fi
+
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Published builds (stable or preview) can only run from main (got '$GITHUB_REF'). Set publish=false for branch test builds."
+            exit 1
+          fi
+
+          if [[ -n "$EXPECTED_HEAD_SHA" ]]; then
+            actual_sha=$(git rev-parse HEAD)
+            if [[ "${actual_sha,,}" != "${EXPECTED_HEAD_SHA,,}"* ]]; then
+              echo "::error::main moved since review (expected '$EXPECTED_HEAD_SHA', checked out '$actual_sha'). Refresh and review before publishing."
+              exit 1
+            fi
+          fi
+
+          if [[ "$CHANNEL" == preview ]]; then
+            version="$base-preview.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+          elif [[ -z "$INPUT_VERSION" && "$PUBLISH" == false ]]; then
+            version=$base
+          elif [[ "$INPUT_VERSION" =~ $semver ]]; then
+            version=$INPUT_VERSION
+          else
+            echo "::error::A stable release needs a MAJOR.MINOR.PATCH version such as 0.4.0."
+            exit 1
+          fi
+
+          {
+            echo "channel=$CHANNEL"
+            echo "version=$version"
+            echo "commit_sha=$(git rev-parse --short HEAD)"
+            echo "publish=$PUBLISH"
+          } | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  # The Worker tells the platforms apart by the names of these three jobs.
+  build-macos:
+    name: Build macOS
+    needs: prepare
+    # GitHub retired the macos-14 image on 2026-11-02.
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      PAPERTOK_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      PAPERTOK_VERSION: ${{ needs.prepare.outputs.version }}
+      PAPERTOK_COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+      VITE_PAPER_API_BASE_URL: ${{ vars.VITE_PAPER_API_BASE_URL || 'https://api.papertok.app' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # @posthog/cli's postinstall fails on Windows PowerShell (Expand-Archive bug),
+      # and the desktop build uses neither @posthog/cli nor workerd.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts && npm rebuild esbuild
+
+      - name: Restore the Apple Firebase configuration
+        shell: bash
+        env:
+          FIREBASE_PLIST_B64: ${{ secrets.PAPERTOK_FIREBASE_PLIST_B64 }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+        run: |
+          if [[ -z "$FIREBASE_PLIST_B64" ]]; then
+            if [[ "$CHANNEL" == stable && "$PUBLISH" == true ]]; then
+              echo "::error::PAPERTOK_FIREBASE_PLIST_B64 is required to publish a stable macOS release with working sign-in."
+              exit 1
+            fi
+            echo "::warning::PAPERTOK_FIREBASE_PLIST_B64 is not set, so sign-in will not work in this macOS build."
+            exit 0
+          fi
+          printf '%s' "$FIREBASE_PLIST_B64" | base64 --decode > "$RUNNER_TEMP/firebase.plist"
+          echo "PAPERTOK_FIREBASE_PLIST=$RUNNER_TEMP/firebase.plist" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        env:
+          PAPERTOK_ALLOW_NO_FIREBASE_PLIST: '1'
+        run: node scripts/build-desktop.ts
+
+      # Sign in a separate step after cargo/vite/electron-builder exit so no
+      # third-party build script ever sees the Ed25519 private key in process.env.
+      - name: Sign the macOS update manifest
+        shell: bash
+        env:
+          PAPERTOK_UPDATE_ED25519_PRIVATE_KEY: ${{ secrets.PAPERTOK_UPDATE_ED25519_PRIVATE_KEY }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { createPrivateKey, sign } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const secret = process.env.PAPERTOK_UPDATE_ED25519_PRIVATE_KEY;
+          const channel = process.env.PAPERTOK_CHANNEL;
+          const file = join('dist-desktop', channel, `${channel === 'preview' ? 'preview' : 'latest'}-mac.yml`);
+          if (!secret) {
+            console.warn(`PAPERTOK_UPDATE_ED25519_PRIVATE_KEY is not set: skipping signature for ${file}.`);
+            process.exit(0);
+          }
+          const pem = secret.includes('BEGIN') ? secret.replaceAll('\\n', '\n') : readFileSync(secret, 'utf8');
+          const signature = sign(null, readFileSync(file), createPrivateKey(pem)).toString('base64');
+          writeFileSync(`${file}.sig`, `${signature}\n`);
+          console.log(`${file}.sig`);
+          EOF
+
+      - name: Upload the build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ needs.prepare.outputs.channel }}-macos
+          path: |
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.dmg
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.zip
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.blockmap
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*-mac.yml
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*-mac.yml.sig
+          if-no-files-found: error
+          overwrite: true
+
+  build-linux:
+    name: Build Linux
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      PAPERTOK_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      PAPERTOK_VERSION: ${{ needs.prepare.outputs.version }}
+      PAPERTOK_COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+      VITE_PAPER_API_BASE_URL: ${{ vars.VITE_PAPER_API_BASE_URL || 'https://api.papertok.app' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # lattice-core stores keys in the Secret Service through libdbus, and rfd
+      # pulls Wayland client headers on Linux even with xdg-portal.
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libdbus-1-dev libwayland-dev pkg-config
+
+      # @posthog/cli's postinstall fails on Windows PowerShell (Expand-Archive bug),
+      # and the desktop build uses neither @posthog/cli nor workerd.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts && npm rebuild esbuild
+
+      - name: Build the app
+        run: node scripts/build-desktop.ts
+
+      - name: Upload the build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ needs.prepare.outputs.channel }}-linux
+          path: |
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.AppImage
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*-linux.yml
+          if-no-files-found: error
+          overwrite: true
+
+  build-windows:
+    name: Build Windows
+    needs: prepare
+    runs-on: windows-latest
+    # Leaves an hour for a person to approve the signature in SignPath.
+    timeout-minutes: 120
+    # SignPath reads the job and its artifact with this token.
+    permissions:
+      actions: read
+      contents: read
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      PAPERTOK_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      PAPERTOK_VERSION: ${{ needs.prepare.outputs.version }}
+      PAPERTOK_COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+      VITE_PAPER_API_BASE_URL: ${{ vars.VITE_PAPER_API_BASE_URL || 'https://api.papertok.app' }}
+      # Step conditions cannot read secrets. Previews are never signed, so they
+      # must not be built as if they were.
+      PAPERTOK_WIN_SIGNED: ${{ secrets.SIGNPATH_API_TOKEN != '' && needs.prepare.outputs.channel == 'stable' && '1' || '0' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # @posthog/cli's postinstall fails on Windows PowerShell (Expand-Archive bug),
+      # and the desktop build uses neither @posthog/cli nor workerd.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts && npm rebuild esbuild
+
+      - name: Build the app
+        run: node scripts/build-desktop.ts
+
+      # SignPath Foundation signs open-source releases for free. These steps
+      # start running once SIGNPATH_API_TOKEN and SIGNPATH_ORGANIZATION_ID exist
+      # as secrets. In SignPath, the project needs the slug `papertok`, the
+      # signing policy `release-signing`, GitHub.com as its trusted build system
+      # and a <zip-file> artifact configuration that signs the .exe inside.
+      - name: Upload the unsigned installer for SignPath
+        id: unsigned
+        if: env.PAPERTOK_WIN_SIGNED == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-windows-installer
+          path: dist-desktop/${{ needs.prepare.outputs.channel }}/*.exe
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Sign the installer with SignPath
+        if: env.PAPERTOK_WIN_SIGNED == '1'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: papertok
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signed
+
+      # Signing changes the installer, so the hash and size in the manifest no
+      # longer match and the updater would reject it. The blockmap is stale too;
+      # without one the updater downloads the whole installer.
+      - name: Replace the installer and refresh its manifest
+        if: env.PAPERTOK_WIN_SIGNED == '1'
+        shell: bash
+        env:
+          SIGNED_DIR: ${{ runner.temp }}/signed
+        run: |
+          node --input-type=module <<'EOF'
+          import { createHash } from 'node:crypto';
+          import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const output = join('dist-desktop', process.env.PAPERTOK_CHANNEL);
+          const installers = readdirSync(process.env.SIGNED_DIR).filter((name) => name.endsWith('.exe'));
+          if (installers.length !== 1 || !existsSync(join(output, installers[0]))) {
+            throw new Error(`SignPath must return the one installer that was built, got: ${installers.join(', ') || 'none'}.`);
+          }
+          const signed = readFileSync(join(process.env.SIGNED_DIR, installers[0]));
+          writeFileSync(join(output, installers[0]), signed);
+          rmSync(join(output, `${installers[0]}.blockmap`), { force: true });
+
+          const manifest = join(output, 'latest.yml');
+          const sha512 = createHash('sha512').update(signed).digest('base64');
+          const text = readFileSync(manifest, 'utf8');
+          if (!/^\s*sha512: /m.test(text)) throw new Error('latest.yml has no sha512 to refresh.');
+          writeFileSync(manifest, text
+            .replace(/^(\s*sha512: ).*$/gm, `$1${sha512}`)
+            .replace(/^(\s*size: ).*$/gm, `$1${signed.length}`));
+          EOF
+
+      - name: Upload the build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ needs.prepare.outputs.channel }}-windows
+          path: |
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.exe
+            dist-desktop/${{ needs.prepare.outputs.channel }}/*.blockmap
+            dist-desktop/${{ needs.prepare.outputs.channel }}/latest.yml
+            dist-desktop/${{ needs.prepare.outputs.channel }}/preview.yml
+            dist-desktop/${{ needs.prepare.outputs.channel }}/preview-win.yml
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish
+    needs: [prepare, build-macos, build-linux, build-windows]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+    steps:
+      - name: Download the three builds
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: desktop-${{ needs.prepare.outputs.channel }}-*
+          path: release-assets
+          merge-multiple: true
+
+      # An incomplete release would leave one platform unable to update, and
+      # GitHub renames assets whose names have spaces, which breaks the manifest.
+      - name: Check the release is complete
+        shell: bash
+        working-directory: release-assets
+        run: |
+          if [[ "$CHANNEL" == stable && "$PUBLISH" == true && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Stable releases can only be published from main (got '$GITHUB_REF'). Set publish=false for test builds."
+            exit 1
+          fi
+
+          if [[ "$CHANNEL" == preview ]]; then
+            manifest=preview
+            windows_manifest=preview-win.yml
+            # electron-builder leaves the platform out of the Windows name; the Worker expects it.
+            if [[ -f preview.yml && ! -f preview-win.yml ]]; then cp preview.yml preview-win.yml; fi
+          else
+            manifest=latest
+            windows_manifest=latest.yml
+          fi
+
+          failed=0
+          for pattern in '*.dmg' '*.zip' '*.AppImage' '*.exe' \
+            "$manifest-mac.yml" "$manifest-mac.yml.sig" "$manifest-linux.yml" "$windows_manifest"; do
+            if ! compgen -G "$pattern" > /dev/null; then
+              echo "::error::The release is missing $pattern."
+              failed=1
+            fi
+          done
+          while read -r name; do
+            if [[ ! -f "$name" || ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::An update manifest points to '$name', which is missing or has a name GitHub would change."
+              failed=1
+            fi
+          done < <(sed -nE 's/^[[:space:]]*(- )?(url|path): *//p' ./*.yml | tr -d "\"'\r" | sed 's|.*/||' | sort -u)
+          ls -l
+          exit "$failed"
+
+      # Previews go to a private repository or nowhere: this step never holds a
+      # token that can write to the public one.
+      - name: Publish the Preview
+        if: needs.prepare.outputs.channel == 'preview'
+        shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ secrets.PREVIEW_RELEASES_TOKEN }}
+          PREVIEW_REPO: ${{ vars.PREVIEW_RELEASES_REPO || 'mugar123/papertok-preview-releases' }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set the PREVIEW_RELEASES_TOKEN secret to a token with contents: write on $PREVIEW_REPO. Nothing was published."
+            exit 1
+          fi
+          if [[ "$(gh api "repos/$PREVIEW_REPO" --jq .private)" != true ]]; then
+            echo "::error::$PREVIEW_REPO is not a private repository this token can read. Nothing was published."
+            exit 1
+          fi
+
+          tag=desktop-preview
+          notes="$RUNNER_TEMP/preview-notes.md"
+          {
+            printf -- '- Version: %s\n' "$VERSION"
+            printf -- '- Commit: [%s](%s/%s/commit/%s)\n' "$COMMIT_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf -- '- Published: %s\n' "$(date -u +'%Y-%m-%d %H:%M UTC')"
+          } > "$notes"
+
+          if ! gh release view "$tag" --repo "$PREVIEW_REPO" > /dev/null 2>&1; then
+            gh release create "$tag" --repo "$PREVIEW_REPO" --prerelease --title 'PaperTok Preview' --notes-file "$notes"
+          fi
+
+          # Manifests go last, so they never announce a file that is not there yet.
+          shopt -s nullglob
+          gh release upload "$tag" --repo "$PREVIEW_REPO" --clobber ./*.dmg ./*.zip ./*.AppImage ./*.exe ./*.blockmap
+          gh release upload "$tag" --repo "$PREVIEW_REPO" --clobber ./*.yml ./*.yml.sig
+          gh release edit "$tag" --repo "$PREVIEW_REPO" --prerelease --notes-file "$notes"
+
+          # A release holds at most 1,000 files. Keep the last ten or so builds.
+          gh release view "$tag" --repo "$PREVIEW_REPO" --json assets --jq '
+            [.assets[] | select(.name | test("\\.yml(\\.sig)?$") | not)]
+            | sort_by(.createdAt) | reverse | .[80:][].name' |
+            while read -r name; do
+              gh release delete-asset "$tag" "$name" --repo "$PREVIEW_REPO" --yes
+            done
+
+      - name: Publish the stable release
+        if: needs.prepare.outputs.channel == 'stable'
+        shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [[ -n "$RELEASE_NOTES" ]]; then
+            notes=(--notes "$RELEASE_NOTES")
+          else
+            notes=(--generate-notes)
+          fi
+          # gh uploads to a draft and publishes it once every file is there.
+          shopt -s nullglob
+          gh release create "desktop-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "PaperTok $VERSION" --latest "${notes[@]}" \
+            ./*.dmg ./*.zip ./*.AppImage ./*.exe ./*.blockmap ./*.yml ./*.yml.sig

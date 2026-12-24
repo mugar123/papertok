@@ -64,7 +64,7 @@ lastOrder.orderKeys = readStoredOrderKeys();
 
 export default function FollowingFeedPage({ onOpenPdf, onSaveToList }: Pick<ComponentProps<typeof FeedContainer>, 'onOpenPdf' | 'onSaveToList'>) {
   const navigate = useNavigate();
-  const { followedEntities, error: followsError, takeFailureReport: takeFollowsReport, retry: retryFollows } = useFollowing();
+  const { followedEntities, accountFollows, error: followsError, takeFailureReport: takeFollowsReport, retry: retryFollows } = useFollowing();
   // Skip writes into this set (`markNotInterested`), and For You gets its
   // effect for free because that same call drops the paper from the list it
   // renders. This page renders its own, so it has to read the set itself.
@@ -106,7 +106,9 @@ export default function FollowingFeedPage({ onOpenPdf, onSaveToList }: Pick<Comp
   );
 
   const hasFollows = followedEntities.length > 0;
-  const loadError = followingFeedError({ updatesError: error, followsError, hasFollows });
+  // A journal on this Mac says nothing about whether the account list loaded.
+  // Keep its cards visible, but offer to retry the subscription over an empty feed.
+  const loadError = followingFeedError({ updatesError: error, followsError, hasFollows: accountFollows.length > 0 });
   const takeFailureReport = error ? takeUpdatesReport : takeFollowsReport;
   const retryFeed = useCallback(
     () => retryFollowingFeed({ followsError, retryFollows, refresh }),

@@ -2,7 +2,7 @@ const ERROR_MESSAGES = {
   en: {
     GENERAL_ERROR: 'An unexpected error occurred. Try again.',
     CONNECTION_ERROR: 'Check your connection and try again.',
-    PROFILE_LOAD_FAILED: 'Your profile could not be retrieved. Check your connection and try again.',
+    PROFILE_LOAD_FAILED: 'Check your internet connection and try again.',
     AUTH_FAILED: 'You could not be signed in. Try again.',
     AUTH_LINK_FAILED: 'That sign-in method could not be connected. Try again.',
     AUTH_EMAIL_ALREADY_USED: 'That email already signs in to PaperTok another way. Use the method you already have and connect GitHub from Settings.',
@@ -52,7 +52,7 @@ const ERROR_MESSAGES = {
     INSTITUTION_LINK_UNREACHABLE: 'Your institution could not be linked because the server could not be reached.',
     INSTITUTION_LINK_NOT_CONFIGURED: 'Institution linking is not available right now.',
     ZOTERO_NOT_CONNECTED: 'Your Zotero account is no longer connected. Reconnect it to send papers.',
-    ZOTERO_CONNECTION_EXPIRED: 'This Zotero connection has expired. Start again from the reader.',
+    ZOTERO_CONNECTION_EXPIRED: 'This Zotero connection expired or was started from another account. Connect again with the same PaperTok account.',
     ZOTERO_AUTHORIZATION_REFUSED: 'Zotero did not authorize PaperTok. Nothing was connected.',
     ZOTERO_RATE_LIMITED: 'Zotero is busy right now. Try again in a minute.',
     ZOTERO_UNAVAILABLE: 'Zotero could not be reached. Nothing was sent.',

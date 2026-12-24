@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { markThenConfirm, runOneAtATime, unmarkThenConfirm, writeSaveDestinations } from './quick-save-operation.ts';
+import { markThenConfirm, saveRequests, unmarkThenConfirm, writeSaveDestinations } from './quick-save-operation.ts';
 
 function deferred() {
   let resolve!: () => void;
@@ -9,30 +9,70 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('taps on a paper while its operation runs are dropped, and the paper is free once it settles', async () => {
-  const inFlight = new Set<string>();
+test('a tap while a save waits for Firestore is kept, shown at once and run once the save settles', async () => {
+  const requests = saveRequests();
   const write = deferred();
-  let started = 0;
-  const tap = () => runOneAtATime(inFlight, '2401.00001', () => { started += 1; return write.promise; });
+  const runs: boolean[] = [];
+  let notified = 0;
+  requests.subscribe(() => { notified += 1; });
+  const run = (target: boolean) => { runs.push(target); return (runs.length === 1 ? write.promise : Promise.resolve()).then(() => target); };
 
-  const taps = [tap(), tap(), tap()];
-  assert.equal(started, 1, 'no second chain of writes');
+  const first = requests.tap('reader/paper', true, run);
+  assert.equal(requests.wanted('reader/paper'), true, 'the first press is visible while its write runs');
+  const second = requests.tap('reader/paper', false, run);
+  assert.deepEqual(runs, [true], 'one operation at a time');
+  assert.equal(requests.wanted('reader/paper'), false, 'the button shows the second tap before the first save settles');
+  assert.ok(notified > 0);
   write.resolve();
-  await Promise.all(taps);
-  await runOneAtATime(inFlight, '2401.00001', async () => { started += 1; });
-  assert.equal(started, 2);
+  await Promise.all([first, second]);
+  assert.deepEqual(runs, [true, false]);
+  assert.equal(requests.wanted('reader/paper'), undefined);
 });
 
-test('a refused operation frees the paper too, and another paper never waits on it', async () => {
-  const inFlight = new Set<string>();
+test('taps while an operation runs leave only the last one, and a refused operation still lets it run', async () => {
+  const requests = saveRequests();
   const write = deferred();
-  const first = runOneAtATime(inFlight, 'a', () => write.promise);
-  let other = 0;
-  await runOneAtATime(inFlight, 'b', async () => { other += 1; });
-  assert.equal(other, 1);
+  const runs: boolean[] = [];
+  const run = (target: boolean) => { runs.push(target); return (runs.length === 1 ? write.promise : Promise.resolve()).then(() => target); };
+
+  const first = requests.tap('reader/paper', false, run);
+  void requests.tap('reader/paper', true, run);
+  void requests.tap('reader/paper', false, run);
+  const last = requests.tap('reader/paper', true, run);
+  assert.equal(requests.wanted('reader/paper'), true);
   write.reject(new Error('permission-denied'));
   await assert.rejects(first, /permission-denied/);
-  assert.equal(inFlight.size, 0);
+  await last;
+  assert.deepEqual(runs, [false, true], 'one follow-up, toward the last state asked for');
+});
+
+test('the follow-up starts from the state the running operation left, not from the screen', async () => {
+  const requests = saveRequests();
+  const write = deferred();
+  const calls: Array<[boolean, boolean | undefined]> = [];
+  // A save that is refused and taken back: the paper is left unsaved.
+  const refusedSave = (target: boolean, from: boolean | undefined) => { calls.push([target, from]); return write.promise.then(() => false); };
+  const run = async (target: boolean, from: boolean | undefined) => { calls.push([target, from]); return target; };
+
+  const first = requests.tap('reader/paper', true, refusedSave);
+  const second = requests.tap('reader/paper', false, run);
+  write.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls, [[true, undefined], [false, false]]);
+
+  await requests.tap('reader/paper', true, run);
+  assert.deepEqual(calls.at(-1), [true, undefined], 'a new chain reads the screen again');
+});
+
+test('another paper never waits on a running operation', async () => {
+  const requests = saveRequests();
+  const write = deferred();
+  requests.tap('reader/a', true, () => write.promise.then(() => true)).catch(() => {});
+  let other = 0;
+  await requests.tap('reader/b', true, async () => { other += 1; return true; });
+  assert.equal(other, 1);
+  assert.equal(requests.wanted('reader/b'), undefined);
+  write.resolve();
 });
 
 function save({ alreadySaved = false } = {}) {
@@ -224,4 +264,94 @@ test('a refused list batch restores the previous persisted Read later value for 
     }), /membership-refused/);
     assert.equal(readLater, previousReadLater);
   }
+});
+
+test('a list choice queued behind a removal stays visible until a duplicate check settles', async () => {
+  const requests = saveRequests();
+  const removal = deferred();
+  const lookup = deferred();
+  const shown: (boolean | undefined)[] = [];
+  requests.subscribe(() => { shown.push(requests.wanted('paper')); });
+  const first = requests.tap('paper', false, () => removal.promise.then(() => false));
+  const choice = requests.after('paper', () => lookup.promise, { saveToList: true });
+  assert.deepEqual(shown, [false, true]);
+  removal.resolve();
+  await first;
+  assert.equal(requests.wanted('paper'), true);
+  lookup.resolve();
+  await choice;
+  assert.deepEqual(shown, [false, true, undefined]);
+  assert.equal(requests.running('paper'), false);
+});
+
+test('a failed list check cannot clear the next tap or consume its write', async () => {
+  const requests = saveRequests();
+  const lookup = deferred();
+  const write = deferred();
+  const targets: boolean[] = [];
+  const choice = requests.after('paper', () => lookup.promise, { saveToList: true });
+  const tap = requests.tap('paper', false, async target => {
+    targets.push(target);
+    await write.promise;
+    return target;
+  });
+  assert.equal(requests.wanted('paper'), false);
+  assert.deepEqual(targets, []);
+  lookup.reject(new Error('Unavailable'));
+  await assert.rejects(choice, /Unavailable/);
+  assert.equal(requests.wanted('paper'), false);
+  assert.deepEqual(targets, [false]);
+  write.resolve();
+  await tap;
+  assert.equal(requests.wanted('paper'), undefined);
+});
+
+test('two explicit list choices wait for the last write even when the first choice fails', async () => {
+  const requests = saveRequests();
+  const first = deferred();
+  const steps: string[] = [];
+  const start = requests.tap('reader/paper', true, () => first.promise.then(() => true));
+  const listA = requests.after('reader/paper', async () => { steps.push('A'); throw new Error('List removed'); });
+  const listB = requests.after('reader/paper', async () => { steps.push('B'); });
+  await requests.after('reader/other', async () => { steps.push('other'); });
+  assert.deepEqual(steps, ['other']);
+  first.resolve();
+  await start;
+  await assert.rejects(listA, /List removed/);
+  await listB;
+  assert.deepEqual(steps, ['other', 'A', 'B']);
+});
+
+test('a later list choice or a tap supersedes the earlier Undo result for this paper alone', async () => {
+  const requests = saveRequests();
+  const write = deferred();
+  const results: Record<string, boolean> = {};
+  const undo = requests.after('reader/paper', async latest => {
+    await write.promise;
+    results.undo = latest();
+  });
+  const list = requests.after('reader/paper', async latest => { results.list = latest(); });
+  const tap = requests.tap('reader/paper', true, async () => true);
+  const other = requests.after('reader/other', async latest => {
+    await write.promise;
+    results.other = latest();
+  });
+  write.resolve();
+  await Promise.all([undo, list, tap, other]);
+  assert.deepEqual(results, { undo: false, other: true, list: false });
+});
+
+test('taps on either side of an explicit undo cannot replace one another', async () => {
+  const requests = saveRequests();
+  const writing = deferred();
+  const order: string[] = [];
+  const tap = async (target: boolean) => { order.push(target ? 'save' : 'remove'); return target; };
+  const save = requests.tap('paper', true, () => writing.promise.then(() => true));
+  const remove = requests.tap('paper', false, tap);
+  const undo = requests.after('paper', async () => { order.push('undo'); });
+  const again = requests.tap('paper', true, tap);
+  writing.resolve();
+  await Promise.all([save, remove, undo, again]);
+  assert.deepEqual(order, ['remove', 'undo', 'save']);
+  assert.equal(requests.wanted('paper'), undefined);
 });

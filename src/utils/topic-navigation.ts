@@ -7,7 +7,7 @@ export interface TopicTarget extends TopicInput {
   id: string; label: string; type: string; reliable: boolean; _queryTopic?: boolean;
 }
 
-import { CATEGORIES } from '../data/categories.ts';
+import { CATEGORIES } from '../data/category-taxonomy.ts';
 import { isTechnicalClassification } from './scientific-classification.ts';
 
 const QUERY_TOPIC_PREFIX = 'query-';
@@ -90,7 +90,7 @@ function getTaxonomyIndex() {
 export function findLocalTopic(value: string|undefined) {
   if (!value) return null;
   if (Object.hasOwn(CATEGORIES, value)) {
-    const area = CATEGORIES[value as keyof typeof CATEGORIES];
+    const area = CATEGORIES[value];
     return {
       id: value,
       label: area.label,

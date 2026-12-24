@@ -1,0 +1,48 @@
+:root[data-platform='macos'] {
+  svg[data-external-mark] {
+    box-sizing: border-box;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    padding: 2px;
+    background: var(--link-wash);
+    color: var(--accent-secondary);
+    border-radius: var(--radius-sm);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    a:hover svg[data-external-mark] { background-color: var(--link-hover); }
+  }
+  a.external-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    max-width: 100%;
+    min-height: 26px;
+    padding: var(--space-1) var(--space-2);
+    border: 0;
+    border-radius: var(--radius-md);
+    background: var(--link-wash);
+    color: var(--accent-secondary);
+    font: var(--control);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    transition: background-color var(--transition-fast);
+
+    svg[data-external-mark] {
+      padding: 0;
+      width: 14px;
+      height: 14px;
+      background: none;
+      color: inherit;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      &:hover { background-color: var(--link-hover); }
+    }
+    &:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  }
+  @media (forced-colors: active) {
+    a.external-action { border: 1px solid LinkText; }
+    svg[data-external-mark] { color: LinkText; }
+  }
+}

@@ -202,3 +202,28 @@
     background: var(--bg-glass-hover);
   }
 }
+
+:root[data-platform='macos'] .public-paper-page {
+  background: var(--panel);
+
+  &:not(.public-paper-page--app) { --public-paper-bar: calc(var(--inset-top) + 42px); }
+  .public-paper-nav {
+    background-color: var(--window);
+    height: var(--public-paper-bar);
+    padding-inline: var(--space-4);
+    border-bottom: var(--seam);
+  }
+  .public-paper-wordmark { font: var(--section); letter-spacing: -.01em; }
+  .public-paper-wordmark span { box-shadow: none; }
+  .public-paper-nav-button { width: 30px; height: 30px; border-radius: var(--radius-md); }
+  @media (hover: hover) and (pointer: fine) {
+    .public-paper-nav-button:hover { color: var(--text-primary); background: var(--selected); }
+  }
+  .public-paper-state {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    justify-content: safe center;
+    padding-block: var(--space-3);
+    font: var(--body);
+  }
+}

@@ -1,0 +1,464 @@
+/* Keep the shell's title band available while the paper, its panels and the
+   PDF take turns below the reading controls. */
+:root[data-shell='sidebar'] {
+  /* Draw the focus ring on the moving edge. The native outline still
+     marks the whole 24px target in forced colours. */
+  :is(.vn-resizer, .ag-handle, .le-resizer):focus-visible {
+    outline-offset: -2px;
+    @media (forced-colors: none) {
+      outline-color: transparent;
+      &::after {
+        opacity: 1;
+        width: 3px;
+        outline: 2px solid var(--focus-ring);
+        outline-offset: -2px;
+        transition: none;
+      }
+    }
+  }
+
+  /* The reader's fixed controls sit over the title bar. Reserve their hit
+     areas even when the Paper label or the search text collapses. */
+  --reader-controls-left: calc(var(--shell-controls) + 99px);
+  &:has(.pdf-topbar:not([hidden]) > .pdf-window-chat) .dt-bar { --dt-trailing: var(--reader-chat-slot, 38px); }
+  @media (width > 660px) {
+    &:has(.pdf-topbar:not([hidden])) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 92px); }
+    &:has(.pdf-topbar:not([hidden]) > .reader-return-controls) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 128px); }
+  }
+  .navbar-reader-slot .pdf-topbar:not([hidden]) {
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    gap: var(--space-2);
+    background-color: var(--panel);
+  }
+  .pdf-topbar > :is([aria-label='Close paper'],.reader-return-controls), .pdf-window-chat {
+    position: fixed;
+    top: calc((var(--title-height) - var(--title-control-height)) / 2);
+    height: var(--title-control-height);
+    left: var(--reader-controls-left);
+    color: var(--text-secondary);
+    border-radius: var(--radius-md);
+    app-region: no-drag;
+    z-index: 1;
+  }
+  .pdf-topbar > [aria-label='Close paper'], .pdf-window-chat {
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    background: transparent;
+  }
+  .pdf-topbar > [aria-label='Close paper'], .reader-return-controls .desktop-citation-control:has(.reader-page-label) {
+    width: auto;
+    max-width: none;
+    height: var(--title-control-height);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: 7px 10px;
+    gap: 5px;
+    font: var(--control);
+    color: var(--text-primary);
+    background-color: var(--bg-glass);
+    svg { color: var(--text-secondary); }
+    &:hover { background-color: var(--bg-glass-hover); }
+    &:active { background-color: var(--selected); }
+    @media (max-width: 660px) {
+      padding: 0;
+      width: 28px;
+      .reader-page-label { display: none; }
+    }
+  }
+  .reader-return-controls .desktop-citation-control { height: var(--title-control-height); }
+  .pdf-window-chat { left: auto; right: calc(10px + var(--caption-right)); }
+  .pdf-window-chat svg { transform: scaleX(-1); }
+  .pdf-window-chat[aria-pressed='true'] { color: var(--text-primary); background: var(--selected); }
+  .pdf-window-chat:hover, .pdf-topbar > [aria-label='Close paper']:hover { background: var(--bg-glass-hover); }
+  .pdf-topbar .pdf-view-tools { margin-left: auto; gap: 10px; }
+  /* A 375 pt window at 200% zoom can be just 188 CSS pixels across. */
+  @media (max-width: 260px) {
+    &:has(.pdf-topbar:not([hidden])) {
+      --reader-chat-slot: 26px;
+      .pdf-window-chat { min-width: 24px; width: 24px; right: calc(2px + var(--caption-right)); }
+      .reader-return-controls {
+        gap: 2px;
+        .desktop-citation-control { width: 24px; min-width: 24px; }
+      }
+      &:has(.pdf-topbar:not([hidden]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 50px); }
+    }
+  }
+  @media (max-width: 660px) {
+    .pdf-topbar > :is([aria-label='Close paper'],.reader-return-controls) { left: var(--shell-controls); }
+    &:has(.pdf-topbar:not([hidden])) .dt-left { padding-left: calc(var(--shell-controls) + 38px); }
+    &:has(.pdf-topbar:not([hidden]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 78px); }
+  }
+  @media (max-width: 849px) {
+    .navbar-reader-slot .pdf-view-tools { left: 8px; }
+    &[data-sidebar='open'] .navbar-reader-slot .pdf-view-tools { left: var(--sidebar-width); }
+  }
+}
+
+:root[data-platform='macos'] {
+  /* Reading controls have the same baseline in the sidebar and in a
+     paper opened from its public link before an account is available. */
+  .pdf-topbar :is(.rd-reading-control,.pdf-version-switch):not([data-hidden]) {
+    display: inline-flex;
+    width: auto;
+    border-radius: var(--radius-md);
+    border: 0;
+    height: 28px;
+    gap: 2px;
+    padding: 2px;
+    background: var(--segment-track);
+  }
+  .pdf-topbar :is(.rd-reading-chip,.pdf-version-chip) {
+    inset-block: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--segment-chip);
+    box-shadow: none;
+  }
+  .pdf-topbar :is(.rd-reading-control,.pdf-version-switch) [data-slot='toggle-group-item'] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    min-height: 24px;
+    min-width: 24px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--space-2);
+    color: var(--text-secondary);
+    font: var(--caption);
+    gap: 6px;
+    white-space: nowrap;
+    transition: color var(--transition-fast);
+  }
+  .pdf-topbar .rd-reading-tabs button[data-view] { padding-inline: 10px; }
+  .rd-reading-tab > span { display: inline-flex; align-items: center; gap: 6px; }
+  .pdf-topbar [data-slot='toggle-group-item']:hover:not([aria-disabled='true']) {
+    color: var(--text-primary);
+  }
+  .pdf-topbar :is(.rd-reading-control,.pdf-version-switch) [data-slot='toggle-group-item'][data-pressed] {
+    color: var(--text-primary);
+    font-weight: 550;
+    box-shadow: none;
+  }
+  .pdf-topbar .pdf-version-switch [data-slot='toggle-group-item'] {
+    transition: color var(--transition-fast), scale var(--transition-fast);
+  }
+  .pdf-topbar .pdf-version-switch [data-slot='toggle-group-item']:focus-visible { scale: none; }
+  .pdf-topbar [data-slot='toggle-group-item']:focus-visible { outline-offset: -2px; }
+  .pdf-view-tools:has(.pdf-version-switch:not([data-hidden])) > .pdf-view-switch:not(.pdf-version-switch)::before {
+    content: '';
+    position: absolute;
+    top: 6px;
+    left: -11px;
+    height: 16px;
+    width: 1px;
+    background: var(--border-default);
+  }
+  .pdf-view-tools:has(.pdf-version-switch:not([data-hidden])) { gap: 21px; }
+
+  @media (max-width: 440px) {
+    .pdf-topbar .rd-reading-tabs button[data-view] { padding-inline: 7px; }
+  }
+
+  .pdf-overlay:not([data-shell]) .pdf-topbar {
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr);
+    min-height: max(44px, var(--title-height));
+    padding: var(--space-2);
+    gap: var(--space-2);
+    background-color: var(--panel);
+    border-bottom: var(--seam);
+
+    /* Count native window buttons as part of the leading group so that the
+       middle of the grid remains the middle of the window. */
+    > :first-child {
+      grid-area: 1 / 1;
+      justify-self: start;
+      margin-inline-start: calc(88px * var(--window-control-scale, 1));
+    }
+    .pdf-view-tools[hidden], .pdf-view-switch[data-hidden] { display: none; }
+    @media (max-width: 840px) {
+      &:has(.pdf-version-switch:not([data-hidden])) .pdf-view-tools { grid-area: 2 / 1 / 3 / -1; justify-self: center; }
+    }
+    @media (max-width: 600px) {
+      grid-template-columns: max-content minmax(0, 1fr);
+      .pdf-view-tools { grid-area: 2 / 1 / 3 / -1; justify-self: center; }
+    }
+    @media (max-width: 440px) {
+      .rd-reading-tabs button[data-view] { padding-inline: 6px; }
+      .rd-reading-tab svg { display: none; }
+      .pdf-view-tools { gap: var(--space-1); justify-content: center; }
+      .pdf-view-switch::before { display: none; }
+    }
+  }
+
+  .pdf-overlay, .pdf-viewer, .pdf-stage, .ft-scroll, .rd-scroll, .pdf-loading, .pdf-view-layer { background: var(--panel); }
+  /* A permanent scrollbar takes space on one side and an overlay takes
+     none. The article, the PDF sheet and their dock share the same centre
+     in either system setting, including while a panel is moving. */
+  .pdf-stage :is(.ft-scroll, .rd-scroll) { scrollbar-gutter: stable both-edges; }
+  @media (forced-colors: none) {
+    .pdf-stage > :is(.ft-scroll, .rd-scroll)[data-column-slide] { scrollbar-color: transparent transparent; }
+  }
+  /* Chromium subtracts reserved gutters from the horizontal scroll range
+     when a sheet overflows. Mirror the actual bar with padding instead. */
+  .pdf-pages {
+    overflow-y: scroll;
+    padding-inline-start: calc(var(--space-2) + var(--pdf-gutter, 0px));
+  }
+  @supports (transform: scale(calc(100cqw / 1px))) {
+    .pdf-page {
+      container-type: inline-size;
+      /* Keep PDF.js selection bounds at Chromium's layout precision through zoom. */
+      --scale-round-x: 0.015625px;
+      --scale-round-y: 0.015625px;
+    }
+    .pdf-page .textLayer { transform: scale(calc(100cqw / var(--pdf-layer-width, 100cqw))); }
+  }
+  .pdf-stage :is(.ft-scroll, .reader-wait) { padding-inline: clamp(var(--space-4), 2vw, var(--space-8)); }
+  .ft-article, .reader-wait-paper {
+    /* A wider measure grows with the type on large displays, not with panel motion. */
+    --ft-reading-size: clamp(var(--fs-base), 1.2vw, var(--fs-lg));
+    max-width: 48em;
+    padding: 2.5rem 0 7.5rem;
+    font: 400 var(--ft-reading-size)/1.7 var(--font-body);
+  }
+  .ft-title, .reader-wait-title {
+    max-width: 35rem;
+    margin: 0 auto 1.25rem;
+    font: 600 clamp(1.45rem, 4.8cqi, 2rem)/1.18 var(--font-body);
+    letter-spacing: -.038em;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .pdf-loading.reader-wait {
+    display: block;
+    overflow: hidden;
+    scrollbar-gutter: stable both-edges;
+    container-type: inline-size;
+    user-select: none;
+    color: var(--text-primary);
+  }
+  .reader-wait-paper {
+    margin-inline: auto;
+    text-align: center;
+  }
+  .reader-wait-lines {
+    display: grid;
+    gap: 1em;
+    span {
+      display: block;
+      height: .6em;
+      background: var(--inset);
+      border-radius: var(--radius-sm);
+    }
+    .reader-wait-heading { width: 23%; height: .8em; }
+    > span:nth-last-child(2) { width: 93%; }
+    > span:last-child { width: 67%; }
+  }
+  .reader-wait-byline {
+    display: flex;
+    justify-content: center;
+    gap: var(--space-2);
+    margin: .25em auto 2em;
+    width: min(100%, 22rem);
+    span { flex: 1; height: 1.65em; border-radius: var(--radius-md); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .reader-wait-lines { animation: readerWaitPulse 1s ease-in-out alternate infinite; }
+  }
+  .ft-head { margin-bottom: 2rem; }
+  .ft-article :is(.ft-p,.ft-list) {
+    font: 400 var(--ft-reading-size)/1.7 var(--font-body);
+    letter-spacing: -.009em;
+    margin-block: 0 1rem;
+    text-wrap: pretty;
+  }
+  .ft-section { font: 600 1.25rem/1.34 var(--font-body); margin-block: 2rem .625rem; letter-spacing: -.025em; }
+  .ft-subsection { font: 575 1.0625rem/1.4 var(--font-body); margin-block: 1.5rem .5rem; letter-spacing: -.018em; }
+  .ft-label { font: inherit; margin-right: .25em; color: var(--text-secondary); }
+  .ft-abstract { padding-bottom: 0; }
+  .ft-kicker { text-transform: none; font: var(--section); letter-spacing: 0; color: var(--text-secondary); }
+  .ft-article :is(code,pre) { font-family: var(--font-code); }
+  .ft-figure { margin: 1.25rem auto 1.5rem; }
+  .ft-figure-frame:not([style]) { max-width: min(100%, 38rem); }
+  .ft-figure-frame:not([style]) img:not([width]) { max-height: 46vh; object-fit: contain; width: auto; }
+  .ft-figure img { border-radius: var(--radius-md); }
+  .ft-figure figcaption, .ft-table figcaption { font: var(--body); color: var(--text-secondary); }
+  .ft-article :is(.ft-table-scroll,.ft-pdf-only,.ft-warning) { border-radius: var(--radius-lg); }
+  .ft-article .ft-table-scroll { font-size: .875rem; }
+  .ft-author-card .ft-author-photo { border-radius: var(--radius-lg); }
+
+  .ft-byline-lead {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .ft-byline-lead > ul { max-width: 100%; min-width: 0; }
+  .ft-byline-remainder > ul { padding-top: var(--space-2); }
+  .ft-byline-group + .ft-byline-group { margin-top: var(--space-2); }
+  .ft-authors, .ft-affiliations, .ft-institutions { gap: var(--space-2); }
+  .ft-byline-group :is(.ft-author,.ft-institution,.ft-affiliation-trigger) {
+    min-height: 36px;
+    padding: 5px 12px 5px 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: var(--radius-md);
+    border: none;
+    background: var(--row);
+    color: var(--text-primary);
+    font: 500 .8125rem/1.4 var(--font-body);
+    text-decoration: none;
+  }
+  .ft-author-photo--inline, .ft-institution-logo {
+    height: 26px;
+    width: 26px;
+    border-radius: 5px;
+    color: var(--tint-blue-fg);
+  }
+  .ft-author-photo--inline { background: var(--selected); }
+  .ft-author-photo--inline::after { border: 0; }
+  img.ft-institution-logo[data-icon] { width: 26px; padding: 2px; }
+  span:is(.ft-institution-logo, .ft-institution-photo) {
+    padding: 0;
+    color: var(--tint-blue-fg);
+    background: var(--selected);
+  }
+  .ft-institution-photo .profile-mark > img { object-fit: contain; }
+  .ft-byline-more[data-slot='button'] {
+    font: var(--caption);
+    color: var(--text-secondary);
+    height: 36px;
+    padding-inline: 6px;
+    margin: 0;
+    gap: 4px;
+    border: 0;
+    border-radius: var(--radius-md);
+  }
+  .ft-byline-label { display: grid; }
+  .ft-byline-label > span { grid-area: 1 / 1; }
+  .ft-byline-more[aria-expanded='false'] .ft-byline-label > :last-child,
+  .ft-byline-more[aria-expanded='true'] .ft-byline-label > :first-child { opacity: 0; }
+  /* Leave the first letters selectable at the smallest rail width. */
+  @media (min-width: 1024px) {
+    .pdf-stage:has(> .ft-rail) :is(.ft-scroll, .reader-wait) { padding-inline: clamp(38px, 3vw, 42px); }
+  }
+  .ft-article [data-outline-near] { content-visibility: visible; }
+  .ft-rail { left: clamp(2px, 3vw - 33px, 9px); }
+  .ft-rail-ticks { gap: 0; max-height: 80%; width: 32px; padding: 7px 4px; }
+  /* Each tick owns its share of the space between lines, even in a long outline. */
+  .ft-rail-tick {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    background: transparent;
+    opacity: .6;
+  }
+  .ft-rail-tick::before {
+    content: '';
+    width: 10px;
+    height: 2px;
+    border-radius: inherit;
+    background: var(--text-secondary);
+    transform-origin: left center;
+  }
+  .ft-rail-tick[data-depth="0"]::before { width: 16px; }
+  .ft-rail-tick[data-active] { opacity: 1; background: transparent; transform: none; }
+  .ft-rail-tick[data-active]::before { background: var(--brand-yellow); transform: scaleX(1.5); }
+  @media (hover: hover) and (pointer: fine) {
+    .ft-rail-tick:hover, .ft-rail-tick:hover + .ft-rail-tick, .ft-rail-tick:has(+ :hover) { opacity: 1; }
+    .ft-rail-tick:hover::before { background: var(--text-primary); }
+    @media (prefers-reduced-motion: no-preference) {
+      .ft-rail-tick:hover::before { transform: scaleX(1.7); }
+      .ft-rail-tick:hover + .ft-rail-tick:not([data-active])::before,
+      .ft-rail-tick:has(+ :hover):not([data-active])::before { transform: scaleX(1.3); }
+    }
+  }
+  .ft-rail-panel {
+    max-width: min(20rem, 60cqi);
+    background: var(--inspector);
+    box-shadow: var(--shadow-md);
+    scroll-padding-top: 40px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .ft-rail:not([data-open]) .ft-rail-panel { transform: translate(-12px, -50%); }
+    /* Keep the trigger and its focus ring in place. The ticks return only
+       once the outgoing list has stopped painting over them. */
+    .ft-rail-tick { transition: opacity 140ms var(--ease-out), visibility 0s 150ms; }
+    .ft-rail-tick::before { transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out); }
+    .ft-rail[data-open] .ft-rail-tick { visibility: hidden; transition-delay: 0s; }
+  }
+  .ft-outline-head {
+    position: sticky;
+    top: -8px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 2px 6px 12px;
+    font: var(--section);
+    background-color: var(--inspector);
+  }
+  .ft-outline-list a {
+    transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+    min-height: 30px;
+    padding-block: 6px;
+    font: var(--body);
+    color: var(--text-secondary);
+    border-radius: var(--radius-md);
+  }
+  .ft-outline-list a[aria-current] { background: var(--brand-yellow-soft); color: var(--text-primary); }
+  @media (hover: hover) and (pointer: fine) {
+    .ft-outline-list a:hover {
+      color: var(--text-primary);
+      background: var(--row-hover);
+    }
+  }
+  .pdf-dock:not([data-info-open]) {
+    background: var(--inspector);
+    border: 1px solid var(--border-default);
+    padding: 4px;
+    gap: 2px;
+    border-radius: var(--radius-xl);
+  }
+  .pdf-dock:not(:has(.rd-listen)) > :is(button,a,[data-slot='button']) {
+    height: 30px;
+    min-height: 30px;
+    min-width: 30px;
+    width: auto;
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-md);
+    gap: 5px;
+    font: var(--control);
+    color: var(--text-secondary);
+  }
+  .pdf-dock:not(:has(.rd-listen)) > :is(button,a) > svg { width: 16px; height: 16px; }
+  .pdf-dock :is([aria-pressed='true'],[aria-expanded='true']) { background: var(--row-hover); color: var(--text-primary); }
+  @media (hover: hover) {
+    .ft-byline-group :is(button,a):hover, .pdf-dock > :is(button,a):hover {
+      background: var(--row-hover);
+      color: var(--text-primary);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ft-rail-tick, .ft-rail .ft-rail-panel, .ft-rail[data-open] .ft-rail-panel { transition: none; }
+    .ft-rail-tick[data-active]::before { transform: none; width: 24px; }
+  }
+  @container reader-shell (max-width: 719px) {
+    .pdf-stage :is(.ft-scroll, .reader-wait) { padding-inline: var(--space-4); }
+    .ft-article, .reader-wait-paper { padding-top: 1.5rem; }
+    .ft-title, .reader-wait-title { font-size: clamp(1.25rem, 5cqi, 1.7rem); }
+  }
+  @container reader-shell (max-width: 440px) {
+    .pdf-stage :is(.ft-scroll, .reader-wait) { padding-inline: var(--space-3); }
+  }
+}
+@keyframes readerWaitPulse { from { opacity: .58; } to { opacity: 1; } }

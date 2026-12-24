@@ -4,7 +4,8 @@ import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Menu } from '@base-ui/react/menu';
 import {
-  ArrowSquareOut,
+  CaretUpDown,
+  Check,
   Desktop,
   FolderOpen,
   GearSix,
@@ -13,6 +14,8 @@ import {
   Sun,
   UserCircle,
 } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
+import Avatar from './account-avatar.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useTheme } from '../../context/theme-context.tsx';
@@ -36,24 +39,6 @@ const THEMES = [
 
 export const PAPERTOK_REPO_URL = 'https://github.com/mugar123/papertok';
 
-
-function Avatar({ photo, user, className = '' }: { photo: string | null; user: AppUser; className?: string }) {
-  return photo ? (
-    <img
-      src={photo}
-      alt=""
-      className={`navbar-avatar ${className}`}
-      referrerPolicy="no-referrer"
-      decoding="async"
-      width="26"
-      height="26"
-    />
-  ) : (
-    <div className={`navbar-avatar navbar-avatar--fallback ${className}`} aria-hidden="true">
-      {user.email?.charAt(0).toUpperCase() || 'U'}
-    </div>
-  );
-}
 
 /**
  * The same account entries as the menu, as a bottom sheet: on a phone the
@@ -120,7 +105,7 @@ function AccountSheet({ user, photo, preference, setPreference, onOpen, onSignOu
 
         <a className="account-sheet-row" href={PAPERTOK_REPO_URL} target="_blank" rel="noreferrer">
           <GithubMark size={20} /> PaperTok is open source
-          <ArrowSquareOut size={15} className="account-menu-external" aria-hidden="true" />
+          <ExternalLinkIcon size={15} className="account-menu-external" aria-hidden="true" />
           <span className="visually-hidden">(opens in a new tab)</span>
         </a>
 
@@ -134,7 +119,7 @@ function AccountSheet({ user, photo, preference, setPreference, onOpen, onSignOu
   );
 }
 
-export default function AccountMenu() {
+export default function AccountMenu({ variant = 'avatar' }: { variant?: 'avatar' | 'row' }) {
   const navigate = useNavigate();
   const isPhone = useIsPhone();
   const { user, signOut } = useAuth();
@@ -149,8 +134,11 @@ export default function AccountMenu() {
   };
 
   const photo = user!.photoURL;
+  // The Mac sidebar's foot: the account as a row, its menu opening upwards.
+  // The sidebar already lists the profile, the lists and Settings.
+  const row = variant === 'row';
 
-  if (isPhone) {
+  if (isPhone && !row) {
     return (
       <AccountSheet
         user={user!}
@@ -165,27 +153,68 @@ export default function AccountMenu() {
 
   return (
     <Menu.Root onOpenChange={(open) => { if (open) void ensurePersonalLibrary(); }}>
-      <Menu.Trigger className="navbar-avatar-btn" aria-label="Account menu" title="Account">
-        <Avatar photo={photo} user={user!} />
-      </Menu.Trigger>
+      {row ? (
+        <Menu.Trigger className="account-row">
+          <Avatar photo={photo} user={user!} />
+          <span className="account-row-name">{user!.displayName || user!.email || 'PaperTok user'}</span>
+          <span className="visually-hidden">, account menu</span>
+          <CaretUpDown size={14} aria-hidden="true" className="account-row-caret" />
+        </Menu.Trigger>
+      ) : (
+        <Menu.Trigger className="navbar-avatar-btn" aria-label="Account menu" title="Account">
+          <Avatar photo={photo} user={user!} />
+        </Menu.Trigger>
+      )}
 
       <Menu.Portal>
-        <Menu.Positioner className="account-menu-positioner" align="end" sideOffset={8}>
-          <Menu.Popup className="account-menu">
-            <div className="account-menu-head">
-              <strong>{user!.displayName || 'PaperTok user'}</strong>
-              <span>{user!.email}</span>
-            </div>
+        <Menu.Positioner
+          className="account-menu-positioner"
+          side={row ? 'top' : 'bottom'}
+          align={row ? 'start' : 'end'}
+          sideOffset={8}
+        >
+          <Menu.Popup className={row ? 'account-menu account-menu--row' : 'account-menu'}>
+            {row ? (
+              <div className="account-menu-head account-menu-head--row">
+                <Avatar photo={photo} user={user!} className="account-menu-avatar" />
+                <span className="account-menu-identity">
+                  <strong>{user!.displayName || 'PaperTok user'}</strong>
+                  <span>{user!.email}</span>
+                </span>
+              </div>
+            ) : (
+              <div className="account-menu-head">
+                <strong>{user!.displayName || 'PaperTok user'}</strong>
+                <span>{user!.email}</span>
+              </div>
+            )}
 
 
-            {LINKS.map(({ to, label, Icon }) => (
+            {!row && LINKS.map(({ to, label, Icon }) => (
               <Menu.LinkItem key={to} className="account-menu-item" closeOnClick render={<Link to={to} />}>
                 <Icon size={17} aria-hidden="true" /> {label}
               </Menu.LinkItem>
             ))}
 
-            <Menu.Separator className="account-menu-separator" />
+            {!row && <Menu.Separator className="account-menu-separator" />}
 
+            {row ? (
+              // A Mac menu says the choice with a check beside it.
+              <Menu.Group>
+                <Menu.GroupLabel className="account-menu-label">Appearance</Menu.GroupLabel>
+                <Menu.RadioGroup value={preference} onValueChange={setPreference}>
+                  {THEMES.map(({ id, label, Icon }) => (
+                    <Menu.RadioItem key={id} value={id} closeOnClick={false} className="account-menu-item account-menu-check">
+                      <Menu.RadioItemIndicator className="account-menu-check-mark" keepMounted>
+                        <Check size={14} weight="bold" aria-hidden="true" />
+                      </Menu.RadioItemIndicator>
+                      <Icon size={16} aria-hidden="true" />
+                      {label}
+                    </Menu.RadioItem>
+                  ))}
+                </Menu.RadioGroup>
+              </Menu.Group>
+            ) : (
             <Menu.Group>
               <Menu.GroupLabel className="visually-hidden">Theme</Menu.GroupLabel>
               <Menu.RadioGroup
@@ -203,12 +232,13 @@ export default function AccountMenu() {
                 ))}
               </Menu.RadioGroup>
             </Menu.Group>
+            )}
 
             <Menu.Separator className="account-menu-separator" />
 
             <Menu.LinkItem className="account-menu-item" closeOnClick href={PAPERTOK_REPO_URL} target="_blank" rel="noreferrer">
               <GithubMark size={17} /> PaperTok is open source
-              <ArrowSquareOut size={13} className="account-menu-external" aria-hidden="true" />
+              <ExternalLinkIcon size={13} className="account-menu-external" aria-hidden="true" />
               <span className="visually-hidden">(opens in a new tab)</span>
             </Menu.LinkItem>
 

@@ -1,5 +1,5 @@
 import type { HighlightColor } from '../services/user-highlight-service.ts';
-export interface HighlightInput { quote?: unknown; kind?: string; source?: string; id?: string | null; color?: HighlightColor | null; fresh?: boolean; pending?: boolean; proposed?: boolean }
+export interface HighlightInput { quote?: unknown; occurrence?: number; edge?: 'prefix' | 'suffix'; kind?: string; source?: string; id?: string | null; color?: HighlightColor | null; fresh?: boolean; pending?: boolean; proposed?: boolean }
 export interface HighlightRange { start: number; end: number; kind: string; source: string; id: string | null; color: HighlightColor | null; fresh: boolean; pending: boolean; proposed: boolean }
 type TextSegment = { type: 'text'; value: string; start: number; end: number; kind?: never; id?: never; source?: never; color?: never; under?: never }
   | ({ type: 'mark'; value: string; under: string[] } & HighlightRange);
@@ -123,28 +123,33 @@ export function resolveHighlightRanges(text: unknown, highlights: HighlightInput
     const source = highlight?.source || 'ai';
     const pending = Boolean(highlight?.pending);
 
-    // Prefer the first occurrence not already marked BY THE SAME SOURCE, so
-    // repeated phrasing marks each mention rather than piling onto the first.
-    // A mark of the other source does not claim the text: a reader may well
-    // select the sentence the model proposed, and both then have to show —
-    // dropping the second one, whichever it was, took the model's underline
-    // away the moment the reader's selection touched it (2026-09-17). A
-    // pending selection sits on anything, its own saved mark included.
-    const claimed = (range: HighlightRange) => !pending && !range.pending && range.source === source;
+    if (!quote || (!highlight.edge && quote.length < MIN_QUOTE_LENGTH)) continue;
+
+    // Suggestions can use the next unmarked mention. A saved occurrence stays
+    // put even when another mark partly covers it. Skip exact duplicates.
+    const claimed = (start: number, end: number) => !pending && ranges.some(range =>
+      !range.pending && range.source === source && (highlight.occurrence === undefined
+        ? start < range.end && end > range.start
+        : start === range.start && end === range.end));
     const findFree = (
       haystack: string,
       needle: string,
       toCurrent = (offset: number) => offset,
       accepts?: (start: number, end: number) => boolean,
     ) => {
+      if (!needle) return null;
+      let occurrence = 0;
       for (let candidate = haystack.indexOf(needle); candidate !== -1; candidate = haystack.indexOf(needle, candidate + 1)) {
+        if (highlight.occurrence && occurrence++ !== highlight.occurrence) continue;
         const start = toCurrent(candidate);
         const end = toCurrent(candidate + needle.length);
-        if (end > start && (!accepts || accepts(start, end)) && drawsMark(space.formulas, start, end) && !ranges.some(range => claimed(range) && start < range.end && end > range.start)) return { start, end };
+        if ((highlight.edge === 'prefix' && start !== 0) || (highlight.edge === 'suffix' && end !== space.current.length)) continue;
+        if (end <= start || (accepts && !accepts(start, end))) continue;
+        if (!drawsMark(space.formulas, start, end)) continue;
+        if (highlight.occurrence !== undefined || !claimed(start, end)) return { start, end };
       }
       return null;
     };
-    if (quote.length < MIN_QUOTE_LENGTH) continue;
     // Found in the text it was cut from, where main found it too. A quote not
     // cut from it, such as one the model wrote or a selection read off the
     // screen, may only occur in the painted text. The first occurrence that
@@ -162,6 +167,27 @@ export function resolveHighlightRanges(text: unknown, highlights: HighlightInput
       savedOffset: (offset: number) => number, currentOffset: (offset: number) => number,
       comparable: (value: string) => string,
     ) => {
+      // A later mention counts all the words the reader saw. For the first
+      // one, old notes rely on the saved formatting to distinguish mentions.
+      if (highlight.occurrence) {
+        // A paragraph can keep a font command that the quote alone unwraps.
+        // Its argument also occurs inside the literal command. Only search for
+        // the argument if an actual occurrence unwraps to those words.
+        const normalized = comparable(normalizeLatexText(quote));
+        let shown = current.includes(normalized) ? normalized : comparable(words);
+        if (shown !== needle && current.includes(needle)) {
+          const unwrapped = shown;
+          shown = needle;
+          for (let at = saved.indexOf(needle); at !== -1; at = saved.indexOf(needle, at + 1)) {
+            const painted = space.current.slice(savedOffset(at), savedOffset(at + needle.length));
+            if (comparable(painted.trim()) === unwrapped) {
+              shown = unwrapped;
+              break;
+            }
+          }
+        }
+        return findFree(current, shown, currentOffset);
+      }
       const paints = (value: string) => (start: number, end: number) =>
         comparable(space.current.slice(start, end).trim()) === comparable(value);
       return findFree(saved, needle, savedOffset, paints(normalizeLatexText(quote)))
@@ -183,7 +209,7 @@ export function resolveHighlightRanges(text: unknown, highlights: HighlightInput
       // whole escape in the following prose run so it still paints as one sign.
       if (found && space.current.startsWith('\\%', found.end - 1)) found.end -= 1;
     }
-    if (!found) continue;
+    if (!found || (highlight.occurrence !== undefined && claimed(found.start, found.end))) continue;
     const { start, end } = found;
 
     ranges.push({
@@ -330,14 +356,14 @@ export function buildSelectionAnchor(selectedText: string) {
  * survive that, and slicing the source with them produces a quote that
  * `resolveHighlightRanges` can find again on the next render.
  */
-export function buildRangeAnchor(text: unknown, start: number, end: number) {
+export function buildRangeAnchor(text: unknown, start: number, end: number, minimum = MIN_QUOTE_LENGTH) {
   const space = savedHighlightSpace(text);
   let from = Math.max(0, Math.min(start, end));
   let to = Math.min(space.current.length, Math.max(start, end));
   while (from < to && /\s/.test(space.current[from])) from += 1;
   while (to > from && /\s/.test(space.current[to - 1])) to -= 1;
   const words = space.current.slice(from, to);
-  if (words.length < MIN_QUOTE_LENGTH) return null;
+  if (words.length < minimum) return null;
   return { quote: savedQuote(space, from, to, words), kind: 'user' };
 }
 

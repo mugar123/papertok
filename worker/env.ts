@@ -13,6 +13,7 @@ export type WorkerEnv = {
   | 'AUTHOR_PORTRAIT_ALLOWED_HOSTS'
   | 'CARTESIA_API_KEY'
   | 'CORE_API_KEY'
+  | 'DESKTOP_DEVELOPER_UIDS'
   | 'ELEVENLABS_API_KEY'
   | 'EMAIL_DELIVERY_LEDGER_FALLBACK'
   | 'FIREBASE_SERVICE_ACCOUNT_EMAIL'
@@ -21,6 +22,9 @@ export type WorkerEnv = {
   | 'GEMINI_API_KEY'
   | 'GETFTR_API_KEY'
   | 'GETFTR_API_URL'
+  | 'GITHUB_DESKTOP_REPO'
+  | 'GITHUB_DESKTOP_TOKEN'
+  | 'GITHUB_PREVIEW_REPO'
   | 'MCP_AGENT_TOKEN_SECRET'
   | 'NAN_API_KEY'
   | 'NASA_ADS_API_TOKEN'
@@ -44,6 +48,10 @@ export type WorkerEnv = {
   | 'ZOTERO_CLIENT_SECRET'
   | 'ZOTERO_TOKEN_KEY',
   string
->> & { AI_REWRITE_STORE?: Env['NOTIFICATION_STORE'] };
+>> & {
+  AI_REWRITE_STORE?: Env['NOTIFICATION_STORE'];
+  // Optional: without it, Preview builds come from the private GitHub repository (desktop-releases.ts).
+  DESKTOP_PREVIEW_BUCKET?: Pick<R2Bucket, 'get' | 'list'>;
+};
 
 export type WorkerGlobals = typeof globalThis & { caches?: CacheStorage };

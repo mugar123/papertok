@@ -2,12 +2,40 @@ import type { OwnList, ListSnapshot } from './own-lists.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  listMembershipChange,
+  listPaperIdsFor,
   listsHolding,
   mergeCreatedLists,
   readOwnLists,
   snapshotIsAuthoritative,
   withPaperMembership,
 } from './own-lists.ts';
+import { paperLegacyAdapter } from '../models/paper.ts';
+
+test('a bookmark finds the list IDs written by other providers and Undo restores the original spellings', () => {
+  const paper = paperLegacyAdapter({ id: 'openalex:W42', doi: '10.1234/alias', arxivId: '2301.00024', title: 'Optical signals' });
+  const candidates = listPaperIdsFor(paper, paper.id);
+  const lists = [
+    { id: 'openalex', paperIds: ['W42', 'https://openalex.org/W42'] },
+    { id: 'preprints', paperIds: ['2301.00024'] },
+    { id: 'doi', paperIds: ['10.1234/alias'] },
+    { id: 'another', paperIds: ['W420', '2301.00025', '10.1234/else'] },
+  ];
+  const held = listsHolding(lists, candidates);
+  assert.deepEqual([...held], ['openalex', 'preprints', 'doi']);
+  const originals = lists.filter(list => held.has(list.id));
+  const removed = listMembershipChange(originals, candidates, false).apply(lists);
+  assert.deepEqual(removed.map(list => list.paperIds), [[], [], [], ['W420', '2301.00025', '10.1234/else']]);
+  assert.deepEqual(listMembershipChange(originals, candidates, true).apply(removed), lists);
+  const doiCard = paperLegacyAdapter({ id: 'doi:10.1234/alias', title: paper.title });
+  assert.deepEqual([...listsHolding(lists, listPaperIdsFor(doiCard, 'openalex:W42'))], ['openalex', 'doi']);
+  const partial = paperLegacyAdapter({ id: 'W42', title: paper.title });
+  const known = listPaperIdsFor(partial, partial.id, [paper]);
+  assert.deepEqual(listsHolding(lists, known), held);
+  assert.deepEqual(listMembershipChange(originals, known, true).apply(removed), lists);
+  const added = listMembershipChange([lists[3]], known, true).apply(lists);
+  assert.deepEqual(added[3].paperIds, [...lists[3].paperIds, partial.id]);
+});
 
 /**
  * The save-and-organize modal told an account with four lists that it had none
@@ -192,8 +220,39 @@ test('a snapshot that has caught up does not duplicate the created list', () => 
   assert.equal(merged, fetched, 'nothing to merge means the very same array');
 });
 
+test('a confirmed publication fills only missing fields for the same link', t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const firstSync = new Date(1000);
+  const newerSync = new Date(2000);
+  const fetched: OwnList[] = [
+    { id: 'one', publicShareId: null, paperIds: ['p1'] },
+    { id: 'two', publicShareId: 'published' },
+    { id: 'three', publicShareId: 'published', publicSyncedAt: newerSync },
+    { id: 'four', publicShareId: 'another-link' },
+    { id: 'five', paperIds: ['p5'] },
+  ];
+  const confirmed = ['one', 'two', 'three', 'four'].map(id => ({
+    id, publicShareId: 'published', publicSyncedAt: firstSync,
+  }));
+  const merged = mergeCreatedLists(fetched, [...confirmed, { id: 'five', publicSyncedAt: firstSync }, { id: 'six' }]);
+  assert.deepEqual(merged.map(list => list.id), ['one', 'two', 'three', 'four', 'five', 'six']);
+  assert.deepEqual(merged[0], { ...fetched[0], ...confirmed[0] });
+  assert.deepEqual(merged[1], { ...fetched[1], ...confirmed[1] });
+  for (const index of [2, 3, 4]) assert.equal(merged[index], fetched[index]);
+  assert.equal(mergeCreatedLists(merged, confirmed), merged);
+});
+
 test('merging nothing returns the fetched lists untouched', () => {
   const fetched = [{ id: 'list_1', paperIds: [] }];
   assert.equal(mergeCreatedLists(fetched, []), fetched);
   assert.equal(mergeCreatedLists(fetched, null!), fetched);
+});
+
+test('undo puts a paper back at its source position without losing later additions', () => {
+  const lists = [{ id: 'one', paperIds: ['a', 'c', 'new'] }, { id: 'two', paperIds: ['b'] }];
+  const restored = withPaperMembership(lists, 'b', { added: ['one', 'two'], index: 1 });
+  assert.deepEqual(restored[0].paperIds, ['a', 'b', 'c', 'new']);
+  assert.deepEqual(restored[1].paperIds, ['b']);
+  assert.deepEqual(lists[0].paperIds, ['a', 'c', 'new']);
 });

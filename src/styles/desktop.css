@@ -1,0 +1,319 @@
+@import './geist.css';
+
+/* The renderer marks desktop windows before React mounts. Portals inherit the
+   same scale and palette as routes, including windows outside the main shell. */
+:root[data-platform='macos'] {
+  --font-body: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-heading: var(--font-body);
+  --font-serif: var(--font-body);
+  --font-code: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: var(--font-body);
+  --mono-label: 500 0.75rem/1.45 var(--font-body);
+  --mono-track: 0;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+  --shadow-floating: 0 25px 50px rgba(0, 0, 0, 0.05), 0 12px 24px rgba(0, 0, 0, 0.04), 0 6px 12px rgba(0, 0, 0, 0.03), 0 3px 6px rgba(0, 0, 0, 0.02), 0 1.5px 3px rgba(0, 0, 0, 0.02);
+  --window: var(--bg-sunken);
+  --panel: var(--bg-primary);
+  --inspector: var(--bg-sunken);
+  --row: color-mix(in srgb, var(--text-primary) 3.75%, var(--panel));
+  --row-hover: color-mix(in srgb, var(--text-primary) 8.5%, var(--panel));
+  --inset: color-mix(in srgb, var(--text-primary) 5%, var(--row));
+  --segment-track: color-mix(in srgb, var(--text-primary) 9%, var(--panel));
+  --segment-chip: #fffdf8;
+  /* The desktop link blue is lighter than the web's and sits on a wash, not a fill. */
+  --accent-secondary: #2463d6;
+  --link-wash: color-mix(in srgb, var(--accent-secondary) 8%, var(--panel));
+  --link-hover: color-mix(in srgb, var(--accent-secondary) 9%, var(--panel));
+  --selected: var(--desktop-selected);
+  --control: 500 .75rem/1.35 var(--font-body);
+  --caption: 400 .75rem/1.5 var(--font-body);
+  --section: 600 .8125rem/1.5 var(--font-body);
+  --display: 575 1.875rem/1.2 var(--font-body);
+  --title: 550 1rem/1.34 var(--font-body);
+  --body: 400 .8125rem/1.5 var(--font-body);
+  --edge: clamp(1rem, 2.5vw, 2rem);
+  --seam: 1px solid var(--border-subtle);
+  --frame: 0 0 0 1px var(--border-subtle);
+  --tint-follow: color-mix(in srgb, var(--accent-success) 12%, var(--panel));
+  --ink-follow: color-mix(in srgb, var(--accent-success) 83%, var(--text-primary));
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-platform='macos'][data-theme='dark'] {
+  --shadow-floating: 0 25px 50px rgba(0, 0, 0, 0.2), 0 12px 24px rgba(0, 0, 0, 0.16), 0 6px 12px rgba(0, 0, 0, 0.12), 0 3px 6px rgba(0, 0, 0, 0.08), 0 1.5px 3px rgba(0, 0, 0, 0.08);
+  --window: var(--bg-primary);
+  --panel: var(--bg-elevated);
+  --inspector: var(--bg-card);
+  --segment-track: color-mix(in srgb, black 30%, var(--panel));
+  --segment-chip: #3a3c44;
+  --accent-secondary: #8ab8ff;
+  --link-wash: color-mix(in srgb, var(--accent-secondary) 10%, var(--panel));
+  --link-hover: color-mix(in srgb, var(--accent-secondary) 17%, var(--panel));
+}
+
+:root[data-platform='macos'] :is(pre, code, samp, .cm-editor, .cm-content, .cm-scroller, .cm-gutters) {
+  font-family: var(--font-code);
+}
+
+:root[data-platform='macos'] :is(button, input, textarea, select, kbd) {
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-platform='macos'] :is(.navbar-avatar, .account-sheet-avatar, .account-menu-avatar) {
+  border-radius: var(--radius-md);
+}
+
+:root[data-platform='macos'] :is(
+  .account-menu, .pc-share-menu, .pc-popup, .ui-drawer-popup,
+  [data-slot='dialog-content']:where(:not(.related-sheet--window, .paper-overlay, .similar-layer, .pdf-overlay)),
+  [data-slot='alert-dialog-content'],
+  [data-slot='popover-content'], [data-slot='dropdown-menu-content'],
+  [data-slot='context-menu-content'], [data-slot='select-content']
+) {
+  color: var(--text-primary);
+  background-color: var(--panel);
+  border-color: var(--border-default);
+  border-radius: var(--radius-xl);
+}
+
+:root[data-platform='macos'] :is(
+  .account-menu-item, .pc-share-menu-item, [data-slot='dropdown-menu-item'],
+  [data-slot='context-menu-item'], [data-slot='select-item'], [data-slot='dropdown-menu-radio-item']
+) {
+  font: var(--body);
+  min-height: 1.875rem;
+  gap: var(--space-2);
+  border-radius: var(--radius-md);
+}
+
+:root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [role='menu'], [role='listbox']) [data-highlighted] {
+  background-color: var(--bg-glass-hover);
+  color: var(--text-primary);
+}
+
+:root[data-platform='macos'] :is([data-slot='dialog-title'], [data-slot='alert-dialog-title']) {
+  font: 600 1.125rem/1.35 var(--font-body);
+  letter-spacing: -.025em;
+}
+
+:root[data-platform='macos'] :is([data-slot='dialog-description'], [data-slot='alert-dialog-description']) {
+  font: var(--body);
+  color: var(--text-secondary);
+}
+
+/* Interruptible dialogs. Escape and a quick reopen reverse the current fade
+   and scale. The full-window layers, search and instant popups retain their
+   own timing, including the backdrop in the same portal. */
+:root[data-platform='macos'] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
+  .paper-overlay, .related-card-overlay, .related-sheet--window, .similar-layer, .rd, .pdf-overlay, .sc-sheet, [data-instant]
+))) {
+  > :is([data-slot$='dialog-content'], [data-slot$='dialog-overlay']) {
+    animation: none;
+    transition: opacity 150ms var(--ease-out);
+
+    &[data-closed] { transition-duration: 140ms; }
+    &:is([data-starting-style], [data-ending-style][data-closed]) { opacity: 0; }
+    /* A dialog mounted already open has no Base UI starting state. */
+    @starting-style { opacity: 0; }
+  }
+
+  > [data-slot$='dialog-content'] {
+    transition-timing-function: var(--ease-out);
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition-property: opacity, scale;
+      &[data-open] { transition-duration: 180ms; transition-timing-function: var(--ease-out-expo); }
+      &:is([data-starting-style], [data-ending-style][data-closed]) { scale: .98; }
+      @starting-style { scale: .98; }
+    }
+  }
+}
+
+:where(:root[data-platform='macos']) :is([data-slot='input'], [data-slot='textarea']) {
+  background: var(--bg-primary);
+  border-radius: var(--radius-md);
+  font-size: .8125rem;
+}
+
+:where(:root[data-platform='macos']) [data-slot='button'] {
+  border-radius: var(--radius-md);
+  letter-spacing: -.005em;
+}
+
+:root[data-platform='macos'] :is(.follow-toggle[aria-pressed], .follow-toggle[data-pressed]) {
+  color: var(--ink-follow);
+}
+
+:root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle {
+  order: 1;
+  width: auto;
+  min-width: 6.5rem;
+  height: 2rem;
+  padding-inline: var(--space-3);
+  gap: 6px;
+  font: var(--control);
+  color: var(--ink-follow);
+  background: var(--tint-follow);
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+:root[data-platform='macos'] .follow-toggle[aria-pressed='true'] {
+  color: var(--text-secondary);
+  background: var(--bg-glass);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+
+:root[data-platform='macos'] :is(.search-section,.ehc-actions,.pc-about) .follow-toggle[aria-pressed='true'] {
+  color: var(--text-secondary);
+  background: var(--bg-glass);
+}
+
+:root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle-icon svg {
+  width: 1.0625rem;
+  height: 1.0625rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle[aria-pressed='false']:hover {
+    background: color-mix(in srgb, var(--accent-success) 18%, var(--panel));
+    color: color-mix(in srgb, var(--accent-success) 70%, var(--text-primary));
+  }
+}
+
+/* The same action in a profile, a result, a paper or Settings. Keep the
+   target stationary and the semantic pressed state independent of hover. */
+:root[data-platform='macos'] :is(.follow-toggle[aria-pressed='true'],.sc-follow.is-following,.following-settings-unfollow)[data-unfollow-preview] {
+  background: var(--tint-red-bg);
+  color: var(--tint-red-fg);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--tint-red-line);
+}
+
+/* Use the measured Base UI indicator as a neutral, sliding segment.
+   Keyboard activation and roving focus stay with the original tab list. */
+:root[data-platform='macos'] [data-slot='tabs-list'][data-variant] {
+  isolation: isolate;
+  max-width: 100%;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--segment-track);
+  &[data-variant='line'] { width: fit-content; }
+  [data-slot='tabs-trigger'] {
+    z-index: 1;
+    color: var(--text-secondary);
+    &[data-active] { color: var(--text-primary); font-weight: 550; }
+  }
+  &[data-variant='line'] :where([data-slot='tabs-trigger']) {
+    min-height: 28px;
+    padding-inline: 10px;
+    font: var(--control);
+    border-radius: var(--radius-md);
+  }
+  [data-slot='tabs-indicator'] {
+    z-index: 0;
+    top: var(--active-tab-top, 0px);
+    bottom: auto;
+    height: var(--active-tab-height, 28px);
+    border-radius: var(--radius-md);
+    background: var(--segment-chip);
+    box-shadow: none;
+    transition-timing-function: var(--ease-out);
+  }
+  &:has(:focus-visible) [data-slot='tabs-indicator'] { transition: none; }
+}
+
+/* Two equal options can slide without measuring the label widths. */
+:root[data-platform='macos'] :is(.graph-views, .ml-toggle, .pc-record-cite [data-slot='toggle-group']) {
+  position: relative;
+  isolation: isolate;
+  padding: 2px;
+  gap: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--segment-track);
+  &::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 2px 50% 2px 2px;
+    border-radius: var(--radius-md);
+    background: var(--segment-chip);
+    pointer-events: none;
+  }
+  &:has(:last-child[aria-pressed='true'])::before { transform: translateX(100%); }
+  @media (prefers-reduced-motion: no-preference) {
+    &:not(:has(:focus-visible))::before { transition: transform var(--motion-base) var(--ease-out); }
+  }
+}
+
+:root[data-platform='macos'] .empty-state {
+  .empty-state-art--icon { border: var(--seam); color: var(--text-secondary); background: var(--row); }
+  .empty-state-art:not(.empty-state-art--icon) > svg { width: 4.5rem; height: 4.5rem; }
+  .empty-state-title { font: var(--title); letter-spacing: -.02em; }
+  .empty-state-body { font: var(--body); }
+}
+
+:root[data-platform='macos'] :is(.orcid-callback, .zotero-callback, .institution-verification) {
+  width: 100%;
+  padding: calc(var(--inset-top) + var(--space-4)) var(--space-4) var(--space-4);
+  background-color: var(--panel);
+  .empty-state-actions :is(a, button) { font: var(--control); min-height: 34px; border-radius: var(--radius-md); }
+}
+
+:root[data-platform='macos'] .privacy-popover {
+  gap: var(--space-2);
+  .privacy-popover-title { font: var(--section); }
+  .privacy-popover-lede, .privacy-popover-status { font: var(--caption); }
+  .privacy-popover-switch { padding-block: 4px; font: var(--control); border-block: var(--seam); }
+}
+
+/* Base UI portals live outside the triggering control's focus subtree.
+   Match the input that opened or dismissed them, even after focus moves. */
+:root[data-platform='macos'][data-keyboard] :is(
+  [role='menu'], [data-slot='select-content'], [data-slot='popover-content'],
+  [data-slot='tooltip-content'],
+  .ui-drawer-popup, .ui-drawer-backdrop, .rd-podcast-body, .rd-podcast-drawer,
+  .sc-sheet input, .navbar-similar, .navbar-return, .navbar-link-rule.is-measured,
+  .ml-check svg, .ml-page .ml-full,
+  .ml-tile[data-new],
+  .theme-toggle-rays, .theme-toggle-core, .theme-toggle-bite,
+  .similar-layer, .similar-scrim, .similar-layer :is(.similar-head, .similar-body)
+) {
+  transition: none;
+  /* Keep the same animation name so a later click cannot start it afresh. */
+  animation-duration: 0s;
+  animation-delay: 0s;
+}
+
+:root[data-platform='macos'][data-keyboard] [data-slot='button']:active {
+  scale: none;
+  transition: none;
+}
+
+:root[data-platform='macos'][data-keyboard] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
+  .paper-overlay, .related-card-overlay, .related-sheet--window, .similar-layer, .rd, .pdf-overlay
+))) > :is([data-slot$='dialog-content'], [data-slot$='dialog-overlay']) {
+  transition: none;
+  animation: none;
+}
+
+:root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'])[data-ending-style] {
+  transition-duration: 100ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='tooltip-content']) {
+    transition: opacity 150ms var(--ease-out);
+    &:is([data-starting-style], [data-ending-style]) { transform: none; scale: none; }
+    &[data-ending-style] { transition-duration: 100ms; }
+    &[data-instant] { transition: none; }
+  }
+}

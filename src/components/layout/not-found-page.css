@@ -77,3 +77,13 @@
     background: var(--accent-primary-hover);
   }
 }
+
+:root[data-platform='macos'] .not-found-page {
+  padding: var(--space-4);
+  background-color: var(--panel);
+  .not-found-card { gap: var(--space-3); }
+  .not-found-card h1 { font: 565 1.25rem/1.3 var(--font-body); letter-spacing: -.025em; }
+  .not-found-card p { font: var(--body); }
+  .not-found-petri { width: 6rem; height: 6rem; }
+  .not-found-action { min-height: 34px; font: var(--control); }
+}

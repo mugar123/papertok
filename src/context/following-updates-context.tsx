@@ -4,6 +4,7 @@ import type { Paper } from '../models/paper.ts';
 type FollowingResult = Awaited<ReturnType<typeof fetchFollowingUpdates>>;
 interface StoredUpdates {
   items?: Paper[]; seenIds?: string[]; signature?: string;
+  nextOrder?: string[];
   meta?: Omit<FollowingResult, 'papers'>; savedAt?: string;
 }
 export interface FollowingUpdatesContextValue {
@@ -25,6 +26,7 @@ import { useAuth } from './auth-context.tsx';
 import { useFollowing } from './following-context.tsx';
 import {
   compactSeenIds,
+  followingRefreshPlan,
   getFollowingSignature,
   getFollowingUpdatePaperKey,
   getFollowingUpdatesStorageKey,
@@ -177,10 +179,15 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
     }
 
     const requestKey = `${userId}:${signature}`;
+    const plan = followingRefreshPlan(followedEntities, () => readLocalState(userId).nextOrder);
     let request = requestsInFlight.get(requestKey);
     if (!request) {
-      request = fetchFollowingUpdates(followedEntities, {
-        onProgress: applyProgress,
+      request = fetchFollowingUpdates(plan.ordered, {
+        onProgress: partial => {
+          // Until one source answers, a rotating batch only carries copies
+          // of the previous cards. Keep the originals and their metadata.
+          if (!plan.nextOrder || partial.checkedEntities > partial.failedEntities) applyProgress(partial);
+        },
         previous: itemsRef.current,
       }).finally(() => requestsInFlight.delete(requestKey));
       requestsInFlight.set(requestKey, request);
@@ -207,6 +214,7 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
         writeLocalState(userId, {
           ...local,
           items: result.papers,
+          nextOrder: plan.nextOrder,
           meta: {
             checkedEntities: result.checkedEntities,
             totalEntities: result.totalEntities,
@@ -217,9 +225,9 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
         });
       },
       fail: (refreshError) => {
-        // The items, the cache and `lastUpdatedAt` stay as they were: a refresh
-        // in which every follow failed rejects (fetchFollowingUpdates), and the
-        // cards it would have replaced are still the newest answer (ENG-176).
+        // A whole batch can depend on one unavailable provider. Give the
+        // remaining follows their turn without redating the last answer.
+        if (plan.nextOrder) writeLocalState(userId, { ...readLocalState(userId), nextOrder: plan.nextOrder });
         console.error('Error loading followed updates', refreshError);
         setFailure(sourceFeedFailure(refreshError));
       },

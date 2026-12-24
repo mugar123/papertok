@@ -1,4 +1,5 @@
 import { Note } from '@phosphor-icons/react';
+import ScientificText from '../scientific-text.ts';
 import ListClampedText from './list-clamped-text.tsx';
 
 /**
@@ -36,6 +37,8 @@ export default function ListNote({ note, tags }: { note?: string; tags?: string[
           {tagList}
         </div>
       )}
-    />
+    >
+      <ScientificText source="note">{note}</ScientificText>
+    </ListClampedText>
   );
 }

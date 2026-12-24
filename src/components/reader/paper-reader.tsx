@@ -1,8 +1,9 @@
-import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react';
+import { passageEditorAnchor } from '../../utils/passage-editor-anchor.ts';
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode, Ref } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { RewriteSection, ClientRewriteMeta } from '../../services/paper-rewrite-service.ts';
-import type { PassageAnnotation } from '../../hooks/use-passage-annotations.ts';
+import type { PassageAnnotation, PassageEditorHandle, PassageSelection } from '../../hooks/use-passage-annotations.ts';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
 interface PaperReaderProps {
   card?: { paper: Paper; menu: ReaderMenu };
@@ -10,19 +11,22 @@ interface PaperReaderProps {
   closeRef?: Ref<() => void> | null;
   /** The level to open at instead of the reader's default (the summary history opens the one it lists). */
   initialLevel?: ReadingLevel;
-  /** Opens the paper itself, when the reader is one of two tabs with the paper viewer. */
-  onPaperTab?: () => void;
   /** Drawn inside the paper viewer as its AI summary tab, rather than as a dialog of its own. */
   embedded?: boolean;
   /** Inside the viewer, how a menu action leaves: the viewer closes, then the action runs. */
   onLeave?: (then: () => void) => void;
 }
 export type ReaderCopy = typeof COPY.en;
-import { useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { isDesktop } from '../../services/desktop.ts';
+import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
+import { useReaderMotion } from '../../hooks/use-reader-motion.ts';
+import { useReaderInstitutions } from '../../hooks/use-reader-institutions.ts';
+import { ReaderCloseContext, useReaderClose } from '../../context/reader-close-context.ts';
 import {
   ArrowClockwise,
-  ArrowSquareOut,
+  ChatCircle,
   Flask,
   GraduationCap,
   Highlighter,
@@ -30,6 +34,7 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import {
   canRewritePaper,
   refreshAIUses,
@@ -43,7 +48,7 @@ import {
   rewritePaper,
 } from '../../services/paper-rewrite-service.ts';
 import type { HighlightColor } from '../../services/user-highlight-service.ts';
-import { FULL_TEXT_LEVEL, indexHighlightsByParagraph, passageQuote, passageSegments } from '../../services/user-highlight-service.ts';
+import { FULL_TEXT_LEVEL, exceedsQuoteLimit, highlightColor, indexHighlightsByParagraph, isModelHighlight, passageQuote, passageSegments, recolorUserHighlight } from '../../services/user-highlight-service.ts';
 import ScientificText from '../scientific-text.ts';
 import { usePassageAnnotations } from '../../hooks/use-passage-annotations.ts';
 import {
@@ -51,12 +56,30 @@ import {
   buildSectionOrder,
   sortAnnotations,
 } from '../../utils/annotation-order.ts';
+import { copyText } from '../../utils/clipboard.ts';
 import { normalizeLatexText, proseSourceOffset } from '../../utils/latex.ts';
-import { HIGHLIGHT_MIN_QUOTE_LENGTH, buildRangeAnchor, buildSelectionAnchor } from '../../utils/text-highlights.ts';
+import { HIGHLIGHT_MIN_QUOTE_LENGTH, buildRangeAnchor, buildSelectionAnchor, resolveHighlightRanges, type HighlightInput } from '../../utils/text-highlights.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { analyticsSessionContext } from '../../services/analytics-session.ts';
 import { documentVisibility } from '../pdf/viewer-outcome.ts';
+import { AgentSessionContext, type AgentTurnPaper } from '../../context/agent-session-context.ts';
+import { AGENT_PROMPT_MAX_CHARS } from '../../models/agent-bridge.ts';
+import { MAX_SUMMARY_OCCURRENCE, type AgentPassage } from '../../models/reader-passage.ts';
+import { passagePrompt } from '../../services/agent-session.ts';
+import { agentPaperKey, paperMarkdown } from '../../utils/agent-paper-markdown.ts';
+import { getPaperKey } from '../../utils/public-navigation.ts';
+import { agentAvailability } from '../agent/agent-status.ts';
+import type { PassageDraft } from '../agent/passage-prompt.tsx';
+import { useReaderAgentPanel } from '../agent/use-reader-agent-panel.ts';
+import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
+import { isInsideRange, menuSelection } from '../layout/desktop-text-selection.ts';
+import { AgentPanel } from '../pdf/desktop-reader-parts.ts';
+import { PassageMenuItems } from '../pdf/passage-menu.tsx';
+import { ContextMenuItem } from '../ui/context-menu.tsx';
+import { actionStart, toastError, toastForAccount } from '../ui/toast.ts';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { HighlightMenuItems } from '../pdf/highlight-menu-items.tsx';
 import { startReaderTime } from './reader-time.ts';
 import { safeDoiUrl, safeExternalUrl } from '../../utils/external-url.ts';
 import { journalExplorerLink } from '../../utils/explorer-paths.ts';
@@ -66,27 +89,31 @@ import { EmptyState } from '../ui/empty-state.tsx';
 import Petri from '../onboarding/petri.tsx';
 import { Dialog, DialogContent } from '../ui/dialog.tsx';
 import { Toggle } from '../ui/toggle.ts';
-import { toast } from 'sonner';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select.tsx';
-import { NotesSidebar, PassageEditor } from '../pdf/viewer-notes.tsx';
+import { HighlightActions, NotesSidebar, PassageEditor, PassageEditorPresence } from '../pdf/viewer-notes.tsx';
 import { ReadingDock } from '../pdf/reading-dock.tsx';
 import { OutlineList, OutlineRail } from '../pdf/full-text-outline.tsx';
 import { PassageHandles } from '../pdf/passage-handles.tsx';
-import { overlapping, quoteOffsets, replacingHighlights } from '../pdf/passage-range.ts';
+import { deleteError, SAVE_ERROR, useNotesWidthStyle } from '../pdf/use-viewer-notes.ts';
+import { occurrenceBefore } from '../pdf/passage-range.ts';
 import { useOutlineActive } from '../pdf/use-outline.ts';
 import { PaperAuthors } from '../pdf/paper-byline.tsx';
-import { ReadingTabs } from '../pdf/reading-tabs.tsx';
+import ViewerLoading from '../pdf/viewer-loading.tsx';
+import { ReadingTabs, type ReadingView } from '../pdf/reading-tabs.tsx';
 import { acceptedConferenceText } from '../../utils/paper-status.ts';
 import HighlightedScientificText from './highlighted-scientific-text.tsx';
 import UsesCount from './uses-count.tsx';
 import ThinkingDots from './thinking-dots.tsx';
 import '../ui/tag.css';
+import '../pdf/pdf-viewer.css';
 import './paper-reader.css';
 import './annotations.css';
 import { EASE_OUT, EASE_OUT_EXPO, MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
 
 const outlineTarget = (sectionIndex: number) => `rd-section-${sectionIndex}`;
+const AGENT_PANEL_ID = 'summary-agent';
+const SUMMARY_HISTORY_TABS: readonly ReadingView[] = ['listen', 'summary'];
 
 /** The pending passage as it is drawn: from its first provisional mark to its last. */
 function pendingRange(scroll: HTMLElement) {
@@ -103,6 +130,29 @@ const paragraphAround = (node: Node | null) => {
   const element = node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement;
   return element?.closest<HTMLElement>('.rd-p[data-section]') || null;
 };
+
+// A drag can end on the empty side of a paragraph break or on a container.
+// Find both selected text nodes without changing the browser's selection.
+function summaryTextRange(range: Range) {
+  const root = range.commonAncestorContainer;
+  if (root.nodeType === Node.TEXT_NODE) return range;
+  const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let first: Node | null = null;
+  let last: Node | null = null;
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    const from = node === range.startContainer ? range.startOffset : 0;
+    const to = node === range.endContainer ? range.endOffset : undefined;
+    if (!node.textContent?.slice(from, to).trim()) continue;
+    first ??= node;
+    last = node;
+  }
+  if (!first || !last) return null;
+  const selected = range.cloneRange();
+  if (first !== range.startContainer) selected.setStart(first, 0);
+  if (last !== range.endContainer) selected.setEnd(last, last.textContent!.length);
+  return selected;
+}
 
 const LEVEL_ICONS = { beginner: Plant, university: GraduationCap, researcher: Flask } as const;
 
@@ -332,7 +382,7 @@ const GHOST_LINES = Object.freeze([
  * `data-end`. Maths is taken whole: there is no offset inside `x²` that means
  * anything in `$x^2$`.
  */
-function anchorFromSelection(range: Range | null, paragraphNode: HTMLElement | null, paragraphText: string) {
+function anchorFromSelection(range: Range | null, paragraphNode: HTMLElement | null, paragraphText: string, minimum = HIGHLIGHT_MIN_QUOTE_LENGTH) {
   if (!range || !paragraphNode) return null;
   const normalizedParagraph = normalizeLatexText(paragraphText);
   let start = Infinity;
@@ -364,10 +414,20 @@ function anchorFromSelection(range: Range | null, paragraphNode: HTMLElement | n
   }
 
   if (!Number.isFinite(start) || end <= start) return null;
-  const built = buildRangeAnchor(paragraphText, start, end);
+  const built = buildRangeAnchor(paragraphText, start, end, minimum);
   // Offsets travel alongside the quote so a re-entry guard can tell two
   // identical substrings in the same paragraph apart — the quote alone cannot.
-  return built ? { ...built, start, end } : null;
+  if (!built) return null;
+  const text = normalizedParagraph.slice(start, end).trim();
+  const occurrence = occurrenceBefore(normalizedParagraph, text, start);
+  return { ...built, start, end, occurrence, text };
+}
+
+function selectionError(selection: PassageSelection) {
+  if (selection.quote.length < HIGHLIGHT_MIN_QUOTE_LENGTH) {
+    return `Select at least ${HIGHLIGHT_MIN_QUOTE_LENGTH} characters in the first paragraph to save or ask AI. You can still copy this passage.`;
+  }
+  if ((selection.occurrence ?? 0) > MAX_SUMMARY_OCCURRENCE) return 'This passage repeats too often. Include more of the sentence to identify it.';
 }
 
 const KIND_LABELS = {
@@ -400,11 +460,18 @@ function JournalLink({ journal, onClose, onLeave }: {
   }}>{journal.name}</Link>;
 }
 
-export default function PaperReader({ paper, card, onClose, closeRef = null, initialLevel, onPaperTab, embedded = false, onLeave }: PaperReaderProps) {
+export default function PaperReader({ paper, card, onClose, closeRef = null, initialLevel, embedded = false, onLeave }: PaperReaderProps) {
+  const { paper: readerPaper, settled: institutionsSettled } = useReaderInstitutions(paper, !embedded);
   const { user, readingPreferences } = useAuth();
   const uid = user?.uid;
   const { trackEvent, consent } = useAnalyticsConsent();
   const prefersReducedMotion = useReducedMotion();
+  const desktop = isDesktop();
+  const menu = useDesktopMenu();
+  const session = useContext(AgentSessionContext);
+  const navigate = useNavigate();
+  const [selectionMenu, setSelectionMenu] = useState(false);
+  const passageEditor = useRef<PassageEditorHandle>(null);
   const copy = COPY.en;
   const kindLabels = KIND_LABELS.en;
   // One shared id: every paragraph's `aria-describedby` on the keyboard
@@ -419,9 +486,13 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
   const [status, setStatus] = useState('idle');
   const [error, setError] = useState<Pick<PaperRewriteError, 'code' | 'quota'> | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const notesWidthStyle = useNotesWidthStyle();
+  const [aiNotesOnly, setAiNotesOnly] = useState(false);
   // Set when a mouse-up turned the selection into a pending passage (pickSelection), so the
   // click that follows it does not open the notes and close the editor that just opened.
-  const selectionTaken = useRef(0);
+  const selectionTaken = useRef<number | null>(null);
+  const contextPress = useRef(false);
   // The passage while its handles are dragged; it becomes the pending one when they are let go.
   const [draggedRange, setDraggedRange] = useState<Range | null>(null);
   const [showAiMarks, setShowAiMarks] = useState(true);
@@ -463,12 +534,11 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
    * the one moment the card is told. The card keeps its one-line mount.
    */
   const afterClose = useRef<(() => void) | null>(null);
-  // The Paper tab closes the reader the way its X does, so the press ends on the reader rather
-  // than on whatever is under it once it is gone, and then hands over to the paper.
-  const toPaper = useRef(false);
-  const [open, setOpen] = useState(true);
+  const { open, requestClose: closeDialog } = usePopupOpenOnMount(desktop && !embedded);
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  useReaderMotion(open, popup, desktop && !embedded);
   // Inside the viewer there is no dialog of its own to play a leave: closing is the viewer's.
-  const requestClose = useCallback(() => (embedded ? onClose() : setOpen(false)), [embedded, onClose]);
+  const requestClose = useCallback(() => (embedded ? onClose() : closeDialog()), [embedded, onClose, closeDialog]);
   const readerOpenTracked = useRef(false);
   useEffect(() => {
     if (readerOpenTracked.current) return;
@@ -489,6 +559,7 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
    * clears itself on unmount — and a prop is not ours to mutate by hand.
    */
   useImperativeHandle(closeRef, () => requestClose, [requestClose]);
+  const readerClose = useReaderClose(requestClose);
   // Where focus lands on open: the way back, as it always was
   // (`data-dialog-initial-focus`, now the popup's `initialFocus`).
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -497,6 +568,8 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
 
   const supportsRewrite = canRewritePaper(paper);
   const paperId = paper?.id || paper?.doi || paper?.arxivId || '';
+  const agentPaper = desktop && uid && paperId && paper.title ? { ...paper, id: paperId, title: paper.title } : null;
+  const agentSession = agentPaper ? session : null;
   // The journal's name opens its Explorer page (ENG-123).
   const journal = journalExplorerLink(paper);
   const acceptedAt = acceptedConferenceText(paper);
@@ -733,8 +806,26 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
   });
 
   const { begin: beginAnnotation } = annotations;
+  const { stage: readerStage, agent, toggleAgent, showAgent, settleAgentColumn, changeNotesOpen } = useReaderAgentPanel({
+    panelId: AGENT_PANEL_ID, topbar: popup, shortcut: Boolean(agentSession && open),
+    notesOpen,
+    onNotesChange: next => {
+      if (!next) setPicked(null);
+      setNotesOpen(next);
+    },
+  });
+  const stageStyle = agentSession
+    ? { ...notesWidthStyle, '--agent-user-w': `${agentSession.settings.panelWidth}px` } as CSSProperties
+    : notesWidthStyle;
   const [annotationOrigin, setAnnotationOrigin] = useState<HTMLElement | null>(null);
-  const [failedNote, setFailedNote] = useState<string | null>(null);
+  const [actions, setActions] = useState<{ passage: PassageAnnotation; anchor: HTMLElement; origin: HTMLElement; afterDelete?: HTMLElement | null } | null>(null);
+  const editing = actions && annotations.annotations.find(item => item.id === actions.passage.id);
+  const [failedNote, setFailedNote] = useState<{ note: string; color: HighlightColor } | null>(null);
+  const dismissPassage = () => {
+    setDraggedRange(null);
+    setFailedNote(null);
+    annotations.dismiss();
+  };
 
   const outlineItems = useMemo(() => sections.map((section, index) => ({
     target: outlineTarget(index),
@@ -764,82 +855,41 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
    * mark instead, so the highlight you are deciding about is one you can
    * already see.
    */
-  const handleSelection = useCallback((
+  const summaryAnchor = useCallback((
     range: Range,
     sectionId: string,
     paragraphIndex: number,
     paragraphText: string,
     paragraphNode: HTMLElement,
     end?: { paragraphIndex: number; text: string; node: HTMLElement; between: string[] },
-  ) => {
-    if (!uid) return false;
+  ): PassageSelection | null => {
+    if (!uid) return null;
     // Offsets first, the selected string only as a fallback: the string is
     // wrong wherever the selection touched a formula, but it is still the right
     // answer for anything the offset walk could not map.
-    const anchor = anchorFromSelection(range, paragraphNode, paragraphText)
-      || buildSelectionAnchor(range.toString());
-    if (!anchor) return false;
-    const endAnchor = end ? anchorFromSelection(range, end.node, end.text) : null;
+    const mapped = anchorFromSelection(range, paragraphNode, paragraphText, end ? 1 : HIGHLIGHT_MIN_QUOTE_LENGTH);
+    const anchor = mapped ?? (paragraphNode.contains(range.commonAncestorContainer) ? buildSelectionAnchor(range.toString()) : null);
+    if (!anchor) return null;
+    const endAnchor = end ? anchorFromSelection(range, end.node, end.text, 1) : null;
+    if (end && !endAnchor) return null;
     const spans = end && endAnchor ? { end, endAnchor } : null;
     const rect = range.getBoundingClientRect();
-    beginAnnotation({
+    return {
       sectionId,
       paragraphIndex,
       quote: anchor.quote,
-      quoteStart: (anchor as { start?: number }).start,
-      quoteEnd: (anchor as { end?: number }).end,
+      quoteStart: mapped?.start,
+      quoteEnd: mapped?.end,
+      ...(!spans && mapped ? { occurrence: mapped.occurrence, text: mapped.text } : {}),
       ...(spans ? {
         endParagraphIndex: spans.end.paragraphIndex,
         endQuote: spans.endAnchor.quote,
-        text: [anchor.quote, ...spans.end.between, spans.endAnchor.quote].join('\n\n'),
+        text: [mapped?.text ?? passageQuote(anchor), ...spans.end.between.map(normalizeLatexText), spans.endAnchor.text].join('\n\n'),
       } : {}),
       context: spans ? [paragraphText, ...spans.end.between, spans.end.text].join('\n\n') : paragraphText,
-      anchor: {
-        left: rect.left,
-        top: rect.top,
-        bottom: rect.bottom,
-        right: rect.right,
-      },
-    });
-    return true;
-  }, [beginAnnotation, uid]);
-
-  /**
-   * The keyboard route into the same fork `handleSelection` opens from a
-   * mouse selection.
-   *
-   * There is no caret to select a phrase with here: paragraphs are not
-   * editable, and the one browser feature that would hand a keyboard a caret
-   * on plain text -- caret browsing -- defaults to off, needs a manual
-   * toggle (F7 on Windows) this page cannot invoke, and does not exist on
-   * macOS at all. So the keyboard's unit is the whole paragraph rather than
-   * a phrase: WCAG does not require matching the mouse route's granularity,
-   * only that the function itself stays reachable (2.1.1).
-   */
-  const handleParagraphKeyDown = useCallback((event: KeyboardEvent<HTMLParagraphElement>, sectionId: string, paragraphIndex: number, paragraphText: string) => {
-    if (event.key !== 'Enter' || !uid) return;
-    event.preventDefault();
-    const normalized = normalizeLatexText(paragraphText);
-    const anchor = buildRangeAnchor(paragraphText, 0, normalized.length);
-    if (!anchor) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    setFailedNote(null);
-    setAnnotationOrigin(event.currentTarget);
-    beginAnnotation({
-      sectionId,
-      paragraphIndex,
-      quote: anchor.quote,
-      quoteStart: 0,
-      quoteEnd: normalized.length,
-      context: paragraphText,
-      anchor: {
-        left: rect.left,
-        top: rect.top,
-        bottom: rect.bottom,
-        right: rect.right,
-      },
-    });
-  }, [beginAnnotation, uid]);
+      anchor: passageEditorAnchor(paragraphNode, rect),
+    };
+  }, [uid]);
 
   /** The source text of a paragraph, by the ids its `<p>` carries. */
   const paragraphTextFor = useCallback((sectionId: string | undefined, paragraphIndex: number) => {
@@ -848,54 +898,89 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
     return typeof text === 'string' ? text : null;
   }, [sections]);
 
-  /**
-   * The mouse-up that decides a selection, on the document rather than on the
-   * paragraph. It lived on each `<p>`, so a drag released on the section
-   * title, in the margin or in the gap between paragraphs — where a drag to
-   * the end of a sentence usually ends — reached no handler: no menu, no
-   * provisional mark, and the browser's own selection left on the page
-   * (measured 2026-09-17). The paragraph is read off the selection itself:
-   * the one holding where it STARTS, so a selection that crosses into the
-   * next paragraph quotes from where the reader began and is clipped to that
-   * paragraph's end (`anchorFromSelection` only walks the paragraph it is
-   * given) — or, when the start itself is outside every paragraph (a drag
-   * upwards that overshot into the gap above), the one holding where it
-   * ENDS. Releases over the menu, the rail or a text field find no
-   * paragraph and do nothing, as before.
-   */
-  /** A range of the text, from a selection or the handles, as the pending passage. */
-  const annotateRange = useCallback((range: Range) => {
+  // A font command may be literal in its paragraph even if the quote alone
+  // would unwrap it. Copy and validate the same ranges the reader paints.
+  const highlightText = (passage: PassageSelection & { level: string }) => {
+    const segments = passageSegments(passage, passage.level === level ? paragraphTextFor : undefined);
+    if (segments.length !== (passage.endParagraphIndex ?? passage.paragraphIndex) - passage.paragraphIndex + 1) return null;
+    if (passage.level !== level) return segments.map(segment => passageQuote(segment)).join('\n\n');
+    const words: string[] = [];
+    for (const { paragraphIndex, quote } of segments) {
+      const text = paragraphTextFor(passage.sectionId, paragraphIndex);
+      if (!text) return null;
+      const edge = !passage.endQuote ? undefined : paragraphIndex === passage.paragraphIndex ? 'suffix' : 'prefix';
+      const [range] = resolveHighlightRanges(text, [{ quote, edge, occurrence: edge ? undefined : passage.occurrence ?? 0 }]);
+      if (!range) return null;
+      words.push(normalizeLatexText(text).slice(range.start, range.end));
+    }
+    return words.join('\n\n');
+  };
+
+  const annotateParagraph = (paragraph: HTMLElement) => {
+    const sectionId = paragraph.dataset.section!;
+    const paragraphIndex = Number(paragraph.dataset.paragraph);
+    const paragraphText = paragraphTextFor(sectionId, paragraphIndex);
+    if (paragraphText === null) return false;
+    const normalized = normalizeLatexText(paragraphText);
+    const anchor = buildRangeAnchor(paragraphText, 0, normalized.length);
+    if (!anchor) return false;
+    const rect = paragraph.getBoundingClientRect();
     setFailedNote(null);
-    setAnnotationOrigin(null);
-    const start = range.startContainer;
-    const paragraph = paragraphAround(start) || paragraphAround(range.endContainer);
-    if (!paragraph || !scrollRef.current?.contains(paragraph)) return false;
+    setAnnotationOrigin(paragraph);
+    setActions(null);
+    beginAnnotation({
+      sectionId,
+      paragraphIndex,
+      quote: anchor.quote,
+      text: normalized.trim(),
+      quoteStart: 0,
+      quoteEnd: normalized.length,
+      context: paragraphText,
+      anchor: passageEditorAnchor(paragraph, rect),
+    });
+    return true;
+  };
+
+  // Read the selection itself. A drag can end on a margin or a heading,
+  // outside either paragraph, so mouseup belongs to the document.
+  const selectionFromRange = useCallback((native: Range) => {
+    if (!scrollRef.current?.contains(native.commonAncestorContainer)) return null;
+    const range = summaryTextRange(native);
+    if (!range) return null;
+    const paragraph = paragraphAround(range.startContainer);
+    const last = paragraphAround(range.endContainer);
+    // Headings and passages across sections have no summary anchor. Keep native Copy.
+    if (!paragraph || !last || last.dataset.section !== paragraph.dataset.section) return null;
     const sectionId = paragraph.dataset.section!;
     const paragraphIndex = Number(paragraph.dataset.paragraph);
     const text = paragraphTextFor(sectionId, paragraphIndex);
-    if (text === null) return false;
-    // A selection that runs into later paragraphs of the same section is one
-    // passage; one that crosses into another section stops where it started.
-    const last = paragraphAround(range.endContainer);
-    const lastIndex = Number(last?.dataset.paragraph);
-    const lastText = last && last.dataset.section === sectionId && lastIndex > paragraphIndex
-      ? paragraphTextFor(sectionId, lastIndex)
-      : null;
+    if (text === null) return null;
+    if (last === paragraph) return summaryAnchor(range, sectionId, paragraphIndex, text, paragraph);
+    const lastIndex = Number(last.dataset.paragraph);
+    const lastText = paragraphTextFor(sectionId, lastIndex);
+    if (lastText === null) return null;
     const between = [];
     for (let index = paragraphIndex + 1; index < lastIndex; index += 1) between.push(paragraphTextFor(sectionId, index) ?? '');
-    return handleSelection(range, sectionId, paragraphIndex, text, paragraph, last && lastText !== null
-      ? { paragraphIndex: lastIndex, text: lastText, node: last, between }
-      : undefined);
-  }, [handleSelection, paragraphTextFor]);
-  const pickSelection = useCallback(() => {
+    return summaryAnchor(range, sectionId, paragraphIndex, text, paragraph, { paragraphIndex: lastIndex, text: lastText, node: last, between });
+  }, [summaryAnchor, paragraphTextFor]);
+  const annotateRange = useCallback((range: Range) => {
+    const selection = selectionFromRange(range);
+    if (!selection) return false;
+    setFailedNote(null);
+    setAnnotationOrigin(desktop ? selection.anchor?.contextElement ?? null : null);
+    beginAnnotation(selection);
+    return true;
+  }, [desktop, beginAnnotation, selectionFromRange]);
+  const pickSelection = useCallback((event?: MouseEvent) => {
+    if (event && (event.button !== 0 || (desktop && (event.ctrlKey || contextPress.current || annotations.pending || editing)))) return;
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
     if (!annotateRange(selection.getRangeAt(0))) return;
     // The editor takes the selection's place, and the click this mouse-up is about to
     // fire belongs to the selection, not to a mark under it.
     selection.removeAllRanges();
-    selectionTaken.current = performance.now();
-  }, [annotateRange]);
+    selectionTaken.current = event?.timeStamp ?? null;
+  }, [annotateRange, annotations.pending, desktop, editing]);
   useEffect(() => {
     if (touch) return undefined;
     document.addEventListener('mouseup', pickSelection);
@@ -930,31 +1015,235 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
 
   const sectionOrder = useMemo(() => buildSectionOrder(sections), [sections]);
   const orderedAnnotations = useMemo(
-    () => sortAnnotations(annotations.annotations.filter(item => item.level !== FULL_TEXT_LEVEL), sectionOrder),
-    [annotations.annotations, sectionOrder],
+    () => sortAnnotations(annotations.annotations.filter(item => desktop ? item.level === level : item.level !== FULL_TEXT_LEVEL), sectionOrder),
+    [annotations.annotations, desktop, level, sectionOrder],
   );
   // The highlight the reader clicked, as in the viewer: it opens the notes at its entry.
   // Derived against the list, so a deleted one simply drops out.
-  const [picked, setPicked] = useState<string | null>(null);
   const activeNote = orderedAnnotations.some(item => item.id === picked) ? picked : null;
-  const openHighlightAt = (event: ReactMouseEvent<HTMLDivElement>) => {
-    // The click a mouse-up fires comes at once; a later one is the reader's own.
-    const fromSelection = performance.now() - selectionTaken.current < 400;
-    selectionTaken.current = 0;
-    if (fromSelection || event.detail > 1 || window.getSelection()?.isCollapsed === false) return;
-    const mark = (event.target as Element).closest<HTMLElement>('[data-highlight-id]');
-    const id = mark?.dataset.highlightId ?? null;
-    // An AI note hidden by the AI highlights switch is not there to click.
-    const hit = id !== null && !(mark?.classList.contains('rd-mark--ai') && !showAiMarks) && orderedAnnotations.some(item => item.id === id);
-    setPicked(hit ? id : null);
-    if (!hit) return;
-    setNotesOpen(true);
-    // As in the viewer: on a phone the notes cover the text, so focus goes to them.
-    const paragraph = mark?.closest('[data-passage]');
+  const highlightAt = (target: Element) => {
+    const mark = target.closest<HTMLElement>('[data-highlight-id]');
+    if (!mark || (mark.classList.contains('rd-mark--ai') && !showAiMarks)) return null;
+    const passage = orderedAnnotations.find(item => item.id === mark.dataset.highlightId);
+    return passage ? { mark, passage } : null;
+  };
+  const showInNotes = (passage: PassageAnnotation, mark?: HTMLElement, focus = false) => {
+    setPicked(passage.id);
+    if (desktop && !isModelHighlight(passage, desktop)) setAiNotesOnly(false);
+    changeNotesOpen(true);
     requestAnimationFrame(() => {
-      if (window.matchMedia('(max-width: 719px)').matches) document.querySelector<HTMLElement>('#reader-notes .vn-side-title')?.focus();
-      else paragraph?.scrollIntoView({ block: 'nearest' });
+      if (focus || window.matchMedia('(max-width: 719px)').matches) {
+        const panel = readerStage.current?.querySelector('#reader-notes:not([inert])');
+        const target = panel?.querySelector<HTMLElement>(`[data-passage-id="${CSS.escape(passage.id)}"] .vn-goto`);
+        (target ?? panel?.querySelector<HTMLElement>('.vn-side-title'))?.focus({ preventScroll: true });
+      } else mark?.closest('[data-passage]')?.scrollIntoView({ block: 'nearest' });
     });
+  };
+
+  const askAgent = (selected: PassageSelection, question: string, pointer: boolean, range?: Range) => {
+    if (!agentSession || !agentPaper || agentSession.running) return false;
+    const { sectionId, paragraphIndex, quote, endParagraphIndex, endQuote } = selected;
+    const text = selected.text ?? passageQuote(selected);
+    const passage: AgentPassage = {
+      sectionId, quote, buildId: null,
+      ...(selected.occurrence && { occurrence: selected.occurrence }),
+      summary: { level, paragraphIndex, ...(endParagraphIndex !== undefined && { endParagraphIndex }) },
+      ...(endQuote && { endQuote }), ...(text !== quote && { text }),
+    };
+    const prompt = question.trim() || 'Explain this passage from the summary.';
+    if (passagePrompt(prompt, passage).length > AGENT_PROMPT_MAX_CHARS) {
+      toastError('Select a shorter passage or ask a shorter question.');
+      return false;
+    }
+    const unavailable = agentAvailability(agentSession.agents, agentSession.agent);
+    if (unavailable) {
+      toastError(unavailable.lock || unavailable.title);
+      return false;
+    }
+    const turn: AgentTurnPaper = {
+      key: agentPaperKey(agentPaper), publicKey: getPaperKey(agentPaper), title: agentPaper.title,
+      summaryLevel: level,
+      file: paperMarkdown({ title: agentPaper.title, abstract: agentPaper.abstract, doc: null, abstractShown: false }),
+    };
+    showAgent(pointer, !agent.open && scrollElement ? pendingRange(scrollElement) ?? range : null);
+    window.getSelection()?.removeAllRanges();
+    dismissPassage();
+    agentSession.showBeside(turn.key);
+    agentSession.send(prompt, turn, { passage });
+    return true;
+  };
+  // A passage taken to the chat waits there for the reader's own question, as in Text.
+  const [discussed, setDiscussed] = useState<{ selection: PassageSelection; quote: string; owner: string } | null>(null);
+  const discussOwner = JSON.stringify([agentPaper && agentPaperKey(agentPaper), level]);
+  const discuss = (selected: PassageSelection, pointer: boolean, range?: Range) => {
+    if (!agentSession || !agentPaper) return false;
+    // The editor's anchor is a live DOM range, which is not part of a chat.
+    setDiscussed({ selection: { ...selected, anchor: undefined }, quote: selected.text ?? passageQuote(selected), owner: discussOwner });
+    showAgent(pointer, !agent.open && scrollElement ? pendingRange(scrollElement) ?? range : null);
+    window.getSelection()?.removeAllRanges();
+    dismissPassage();
+    agentSession.showBeside(agentPaperKey(agentPaper));
+    return true;
+  };
+  const discussing = discussed?.owner === discussOwner ? discussed : null;
+  /** Runs on the attached passage, unless a new summary has replaced its words. */
+  const onDiscussed = (act: (selection: PassageSelection) => boolean, keepDraft?: boolean) => {
+    if (!discussing || highlightText({ ...discussing.selection, level }) !== discussing.quote) {
+      toastError('This passage has changed. Select it again.');
+      return false;
+    }
+    const done = act(discussing.selection);
+    if (done && !keepDraft) setDiscussed(null);
+    return done;
+  };
+  const saveAnswer = async (passage: AgentPassage, note: string, previous: PassageAnnotation | null) => {
+    const { summary } = passage;
+    if (!summary || summary.level !== level) return;
+    const selection = { ...passage, ...summary };
+    // A regenerated summary can keep the same section and paragraph numbers.
+    if (highlightText(selection) !== (passage.text ?? passage.quote)) {
+      toastError('This passage has changed. Select it again to add a note.');
+      return;
+    }
+    const startedAt = actionStart();
+    const { saved, failed, message } = await annotations.saveAnswer(selection, note, previous);
+    if (saved) toastForAccount(startedAt, 'Note saved', { type: 'success' });
+    else if (failed) toastError(message ?? SAVE_ERROR, { startedAt });
+  };
+
+  // As in the viewer: a passage over the reader's own highlights in its paragraph replaces
+  // them, keeping their notes.
+  const saveAnnotation = async (note: string, color: HighlightColor, native?: PassageSelection) => {
+    const startedAt = actionStart();
+    const passage = native ?? annotations.pending;
+    let overlaps: PassageAnnotation[] = [];
+    if (passage && !passage.endQuote && passage.quoteStart !== undefined && passage.quoteEnd !== undefined) {
+      const { sectionId, paragraphIndex, quoteStart, quoteEnd } = passage;
+      const candidates = orderedAnnotations.filter(item => item.kind === 'user' && item.level === level && !item.endQuote
+        && item.sectionId === sectionId && item.paragraphIndex === paragraphIndex);
+      // Compare the selection with the same ranges the reader paints, including repeated and formatted words.
+      const ranges = resolveHighlightRanges(paragraphTextFor(sectionId, paragraphIndex),
+        candidates.map(({ id, quote, occurrence }) => ({ id, quote, occurrence: occurrence ?? 0 })));
+      const covered = new Set(ranges.filter(range => range.start < quoteEnd && quoteStart < range.end).map(range => range.id));
+      overlaps = candidates.filter(item => covered.has(item.id));
+    }
+    // As in the viewer: the mark is on the page before its write is answered, and the focus
+    // goes back then, while it is still this passage's to give.
+    const shown = () => {
+      if (native) {
+        window.getSelection()?.removeAllRanges();
+        setAnnotationOrigin(native.anchor?.contextElement ?? null);
+      }
+      setFailedNote(null);
+      (native?.anchor?.contextElement ?? annotationOrigin)?.focus({ preventScroll: true });
+    };
+    const edit = { selected: native, overlaps, onLateSave: () => {
+      setFailedNote(null);
+      passageEditor.current?.finishSave(note, color);
+    } };
+    const { saved, failed, message } = note
+      ? await annotations.saveNote(note, color, shown, edit)
+      : await annotations.highlight(color, shown, edit);
+    if (message) { toastError(message, { startedAt }); return; }
+    if (saved) {
+      if (desktop) toastForAccount(startedAt, note ? 'Note saved' : 'Highlight saved', { type: 'success' });
+      return;
+    }
+    // As in the viewer: the editor that reopened on this passage says so itself; another
+    // passage's editor is left alone and a notice says what was lost.
+    if (failed === 'reopened') setFailedNote({ note, color });
+    else if (failed === 'elsewhere') toastError(SAVE_ERROR, { startedAt });
+  };
+
+  const removeAnnotation = async (passage: PassageAnnotation) => {
+    const startedAt = actionStart();
+    const removed = await annotations.remove(passage);
+    if (removed !== true) toastError(deleteError(removed), { startedAt });
+    else if (desktop) toastForAccount(startedAt, 'Highlight deleted', { type: 'success' });
+  };
+
+  const openPassageMenu = (event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLElement>) => {
+    const key = 'key' in event;
+    if (key && event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !scrollElement?.contains(target) || target.closest('button:not(.vn-handle), a, input, textarea, .vn-pop-positioner')) return;
+    if (editing) { event.preventDefault(); return; }
+    // A Control-click can end with an unmodified mouseup and click. Neither is a selection.
+    contextPress.current = !key;
+    let pending = annotations.pending;
+    if (pending && !key && !target.closest('.rd-mark--pending, .vn-handle')) {
+      const current = pendingRange(scrollElement);
+      if (!current || !isInsideRange(event.nativeEvent, current)) {
+        dismissPassage();
+        pending = null;
+      }
+    }
+    const native = menuSelection(event.nativeEvent)?.range;
+    const selected = pending ?? (agentSession && native && selectionFromRange(native));
+    if (selected) {
+      const bounds = selected.anchor?.getBoundingClientRect();
+      const anchor = bounds && bounds.height > 0 && bounds.height < window.innerHeight / 3
+        ? new DOMRect(key ? bounds.left : event.clientX, bounds.top - 8, 0, bounds.height + 16) : undefined;
+      const usable = !selectionError(selected) && !exceedsQuoteLimit(selected.quote, selected.endQuote);
+      const actions = menu('Passage actions', (_trigger, afterClose) => (
+        <PassageMenuItems selection={{ ...selected, text: selected.text ?? passageQuote(selected) }} onVisible={setSelectionMenu}
+          onNote={usable ? () => afterClose(() => {
+            if (pending) passageEditor.current?.focus();
+            else if (native) {
+              annotateRange(native);
+              window.getSelection()?.removeAllRanges();
+            }
+          }) : undefined}
+          onHighlight={usable ? () => afterClose(() => {
+            if (pending) annotations.highlightPending(pending, passageEditor.current?.save);
+            else void saveAnnotation('', 'yellow', selected);
+          }) : undefined}
+          onExplain={usable && agentSession && !agentSession.running
+            ? pointer => afterClose(() => askAgent(selected, '', pointer, native)) : undefined}
+          onAsk={usable && agentSession ? pointer => afterClose(() => { discuss(selected, pointer, native); }) : undefined}
+        />
+      ), { handlesSelection: true, anchor });
+      if (key) actions?.onKeyDown(event);
+      else actions?.onContextMenu(event);
+      return;
+    }
+    if (native) return;
+    const saved = highlightAt(target);
+    const paragraph = target.closest<HTMLElement>('.rd-p[data-annotatable]');
+    if (saved && paragraph) {
+      const { mark, passage } = saved;
+      const actions = menu('Highlight actions', (_trigger, afterClose) => {
+        const after = (run: () => void) => afterClose(() => { if (mark.isConnected) run(); });
+        return <HighlightMenuItems passage={passage} text={highlightText(passage)}
+          onShowNote={() => after(() => showInNotes(passage, mark, true))}
+          onChangeColor={() => after(() => setActions({ passage, anchor: mark, origin: paragraph }))}
+          onDelete={() => after(() => { void removeAnnotation(passage); })}
+        />;
+      }, { handlesSelection: true });
+      if (key) actions?.onKeyDown(event);
+      else actions?.onContextMenu(event);
+    } else if (agentSession) {
+      const actions = menu('Reader actions', () => (
+        <>
+          <ContextMenuItem aria-keyshortcuts="Meta+J" onClick={click => toggleAgent(click.detail > 0 ? 'pointer' : 'keyboard')}>
+            <ChatCircle size={15} />{agent.open ? 'Hide chat' : 'Open chat'}
+          </ContextMenuItem>
+          <PaperCopyItems paper={paper} />
+        </>
+      ), { handlesSelection: true });
+      if (key) actions?.onKeyDown(event);
+      else actions?.onContextMenu(event);
+    }
+  };
+  const openHighlightAt = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || (desktop && event.ctrlKey)) return;
+    // The click a mouse-up fires comes at once; a later one is the reader's own.
+    const fromSelection = selectionTaken.current !== null && event.timeStamp - selectionTaken.current < 400;
+    selectionTaken.current = null;
+    if (fromSelection || event.detail > 1 || window.getSelection()?.isCollapsed === false) return;
+    const saved = highlightAt(event.target as Element);
+    if (saved) showInNotes(saved.passage, saved.mark);
+    else setPicked(null);
   };
   // The place in the margin where the answer being written will be filed.
   const answerAt = useMemo(
@@ -969,38 +1258,24 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
    * steps back to all of them. Left alone, each of those hid the answer the
    * reader had just spent a use on.
    */
-  // As in the viewer: a passage over the reader's own highlights in its paragraph replaces
-  // them, keeping their notes.
-  const saveAnnotation = async (note: string, color: HighlightColor) => {
-    const passage = annotations.pending;
-    const text = passage && !passage.endQuote ? paragraphTextFor(passage.sectionId, passage.paragraphIndex) : null;
-    // Without an occurrence on either side, a quote said twice in the paragraph could match
-    // the wrong one, so only quotes the paragraph holds once take part.
-    const once = (quote: string) => text !== null && quoteOffsets(text, quote, 1) === null;
-    const { note: words, replaced } = replacingHighlights(note, passage && text !== null && once(passage.quote)
-      ? overlapping(text, passage, orderedAnnotations.filter(item => item.kind === 'user' && !item.endQuote
-        && item.sectionId === passage.sectionId && item.paragraphIndex === passage.paragraphIndex && once(item.quote)))
-      : []);
-    const saved = words ? await annotations.saveNote(words, color) : await annotations.highlight(color);
-    if (saved) {
-      setFailedNote(null);
-      annotationOrigin?.focus({ preventScroll: true });
-      const removed = await Promise.all(replaced.filter(item => item.id !== saved.id).map(item => annotations.remove(item.id)));
-      if (!removed.every(Boolean)) toast.error('Saved, but the old highlight could not be removed. Try deleting it.');
-      return;
-    }
-    if (passage) beginAnnotation(passage);
-    setFailedNote(note);
-  };
-
+  const clipboardText = desktop && annotations.pending ? annotations.pending.text ?? passageQuote(annotations.pending) : undefined;
   const { ask: askAnnotation } = annotations;
   const askAboutPassage = useCallback((question = '') => {
     setNotesOpen(true);
     return askAnnotation(question);
   }, [askAnnotation]);
 
+  const leaveFor = (path: string, state?: Record<string, unknown>) => {
+    const go = () => { void navigate(path, { state }); };
+    if (embedded && onLeave) { onLeave(go); return; }
+    afterClose.current = go;
+    requestClose();
+  };
+
   const userHighlightIndex = useMemo(() => {
-    const index = indexHighlightsByParagraph(annotations.annotations, {
+    const edgeOf = (passage: { sectionId: string; paragraphIndex: number; endQuote?: string } | undefined, key: string) =>
+      passage?.endQuote ? (key === `${passage.sectionId}:${passage.paragraphIndex}` ? 'suffix' : 'prefix') : undefined;
+    const index: Map<string, HighlightInput[]> = indexHighlightsByParagraph(annotations.annotations, {
       level,
       language: 'en',
       paragraphText: paragraphTextFor,
@@ -1010,7 +1285,12 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
     for (const [key, bucket] of index) {
       index.set(key, bucket.map(item => {
         const stored = annotations.annotations.find(entry => entry.id === item.id);
-        return { ...item, fresh: Boolean(stored?.fresh) };
+        return {
+          ...item, edge: edgeOf(stored, key), fresh: Boolean(stored?.fresh),
+          // Storage omits the first occurrence. Multi-paragraph marks use the paragraph edges instead.
+          occurrence: stored?.endQuote ? undefined : stored?.occurrence ?? 0,
+          color: desktop && stored ? highlightColor(stored) : item.color,
+        };
       }));
     }
     // The passage the menu is open on wears the pen already, provisionally.
@@ -1020,12 +1300,12 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
         const key = `${waiting.sectionId}:${segment.paragraphIndex}`;
         index.set(key, [
           ...(index.get(key) || []),
-          { id: 'pending', quote: segment.quote, kind: 'user', source: 'user', pending: true },
+          { id: 'pending', quote: segment.quote, occurrence: waiting.occurrence, edge: edgeOf(waiting, key), kind: 'user', source: 'user', pending: true },
         ]);
       }
     }
     return index;
-  }, [annotations.annotations, annotations.pending, level, paragraphTextFor]);
+  }, [annotations.annotations, annotations.pending, desktop, level, paragraphTextFor]);
 
   const originalUrl = safeExternalUrl(paper?.openAccessPdfUrl)
     || safeExternalUrl(paper?.pdfUrl)
@@ -1043,18 +1323,18 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
   }, [kindLabels, sections]);
 
   const notePins = useMemo(
-    () => new Map(orderedAnnotations.filter(item => item.note).map((item, index) => [
-      item.id,
-      {
+    () => new Map(orderedAnnotations.filter(item => item.note).map((item, index) => {
+      const kind = isModelHighlight(item, desktop) ? 'ai' : 'user';
+      return [item.id, {
         number: index + 1,
         note: item.note!,
-        kind: item.kind,
+        kind,
         label: copy.noteLabel(index + 1),
-        origin: item.kind === 'ai' ? copy.originAi : copy.originMine,
+        origin: kind === 'ai' ? copy.originAi : copy.originMine,
         where: annotationLabel(item),
-      },
-    ])),
-    [annotationLabel, copy, orderedAnnotations],
+      }];
+    })),
+    [annotationLabel, copy, desktop, orderedAnnotations],
   );
   const pinsByParagraph = useMemo(() => {
     const byParagraph = new Map<string, typeof notePins>();
@@ -1074,22 +1354,24 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
    * glow on arrival as well, which mostly fired when nobody had asked.
    */
   const cancelSweepRef = useRef<(() => void) | null>(null);
-  const goToPassage = useCallback((annotation: PassageAnnotation) => {
+  const goToPassage = useCallback((annotation: Pick<PassageAnnotation, 'sectionId' | 'paragraphIndex'> & { id?: string }, focus = false) => {
     const selector = `[data-section="${CSS.escape(String(annotation.sectionId))}"][data-paragraph="${Number(annotation.paragraphIndex)}"]`;
-    const paragraph = scrollRef.current?.querySelector(selector);
+    const paragraph = scrollRef.current?.querySelector<HTMLElement>(selector);
     if (!paragraph) return;
+    if (focus) requestAnimationFrame(() => paragraph.focus({ preventScroll: true }));
     paragraph.scrollIntoView({
       behavior: prefersReducedMotion ? 'auto' : 'smooth',
       block: 'center',
     });
     const scroller = scrollRef.current;
     cancelSweepRef.current?.();
-    if (prefersReducedMotion || !scroller) return;
+    if (prefersReducedMotion || !scroller || annotation.id === undefined) return;
+    const { id } = annotation;
     const controller = new AbortController();
     const sweep = () => {
       if (controller.signal.aborted) return;
       controller.abort();
-      scroller.querySelectorAll<HTMLElement>(`[data-highlight-id="${CSS.escape(String(annotation.id))}"]`).forEach(mark => {
+      scroller.querySelectorAll<HTMLElement>(`[data-highlight-id="${CSS.escape(id)}"]`).forEach(mark => {
         mark.removeAttribute('data-arrived');
         void mark.offsetWidth;
         mark.setAttribute('data-arrived', '');
@@ -1105,6 +1387,16 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
       if (scroller.scrollTop === startTop) sweep();
     }));
   }, [prefersReducedMotion]);
+  const passageDraft: PassageDraft | undefined = discussing ? {
+    scope: JSON.stringify([discussing.owner, discussing.selection.sectionId, discussing.selection.paragraphIndex, discussing.selection.endParagraphIndex, discussing.selection.quoteStart, discussing.quote]),
+    paused: false,
+    section: outlineItems[sections.findIndex(item => String(item.id) === String(discussing.selection.sectionId))]?.title ?? 'Selected passage',
+    quote: discussing.quote,
+    locate: pointer => { goToPassage(discussing.selection, !pointer); },
+    ask: (prompt, keepDraft) => onDiscussed(selection => askAgent(selection, prompt, false), keepDraft),
+    highlight: keepDraft => { onDiscussed(selection => { void saveAnnotation('', 'yellow', selection); return true; }, keepDraft); },
+    dismiss: () => setDiscussed(null),
+  } : undefined;
   useEffect(() => () => cancelSweepRef.current?.(), []);
 
 
@@ -1163,7 +1455,7 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
   const { error: askError, clearError: clearAskError } = annotations;
   useEffect(() => {
     if (!askError) return;
-    toast.error(ANNOTATION_ERROR_COPY.en[askError as keyof typeof ANNOTATION_ERROR_COPY.en]
+    toastError(ANNOTATION_ERROR_COPY.en[askError as keyof typeof ANNOTATION_ERROR_COPY.en]
       || ANNOTATION_ERROR_COPY.en.AI_UNAVAILABLE);
     clearAskError();
   }, [askError, clearAskError]);
@@ -1182,11 +1474,12 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
     <Dialog
       open={open}
       onOpenChange={(next) => { if (!next) requestClose(); }}
-      onOpenChangeComplete={(next) => { if (!next) { if (toPaper.current && onPaperTab) onPaperTab(); else onClose(); afterClose.current?.(); } }}
+      onOpenChangeComplete={(next) => { if (!next) { onClose(); afterClose.current?.(); } }}
       modal
       disablePointerDismissal
     >
       <DialogContent
+        ref={setPopup}
         className="rd inset-0 max-w-none translate-x-0 translate-y-0 rounded-none border-0 shadow-none"
         overlayClassName="rd-scrim"
         showClose={false}
@@ -1198,9 +1491,9 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
     </Dialog>
   ));
 
-  return shell(<>
+  return <ReaderCloseContext.Provider value={readerClose}>{shell(<>
           {/* As the viewer's tab, the viewer's own bar stays above the reader, its tabs and close included. */}
-          {!embedded && <header className="rd-topbar">
+          {!embedded && <header className="rd-topbar" data-window-drag="">
             <Button
               ref={closeButtonRef}
               variant="ghost"
@@ -1211,15 +1504,7 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
             >
               <X size={18} aria-hidden="true" />
             </Button>
-            {/* The bar names the paper once the document's own title has scrolled
-                away, rising in from below; it leaves the way it came. Opened as the
-                viewer's tab, the bar holds the two tabs instead. */}
-            {onPaperTab ? <ReadingTabs current="summary" onChange={(view) => {
-              if (view !== 'paper') return;
-              if (embedded) { onPaperTab(); return; }
-              toPaper.current = true;
-              requestClose();
-            }} /> : <AnimatePresence initial={false}>
+            {desktop ? <ReadingTabs current="summary" views={SUMMARY_HISTORY_TABS} listenReason="Saved summaries have no audio." /> : <AnimatePresence initial={false}>
               {!titleInView && (
                 <motion.p
                   key="title"
@@ -1236,11 +1521,54 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
           </header>}
 
         {/* The viewer's stage: the notes take the right of it, and the paper and its dock move over. */}
-        <div className="pdf-stage rd-stage" data-notes-open={notesOpen || undefined}>
+        {institutionsSettled ? <div ref={readerStage} className="pdf-stage rd-stage" style={stageStyle} data-notes-open={notesOpen || undefined} data-agent-open={(agentSession && agent.open) || undefined}>
+        {agentSession && agentPaper && (
+          <Suspense fallback={null}>
+            <AgentPanel
+              id={AGENT_PANEL_ID}
+              open={agent.open}
+              instant={agent.instant}
+              arrive={agent.arrive}
+              session={agentSession}
+              paper={agentPaper}
+              doc={null}
+              passageDraft={passageDraft}
+              abstractShown={false}
+              summaryLevel={level}
+              answerNotes={{
+                paperKey: agentPaperKey(agentPaper), buildId: null, summaryLevel: level,
+                passages: orderedAnnotations, answerLimit: annotations.answerLimit, readStatus: annotations.readStatus, reconnect: annotations.resubscribe,
+                save: saveAnswer,
+                show: note => {
+                  setShowAiMarks(true);
+                  goToPassage(note);
+                  showInNotes(note, undefined, true);
+                },
+              }}
+              onClose={pointer => { if (agent.open) toggleAgent(pointer ? 'pointer' : 'keyboard'); }}
+              onLeaveTo={(path, _chat, state) => leaveFor(path, state)}
+              onOpenCard={path => leaveFor(path)}
+              onMoved={settleAgentColumn}
+            />
+          </Suspense>
+        )}
         <div
           ref={scrollRefCallback}
           className="rd-scroll"
-          onScroll={() => annotations.dismiss()}
+          onScroll={touch && !desktop ? annotations.dismiss : undefined}
+          onMouseDownCapture={desktop ? event => {
+            contextPress.current = false;
+            const target = event.target as Element;
+            if ((event.button === 2 || event.ctrlKey) && target.closest('.rd-p[data-annotatable]') && !target.closest('button, input')) event.preventDefault();
+          } : undefined}
+          onClickCapture={desktop ? event => {
+            if (contextPress.current && event.detail > 0) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          } : undefined}
+          onContextMenu={desktop ? openPassageMenu : undefined}
+          onKeyDown={desktop ? openPassageMenu : undefined}
           onClick={openHighlightAt}
         >
           <article className="rd-doc" data-ai-marks={showAiMarks ? undefined : 'hidden'}>
@@ -1273,7 +1601,7 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
             {/* The rule under the byline closes the head even with no authors to
                 list, as when a summary reopens from the history. */}
             <div className="rd-doc-byline">
-              {paper && <PaperAuthors paper={paper} />}
+              {paper && <PaperAuthors paper={readerPaper} />}
             </div>
 
             {/* Pointed at by every paragraph's `aria-describedby` below,
@@ -1299,7 +1627,7 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
                     {originalUrl && (
                       <Button variant="outline" render={<a href={originalUrl} target="_blank" rel="noopener noreferrer" />}>
                         {copy.original}
-                        <ArrowSquareOut size={16} aria-hidden="true" />
+                        <ExternalLinkIcon size={16} aria-hidden="true" />
                       </Button>
                     )}
                   </>
@@ -1343,11 +1671,13 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
                           data-annotatable={uid ? '' : undefined}
                           data-hint={uid ? copy.annotateParagraphBadge : undefined}
                           style={{ '--i': Math.min(paragraphIndex, MAX_STAGGER_STEPS) }}
-                          // Keyboard route into the same menu the mouse opens on
-                          // mouse-up (WCAG 2.1.1) -- see `handleParagraphKeyDown`.
                           tabIndex={uid ? 0 : undefined}
                           aria-describedby={uid ? paragraphHintId : undefined}
-                          onKeyDown={uid ? (event) => handleParagraphKeyDown(event, section.id, paragraphIndex, paragraph) : undefined}
+                          onKeyDown={uid ? event => {
+                            if (event.key !== 'Enter' || event.target !== event.currentTarget) return;
+                            event.preventDefault();
+                            if (!desktop || (!annotations.pending && !editing)) annotateParagraph(event.currentTarget);
+                          } : undefined}
                         >
                           <HighlightedScientificText highlights={[...stored, ...aiHighlights]} pins={pinsByParagraph.get(`${section.id}:${paragraphIndex}`)}>
                             {paragraph}
@@ -1453,7 +1783,13 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
             time, and where they settle becomes the passage, through the selection's own path. */}
         {!touch && scrollElement && annotations.pending && (
           <PassageHandles
-            key={`${annotations.pending.sectionId}:${annotations.pending.paragraphIndex}:${annotations.pending.quote}`}
+            acrossPassages={desktop}
+            onMenu={desktop ? openPassageMenu : undefined}
+            onCancel={() => {
+              (annotationOrigin ?? scrollElement)?.focus({ preventScroll: true });
+              dismissPassage();
+            }}
+            clipboardText={clipboardText}
             root={scrollElement}
             range={() => draggedRange ?? pendingRange(scrollElement)}
             onMove={setDraggedRange}
@@ -1466,18 +1802,26 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
 
         <NotesSidebar
           id="reader-notes"
+          readStatus={annotations.readStatus}
           open={notesOpen}
           passages={orderedAnnotations}
           active={activeNote}
-          withAi
+          aiOnly={aiNotesOnly}
+          onAiOnlyChange={setAiNotesOnly}
           thinking={annotations.busy === 'asking' ? { at: answerAt ?? 0, label: copy.reading } : null}
           onGoTo={(passage) => {
-            if (scrollElement && getComputedStyle(scrollElement).visibility === 'hidden') setNotesOpen(false);
+            if (window.matchMedia('(max-width: 719px)').matches) setNotesOpen(false);
             setPicked(passage.id);
-            goToPassage(passage);
+            goToPassage(passage, true);
           }}
-          onRemove={(id) => { void annotations.remove(id); }}
-          onClose={() => setNotesOpen(false)}
+          highlightText={highlightText}
+          onActions={desktop && uid ? (passage, button, afterDelete) => {
+            if (annotations.pending) return;
+            setPicked(passage.id);
+            setActions({ passage, anchor: button, origin: button, afterDelete });
+          } : undefined}
+          onRemove={passage => { void removeAnnotation(passage); }}
+          onClose={() => changeNotesOpen(false)}
         />
 
         {waitsForTouch && touchRange && (
@@ -1490,9 +1834,10 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
         <ReadingDock
           title={`${paper.title ?? 'Paper'} — AI summary`} paper={card?.paper}
           scroll={scrollElement} spoken={null} canListen={false}
-          notes={{ id: 'reader-notes', open: notesOpen, count: orderedAnnotations.length, onOpenChange: setNotesOpen }}
+          notes={{ id: 'reader-notes', open: notesOpen, count: orderedAnnotations.length, onOpenChange: changeNotesOpen }}
+          agent={agentSession ? { id: AGENT_PANEL_ID, open: agent.open, onToggle: pointer => toggleAgent(pointer ? 'pointer' : 'keyboard') } : null}
           originalUrl={originalUrl}
-          menu={card ? { paper: card.paper, doc: null, fromCard: card.menu, onLeave: then => {
+          menu={card ? { paper: card.paper, fromCard: card.menu, onLeave: then => {
             if (embedded && onLeave) { onLeave(then); return; }
             afterClose.current = then;
             requestClose();
@@ -1502,7 +1847,14 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
           <Select
             items={PAPER_REWRITE_LEVELS.map(option => ({ value: option.id, label: option.label }))}
             value={level}
-            onValueChange={(next) => { if (next) setLevel(next); }}
+            onValueChange={(next) => {
+              if (next && next !== level) {
+                dismissPassage();
+                setActions(null);
+                setPicked(null);
+                setLevel(next);
+              }
+            }}
           >
             <SelectTrigger size="sm" className="rd-dock-level" aria-label={`${copy.level}: ${PAPER_REWRITE_LEVELS.find(option => option.id === level)?.label ?? level}`} title={copy.level}>
               {(() => {
@@ -1534,21 +1886,47 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
             <span className="pdf-dock-label">{copy.aiMarks}</span>
           </Toggle>
         </ReadingDock>
-        </div>
+        </div> : <ViewerLoading label="Loading paper..." />}
 
         {/* Over the selection, as in the paper viewer: highlight it, with a note
             and a colour if wanted, or have the AI explain it. */}
-        {annotations.pending?.anchor && (
-          <PassageEditor
-            key={`${annotations.pending.sectionId}:${annotations.pending.paragraphIndex}:${annotations.pending.quote}`}
-            quote={passageQuote(annotations.pending)}
+        {uid && actions && editing && !annotations.pending && (
+          <HighlightActions key={editing.id} passage={editing} anchor={actions.anchor} returnFocus={actions.origin}
+            onColor={color => recolorUserHighlight(uid, editing.id, color)}
+            onCopy={async () => {
+              const text = highlightText(editing);
+              if (!text) throw new Error('The full passage is unavailable.');
+              await copyText(text);
+            }}
+            onDelete={() => {
+              setActions(null);
+              void removeAnnotation(actions.passage);
+              return actions.afterDelete?.isConnected ? actions.afterDelete : actions.origin;
+            }}
+            onClose={() => setActions(current => current === actions ? null : current)}
+          />
+        )}
+        <PassageEditorPresence>{annotations.pending?.anchor && (
+          <PassageEditor ref={passageEditor}
+            key={desktop ? undefined : `${annotations.pending.sectionId}:${annotations.pending.paragraphIndex}:${annotations.pending.quote}`}
+            quote={annotations.pending.text ?? passageQuote(annotations.pending)}
+            selectionTooLong={exceedsQuoteLimit(annotations.pending.quote, annotations.pending.endQuote)}
+            selectionError={selectionError(annotations.pending)}
+            clipboardText={clipboardText}
             anchor={annotations.pending.anchor}
-            busy={annotations.busy === 'saving'}
+            busy={false}
             error={failedNote !== null}
-            initialNote={failedNote ?? ''}
+            initialNote={failedNote?.note ?? ''}
+            initialColor={failedNote?.color}
             returnFocus={annotationOrigin}
             sheet={touch}
-            ask={{
+            menuOpen={selectionMenu}
+            askAgent={agentSession ? {
+              onAsk: (question, pointer) => Boolean(annotations.pending && (question.trim() ? askAgent(annotations.pending, question, pointer) : discuss(annotations.pending, pointer))),
+              disabled: agentSession.running,
+              title: agentSession.running ? 'Your agent is answering.' : 'Ask your agent about this passage',
+            } : undefined}
+            ask={desktop ? undefined : {
               price: quota?.unlimited ? null
                 : quota?.dailyLimit ? <UsesCount left={quota.remainingUses} limit={quota.dailyLimit} />
                   : canSpendUse ? copy.oneUse : copy.noUsesLeftShort,
@@ -1557,8 +1935,8 @@ export default function PaperReader({ paper, card, onClose, closeRef = null, ini
               onAsk: (question) => { void askAboutPassage(question); },
             }}
             onSave={(note, color) => { void saveAnnotation(note, color); }}
-            onCancel={() => { setFailedNote(null); annotations.dismiss(); }}
+            onCancel={dismissPassage}
           />
-        )}
-  </>);
+        )}</PassageEditorPresence>
+  </>)}</ReaderCloseContext.Provider>;
 }

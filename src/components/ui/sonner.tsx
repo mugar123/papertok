@@ -1,48 +1,89 @@
 import type { ComponentProps } from 'react';
 
-import { CheckCircle, CircleNotch, Info, Warning, XCircle } from '@phosphor-icons/react';
+import { Check, CheckCircle, CircleNotch, Info, Warning, WarningCircle, XCircle } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
 import { useEffect } from 'react';
+import sonnerStyles from 'sonner/dist/styles.css?url';
+import './sonner.css';
 import { Toaster as Sonner } from 'sonner';
 import { useTheme } from '../../context/theme-context.tsx';
-import useIsPhone from '../../hooks/use-is-phone.ts';
 import { listenForToastEscape } from './toast.ts';
 
-/**
- * shadcn's Sonner wrapper, adapted: the theme comes from the app's own
- * ThemeContext (the light or dark actually in effect), the icons are Phosphor,
- * and the surface uses the app's tokens; on a phone it sits at the top.
- * Mounted once in app.tsx; anywhere
- * else calls `toast()` from 'sonner'. Sonner announces each toast to screen
- * readers through its own live region.
- */
+// Sonner rebinds its document listener whenever the hotkey array changes.
+// Keep it ahead of our Escape handler as notifications arrive and leave.
+const notificationHotkey = ['altKey', 'KeyT'];
+
+function observeToasts(region: HTMLElement | null) {
+  if (!region) return;
+  // Absolute cards contribute no layout height. Use Sonner's last offset
+  // so only stacks taller than the available space clip their shadows.
+  const sizeStack = () => {
+    const list = region.querySelector<HTMLElement>('[data-sonner-toaster]');
+    if (!list) return;
+    const last = Array.from(list.querySelectorAll<HTMLElement>('[data-expanded="true"]:not([data-removed="true"])')).at(-1);
+    const height = last ? parseFloat(last.style.getPropertyValue('--offset')) + last.offsetHeight : 0;
+    const value = height ? height + 'px' : '';
+    if (list.style.getPropertyValue('--stack-height') !== value) list.style.setProperty('--stack-height', value);
+    list.toggleAttribute('data-scrollable', height > list.clientHeight + 1);
+  };
+  const resize = new ResizeObserver(sizeStack);
+  const observer = new MutationObserver(() => {
+    const list = region.querySelector('[data-sonner-toaster]');
+    if (list) resize.observe(list);
+    sizeStack();
+    // Release focus before paint so Sonner can restore the previous control
+    // when an action becomes inert during dismissal or collapse.
+    const active = region.ownerDocument.activeElement;
+    if (!(active instanceof HTMLElement) || !region.contains(active)) return;
+    const item = active.closest<HTMLElement>('[data-sonner-toast]');
+    if (!item) return;
+    const { removed, front, expanded } = item.dataset;
+    if (removed === 'true' || (front === 'false' && expanded === 'false')) active.blur();
+  });
+  observer.observe(region, { subtree: true, childList: true, attributeFilter: ['data-removed', 'data-front', 'data-expanded', 'style'] });
+  return () => { observer.disconnect(); resize.disconnect(); };
+}
+
+/** One live region for the app. Keep the stack clear of the toolbar in every layout. */
 function Toaster(props: ComponentProps<typeof Sonner>) {
   const { theme } = useTheme();
-  const isPhone = useIsPhone();
+  const desktopApp = isDesktop();
   useEffect(() => listenForToastEscape(window), []);
   return (
-    <Sonner
-      theme={theme}
-      // On a phone the bottom is the thumb's: the rail, the composer, the
-      // sheets. Toasts come in at the top there, just under the navbar.
-      position={isPhone ? 'top-center' : undefined}
-      mobileOffset={{ top: 'calc(var(--nav-total) + var(--space-2))' }}
-      className="toaster group"
-      icons={{
-        success: <CheckCircle size={16} weight="fill" aria-hidden="true" />,
-        info: <Info size={16} aria-hidden="true" />,
-        warning: <Warning size={16} aria-hidden="true" />,
-        error: <XCircle size={16} weight="fill" aria-hidden="true" />,
-        loading: <CircleNotch size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />,
-      }}
-      style={{
-        '--normal-bg': 'var(--bg-card)',
-        '--normal-text': 'var(--text-primary)',
-        '--normal-border': 'var(--border-default)',
-        '--border-radius': 'var(--radius-lg)',
-      }}
-      toastOptions={{ style: { fontFamily: 'var(--font-body)' } }}
-      {...props}
-    />
+    <>
+      {/* The packaged CSP requires a same-origin stylesheet for Sonner's layout. */}
+      {desktopApp && <link rel="stylesheet" href={sonnerStyles} precedence="default" />}
+      <Sonner
+        ref={desktopApp ? observeToasts : undefined}
+        hotkey={notificationHotkey}
+        theme={theme}
+        position="top-right"
+        offset={{ top: 'calc(var(--nav-total) + var(--space-2))', right: 'var(--space-4)' }}
+        mobileOffset={{ top: 'calc(var(--nav-total) + var(--space-2))', left: 8, right: 8 }}
+        gap={desktopApp ? 8 : 10}
+        className="toaster group"
+        icons={{
+          success: desktopApp
+            ? <Check size={16} weight="bold" aria-hidden="true" />
+            : <CheckCircle size={16} weight="fill" aria-hidden="true" />,
+          info: <Info size={16} aria-hidden="true" />,
+          warning: <Warning size={16} aria-hidden="true" />,
+          error: desktopApp
+            ? <WarningCircle size={16} weight="bold" aria-hidden="true" />
+            : <XCircle size={16} weight="fill" aria-hidden="true" />,
+          loading: <CircleNotch size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />,
+        }}
+        style={{
+          '--width': desktopApp ? 'min(20rem, calc(100vw - 1rem))' : 'min(24rem, calc(100vw - 2rem))',
+          '--normal-bg': 'var(--bg-card)',
+          '--normal-text': 'var(--text-primary)',
+          '--normal-border': 'var(--border-default)',
+          '--border-radius': 'var(--radius-lg)',
+        }}
+        toastOptions={{ style: { fontFamily: 'var(--font-body)' } }}
+        {...props}
+      />
+    </>
   );
 }
 

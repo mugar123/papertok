@@ -1,10 +1,14 @@
 type ScopedStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
+import { isDesktop } from '../services/desktop.ts';
 import type { Paper } from '../models/paper.ts';
 import { paperLegacyAdapter, readStoredClassification } from '../models/paper.ts';
 import { serializeLibraryPaper } from './reading-library.ts';
 import type { OwnList } from './own-lists.ts';
+import { desktopReadingKey } from './desktop-reading-cache.ts';
+import { forgetOpenings } from './opened-papers.ts';
 import { MAX_VIEWED_IDS } from './interaction-profile.ts';
+import { parseCustomFeeds, type CustomFeed } from './custom-feeds.ts';
 
 const LEGACY_SEEN_PAPERS_KEY = 'papertok_seenIds';
 // Until the list held only viewed papers it held every paper a load showed, so
@@ -18,8 +22,13 @@ const OWN_LISTS_KEY_PREFIX = 'papertok_ownLists:';
 const LIST_PAPERS_KEY_PREFIX = 'papertok_listPapers:';
 const OWN_PROFILE_KEY_PREFIX = 'papertok_ownProfile:';
 const ONBOARDING_KEY_PREFIX = 'papertok_onboarding:';
+const CUSTOM_FEEDS_KEY_PREFIX = 'papertok_customFeeds:';
+const CUSTOM_FEEDS_STORAGE_BYTES = 131_072;
 const CUSTOM_FEED_DISMISSED_KEY_PREFIX = 'papertok_customFeedDismissed:';
 const PMF_SURVEY_KEY_PREFIX = 'papertok_pmfSurvey:';
+const AGENT_SETTINGS_KEY_PREFIX = 'papertok_agentSettings:';
+const AGENT_INTRO_KEY_PREFIX = 'papertok_agentIntro:';
+const EDITOR_DRAFTS_KEY_PREFIX = 'papertok_editorDrafts:';
 // The comments a reporter chose not to see, from when the app had comments.
 // Nothing writes it any more; sign-out still sweeps it so a list left in a
 // browser does not outlive the feature.
@@ -111,6 +120,20 @@ export function getOwnListsStorageKey(userId: string | null | undefined) {
   return `${OWN_LISTS_KEY_PREFIX}${encodeURIComponent(userId)}`;
 }
 
+export function getListOrderKey(uid: string, listId?: string) {
+  const key = `papertok_listOrder:${encodeURIComponent(uid)}`;
+  return listId === undefined ? key : `${key}:${encodeURIComponent(listId)}`;
+}
+
+export function readListOrder(uid: string, listId?: string) {
+  try {
+    const order: unknown = JSON.parse(localStorage.getItem(getListOrderKey(uid, listId)) ?? '[]');
+    return Array.isArray(order) ? order.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 function getListPapersStorageKey(userId: string) {
   return `${LIST_PAPERS_KEY_PREFIX}${encodeURIComponent(userId)}`;
 }
@@ -132,6 +155,10 @@ function isCachedPaper(value: unknown): value is Partial<Paper> & { id: string; 
   if (!Array.isArray(value.authors) || !value.authors.every(item => typeof item === 'string'
     || (isRecord(item) && typeof item.name === 'string'
       && ['id', 'orcid', 'fullName', 'affiliation'].every(key => item[key] === undefined || item[key] === null || typeof item[key] === 'string')))) return false;
+  if (value.institutions !== undefined && (!Array.isArray(value.institutions)
+    || !value.institutions.every(item => isRecord(item)
+      && ['id', 'displayName', 'display_name'].every(key => item[key] === undefined || typeof item[key] === 'string')
+      && (item.ror === undefined || item.ror === null || typeof item.ror === 'string')))) return false;
   if (value.primaryTopic !== undefined) {
     const topic = value.primaryTopic;
     if (!isRecord(topic) || typeof topic.id !== 'string'
@@ -242,7 +269,7 @@ export function readStoredLists(userId: string, storage?: ScopedStorage | null):
       && typeof entry.id === 'string' && entry.id
       && Array.isArray(entry.paperIds)
     ));
-    return lists.length > 0 ? lists : null;
+    return lists.length > 0 || (isDesktop() && parsed.length === 0) ? lists : null;
   } catch {
     return null;
   }
@@ -279,7 +306,7 @@ export function saveStoredLists(userId: string | undefined, lists: OwnList[] | n
       stored.push(entry);
     }
 
-    if (stored.length === 0) target.removeItem(key);
+    if (stored.length === 0 && (lists.length > 0 || !isDesktop())) target.removeItem(key);
     else target.setItem(key, JSON.stringify(stored));
   } catch {
     // A device that cannot store them just pays the read, as before.
@@ -337,10 +364,109 @@ export function saveStoredOnboarding(userId: string, state: { preferences?: unkn
   }
 }
 
+function customFeedsStorageKey(userId: string) {
+  return `${CUSTOM_FEEDS_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+/** The last confirmed feed definitions, so the Mac toolbar can render before Firestore answers. */
+export function readStoredCustomFeeds(userId: string, storage?: ScopedStorage | null): CustomFeed[] | null {
+  if (!userId) return null;
+  try {
+    const raw = getStorage(storage)?.getItem(customFeedsStorageKey(userId));
+    if (!raw || raw.length > CUSTOM_FEEDS_STORAGE_BYTES) return null;
+    const stored: unknown = JSON.parse(raw);
+    if (!Array.isArray(stored)) return null;
+    const feeds = parseCustomFeeds(stored);
+    return feeds.length === stored.length ? feeds : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredCustomFeeds(userId: string, feeds: CustomFeed[], storage?: ScopedStorage | null) {
+  if (!userId) return;
+  try {
+    const encoded = JSON.stringify(parseCustomFeeds(feeds));
+    const target = getStorage(storage);
+    const key = customFeedsStorageKey(userId);
+    if (encoded.length <= CUSTOM_FEEDS_STORAGE_BYTES) target?.setItem(key, encoded);
+    else target?.removeItem(key);
+  } catch {
+    // The current window still holds the answer when device storage is unavailable.
+  }
+}
+
 /** One key per account for the papers removed from each of its custom feeds (custom-feed-dismissed.ts). */
 export function getCustomFeedDismissedStorageKey(userId: string | null | undefined) {
   if (!userId) return null;
   return `${CUSTOM_FEED_DISMISSED_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+/** One key per account for how the reader set up their own agent on this Mac (agent-settings.ts). */
+export function getAgentSettingsStorageKey(userId: string | null | undefined) {
+  if (!userId) return null;
+  return `${AGENT_SETTINGS_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+/**
+ * One key per account for the Mac editor's unsaved edits to papers' LaTeX source
+ * (components/editor/editor-drafts.ts), so closing the reader does not lose them. Like the privacy
+ * notice's record, sign-out does not sweep it: a draft can be the only copy of an edit the Mac app
+ * could not save. Only that account reads it, and deleting the account removes it.
+ */
+export function getEditorDraftsStorageKey(userId: string | null | undefined) {
+  if (!userId) return null;
+  return `${EDITOR_DRAFTS_KEY_PREFIX}${encodeURIComponent(userId)}`;
+}
+
+/** Desktop layout preferences survive sign-out and are removed with the account. */
+const SIDEBAR_FOLDS = ['Editor', 'Lists', 'Recent'] as const;
+export type SidebarFold = typeof SIDEBAR_FOLDS[number];
+
+export function getSidebarFoldStorageKey(userId: string, section: SidebarFold) {
+  return `papertok_sidebar${section}Open:${encodeURIComponent(userId)}`;
+}
+
+function listViewKey(uid: string) {
+  return `papertok_listView:${encodeURIComponent(uid)}`;
+}
+
+export function readListRows(uid: string, storage?: Pick<Storage, 'getItem'>) {
+  try {
+    return (storage ?? globalThis.localStorage).getItem(listViewKey(uid)) === 'rows';
+  } catch {
+    return false;
+  }
+}
+
+export function saveListRows(uid: string, rows: boolean, storage?: Pick<Storage, 'setItem'>) {
+  try {
+    (storage ?? globalThis.localStorage).setItem(listViewKey(uid), rows ? 'rows' : 'grid');
+  } catch {
+    // Keep the current view usable when storage is disabled or full.
+  }
+}
+
+export function forgetDesktopViews(userId: string, storage?: Pick<Storage, 'removeItem'> | null) {
+  forgetOpenings(userId, storage);
+  try {
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    for (const section of SIDEBAR_FOLDS) target?.removeItem(getSidebarFoldStorageKey(userId, section));
+    target?.removeItem(listViewKey(userId));
+  } catch {
+    // Clearing the app's local storage removes these preferences too.
+  }
+}
+
+/**
+ * One key per account for the version of the agent announcement it was shown
+ * on this Mac (agent-intro.ts). Like the privacy notice's record, sign-out
+ * does not sweep it, so signing in again does not repeat the announcement;
+ * deleting the account removes it.
+ */
+export function getAgentIntroStorageKey(userId: string | null | undefined) {
+  if (!userId) return null;
+  return `${AGENT_INTRO_KEY_PREFIX}${encodeURIComponent(userId)}`;
 }
 
 /**
@@ -383,6 +509,7 @@ export function removeLegacySeenPaperIds(storage?: ScopedStorage | null, userId?
 }
 
 export function clearUserScopedStorage(userId: string | undefined, storage?: (ScopedStorage & Pick<Storage, 'key' | 'length'>) | null) {
+  if (userId) forgetOpenings(userId, storage);
   const target = getStorage(storage);
   if (!target || !userId) return;
   const encodedUserId = encodeURIComponent(userId);
@@ -394,10 +521,15 @@ export function clearUserScopedStorage(userId: string | undefined, storage?: (Sc
     getFollowStatsStorageKey(userId),
     getOwnListsStorageKey(userId),
     getListPapersStorageKey(userId),
+    getListOrderKey(userId),
+    desktopReadingKey(userId, 'notes'),
+    desktopReadingKey(userId, 'highlights'),
     getOwnProfileStorageKey(userId),
     getOnboardingStorageKey(userId),
     getCustomFeedDismissedStorageKey(userId),
+    customFeedsStorageKey(userId),
     getPmfSurveyStorageKey(userId),
+    getAgentSettingsStorageKey(userId),
     getLocalHiddenStorageKey(userId),
     LEGACY_LOCAL_HIDDEN_KEY,
     // The retired translation pilot (#581) remembered a language per account.
@@ -406,6 +538,7 @@ export function clearUserScopedStorage(userId: string | undefined, storage?: (Sc
     `papertok_following_updates_${safeUserId}`,
     `papertok_readingLibrary_${userId}`,
   ]);
+  const paperOrderPrefix = getListOrderKey(userId) + ':';
   const feedPrefix = `papertok_feed_snapshot_${encodedUserId}_`;
 
   try {
@@ -414,7 +547,7 @@ export function clearUserScopedStorage(userId: string | undefined, storage?: (Sc
       const key = target.key(index);
       if (key) keys.push(key);
     }
-    keys.filter(key => exactKeys.has(key) || key.startsWith(feedPrefix))
+    keys.filter(key => exactKeys.has(key) || key.startsWith(feedPrefix) || key.startsWith(paperOrderPrefix))
       .forEach(key => target.removeItem(key));
   } catch {
     // Cleanup must not prevent Firebase from ending the session.

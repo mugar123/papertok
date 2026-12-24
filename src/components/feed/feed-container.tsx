@@ -33,9 +33,14 @@ interface FeedContainerProps {
   /** The navbar tab this feed is; without it, the tab its scroll key names, if any. */
   tabPath?: string;
 }
-import { useRef, useEffect, useEffectEvent, useLayoutEffect, useCallback, useMemo, useReducer, useState, startTransition } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { useRef, useEffect, useContext, useEffectEvent, useLayoutEffect, useCallback, useMemo, useReducer, useState, startTransition } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { DesktopNavigationContext } from '../../context/desktop-navigation-context.ts';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useActivePage } from '../../hooks/use-active-page.ts';
+import { createPortal } from 'react-dom';
+import { ToolbarSlotContext } from '../../context/contexts.ts';
+import { useSimilarFeedState } from '../../hooks/use-similar-feed.ts';
 import { ArrowsClockwise, Check, Warning } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
@@ -45,6 +50,7 @@ import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 
 import useQuickSave from '../../hooks/use-quick-save.ts';
+import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import useWaitFocus from '../../hooks/use-wait-focus.ts';
 import { FeedRetryRefContext } from './feed-retry-context.ts';
 import PaperCard from './paper-card.tsx';
@@ -66,6 +72,10 @@ import { EmptyState } from '../ui/empty-state.tsx';
 import { FEED_DISPLAY_STATES, FEED_EMPTY, feedAtomVeilCopy, feedStatusText, feedTailState, firstLoadSettled, getFeedDisplayState, lastVisitNote, nextPageStatusText, showsLastVisit, refreshEndBeat, refreshStatusText, type RefreshEnd, type RefreshWatch } from '../../utils/feed-loading-state.ts';
 import { feedResumeMemory, forYouScrollKey } from '../../utils/feed-resume-memory.ts';
 import { SKIP_EXIT_MS, SKIP_RETURN_MS, skipExitSlot } from '../../utils/feed-skip-exit.ts';
+import useMediaQuery from '../../hooks/use-media-query.ts';
+import { bindFeedNavigation } from './feed-navigation.ts';
+import { bindFeedWheel } from './feed-wheel.ts';
+import { feedHeight } from './feed-height.ts';
 import { arrowKeyMovesFeed } from '../../utils/feed-arrow-keys.ts';
 import { pullStartFrom, pullTakesOver, pullProgress, pullTravelPx, pullOutcome } from '../../utils/feed-pull-to-refresh.ts';
 import { feedTabPathForSurface, tabSwipeTarget } from '../../utils/feed-tab-swipe.ts';
@@ -123,6 +133,15 @@ const PULL_LANDING_MS = 420;
 // recorrido). La cara se queda en «Actualizado» todo ese rato y sólo vuelve a
 // «Actualizar» cuando ya no se la ve.
 const PILL_EXIT_MS = 300;
+
+// Whether a modal outside the feed is open, so the feed's keys stand down. A
+// modal Base UI has hidden behind a newer one (`aria-hidden`) — the explorer's
+// paper overlay under the Similar layer — owns no keys.
+function modalOverFeed(feed: Element) {
+  if (feed.closest('[inert]')) return true;
+  return [...document.querySelectorAll('[aria-modal="true"]')]
+    .some(modal => !modal.contains(feed) && !modal.closest('[aria-hidden="true"]'));
+}
 // El relevo de caras de la píldora, y una sola regla: las dos caras NO se
 // leen a la vez.
 //
@@ -229,6 +248,12 @@ const ATOM_VEIL_VARIANTS: Variants = {
     ? { opacity: 1 }
     : { opacity: 0, transition: { duration: 0.42, ease: EASE_OUT_EXPO } }),
 };
+const LAUNCH_VEIL_VARIANTS: Variants = {
+  shown: { opacity: 1 },
+  gone: (heading: RefObject<HTMLElement | null>) => (holdsFocus(heading)
+    ? { opacity: 1 }
+    : { opacity: 0, transition: { duration: 0.3, ease: 'linear' } }),
+};
 const ATOM_VARIANTS = {
   shown: { opacity: 1, transform: 'translateY(0px) scale(1)' },
   gone: { opacity: 0, transform: 'translateY(-16px) scale(0.62)', transition: { duration: 0.36, ease: EASE_OUT_EXPO } },
@@ -318,15 +343,21 @@ function FeedLandmark({ landmark, className = 'feed-wrapper', nodeRef, status, s
  */
 export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, scrollKey: surfaceKey, landmark = null, tabPath: ownTabPath }: FeedContainerProps) {
   const feed = useFeed();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   // For You's place is the account's (forYouScrollKey).
+  const desktopNavigation = useContext(DesktopNavigationContext);
+  // In the Mac app Refresh is a button of the toolbar's for as long as this
+  // feed is the page on screen; one on its way out leaves it to the next.
+  const toolbarSlot = useContext(ToolbarSlotContext);
+  const onScreen = useActivePage();
+  const routeKey = useLocation().key;
   const scrollKey = surfaceKey ?? forYouScrollKey(user?.uid);
   const { trackEvent } = useAnalyticsConsent();
   const analyticsSurface = source?.surface || (scrollKey === 'following' ? 'following' : 'feed');
   const {
     trackPdfOpened,
     likedPaperIds, savedPaperIds, readPaperIds, interactionIdFor, toggleLike, markNotInterested, undoNotInterested, markAsRead, unmarkAsRead,
-    trackViewTime, trackSkip, trackSkips: trackSkippedPapers,
+    markPaperViewed, trackViewTime, trackSkip, trackSkips: trackSkippedPapers,
   } = feed;
   const papers = source ? source.papers : feed.papers;
   const loading = source ? source.loading : feed.loading;
@@ -336,10 +367,12 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     () => (source ? (source.loadMore || (() => false)) : feed.loadMore),
     [source, feed.loadMore],
   );
+  // Read off the context value so the call is not a method call on `feed` (a closure, no `this`).
+  const refreshOwnFeed = feed.refreshFeed;
   const refreshFeed = useCallback((attempt?: 'manual_retry') => {
     if (source) source.refresh?.();
-    else void feed.refreshFeed(attempt);
-  }, [source, feed.refreshFeed]);
+    else void refreshOwnFeed(attempt);
+  }, [source, refreshOwnFeed]);
   const isRefreshing = source ? Boolean(source.isRefreshing) : feed.isRefreshing;
   const dismissal = useMemo(() => dismissalFor(source, {
     hide: paper => { void markNotInterested(paper); },
@@ -354,7 +387,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   // would put the ending in front of papers the reader has not seen yet.
   const endCard = source?.endCard ?? null;
   const showEndCard = Boolean(endCard) && papers.length > 0 && !loading && !hasMore;
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
 
   const handleViewTime = useCallback((paper: Paper, seconds: number, surface?: string) => {
     source?.onPaperViewed?.(paper);
@@ -462,6 +495,12 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       });
     },
   );
+  // A refresh replaces a whole batch. On Mac, keep the visible card until
+  // the jump to the top, then grow the new batch in idle time as on entry.
+  const refreshingDesktop = Boolean(desktopNavigation) && isRefreshing;
+  if (refreshingDesktop && (mountWindow.lo > 0 || mountWindow.hi > MOUNT_WINDOW_RADIUS + 1)) {
+    setMountWindow(initialMountWindow({ total: papers.length }));
+  }
   // When this container mounted: the first growth of the window waits out the
   // page transition from here (feed-mount-window.ts says why). Stamped in an
   // effect, not during render — the clock is not a pure read — so `null`
@@ -486,7 +525,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     });
   }, [mountWindow, papers, scrollKey, activeIndex]);
   useEffect(() => {
-    if (mountWindowCovers(anchoredWindow, papers.length)) return undefined;
+    if (refreshingDesktop || mountWindowCovers(anchoredWindow, papers.length)) return undefined;
     // `requestIdleCallback` where it exists, so a chunk never lands inside a
     // frame the transition or a scroll needs; a short timeout elsewhere. The
     // idle wait itself starts once the page transition has had its time: a
@@ -514,7 +553,8 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
         retry = setTimeout(() => { handle = schedule(grow); }, SCROLL_IDLE_DELAY_MS);
         return;
       }
-      setMountWindow(growMountWindow(anchoredWindow, papers.length));
+      // Offscreen cards yield to input and navigation while React prepares them.
+      startTransition(() => setMountWindow(growMountWindow(anchoredWindow, papers.length)));
     };
     const timer = setTimeout(() => {
       handle = schedule(grow);
@@ -524,7 +564,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       clearTimeout(retry!);
       if (handle !== null) cancel(handle);
     };
-  }, [anchoredWindow, papers.length]);
+  }, [anchoredWindow, papers.length, refreshingDesktop]);
   const initialLoadStartedRef = useRef(false);
   const scrollIdleTimerRef = useRef<number | null>(null);
   const skipFlushTimerRef = useRef<number | null>(null);
@@ -543,11 +583,9 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   const returningRef = useRef<{ id: string; height: number; landed: boolean } | null>(null);
   const returnLandingTopRef = useRef<number | null>(null);
   const readAdvanceTimerRef = useRef<number | null>(null);
-  const getInteractionState = useCallback((paper: Paper) => ({
-    isLiked: likedPaperIds.has(interactionIdFor(paper)!),
-    isSaved: savedPaperIds.has(interactionIdFor(paper)!),
-    isRead: readPaperIds?.has(interactionIdFor(paper)!),
-  }), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
+  const getInteractionState = useCallback((paper: Paper) => interactionMarksOf(
+    paper, { liked: likedPaperIds, saved: savedPaperIds, read: readPaperIds }, interactionIdFor,
+  ), [interactionIdFor, likedPaperIds, readPaperIds, savedPaperIds]);
 
   const flushPendingSkips = useCallback(() => {
     const skipped = Array.from(pendingSkippedPapersRef.current.values());
@@ -589,7 +627,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     const slot = skipExitSlot({
       papers: papersRef.current,
       paperId,
-      cardHeight: feedRef.current?.clientHeight ?? 0,
+      cardHeight: feedRef.current ? feedHeight(feedRef.current) : 0,
     });
     // Nothing to animate — a card the list does not have, or a container that
     // has not been measured. The skip still happens, at once, as it always did.
@@ -662,7 +700,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   // the dismissal yet: dropping it is the whole undo.
   const handleUndoNotInterested = useCallback((paper: Paper) => {
     const container = feedRef.current;
-    const height = container?.clientHeight ?? 0;
+    const height = container ? feedHeight(container) : 0;
     // The toast outlives the page: with the feed gone (or not yet measured)
     // there is nothing to animate, and the mark is still taken back.
     if (!container || height <= 0) {
@@ -722,13 +760,38 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       el.style.scrollBehavior = 'auto'; // Force instant jump
       // Each snap item is one container height tall, so the card's index is
       // its offset; the raw offset only stands in when the height is unknown.
-      el.scrollTop = el.clientHeight > 0 ? index * el.clientHeight : saved.scrollTop;
+      const height = feedHeight(el);
+      el.scrollTop = height > 0 ? index * height : saved.scrollTop;
 
       requestAnimationFrame(() => {
         el.style.scrollBehavior = prevBehavior;
       });
     }
+    // A reload before the first scroll must resume this card, including index
+    // zero. A new webview has no session place and can skip its viewed cards.
+    resumeMemory.remember(scrollKey, {
+      scrollTop: feedRef.current?.scrollTop ?? saved.scrollTop,
+      index,
+      paperId: papers[index]?.id ?? null,
+    });
+    resumeMemory.persist(scrollKey);
   }, [papers, reportVisiblePaper, scrollKey]);
+
+  const hasPapers = papers.length > 0;
+  useEffect(() => {
+    if (!desktopNavigation || !feedNode || !hasPapers) return;
+    const visible = () => papersRef.current[Math.round(feedNode.scrollTop / feedHeight(feedNode))]?.id;
+    return desktopNavigation.feed(scrollKey, {
+      route: routeKey,
+      similar: analyticsSurface === 'similar',
+      visible,
+      find: id => papersRef.current.findIndex(paper => paper.id === id),
+      scroll: at => {
+        const top = at * feedHeight(feedNode);
+        if (Math.abs(feedNode.scrollTop - top) > 1) feedNode.scrollTo({ top, behavior: 'instant' });
+      },
+    });
+  }, [analyticsSurface, desktopNavigation, feedNode, hasPapers, routeKey, scrollKey]);
 
   useEffect(() => {
     if (loading) initialLoadStartedRef.current = true;
@@ -818,16 +881,13 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       (entries) => sentinel.report(entries[0].isIntersecting),
       {
         root,
-        // Two viewports of runway, not five: loadPapers' per-source fetch is
-        // capped at FEED_SOURCE_RENDER_BUDGET_MS (4 s, see feed-context.tsx),
-        // except the store request, whose 3.5 s deadline starts once the ID
-        // token is in hand, so a slow token refresh adds its own time. A
-        // typical reader spends far longer than that on
-        // two cards, so this still starts the next page well before the
-        // sentinel's own card is reached. If it ever isn't enough, the
-        // `loading && <SkeletonCard />` snap item below is the fallback, not a
-        // dead end. Five viewports only bought DOM bloat on mobile.
-        rootMargin: '0px 0px 200% 0px',
+        // Two full cards of runway ahead of the 100%-tall tail slot (so 300%
+        // below the viewport bottom): loadPapers' next-page main request waits
+        // up to 10 s when the Worker's 60 s auth cache or ranking cache is cold,
+        // and starting two cards before the tail keeps normal scrolling ahead
+        // of it. If a fast scroll still reaches the tail, the tail slot waits
+        // cleanly instead of cutting off at 3.5 s.
+        rootMargin: '0px 0px 300% 0px',
         threshold: 0,
       }
     );
@@ -839,9 +899,24 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     };
   }, [error, hasMore, loading, loadMore]);
 
-  // Wheel and trackpad scrolling stay entirely native. CSS scroll snapping
-  // keeps cards aligned without a non-passive listener blocking momentum
-  // scrolling, and nothing here listens to the wheel.
+  const navigationRef = useRef<ReturnType<typeof bindFeedNavigation> | null>(null);
+  useLayoutEffect(() => {
+    if (!desktopNavigation || !feedNode) return;
+    const wheel = bindFeedWheel(feedNode, () => navigationRef.current?.settle());
+    const navigation = bindFeedNavigation(feedNode, () => clearTimeout(readAdvanceTimerRef.current!), wheel);
+    navigationRef.current = navigation;
+    return () => {
+      wheel.disconnect();
+      navigation.disconnect();
+      navigationRef.current = null;
+    };
+  }, [desktopNavigation, feedNode]);
+
+  const scrollToCard = useCallback((container: HTMLElement, index: number) => {
+    if (container !== feedRef.current) return;
+    if (navigationRef.current) return navigationRef.current.move(index, prefersReducedMotion);
+    container.scrollTo({ top: index * feedHeight(container), behavior: prefersReducedMotion ? 'instant' : 'smooth' });
+  }, [prefersReducedMotion]);
 
   useEffect(() => {
     if (!feedNode) return undefined;
@@ -854,30 +929,24 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const container = feedRef.current;
-      if (!container) return;
+      if (!container || (desktopNavigation && (e.defaultPrevented || !onScreen || isRefreshing))) return;
 
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         const activeTarget = e.target instanceof Element ? e.target : null;
-        // A modal Base UI has hidden behind a newer one (`aria-hidden`) — the
-        // explorer's paper overlay under the Similar layer — owns no keys.
-        const hasOpenModal = [...document.querySelectorAll('[aria-modal="true"]')]
-          .some(modal => !modal.contains(container) && !modal.closest('[aria-hidden="true"]'));
-        if (!arrowKeyMovesFeed({ target: activeTarget, key: e.key, feed: container }) || hasOpenModal) return;
+        // An expanded abstract keeps the arrows while focused, just as it
+        // keeps the wheel. A panel on a card already left must not trap them.
+        if (desktopNavigation && activeTarget?.closest('.pc--visible .pc-abstract--open')) return;
+        if (!arrowKeyMovesFeed({ target: activeTarget, key: e.key, feed: container }) || modalOverFeed(container)) return;
 
         e.preventDefault();
         const direction = e.key === 'ArrowDown' ? 1 : -1;
-        const cardHeight = container.clientHeight;
-        const currentScroll = container.scrollTop;
-        const currentIndex = Math.round(currentScroll / cardHeight);
-        const nextIndex = currentIndex + direction;
-
         const itemCount = papers.length + (loading || tail === 'failed' ? 1 : 0) + (showEndCard ? 1 : 0);
-        if (nextIndex >= 0 && nextIndex < itemCount) {
-          // Smooth, as the browser's own arrow scroll is when a focused
-          // control leaves the key to it: an instant jump here made the same
-          // key move the feed two different ways depending on focus.
-          container.scrollTo({ top: nextIndex * cardHeight, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
-        }
+        if (navigationRef.current) return navigationRef.current.step(direction, e.repeat, itemCount, prefersReducedMotion);
+        const height = feedHeight(container);
+        if (!height) return;
+        const current = Math.round(container.scrollTop / height);
+        const nextIndex = current + direction;
+        if (nextIndex >= 0 && nextIndex < itemCount) scrollToCard(container, nextIndex);
       }
     };
 
@@ -893,7 +962,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [papers.length, loading, tail, showEndCard, feedNode, prefersReducedMotion]);
+  }, [desktopNavigation, onScreen, isRefreshing, papers.length, loading, tail, showEndCard, feedNode, scrollToCard, prefersReducedMotion]);
 
   const handleRetry = useCallback(() => {
     refreshFeed('manual_retry');
@@ -905,6 +974,27 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     if (isRefreshing) return;
     refreshFeed();
   }, [isRefreshing, refreshFeed]);
+
+  const hasRefresh = papers.length > 0 && (!source || Boolean(source.refresh));
+  // ⌘R, Safari's Reload, presses the Mac toolbar's Refresh, and only while
+  // that button is there to see: not while Similar papers covers the feed (the
+  // toolbar then offers Return to feed), a modal is open or a menu or popup
+  // has focus, whose card the new papers would pull from under it.
+  const similarOpen = Boolean(useSimilarFeedState()?.similar);
+  const refreshShortcut = Boolean(toolbarSlot) && onScreen && hasRefresh && !similarOpen;
+  const pressRefreshShortcut = useEffectEvent(() => handleRefreshPill());
+  useEffect(() => {
+    if (!refreshShortcut) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'r') return;
+      const feed = feedRef.current;
+      if (event.defaultPrevented || !feed || modalOverFeed(feed) || document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')) return;
+      event.preventDefault();
+      if (!event.repeat) pressRefreshShortcut();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [refreshShortcut]);
 
   // The pull's progress goes to the WRAPPER, not to the pill: the papers
   // follow the finger too, and the wrapper is the one ancestor both they and
@@ -1060,21 +1150,18 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     // nothing to confirm and no reason to move them on.
     if (!user) return;
     const container = feedRef.current;
-    const height = container?.clientHeight ?? 0;
+    const height = container ? feedHeight(container) : 0;
     const indexOfPaper = () => papersRef.current.findIndex(item => item.id === paper.id);
     const index = indexOfPaper();
     const canAdvance = !!container && index >= 0 && height > 0
-      && (index + 1) * height <= container.scrollHeight - height;
-    const isOnCard = (card: number) => !!container && Math.round(container.scrollTop / height) === card;
-    const scrollToCard = (card: number) => container?.scrollTo({
-      top: card * height,
-      behavior: prefersReducedMotion ? 'auto' : 'smooth',
-    });
+      && (index + 1) * height <= container.scrollHeight - height + 1;
+    const isOnCard = (card: number) => container && feedRef.current === container
+      && (navigationRef.current?.destination ?? Math.round(container.scrollTop / feedHeight(container))) === card;
     clearTimeout(readAdvanceTimerRef.current!);
     if (canAdvance) {
       readAdvanceTimerRef.current = setTimeout(() => {
         // The reader scrolled away during the beat: their scroll wins.
-        if (isOnCard(index)) scrollToCard(index + 1);
+        if (isOnCard(index)) scrollToCard(container, index + 1);
       }, READ_ADVANCE_DELAY_MS);
     }
     toast('Marked as read', {
@@ -1084,11 +1171,11 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
           clearTimeout(readAdvanceTimerRef.current!);
           void unmarkAsRead(paper);
           const at = indexOfPaper();
-          if (canAdvance && at >= 0 && isOnCard(at + 1)) scrollToCard(at);
+          if (canAdvance && at >= 0 && isOnCard(at + 1)) scrollToCard(container, at);
         },
       },
     });
-  }, [markAsRead, prefersReducedMotion, unmarkAsRead, user]);
+  }, [markAsRead, scrollToCard, unmarkAsRead, user]);
   useEffect(() => () => clearTimeout(readAdvanceTimerRef.current!), []);
 
   /**
@@ -1118,13 +1205,11 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
    */
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const container = event.currentTarget;
-    const index = container.clientHeight > 0
-      ? Math.round(container.scrollTop / container.clientHeight)
-      : 0;
+    const height = desktopNavigation ? feedHeight(container) : container.clientHeight;
+    const index = height > 0 ? Math.round(container.scrollTop / height) : 0;
     // Fires on every scroll event, but useState bails out of re-rendering
     // when the value is unchanged (Object.is), so every tick that doesn't
     // cross a card boundary is a no-op here.
-    //
     startTransition(() => setActiveIndex(index));
     const paperId = papersRef.current[index]?.id || resumeMemory.get(scrollKey).paperId;
     resumeMemory.remember(scrollKey, {
@@ -1142,14 +1227,24 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       container.classList.remove('feed-container--scrolling');
       // One storage write per settled scroll, not one per scroll event.
       resumeMemory.persist(scrollKey);
+      if (desktopNavigation && container.isConnected) {
+        const settledHeight = feedHeight(container);
+        if (!settledHeight) return;
+        const at = Math.round(container.scrollTop / settledHeight);
+        const paper = papersRef.current[at];
+        if (paper && Math.abs(container.scrollTop - at * settledHeight) <= 1) {
+          desktopNavigation.card(scrollKey, paper.id);
+        }
+      }
     }, SCROLL_IDLE_DELAY_MS);
 
     if (pendingSkippedPapersRef.current.size > 0) {
       schedulePendingSkipFlush();
     }
-  }, [reportVisiblePaper, schedulePendingSkipFlush, scrollKey]);
+  }, [desktopNavigation, reportVisiblePaper, schedulePendingSkipFlush, scrollKey]);
 
   const displayState = getFeedDisplayState({
+    sessionPending: Boolean(desktopNavigation && !source && authLoading),
     hasPapers: papers.length > 0,
     loading,
     error,
@@ -1162,8 +1257,19 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
     hasSourceEmptyState: Boolean(source?.emptyState),
   });
   const atomVeil = feedAtomVeilCopy({ displayState, loading, isRefreshing, autoRetryPending });
+  // The veil's element while it is in the page, through its exit and until
+  // it unmounts, also when the feed gives way to the error or empty state
+  // midway. The feed under it is inert meanwhile, so the keyboard cannot
+  // reach the container or a card the veil still covers (ENG-175).
+  const [veilElement, setVeilElement] = useState<HTMLDivElement | null>(null);
+  // Keep the first status through the crossfade so even a cache hit spans
+  // the live region's settling time. Errors and empty states have no exit.
+  const [launching, endLaunch] = useState(() => Boolean(atomVeil && desktopNavigation && !source && authLoading));
+  if (launching && !atomVeil && (!veilElement || !papers.length)) endLaunch(false);
+  const checkingSession = launching && (authLoading || !user);
   const lastVisit = source ? null : feed.lastVisit;
-  const feedStatus = feedStatusText({ refreshStatus, veil: atomVeil !== null, lastVisit });
+  const feedStatus = launching ? 'Gathering papers…'
+    : feedStatusText({ refreshStatus, veil: atomVeil !== null, lastVisit });
   const lastVisitShown = lastVisitNote(lastVisit);
   // A new stretch of the last visit's cards starts with nothing asked.
   if (askedUnderLastVisit && !showsLastVisit(lastVisit)) setAskedUnderLastVisit(false);
@@ -1178,11 +1284,6 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   // so the focus moves on.
   const veilHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const [, veilLeft] = useReducer((exits: number) => exits + 1, 0);
-  // The veil's element while it is in the page, through its exit and until
-  // it unmounts, also when the feed gives way to the error or empty state
-  // midway. The feed under it is inert meanwhile, so the keyboard cannot
-  // reach the container or a card the veil still covers (ENG-175).
-  const [veilElement, setVeilElement] = useState<HTMLDivElement | null>(null);
   // A refresh under the veil has no cards to dip: the veil already covers
   // it, and the cards it leaves over must be whole when a retry's focus lands
   // on them. Kept until the refresh ends, which can come after the veil has
@@ -1201,6 +1302,17 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   // waits on the tail, then returns to Try again if that page fails too, or
   // goes to the card the reader is on, which the page now fills.
   const tailRef = useRef<HTMLDivElement | null>(null);
+  // The next-page sentinel preloads two cards ahead. Its off-screen
+  // SVG should not force style and layout on every frame of the paper.
+  const watchTail = useCallback((slot: HTMLDivElement | null) => {
+    if (!slot || !desktopNavigation || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      const row = entries.at(-1);
+      if (row) slot.toggleAttribute('data-offscreen', !row.isIntersecting || !row.intersectionRatio);
+    }, { root: feedNode, threshold: 0.001 });
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [desktopNavigation, feedNode]);
   const tailRetryRef = useWaitFocus(
     () => (loading ? tailRef.current : null),
     () => feedRef.current?.children[activeIndex]?.querySelector<HTMLElement>(CARD_CONTROL) ?? null,
@@ -1429,59 +1541,71 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   const refreshLabels = { refreshing: 'Refreshing…', done: 'Updated', failed: 'Not updated', idle: 'Refresh' };
   const refreshLabel = refreshLabels[refreshPhase];
   const faceMotion = refreshFaceMotion(refreshPhase, prefersReducedMotion);
-  return (
-    <FeedLandmark nodeRef={setSwipeNode} status={feedStatus} statusSaidBy={atomVeil ? veilHeadingRef : null} landmark={landmark}>
-      {papers.length > 0 && (!source || source.refresh) && (
-        <button
-          type="button"
-          ref={refreshPillRef}
-          className={`feed-refresh${refreshPillHover || isRefreshing || refreshEnd ? ' is-visible' : ''}${isRefreshing ? ' is-refreshing' : ''}`}
-          onClick={handleRefreshPill}
-          onFocus={(event) => setRefreshPillFocused(event.currentTarget.matches(':focus-visible'))}
-          onBlur={() => setRefreshPillFocused(false)}
-          aria-disabled={isRefreshing || undefined}
-          aria-busy={isRefreshing || undefined}
-        >
-          <span className="feed-refresh-face">
-            {/* El medidor. Lleva todas las etiquetas apiladas e invisibles, y
-                es lo único que decide el ancho de la píldora: con una caja
-                quieta las caras sólo se cruzan, sin que nada se mueva de
-                sitio. Antes lo hacía un `layout` de framer sobre la cara, y
-                como la píldora va centrada (`left: 50%` + `translate: -50%`)
-                su propia caja se re-centraba en el mismo fotograma sin estar
-                animada: de ahí el texto yéndose a la izquierda, volviendo, y
-                yéndose otra vez al acabar el refresco. */}
-            <span className="feed-refresh-gauge" aria-hidden="true">
-              {Object.values(refreshLabels).map((label) => (
-                <span key={label} className="feed-refresh-content">
-                  <ArrowsClockwise size={14} aria-hidden="true" />
-                  <span className="feed-refresh-label">{label}</span>
-                </span>
-              ))}
+  // In the Mac toolbar the button is its icon alone, as a Mac toolbar's are:
+  // the words stay as its name and the tooltip says the shortcut.
+  const refreshIconSize = toolbarSlot ? 17 : 14;
+  const refreshLabelClass = `feed-refresh-label${toolbarSlot ? ' visually-hidden' : ''}`;
+  const refreshButton = hasRefresh && (
+    <button
+      type="button"
+      ref={refreshPillRef}
+      className={`feed-refresh${toolbarSlot ? ' feed-refresh--toolbar navbar-toolbar-btn' : ''}${refreshPillHover || isRefreshing || refreshEnd ? ' is-visible' : ''}${isRefreshing ? ' is-refreshing' : ''}`}
+      title={toolbarSlot ? 'Refresh (⌘R)' : undefined}
+      aria-keyshortcuts={toolbarSlot ? 'Meta+R' : undefined}
+      onClick={handleRefreshPill}
+      onFocus={(event) => setRefreshPillFocused(event.currentTarget.matches(':focus-visible'))}
+      onBlur={() => setRefreshPillFocused(false)}
+      aria-disabled={isRefreshing || undefined}
+      aria-busy={isRefreshing || undefined}
+    >
+      <span className="feed-refresh-face">
+        {/* El medidor. Lleva todas las etiquetas apiladas e invisibles, y
+            es lo único que decide el ancho de la píldora: con una caja
+            quieta las caras sólo se cruzan, sin que nada se mueva de
+            sitio. Antes lo hacía un `layout` de framer sobre la cara, y
+            como la píldora va centrada (`left: 50%` + `translate: -50%`)
+            su propia caja se re-centraba en el mismo fotograma sin estar
+            animada: de ahí el texto yéndose a la izquierda, volviendo, y
+            yéndose otra vez al acabar el refresco. */}
+        <span className="feed-refresh-gauge" aria-hidden="true">
+          {Object.values(refreshLabels).map((label) => (
+            <span key={label} className="feed-refresh-content">
+              <ArrowsClockwise size={refreshIconSize} aria-hidden="true" />
+              <span className={refreshLabelClass}>{label}</span>
             </span>
-            <AnimatePresence initial={false}>
-              <motion.span
-                key={refreshPhase}
-                className="feed-refresh-content"
-                initial={faceMotion.initial}
-                animate={faceMotion.animate}
-                exit={faceMotion.exit}
-              >
-                {refreshPhase === 'done' && <Check size={14} aria-hidden="true" />}
-                {refreshPhase === 'failed' && <Warning size={14} aria-hidden="true" />}
-                {(refreshPhase === 'refreshing' || refreshPhase === 'idle') && (
-                  <ArrowsClockwise
-                    size={14}
-                    aria-hidden="true"
-                    className={`feed-refresh-icon${refreshPhase === 'refreshing' ? ' feed-refresh-icon--spinning' : ''}`}
-                  />
-                )}
-                <span className="feed-refresh-label">{refreshLabel}</span>
-              </motion.span>
-            </AnimatePresence>
-          </span>
-        </button>
-      )}
+          ))}
+        </span>
+        <AnimatePresence initial={false}>
+          <motion.span
+            key={refreshPhase}
+            className="feed-refresh-content"
+            initial={faceMotion.initial}
+            animate={faceMotion.animate}
+            exit={faceMotion.exit}
+          >
+            {refreshPhase === 'done' && <Check size={refreshIconSize} aria-hidden="true" />}
+            {refreshPhase === 'failed' && <Warning size={refreshIconSize} aria-hidden="true" />}
+            {(refreshPhase === 'refreshing' || refreshPhase === 'idle') && (
+              <ArrowsClockwise
+                size={refreshIconSize}
+                aria-hidden="true"
+                className={`feed-refresh-icon${refreshPhase === 'refreshing' ? ' feed-refresh-icon--spinning' : ''}`}
+              />
+            )}
+            <span className={refreshLabelClass}>{refreshLabel}</span>
+          </motion.span>
+        </AnimatePresence>
+      </span>
+    </button>
+  );
+  return (
+    <FeedLandmark
+      nodeRef={setSwipeNode}
+      status={feedStatus}
+      statusSaidBy={atomVeil ? veilHeadingRef : null}
+      landmark={checkingSession && landmark ? { label: 'PaperTok', heading: 'Welcome' } : landmark}
+    >
+      {toolbarSlot ? onScreen && createPortal(refreshButton, toolbarSlot) : refreshButton}
       {/* The status region already speaks these words; this is their
           visible copy, so it is hidden from screen readers (ENG-188). */}
       {lastVisitShown && papers.length > 0 && (
@@ -1495,11 +1619,12 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       <div
         className={`feed-container${isRefreshing && !refreshUnderVeil ? ' feed-container--refreshing' : ''}`}
         ref={attachFeed}
+        tabIndex={desktopNavigation ? -1 : undefined}
         onScroll={handleScroll}
         inert={veilElement !== null}
       >
         {papers.map((paper, index) => (
-          !inMountWindow(anchoredWindow, index) ? (
+          !inMountWindow(anchoredWindow, index) && !(refreshingDesktop && index === activeIndex) ? (
             // Outside the mount window: a full-height slot, so the scroll
             // extent and the snap points are already those of the finished
             // feed. It becomes a card when the window reaches it.
@@ -1507,6 +1632,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
           ) : (
           <div
             key={paper.id}
+            {...(desktopNavigation && { role: 'article', 'aria-label': paper.title, tabIndex: -1 })}
             className={`feed-snap-item${skipExit?.id === paper.id ? ' feed-snap-item--leaving' : ''}${returning?.id === paper.id ? ` feed-snap-item--returned${returning.landed ? '' : ' feed-snap-item--returning'}` : ''}${readPaperIds?.has(interactionIdFor(paper)!) ? ' feed-snap-item--read' : ''}`}
             style={skipExit?.id === paper.id
               ? { top: `${skipExit.top}px`, height: `${skipExit.height}px` }
@@ -1515,14 +1641,13 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
           >
             <PaperCard
               paper={paper}
-              isLiked={likedPaperIds.has(interactionIdFor(paper)!)}
-              isSaved={savedPaperIds.has(interactionIdFor(paper)!)}
-              isRead={readPaperIds?.has(interactionIdFor(paper)!)}
+              {...getInteractionState(paper)}
               onLike={toggleLike}
               onNotInterested={handleNotInterested}
               notInterestedHint={dismissal.hint}
               onMarkAsRead={handleMarkAsRead}
               onUnmarkAsRead={unmarkAsRead}
+              markPaperViewed={markPaperViewed}
               trackViewTime={handleViewTime}
               trackSkip={handleSkip}
               onOpenPdf={handleOpenPdf}
@@ -1532,14 +1657,6 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
               analyticsSurface={analyticsSurface}
               position={index + 1}
               abstractLoading={Boolean(loadingAbstractIds?.has(paper.id))}
-              // The scroll hint belongs to the first card only, and this prop is
-              // the only thing that decides it now: a
-              // `.feed-snap-item:not(:first-child) .pc-scroll-hint { display:
-              // none }` CSS rule used to do the same job by DOM position, which
-              // meant every other mounted card still rendered the hint and
-              // relied on that rule (and, off screen, on `content-visibility`)
-              // to keep it invisible. That rule is gone — first-card-only is
-              // decided here, once, instead of being re-derived in CSS.
               hideScrollHint={index !== 0}
             />
           </div>
@@ -1565,7 +1682,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
             (feedTailState): the same element, so its status region speaks
             the failure. */}
         {tail && (
-          <div key={`tail-${papers.length}`} className="feed-snap-item feed-snap-item--tail">
+          <div key={`tail-${papers.length}`} ref={watchTail} className="feed-snap-item feed-snap-item--tail">
             {/* Where Try again's focus waits (tailRetryRef); never a tab stop. */}
             <div ref={tailRef} className="feed-tail" tabIndex={-1}>
               <div className="atom-loader feed-tail-atom" aria-hidden="true">
@@ -1614,24 +1731,23 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
             key="atom-veil"
             ref={setVeilElement}
             className="feed-empty feed-empty--veil"
-            variants={prefersReducedMotion ? ATOM_VEIL_REDUCED_VARIANTS : ATOM_VEIL_VARIANTS}
+            data-launch={launching || undefined}
+            variants={launching ? LAUNCH_VEIL_VARIANTS : prefersReducedMotion ? ATOM_VEIL_REDUCED_VARIANTS : ATOM_VEIL_VARIANTS}
             initial={false}
             animate="shown"
             exit="gone"
           >
-            <motion.div className="atom-loader" aria-hidden="true" variants={prefersReducedMotion ? undefined : ATOM_VARIANTS}>
+            <motion.div className="atom-loader" aria-hidden="true" variants={launching || prefersReducedMotion ? undefined : ATOM_VARIANTS}>
               <Petri pose="flask" className="petri-loader" />
             </motion.div>
-            <motion.div className="feed-empty-copy" variants={prefersReducedMotion ? undefined : ATOM_COPY_VARIANTS}>
+            <motion.div className="feed-empty-copy" variants={launching || prefersReducedMotion ? undefined : ATOM_COPY_VARIANTS}>
               {/* Where a retry button's focus waits (useWaitFocus); never a tab stop. */}
               <h2 ref={veilHeadingRef} tabIndex={-1}>
-                {atomVeil === 'gathering'
+                {launching ? feedStatus : atomVeil === 'gathering'
                   ? ('Gathering papers...')
                   : ('Searching for discoveries...')}
               </h2>
-              <p>
-                {'Connecting to scientific sources to bring you the latest research'}
-              </p>
+              {!launching && <p>Connecting to scientific sources to bring you the latest research</p>}
             </motion.div>
           </motion.div>
         )}

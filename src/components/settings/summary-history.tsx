@@ -1,10 +1,12 @@
+import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
 import type { SummaryHistoryCursor, SummaryHistoryPage, SummaryHistoryRow } from '../../services/saved-summary-service.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowClockwise, CircleNotch } from '@phosphor-icons/react';
 import { useLanguage } from '../../context/language-context.tsx';
-import { useOverlayHistory } from '../../hooks/use-overlay-history.ts';
-import { listSummaryHistory, summaryHistoryPaper } from '../../services/saved-summary-service.ts';
+import { useOverlayHistory, useOverlayState } from '../../hooks/use-overlay-history.ts';
+import { knownSummaryHistory, listSummaryHistory, rememberSummaryHistory, summaryHistoryOnTheWay, summaryHistoryPaper } from '../../services/saved-summary-service.ts';
 import { isReadTimeout } from '../../utils/bounded-read.ts';
+import { ContextMenuCopy } from '../ui/context-menu.tsx';
 import { ListRow } from '../lists/list-row.tsx';
 import ScientificText from '../scientific-text.ts';
 import { Button } from '../ui/button.tsx';
@@ -37,22 +39,29 @@ const COPY = {
  * another account starts from an empty list and a page still in flight for
  * the previous one is aborted with it.
  */
+const summaryTarget = new DesktopOverlayTarget<SummaryHistoryRow>();
+
 export default function SummaryHistory({ uid }: { uid: string }) {
   const { locale } = useLanguage();
-  const [rows, setRows] = useState<SummaryHistoryRow[]>([]);
-  const [cursor, setCursor] = useState<SummaryHistoryCursor>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [status, setStatus] = useState<'loading' | 'stalled' | 'ready' | 'error'>('loading');
+  // The first page as Settings read it ahead, or as this list last showed it:
+  // the list is there on arrival, and the read below replaces it quietly.
+  const [known] = useState(() => knownSummaryHistory(uid));
+  const [rows, setRows] = useState<SummaryHistoryRow[]>(known?.rows ?? []);
+  const [cursor, setCursor] = useState<SummaryHistoryCursor>(known?.cursor ?? null);
+  const [hasMore, setHasMore] = useState(known?.hasMore ?? false);
+  const [status, setStatus] = useState<'loading' | 'stalled' | 'ready' | 'error'>(known ? 'ready' : 'loading');
   const [moreStatus, setMoreStatus] = useState<'idle' | 'loading' | 'stalled' | 'error'>('idle');
   const [attempt, setAttempt] = useState(0);
   const [announcement, setAnnouncement] = useState('');
-  const [openRow, setOpenRow] = useState<SummaryHistoryRow | null>(null);
+  const [openRow, setOpenRow, reopen] = useOverlayState(summaryTarget);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const focusRowRef = useRef<number | null>(null);
   const moreRef = useRef<AbortController | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const retryRef = useRef<HTMLButtonElement | null>(null);
+  // "Show more" was pressed: a first page that answers after it no longer replaces what is shown.
+  const extended = useRef(false);
 
   // A first page that outlasts its read budget says so and keeps trying; the
   // answer still fills the list when it arrives (as on the Lists page).
@@ -60,6 +69,8 @@ export default function SummaryHistory({ uid }: { uid: string }) {
     const controller = new AbortController();
     const show = (page: SummaryHistoryPage) => {
       if (controller.signal.aborted) return;
+      rememberSummaryHistory(uid, page);
+      if (extended.current) return;
       // A late page takes the stalled note's Try again away; focus on it stays
       // in the section, on the heading.
       if (retryRef.current && document.activeElement === retryRef.current) headingRef.current?.focus();
@@ -68,13 +79,23 @@ export default function SummaryHistory({ uid }: { uid: string }) {
       setHasMore(page.hasMore);
       setStatus('ready');
     };
-    listSummaryHistory(uid, { signal: controller.signal, onLateResult: show }).then(show, (error) => {
+    const read = () => listSummaryHistory(uid, { signal: controller.signal, onLateResult: show });
+    // Opened before the read ahead answered: its page is the one to wait for, not a second read beside it.
+    const ahead = attempt === 0 && !known ? summaryHistoryOnTheWay(uid) : undefined;
+    const afterAhead = (page: SummaryHistoryPage | null) => {
+      if (page) return page;
+      // The read ahead used up its own wait without an answer: say so, with Try again, while this one asks.
+      if (!controller.signal.aborted) setStatus('stalled');
+      return read();
+    };
+    (ahead ? ahead.then(afterAhead) : read()).then(show, (error) => {
       if (controller.signal.aborted) return;
       console.warn('Could not list the saved summaries', error);
-      setStatus(isReadTimeout(error) ? 'stalled' : 'error');
+      // Behind a list already shown the failed read costs nothing on screen; Try again reports its own.
+      setStatus(current => (current === 'ready' ? current : isReadTimeout(error) ? 'stalled' : 'error'));
     });
     return () => controller.abort();
-  }, [uid, attempt]);
+  }, [uid, attempt, known]);
 
   useEffect(() => () => moreRef.current?.abort(), []);
 
@@ -89,6 +110,8 @@ export default function SummaryHistory({ uid }: { uid: string }) {
 
   const loadMore = async () => {
     if (moreStatus === 'loading') return;
+    // From here the next page follows the cursor on screen, so a first page that answers late is not shown.
+    extended.current = true;
     // A retry replaces a page that is still being asked for.
     moreRef.current?.abort();
     const controller = new AbortController();
@@ -143,8 +166,8 @@ export default function SummaryHistory({ uid }: { uid: string }) {
   const requestReaderClose = useCallback(() => {
     if (readerCloseRef.current) readerCloseRef.current();
     else setOpenRow(null);
-  }, []);
-  useOverlayHistory(Boolean(openRow), requestReaderClose, 'reader');
+  }, [setOpenRow]);
+  useOverlayHistory(Boolean(openRow), requestReaderClose, 'reader', reopen);
   const readerPaper = useMemo(() => (openRow ? summaryHistoryPaper(openRow) : null), [openRow]);
 
   const formatDate = useMemo(() => {
@@ -189,6 +212,7 @@ export default function SummaryHistory({ uid }: { uid: string }) {
                 key={row.id}
                 role="listitem"
                 titleLang="en"
+                menuItems={() => <ContextMenuCopy value={row.title}>Copy title</ContextMenuCopy>}
                 title={(
                   <>
                     <ScientificText>{row.title}</ScientificText>

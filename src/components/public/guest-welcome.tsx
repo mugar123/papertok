@@ -1,9 +1,8 @@
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps, MouseEvent, ReactNode } from 'react';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowRight,
   BookmarkSimple,
@@ -15,6 +14,7 @@ import {
   Sparkle,
   UserPlus,
 } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { Button } from '../ui/button.tsx';
 import { GithubMark } from '../ui/github-mark.tsx';
@@ -24,47 +24,24 @@ import { useProviderSignIn } from './use-provider-sign-in.ts';
 import { CollisionNote, PreparingNote, ProviderSpinner } from './provider-sign-in.tsx';
 import Petri from '../onboarding/petri.tsx';
 import PetriStamp from '../onboarding/petri-stamp.tsx';
-import { normalizeGuestAreas, normalizeGuestTopics, saveGuestInterests } from '../../utils/guest-interests.ts';
+import { clearGuestInterests, normalizeGuestAreas, normalizeGuestTopics, saveGuestInterests } from '../../utils/guest-interests.ts';
 import { institutionDomainOf } from '../../utils/institution-domain.ts';
-import { DigestPreview, LibraryPreview, WelcomeReadingChoice, WelcomeInboxChoice, WelcomeProjectSupport, WelcomeUniversityChoice } from './guest-welcome-preferences.tsx';
+import { DigestPreview, LibraryPreview, WelcomeReadingChoice, WelcomeInboxChoice, WelcomeUniversityChoice } from './guest-welcome-preferences.tsx';
 import { AreaPicker, SubtopicsPicker, WelcomeCopy, WelcomeShell } from './welcome-shell.tsx';
+import useWelcomeStep from './use-welcome-step.ts';
 import PrivacyPopover from './privacy-popover.tsx';
 import Stars from './stars.tsx';
-import { DIGEST_CONSENT_FROM_SIGNUP } from '../../utils/digest-consent.ts';
 import './guest-welcome.css';
 
-// The first thing a visitor sees: a page, not a sheet over a feed they have
-// not read yet — and an app's first screens, not a landing page. One column,
-// one idea per screen, and the way forward centred at the foot: the button,
-// with back and skip as bare icons either side of it and the progress dots
-// over it. The intro covers what PaperTok is, what you do in it (its three
-// gestures side by side, arriving one after another), and which areas to
-// build the first feed from. Reading, the optional email digest, the optional
-// university email and project support follow in the same layout. The areas have to be answered; the first
-// two screens can skip there. There is no feed without an account: the last
-// screen stores the answer and opens the sign-up, and the account onboarding
-// adopts it (OnboardingFlow). The bar offers Sign in on every screen too:
-// someone onboarded on another device goes straight to their account instead
-// of answering again.
-// It offers Privacy too, so analytics can be turned off before anything else.
-//
-// The first screen is the landing page: the hero centred on the paper with its
-// own way forward, three engravings in the corners and a few stars as it opens.
-//
-// Motion is decorative and runs once: every sequence, the stars included,
-// settles inside five seconds and then holds still, so nothing moves beside
-// the copy for longer than WCAG 2.2.2 allows without a pause control. With
-// motion refused, each illustration is drawn in its final state and no star
-// is drawn at all.
+// The final step saves these answers before sign-up so OnboardingFlow can
+// adopt them. Returning readers can sign in from any step.
+// Each illustration plays once and stops within five seconds (WCAG 2.2.2).
+// Keyboard navigation and Reduce Motion show the final drawings immediately.
 
-const STEPS = ['welcome', 'how', 'topics', 'subtopics', 'reading', 'inbox', 'university', 'support'];
+const STEPS = ['welcome', 'how', 'topics', 'subtopics', 'reading', 'inbox', 'university'] as const;
 const STEP_PETRI: Partial<Record<string, ComponentProps<typeof Petri>['pose']>> = { how: 'welcome', topics: 'flask', reading: 'reading' };
 // Where the intro's skip lands: the question, not past it.
 const TOPICS_INDEX = STEPS.indexOf('topics');
-
-// How far apart the three gestures arrive. Each one's illustration starts as
-// it lands, so the last is done by about 4.2s: inside the five seconds.
-const BEAT_STAGGER_MS = 900;
 
 const COPY = {
   en: {
@@ -121,151 +98,73 @@ const COPY = {
       kicker: 'Your university',
       title: 'Do you read through a university library?',
       lede: 'Papers behind a paywall often open through your library.',
-      cta: 'Continue',
-      invalid: 'Enter a full university email, like name@university.edu.',
-    },
-    support: {
-      kicker: 'Before you dive in',
-      title: 'Free for you. Powered by stars.',
-      lede: 'PaperTok is free and open source. Stars are how it grows.',
       cta: 'Create your account',
+      invalid: 'Enter a full university email, like name@university.edu.',
     },
   },
 };
 
-// ── The three gestures, one per screen, each playing its point once ──
-
-function SwipeDemo({ still }: { still: boolean }) {
-  // Three papers slide up through the frame and the third stays.
-  const cards = ['var(--gradient-physics)', 'var(--gradient-med)', 'var(--gradient-cs)'];
+// Each illustration rests on its last frame. All three explanations are
+// readable as soon as the heading takes focus.
+function SwipeDemo() {
   return (
     <div className="gw-demo gw-demo--swipe" aria-hidden="true">
       <div className="gw-demo-phone">
-      <motion.div
-        className="gw-demo-track"
-        initial={still ? false : { y: '0%' }}
-        animate={{ y: still ? '-66.666%' : ['0%', '0%', '-33.333%', '-33.333%', '-66.666%'] }}
-        transition={{ duration: 2.6, times: [0, 0.25, 0.45, 0.7, 0.9], ease: 'easeInOut', delay: 0.4 }}
-      >
-        {cards.map((accent) => (
-          <div key={accent} className="gw-demo-paper" style={{ '--area-accent': accent }}>
-            <span className="gw-demo-kicker" />
-            <span className="gw-demo-title" />
-            <span className="gw-demo-title gw-demo-title--short" />
-            <span className="gw-demo-line" />
-            <span className="gw-demo-line" />
-            <span className="gw-demo-line" />
-            <span className="gw-demo-line" />
-            <span className="gw-demo-line gw-demo-line--short" />
-          </div>
-        ))}
-      </motion.div>
+        <div className="gw-demo-track">
+          {['physics', 'med', 'cs'].map(field => (
+            <div key={field} className="gw-demo-paper" style={{ '--area-accent': CATEGORIES[field].gradient }}>
+              <span className="gw-demo-kicker" />
+              <span className="gw-demo-title" />
+              <span className="gw-demo-title gw-demo-title--short" />
+              <span className="gw-demo-line" />
+              <span className="gw-demo-line" />
+              <span className="gw-demo-line" />
+              <span className="gw-demo-line" />
+              <span className="gw-demo-line gw-demo-line--short" />
+            </div>
+          ))}
+        </div>
       </div>
-      <motion.span
-        className="gw-demo-swipe"
-        initial={still ? false : { opacity: 0, y: 8 }}
-        animate={still ? { opacity: 0 } : { opacity: [0, 1, 1, 0], y: [8, -10, -10, -14] }}
-        transition={{ duration: 2.4, times: [0, 0.3, 0.8, 1], delay: 0.5 }}
-      >
-        <CaretUp size={16} weight="bold" />
-      </motion.span>
+      <span className="gw-demo-swipe"><CaretUp size={16} weight="bold" /></span>
     </div>
   );
 }
 
-function SummaryDemo({ still }: { still: boolean }) {
-  // The dense abstract gives way to three short highlighted lines.
+function SummaryDemo() {
   return (
     <div className="gw-demo gw-demo--plain" aria-hidden="true">
       <div className="gw-demo-sheet">
-      <motion.div
-        className="gw-demo-dense"
-        initial={still ? false : { opacity: 1 }}
-        animate={{ opacity: still ? 0 : [1, 1, 0] }}
-        transition={{ duration: 1.8, times: [0, 0.6, 1], delay: 0.8 }}
-      >
-        {Array.from({ length: 7 }, (_, index) => (
-          <span key={index} className="gw-demo-line gw-demo-line--dense" />
-        ))}
-      </motion.div>
-      <div className="gw-demo-plain">
-        <motion.span
-          className="gw-demo-spark"
-          initial={still ? false : { opacity: 0, scale: 0.6, rotate: -20 }}
-          animate={{ opacity: 1, scale: 1, rotate: 0 }}
-          transition={{ duration: 0.5, delay: still ? 0 : 1.9, ease: [0.34, 1.56, 0.64, 1] }}
-        >
-          <Sparkle size={15} />
-        </motion.span>
-        {[0.92, 0.78, 0.6].map((width, index) => (
-          <motion.span
-            key={width}
-            className="gw-demo-highlight"
-            style={{ '--w': width }}
-            initial={still ? false : { scaleX: 0 }}
-            animate={{ scaleX: 1 }}
-            transition={{ duration: 0.45, delay: 2.1 + index * 0.18, ease: [0.33, 1, 0.68, 1] }}
-          />
-        ))}
-      </div>
+        <div className="gw-demo-dense">
+          {Array.from({ length: 7 }, (_, index) => (
+            <span key={index} className="gw-demo-line gw-demo-line--dense" />
+          ))}
+        </div>
+        <div className="gw-demo-plain">
+          <span className="gw-demo-spark"><Sparkle size={15} /></span>
+          {[0.92, 0.78, 0.6].map(width => (
+            <span key={width} className="gw-demo-highlight" style={{ '--w': width }} />
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
-function LearnDemo({ still }: { still: boolean }) {
-  // A like, a save, and the paper you liked pulls its field up the list.
-  const rows = [
-    { accent: 'var(--gradient-econ)', key: 'a' },
-    { accent: 'var(--gradient-bio)', key: 'b' },
-    { accent: 'var(--gradient-math)', key: 'c' },
-  ];
-  const [order, setOrder] = useState(still ? ['b', 'a', 'c'] : ['a', 'b', 'c']);
+function LearnDemo() {
   return (
     <div className="gw-demo gw-demo--learn" aria-hidden="true">
       <div className="gw-demo-keys">
-        <motion.span
-          className="gw-demo-key gw-demo-key--like"
-          initial={still ? false : { scale: 1 }}
-          animate={still ? {} : { scale: [1, 1.25, 1] }}
-          transition={{ duration: 0.45, delay: 0.9 }}
-          onAnimationComplete={() => setOrder(['b', 'a', 'c'])}
-        >
-          <Heart size={15} />
-        </motion.span>
-        <motion.span
-          className="gw-demo-key gw-demo-key--save"
-          initial={still ? false : { scale: 1 }}
-          animate={still ? {} : { scale: [1, 1.25, 1] }}
-          transition={{ duration: 0.45, delay: 1.4 }}
-        >
-          <BookmarkSimple size={15} />
-        </motion.span>
-        <motion.span
-          className="gw-demo-key gw-demo-key--follow"
-          initial={still ? false : { scale: 1 }}
-          animate={still ? {} : { scale: [1, 1.25, 1] }}
-          transition={{ duration: 0.45, delay: 1.9 }}
-        >
-          <UserPlus size={15} />
-        </motion.span>
+        <span className="gw-demo-key gw-demo-key--like"><Heart size={15} /></span>
+        <span className="gw-demo-key gw-demo-key--save"><BookmarkSimple size={15} /></span>
+        <span className="gw-demo-key gw-demo-key--follow"><UserPlus size={15} /></span>
       </div>
       <div className="gw-demo-list">
-        {order.map((key: string) => {
-          const row = rows.find(item => item.key === key);
-          return (
-            <motion.div
-              layout={!still}
-              key={key}
-              className="gw-demo-row"
-              style={{ '--area-accent': row!.accent }}
-              transition={{ layout: { duration: 0.6, ease: [0.33, 1, 0.68, 1] } }}
-            >
-              <span className="gw-demo-row-title" />
-              <span className="gw-demo-row-line" />
-            </motion.div>
-          );
-        })}
+        {['bio', 'econ', 'math'].map(field => (
+          <div key={field} className="gw-demo-row" style={{ '--area-accent': CATEGORIES[field].gradient }}>
+            <span className="gw-demo-row-title" />
+            <span className="gw-demo-row-line" />
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -273,52 +172,17 @@ function LearnDemo({ still }: { still: boolean }) {
 
 const BEAT_DEMOS = [SwipeDemo, SummaryDemo, LearnDemo];
 
-// One gesture in the row. It keeps its box from the first frame — the well
-// is drawn empty until its turn — so nothing shifts as the three arrive, and
-// its illustration mounts when it lands, which is what starts it playing.
-// The words are in the DOM throughout, so a screen reader reads all three at
-// once; only their paint waits.
-function Beat({ beat, index, still }: { beat: { title: string; body: string }; index: number; still: boolean }) {
-  const [landed, setLanded] = useState(still);
-  useEffect(() => {
-    if (still) return undefined;
-    const timer = window.setTimeout(() => setLanded(true), index * BEAT_STAGGER_MS);
-    return () => window.clearTimeout(timer);
-  }, [index, still]);
-  const Demo = BEAT_DEMOS[index];
-  return (
-    <motion.li
-      className="gw-beat"
-      initial={still ? false : { opacity: 0, y: 14 }}
-      animate={landed ? { opacity: 1, y: 0 } : { opacity: 0, y: 14 }}
-      transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
-    >
-      <div className="gw-beat-demo">
-        {landed ? <Demo still={still} /> : <div className="gw-demo" aria-hidden="true" />}
-      </div>
-      <div className="gw-beat-copy">
-        <h2 className="gw-beat-title">{beat.title}</h2>
-        <p className="gw-beat-body">{beat.body}</p>
-      </div>
-    </motion.li>
-  );
-}
-
 export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
-  const prefersReducedMotion = useReducedMotion();
-  const still = Boolean(prefersReducedMotion);
   const copy = COPY.en;
-  const [stepIndex, setStepIndex] = useState(0);
+  const { stepIndex, direction, still, goTo } = useWelcomeStep(STEPS.length);
   const [readingLevel, setReadingLevel] = useState<ReadingLevel>('university');
   // Opt-in: off until the visitor turns it on.
   const [emailDigest, setEmailDigest] = useState(false);
   const [institutionEmail, setInstitutionEmail] = useState('');
   const [universityError, setUniversityError] = useState('');
-  const [direction, setDirection] = useState(1);
+  const universityEmail = useRef<HTMLInputElement>(null);
   const hero = useRef<HTMLDivElement | null>(null);
 
-  const [shownStep, setShownStep] = useState(STEPS[0]);
-  const onLanding = shownStep === 'welcome';
   // The landing's account button opens the two providers under it, in place.
   const [accountOpen, setAccountOpen] = useState(false);
   const { pendingProvider, collision, error: signInError, readiness, retry, signIn } = useProviderSignIn('onboarding');
@@ -336,21 +200,23 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   });
 
   const step = STEPS[stepIndex];
-  const stepCopy = copy[step as 'welcome' | 'how' | 'topics' | 'subtopics' | 'reading' | 'inbox' | 'university' | 'support'] as { kicker: string; title: ReactNode; lede?: string; cta: string };
+  const onLanding = step === 'welcome';
+  const stepCopy: { kicker: string; title: ReactNode; lede?: string; cta: string } = copy[step];
   const isTopics = step === 'topics';
   const isSubtopics = step === 'subtopics';
-  // The two question screens scroll under the foot and share a width.
   const isQuestion = isTopics || isSubtopics;
 
-  const goTo = (nextIndex: number) => {
-    if (nextIndex === stepIndex || nextIndex < 0 || nextIndex >= STEPS.length) return;
-    setDirection(nextIndex > stepIndex ? 1 : -1);
-    setStepIndex(nextIndex);
-    // A screen is a page: it starts at the top.
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  };
+  // A short Mac window can end just after the account button. Keep its
+  // expanded options together and leave keyboard focus on the disclosure.
+  useLayoutEffect(() => {
+    if (!isDesktop() || !onLanding || !accountOpen) return;
+    hero.current?.querySelector('.gw-providers')?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+  }, [accountOpen, onLanding]);
 
+  // A visitor can dismiss sign-up, edit an answer and use Sign in instead.
+  // Only Create your account submits the revised answers for a redirect.
   const toggleArea = (key: string) => {
+    clearGuestInterests();
     const removing = selected.has(key);
     setSelected((previous) => {
       const next = new Set(previous);
@@ -367,6 +233,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
   };
 
   const toggleTopic = (id: string) => {
+    clearGuestInterests();
     setSelectedTopics((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
@@ -375,23 +242,21 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
     });
   };
 
-  // Stored before the sign-up opens, so the answer survives a provider's
-  // redirect, and stored again on every press, so a dialog closed and the
-  // answer changed signs up with the latest one.
-  const finish = () => {
-    if (selected.size === 0) return;
-    const areas = normalizeGuestAreas(Array.from(selected));
-    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, ...(emailDigest ? { emailDigestConsent: DIGEST_CONSENT_FROM_SIGNUP } : {}), institutionEmail });
-    onSignIn?.();
-  };
-
-  const primary = () => {
-    if (step === 'university' && institutionEmail.trim() && !institutionDomainOf(institutionEmail)) {
-      setUniversityError(copy.university.invalid);
+  const primary = (event: MouseEvent<HTMLButtonElement>) => {
+    if (step !== 'university') {
+      goTo(stepIndex + 1, event);
       return;
     }
-    if (step === 'support') finish();
-    else goTo(stepIndex + 1);
+    if (selected.size === 0) return;
+    if (institutionEmail.trim() && !institutionDomainOf(institutionEmail)) {
+      setUniversityError(copy.university.invalid);
+      universityEmail.current?.focus();
+      return;
+    }
+    // Save again on each attempt so edits survive a provider redirect.
+    const areas = normalizeGuestAreas(Array.from(selected));
+    saveGuestInterests({ areas, topics: normalizeGuestTopics(Array.from(selectedTopics), areas), readingLevel, emailDigest, institutionEmail });
+    onSignIn?.();
   };
 
   // The areas have to be answered. The topics do not: every area left
@@ -402,8 +267,8 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
 
   const copyBlock = (
     <>
-      {step === 'inbox' && <DigestPreview still={still} stamp={<PetriStamp />} />}
-      {step === 'university' && <LibraryPreview still={still} stamp={<PetriStamp />} />}
+      {step === 'inbox' && <DigestPreview stamp={<PetriStamp />} />}
+      {step === 'university' && <LibraryPreview stamp={<PetriStamp />} />}
       <WelcomeCopy
         kicker={petriPose
           ? <Petri pose={petriPose} level={readingLevel} label={stepCopy.kicker} className="gw-petri" />
@@ -421,13 +286,12 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
       still={still}
       className={onLanding ? 'gw--landing' : undefined}
       landing={onLanding}
-      onStepShown={setShownStep}
-      stageClassName={STEPS.indexOf(shownStep) >= TOPICS_INDEX ? 'gw-stage--topics' : undefined}
+      stageClassName={stepIndex >= TOPICS_INDEX ? 'gw-stage--topics' : undefined}
       dots={{ count: STEPS.length, index: stepIndex, label: copy.stepOf, ariaLabel: copy.progress }}
       primary={{ label: stepCopy.cta, onClick: primary, disabled: primaryDisabled }}
-      back={stepIndex > 0 ? { onClick: () => goTo(stepIndex - 1), label: copy.back } : null}
+      back={stepIndex > 0 ? { onClick: event => goTo(stepIndex - 1, event), label: copy.back } : null}
       // The intro's skip lands on the question, wherever there is intro left.
-      skip={stepIndex < TOPICS_INDEX ? { onClick: () => goTo(TOPICS_INDEX), label: copy.skip } : null}
+      skip={stepIndex < TOPICS_INDEX ? { onClick: event => goTo(TOPICS_INDEX, event), label: copy.skip } : null}
       backdrop={onLanding && (
         <>
           <span className="gw-plate gw-plate--scrolls" aria-hidden="true" />
@@ -480,8 +344,7 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
                 {copy.welcome.signIn}
                 <CaretDown size={14} weight="bold" aria-hidden="true" className="gw-account-caret" />
               </Button>
-              {/* Rows grow 0fr to 1fr, so the stack opens without measuring;
-                  closed it is inert, so the keyboard never lands on a hidden provider. */}
+              {/* Keep the closed providers out of the tab order. */}
               <div id="gw-providers" className="gw-providers" data-open={accountOpen ? '' : undefined} inert={!accountOpen}>
                 <div>
                   <Button
@@ -528,22 +391,31 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
 
       {step === 'how' && (
         <ol className="gw-beats">
-          {copy.how.beats.map((beat, index) => (
-            <Beat key={beat.title} beat={beat} index={index} still={still} />
-          ))}
+          {copy.how.beats.map((beat, index) => {
+            const Demo = BEAT_DEMOS[index];
+            return (
+              <li key={beat.title} className="gw-beat">
+                <div className="gw-beat-demo"><Demo /></div>
+                <div className="gw-beat-copy">
+                  <h2 className="gw-beat-title">{beat.title}</h2>
+                  <p className="gw-beat-body">{beat.body}</p>
+                </div>
+              </li>
+            );
+          })}
         </ol>
       )}
 
-      {step === 'reading' && <WelcomeReadingChoice level={readingLevel} onChange={setReadingLevel} />}
-      {step === 'inbox' && <WelcomeInboxChoice subscribed={emailDigest} onChange={setEmailDigest} />}
+      {step === 'reading' && <WelcomeReadingChoice level={readingLevel} onChange={level => { clearGuestInterests(); setReadingLevel(level); }} />}
+      {step === 'inbox' && <WelcomeInboxChoice subscribed={emailDigest} onChange={subscribed => { clearGuestInterests(); setEmailDigest(subscribed); }} />}
       {step === 'university' && (
         <WelcomeUniversityChoice
+          ref={universityEmail}
           email={institutionEmail}
           error={universityError}
-          onChange={(email) => { setInstitutionEmail(email); setUniversityError(''); }}
+          onChange={email => { clearGuestInterests(); setInstitutionEmail(email); setUniversityError(''); }}
         />
       )}
-      {step === 'support' && <WelcomeProjectSupport />}
 
       {isTopics && <AreaPicker selected={selected} onToggle={toggleArea} label={copy.topics.areasLabel} />}
 

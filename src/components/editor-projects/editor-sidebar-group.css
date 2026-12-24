@@ -1,0 +1,53 @@
+/* The sidebar's Editor group (editor-sidebar-group.tsx): the Editor place, its fold of recent
+   edited papers and View all. Loaded with the sidebar, not with the Editor page. */
+
+.ds-place-group {
+  position: relative;
+}
+
+/* The disclosure sits over the end of the Editor row, outside its link. */
+.ds-place-group > .ds-disclosure {
+  position: absolute;
+  top: 5px;
+  right: var(--space-1);
+}
+
+.esg-recent {
+  margin: 0;
+  padding: 2px 0 var(--space-1);
+  list-style: none;
+}
+
+.esg-paper {
+  display: block;
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-3) 0 42px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-secondary);
+  font: var(--fw-regular) var(--fs-sm) / 30px var(--font-body);
+  text-align: start;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.esg-paper:focus-visible {
+  outline-offset: -2px;
+}
+
+.esg-paper--all {
+  color: var(--text-tertiary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .esg-paper:hover {
+    background: var(--bg-sunken);
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+}

@@ -1,0 +1,287 @@
+/* ─── Papers per year, in the Mac app ───
+   The frame, its place in the header and its heading are `.ehc-activity`'s.
+   Below the heading: a count axis, the plot's rules, and over the plot one
+   column per year, a bar above its year. A column is the whole press target. */
+
+.ayc {
+  --ayc-year-height: 16px;
+}
+
+.ayc-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The same height the plain chart has, so the header does not move when one
+   takes the other's skeleton. */
+.ayc-chart {
+  flex: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  height: calc(96px + var(--ayc-year-height));
+  margin-top: 12px;
+}
+
+.ayc-axis,
+.ayc-plot {
+  position: relative;
+  grid-row: 1;
+  margin-bottom: var(--ayc-year-height);
+}
+
+.ayc-axis {
+  grid-column: 1;
+  font: 500 0.625rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  text-align: right;
+}
+
+/* Out of flow, the ticks give the axis no width: the top tick's digits do. */
+.ayc-axis-width {
+  visibility: hidden;
+}
+
+.ayc-tick {
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--v, 0) * 100%);
+  transform: translateY(50%);
+  transition: opacity 100ms ease;
+}
+
+/* The reading takes the place of a tick it would sit on or beside. */
+.ayc-tick.is-covered {
+  opacity: 0;
+}
+
+.ayc-plot {
+  grid-column: 2;
+}
+
+.ayc-rule {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--v, 0) * 100%);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ayc-rule--base {
+  border-color: var(--border-strong);
+}
+
+/* The guide and the axis reading are as tall as the plot, so a percentage
+   translate places them at a bar's height without measuring anything. */
+.ayc-guide,
+.ayc-reading {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(calc((1 - var(--v, 0)) * 100%));
+  transition: opacity 100ms ease;
+}
+
+.ayc-guide {
+  border-top: 1px dashed var(--border-strong);
+}
+
+.ayc-reading b {
+  position: absolute;
+  top: -7px;
+  right: -4px;
+  padding: 2px 4px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ayc-chart[data-guide] :is(.ayc-guide, .ayc-reading) {
+  opacity: 1;
+}
+
+.ayc-chart[data-travel] :is(.ayc-guide, .ayc-reading) {
+  transition: opacity 100ms ease, transform 140ms var(--ease-out);
+}
+
+.ayc-columns {
+  grid-column: 2;
+  grid-row: 1;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--years, 10), minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ayc-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ayc-column:is(.is-unknown, [aria-disabled='true']) {
+  cursor: default;
+}
+
+.ayc-column:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+.ayc-track {
+  position: relative;
+  flex: 1;
+}
+
+.ayc-bar {
+  --ayc-ink: 70%;
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(var(--v, 0) * 100%);
+  min-height: 2px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background-color: color-mix(in srgb, var(--area-accent, var(--accent-primary)) var(--ayc-ink), transparent);
+  transform-origin: bottom;
+  transition: background-color var(--transition-fast), transform 120ms var(--ease-out);
+}
+
+/* With a year chosen the others step back to 55%, which in the ink still
+   holds 3:1 on the card: the bar is the only place its height is drawn. The
+   running year keeps the 35% it has everywhere. */
+.ayc.has-selection .ayc-bar { --ayc-ink: 55%; }
+.ayc .ayc-column.is-running .ayc-bar { --ayc-ink: 35%; }
+.ayc.has-selection .ayc-column[aria-pressed='true'] .ayc-bar { --ayc-ink: 100%; }
+.ayc.has-selection .ayc-column.is-running[aria-pressed='true'] .ayc-bar { --ayc-ink: 70%; }
+
+@media (hover: hover) and (pointer: fine) {
+  .ayc .ayc-column:not([aria-disabled='true']):hover .ayc-bar { --ayc-ink: 100%; }
+  .ayc .ayc-column.is-running:not([aria-disabled='true']):hover .ayc-bar { --ayc-ink: 70%; }
+}
+
+.ayc-column:not([aria-disabled='true']):active .ayc-bar {
+  transform: scaleY(0.97);
+}
+
+.ayc-year {
+  flex: none;
+  height: var(--ayc-year-height);
+  padding-top: 6px;
+  font: 500 0.625rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  text-align: center;
+  transition: color var(--transition-fast);
+}
+
+/* A year before the earliest OpenAlex reports: a dash on the baseline where a
+   year with no papers has the stub of a bar. */
+.ayc-unknown {
+  position: absolute;
+  inset: auto 0 0;
+  font: 500 0.625rem/1 var(--font-mono);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.ayc-column[aria-pressed='true'] .ayc-year {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* A key press is answered at once: no colour fade, no travelling guide. */
+.ayc[data-instant] :is(.ayc-bar, .ayc-year, .ayc-guide, .ayc-reading, .ayc-tick) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ayc-column:not([aria-disabled='true']):active .ayc-bar {
+    transform: none;
+  }
+
+  .ayc-chart[data-travel] :is(.ayc-guide, .ayc-reading) {
+    transition: opacity 100ms ease;
+  }
+}
+
+/* The inspector's short axis leaves the full width of each year clickable.
+   The plot has its own width because it can move above the publications. */
+:root[data-platform='macos'] .explorer-inspector .ayc {
+  --ayc-year-height: 24px;
+  container: author-activity / inline-size;
+  min-width: 0;
+
+  .ehc-activity-head {
+    align-items: baseline;
+    gap: var(--space-1);
+    flex-wrap: wrap;
+    font: var(--section);
+    color: var(--text-primary);
+  }
+  .ayc-legend {
+    font: var(--caption);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .ayc-chart {
+    margin: 23px -4px 0;
+    grid-template-columns: minmax(18px, max-content) minmax(0, 1fr);
+    column-gap: 6px;
+  }
+  .ayc-axis, .ayc-year, .ayc-unknown {
+    font: 500 .6875rem/1.2 var(--font-body);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .ayc-reading b { background: var(--row); top: -8px; }
+  /* Keep the ring on the plot, away from the adjacent four-digit labels. */
+  .ayc-columns { gap: 0; margin-bottom: var(--ayc-year-height); }
+  .ayc-column {
+    position: relative;
+    align-items: center;
+    border-radius: var(--radius-sm);
+    scroll-margin-block: var(--space-2);
+  }
+  .ayc-track { width: min(14px, 70%); }
+  .ayc-year { position: absolute; top: 100%; min-width: max-content; }
+  .ayc-column:focus-visible { outline-offset: 0; }
+  .ayc-bar {
+    min-height: 1px;
+    background-color: var(--accent-secondary);
+    border-radius: 2px 2px 0 0;
+  }
+  .ayc-column[aria-disabled='true'] .ayc-bar { min-height: 0; }
+  &.has-selection :where(.ayc-column[aria-pressed='false']) .ayc-bar {
+    background-color: color-mix(in srgb, var(--accent-secondary) 82%, var(--row));
+  }
+  .ayc-column[aria-pressed='true'] .ayc-year { color: var(--text-primary); font-weight: 600; }
+  .ayc-column:is(:focus-visible,[aria-pressed='true']) .ayc-bar {
+    background-color: color-mix(in srgb, var(--accent-secondary) 72%, var(--text-primary));
+  }
+  @media (hover: hover) {
+    .ayc-column:not([aria-disabled='true']):hover .ayc-bar {
+      background-color: color-mix(in srgb, var(--accent-secondary) 72%, var(--text-primary));
+    }
+  }
+  /* Count back from this year. Every column keeps its full accessible name
+     and the exact year also appears in the heading on hover or focus. */
+  @container author-activity (width < 25rem) {
+    .ayc-column:nth-last-child(even) .ayc-year { visibility: hidden; }
+  }
+  @container author-activity (width < 15rem) {
+    .ayc-chart { margin-inline: -8px; }
+    .ayc-column:not(:nth-last-child(4n + 1)) .ayc-year { visibility: hidden; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ayc-bar, .ayc-year, .ayc-guide, .ayc-reading, .ayc-tick { transition: none; }
+  }
+}

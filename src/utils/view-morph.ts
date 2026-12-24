@@ -14,6 +14,6 @@ export const viewMorph = (reduce: boolean | null, axis = 'x') => {
   return {
     enter: (dir: number) => ({ opacity: 0, filter: reduce ? 'blur(0px)' : 'blur(2px)', transform: shift(reduce ? 0 : dir * 16) }),
     center: { opacity: 1, filter: 'blur(0px)', transform: shift(0), transition: { duration: 0.24, ease: EASE_IN_OUT } },
-    exit: (dir: number) => ({ opacity: 0, filter: reduce ? 'blur(0px)' : 'blur(2px)', transform: shift(reduce ? 0 : dir * -16), transition: { duration: 0.18, ease: EASE_IN_OUT } }),
+    exit: (dir: number) => ({ opacity: 0, filter: reduce ? 'blur(0px)' : 'blur(2px)', transform: shift(reduce ? 0 : dir * -16), transition: { duration: dir ? 0.16 : 0, ease: EASE_IN_OUT } }),
   };
 };

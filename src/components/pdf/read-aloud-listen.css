@@ -274,7 +274,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
-.rd-podcast-drawer-number { margin-inline-end: var(--space-2); }
+.rd-podcast-drawer-number { margin-inline-end: var(--space-1); }
 .rd-podcast-drawer-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -375,4 +375,146 @@
 /* Narrower, the section and the caption are the column's own items, as they were before the group. */
 @media (max-width: 900px) {
   .rd-podcast-words { display: contents; }
+}
+
+/* The player and its chapter rail share the space left by Notes and chat.
+   Below the split-view threshold, keep the note and its scroll position
+   mounted but out of the way until the reader returns to the paper. */
+:root[data-platform='macos'] {
+  @container reader-shell (width >= 720px) {
+    .pdf-stage[data-notes-open] > .rd-podcast {
+      right: calc(var(--notes-w) + var(--notes-edge, 0px));
+    }
+  }
+  @container reader-shell (width < 720px) {
+    .pdf-stage[data-covered='listen'] > :is(.vn-side, .vn-resizer) {
+      interactivity: inert;
+      visibility: hidden;
+      transition: none;
+    }
+  }
+  .rd-podcast {
+    --podcast-drawer-w: 19rem;
+    container: listening / inline-size;
+    display: block;
+    padding: 0;
+    overflow: visible;
+    background: var(--panel);
+    transition: none;
+  }
+  .rd-podcast-session {
+    position: absolute;
+    inset: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable both-edges;
+    background: var(--panel);
+  }
+  .rd-podcast-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'header' 'cover' 'words' 'player';
+    grid-template-rows: auto minmax(min-content, 1fr) minmax(min-content, .6fr) auto;
+    gap: var(--space-4);
+    justify-items: center;
+    align-items: center;
+    width: min(100%, 46rem);
+    height: 100%;
+    margin-inline: auto;
+    padding: var(--space-6) clamp(12px, 3cqi, 32px) var(--space-8);
+  }
+  .rd-podcast-header { grid-area: header; margin: 0; }
+  .rd-podcast-header-title {
+    display: grid;
+    align-content: center;
+    min-height: 2lh;
+    font: var(--title);
+    text-wrap: balance;
+  }
+  .rd-podcast .rd-podcast-cover {
+    grid-area: cover;
+    width: min(60cqi, 36vh, max(9rem, 100dvh - 31rem), 20rem, 100%);
+    margin: 0;
+  }
+  .rd-podcast-words {
+    display: block;
+    grid-area: words;
+    width: min(100%, 36rem);
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .rd-podcast-title { margin-bottom: var(--space-3); font: var(--control); text-align: center; }
+  .rd-podcast-section { font: inherit; color: inherit; }
+  .rd-podcast-caption { margin: 0; padding: 0; width: 100%; }
+  .rd-podcast-text {
+    min-height: 0;
+    color: var(--text-secondary);
+    font: 450 clamp(1.125rem, 1rem + .8cqi, 1.625rem)/1.4 var(--font-body);
+    text-wrap: balance;
+    text-align: center;
+  }
+  .rd-podcast-player {
+    grid-area: player;
+    position: relative;
+    isolation: isolate;
+    width: 100%;
+    margin: 0;
+    padding: var(--space-3) var(--space-5);
+    background: none;
+  }
+  .rd-podcast-player::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: var(--radius-xl);
+    background-color: var(--row);
+    box-shadow: var(--frame);
+  }
+  .rd-podcast-player > .rd-podcast-dock { margin: 0; gap: var(--space-1); }
+  .rd-podcast-buttons > :is(:first-child, :last-child) { margin: 0; }
+  .rd-podcast-buttons :is(.rd-listen-speed, [aria-label='All chapters']) { color: var(--text-secondary); }
+  .rd-podcast .rd-listen-play { width: 44px; height: 44px; }
+  .rd-podcast .rd-listen-time { font: var(--caption); font-variant-numeric: tabular-nums; }
+  .rd-podcast-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    border-left: var(--seam);
+    background-color: var(--inspector);
+  }
+  .rd-podcast-drawer-head { background-color: var(--inspector); padding-bottom: var(--space-2); }
+  .rd-podcast-drawer-heading {
+    font: var(--section);
+    color: var(--text-primary);
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  .rd-podcast-drawer ol button { border-radius: var(--radius-md); min-height: 40px; font: var(--body); }
+  .rd-podcast-drawer ol button[aria-current] { background-color: var(--selected); }
+  .rd-podcast-drawer-time { font: var(--caption); font-variant-numeric: tabular-nums; }
+  .rd-podcast-drawer-number { font: inherit; }
+
+  @container listening (min-width: 44rem) {
+    .rd-podcast[data-chapters-open] .rd-podcast-body {
+      width: min(100% - var(--podcast-drawer-w), 46rem);
+      translate: calc(-.5 * var(--podcast-drawer-w)) 0;
+    }
+  }
+  @container listening (width < 44rem) {
+    .rd-podcast-drawer { width: 100%; border-left: 0; }
+  }
+  @container listening (width < 26rem) {
+    .rd-podcast-player { padding: var(--space-2); }
+    .rd-podcast-buttons .rd-listen-transport { gap: var(--space-1); }
+    .rd-podcast-line { gap: var(--space-2); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .rd-podcast-body { transition: translate var(--motion-sheet) var(--ease-out); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rd-podcast :is(.rd-podcast-piece, .rd-podcast-title, .rd-podcast-dock, .rd-podcast-section, .rd-podcast-cover, .rd-podcast-session) {
+      animation: none;
+    }
+    .rd-podcast-drawer { transition: none; }
+  }
 }

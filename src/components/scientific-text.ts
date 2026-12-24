@@ -1,4 +1,4 @@
-import type { PropsWithChildren } from 'react';
+import type { MouseEvent, PropsWithChildren } from 'react';
 import type { LatexChunk } from '../utils/latex.ts';
 
 import { createElement, Fragment, memo, useEffect, useMemo, useReducer } from 'react';
@@ -17,29 +17,55 @@ import { getKatex, loadKatex } from '../utils/katex-loader.ts';
 const MAX_CACHED_FORMULAS = 2000;
 const renderedFormulas = new Map<string, string | null>();
 
-function renderFormula(katex: NonNullable<ReturnType<typeof getKatex>>, chunk: Extract<LatexChunk, { type: 'math' }>) {
-  const key = `${chunk.display ? 'D' : 'I'}\u0000${katexSource(chunk)}`;
-  if (renderedFormulas.has(key)) return renderedFormulas.get(key)!;
+function renderFormula(katex: NonNullable<ReturnType<typeof getKatex>>, chunk: Extract<LatexChunk, { type: 'math' }>, note: boolean) {
+  const tex = katexSource(chunk);
+  // Keep readers' own words out of the session-wide cache, including \text{…}.
+  const key = note ? null : `${chunk.display ? 'D' : 'I'}\u0000${tex}`;
+  const cached = key ? renderedFormulas.get(key) : undefined;
+  if (cached !== undefined) return cached;
   let html;
   try {
-    html = katex.renderToString(katexSource(chunk), {
+    html = katex.renderToString(tex, {
       displayMode: chunk.display,
       throwOnError: true,
       strict: 'ignore',
       trust: false,
+      // An agent can include explicit dimensions such as \rule in a note.
+      ...(note && { maxSize: 20 }),
     });
   } catch {
     html = null;
   }
-  if (renderedFormulas.size >= MAX_CACHED_FORMULAS) renderedFormulas.clear();
-  renderedFormulas.set(key, html);
+  if (key) {
+    if (renderedFormulas.size >= MAX_CACHED_FORMULAS) renderedFormulas.clear();
+    renderedFormulas.set(key, html);
+  }
   return html;
+}
+
+// A formula can be inside a row that opens the paper. Keep clicks here so
+// the arrow keys can scroll a wide equation without leaving the note.
+function focusFormula(event: MouseEvent<HTMLSpanElement>) {
+  event.stopPropagation();
+  const element = event.currentTarget;
+  if (element.scrollWidth <= element.clientWidth) return;
+  const selection = window.getSelection();
+  const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+  if (range && !element.contains(range.commonAncestorContainer)) return;
+  element.focus({ preventScroll: true });
+  // A click selects the entire formula on Mac. Keep it available for Copy.
+  if (range && selection?.isCollapsed) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
 }
 
 // Math renders through the on-demand KaTeX chunk (see utils/katex-loader.ts).
 // Until it lands, the raw LaTeX source shows — readable, and replaced as soon
 // as the chunk arrives, which the idle prefetch usually makes immediate.
-function ScientificText({ children }: PropsWithChildren) {
+// `unset`: for one formula of a paper's text, in TeX, what it reads as when KaTeX cannot set it. Its TeX
+// is the article's own, with none of the markup that is cleaned out of a title or an abstract.
+function ScientificText({ children, source = 'paper', unset }: PropsWithChildren<{ source?: 'paper' | 'note'; unset?: string }>) {
   const text = Array.isArray(children) ? children.join('') : children;
   // The title and the abstract both route through here, and the abstract can
   // run to a couple thousand characters -- re-walking it on every render (a
@@ -48,7 +74,7 @@ function ScientificText({ children }: PropsWithChildren) {
   // sites (`paper.title`, and `abstractText` which is `paper.abstract`
   // passed straight through) hand this a field read, not a value rebuilt
   // inline each render, so the memo actually has a stable key to test.
-  const parts = useMemo(() => splitLatexText(text), [text]);
+  const parts = useMemo(() => splitLatexText(text, unset === undefined ? source : 'note'), [text, source, unset]);
   const hasMath = parts.some(chunk => chunk.type !== 'text');
   const [, rerender] = useReducer(count => count + 1, 0);
 
@@ -78,16 +104,21 @@ function ScientificText({ children }: PropsWithChildren) {
   // touches the prose. `translate="no"`: LaTeX and KaTeX's glyphs are not words.
   const renderedChunks = useMemo(() => parts.map((chunk, index) => {
     if (chunk.type === 'text') {
-      return createElement(Fragment, { key: `text-${index}` }, displayProse(chunk.value));
+      return createElement(Fragment, { key: `text-${index}` }, source === 'note' ? chunk.value : displayProse(chunk.value));
     }
 
-    const html = katex ? renderFormula(katex, chunk) : null;
+    const html = katex ? renderFormula(katex, chunk, source === 'note') : null;
     return createElement('span', { key: `math-${index}`, translate: 'no' }, html === null
-      ? chunk.raw
-      : createElement('span', { dangerouslySetInnerHTML: { __html: html } }));
-  }), [parts, katex]);
+      ? unset ?? chunk.raw
+      : createElement('span', {
+        className: source === 'note' ? (chunk.display ? 'note-equation' : 'note-math') : undefined,
+        'data-tex': source === 'note' ? chunk.raw : undefined,
+        onClick: source === 'note' ? focusFormula : undefined,
+        dangerouslySetInnerHTML: { __html: html },
+      }));
+  }), [parts, katex, source, unset]);
 
-  return createElement('span', { className: 'scientific-text' }, renderedChunks);
+  return createElement('span', { className: source === 'note' ? 'scientific-text note-text' : 'scientific-text' }, renderedChunks);
 }
 
 // A card re-renders for many reasons that do not touch its words; none of

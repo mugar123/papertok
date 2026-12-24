@@ -1,0 +1,190 @@
+/* The Projects window (agent-projects-window.tsx): the Follows window's frame
+   (one height, only the lists scroll), the projects down a rail beside the one
+   on view. Over the viewer, so on the panel's dialog layer (agent-panel.css). */
+.agp.agp {
+  z-index: 12112;
+  display: flex;
+  flex-direction: column;
+  width: min(56rem, calc(100vw - 2rem));
+  max-width: none;
+  height: min(38rem, calc(100dvh - 4rem));
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.agp-head {
+  flex: none;
+  padding: var(--space-5) calc(var(--space-6) + 40px) var(--space-5) var(--space-6);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.agp-intro.agp-intro { max-width: 62ch; margin: var(--space-1) 0 0; }
+
+.agp-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* ── The rail ── */
+.agp-rail { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border-subtle); }
+.agp-rail-list { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow-y: auto; overscroll-behavior: contain; list-style: none; }
+.agp-rail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 36px;
+  padding: 6px var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+.agp-rail-row > svg { flex: none; }
+.agp-rail-row:focus-visible { outline-offset: -2px; }
+/* The project on view: the desktop sidebar's current place, the wash, a filled
+   icon and a short yellow rule at its inner edge (design.md, the macOS app's window). */
+.agp-rail-row[aria-current] { background: var(--bg-sunken); color: var(--text-primary); }
+.agp-rail-row[aria-current]::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; background: var(--brand-yellow); }
+.agp-rail-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 1rem/1.3 var(--font-serif); color: var(--text-primary); }
+.agp-rail-rule { height: 1px; margin: var(--space-2) var(--space-3); background: var(--border-subtle); }
+.agp-rail-foot { flex: none; padding: var(--space-3); border-top: 1px solid var(--border-subtle); }
+@media (hover: hover) and (pointer: fine) {
+  .agp-rail-row:not([aria-current]):hover { background: var(--bg-sunken); color: var(--text-primary); }
+}
+
+.agp-meta { flex: none; margin: 0; font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--text-tertiary); white-space: nowrap; }
+
+/* ── The project on view ── */
+.agp-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.agp-detail-head { display: grid; gap: var(--space-2); flex: none; padding: var(--space-5) var(--space-6) 0; }
+.agp-back.agp-back { display: none; justify-self: start; margin-left: calc(-1 * var(--space-2)); }
+.agp-name { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin-left: -5px; }
+.agp-name-heading { display: flex; min-width: 0; margin: 0; font: 600 1.375rem/1.25 var(--font-serif); letter-spacing: -0.01em; color: var(--text-primary); }
+.agp-name-heading > .ag-tf { min-height: 32px; }
+/* While the name is edited the pencil steps aside and the field takes the row. */
+.agp-name-heading:has(> .ag-tf-input) { flex: 1; }
+.agp-path {
+  min-height: 1.5em;
+  margin: 0;
+  font: 400 0.6875rem/1.5 var(--font-mono);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* New chat on the left, the folder's utilities behind a rule on the right (design.md, rule 6). */
+.agp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.agp-primary { margin-right: auto; }
+.agp-utils { display: flex; align-items: center; gap: 2px; padding-left: var(--space-2); border-left: 1px solid var(--border-subtle); }
+/* Opened from Settings there is no New chat: the folder's utilities start the row, with no rule before them. */
+.agp-utils:first-child { margin-left: calc(-1 * var(--space-2)); padding-left: 0; border-left: 0; }
+
+.agp-tabs.agp-tabs { flex: 1; flex-direction: column; min-height: 0; gap: 0; margin-top: var(--space-3); padding: 0 var(--space-6); }
+.agp-tablist { flex: none; }
+.agp-count { font: 500 0.6875rem/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+[data-active] > .agp-count { color: var(--text-primary); }
+.agp-pane.agp-pane { min-height: 0; padding: var(--space-3) 0 var(--space-5); overflow-y: auto; overscroll-behavior: contain; }
+/* "No project" holds its chats alone, under a rule where the tabs would be. */
+.agp-pane-solo.agp-pane-solo { flex: 1; margin: var(--space-3) var(--space-6) 0; border-top: 1px solid var(--border-subtle); }
+.agp-pane-notes.agp-pane-notes { display: flex; flex-direction: column; }
+
+/* ── Ruled rows: chats and documents ── */
+.agp-rows { margin: 0; padding: 0; list-style: none; }
+.agp-row { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; border-bottom: 1px solid var(--border-subtle); }
+.agp-row[data-new] { animation: agArriveFade 120ms linear backwards; }
+.agp-chat-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  text-align: left;
+}
+button.agp-chat-main { cursor: pointer; }
+button.agp-chat-main:focus-visible { outline-offset: -2px; }
+button.agp-chat-main[aria-disabled='true'] { color: var(--text-secondary); cursor: not-allowed; }
+.agp-chat-main > .ag-tf-input { flex: 1; margin: 0; width: auto; font: 500 0.875rem/1.4 var(--font-body); }
+.agp-chat-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 0.875rem/1.4 var(--font-body); }
+/* A row's own tool keeps the ghost button's tertiary ink at rest, and takes the full ink with its row. */
+.agp-row:focus-within .agp-row-tool { color: var(--text-primary); }
+@media (hover: hover) and (pointer: fine) {
+  button.agp-chat-main:not([aria-disabled='true']):hover { background: var(--bg-sunken); }
+  .agp-row:hover .agp-row-tool { color: var(--text-primary); }
+}
+
+.agp-doc { padding-left: var(--space-2); }
+.agp-doc-icon { flex: none; color: var(--text-secondary); }
+.agp-doc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8125rem; color: var(--text-primary); }
+.agp-documents-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.agp-footnote { margin: var(--space-3) 0 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-tertiary); }
+
+/* ── A chat read in place of the project (Settings): its way back, its title, the conversation under a rule ── */
+.agp-reading-head { padding-bottom: var(--space-4); border-bottom: 1px solid var(--border-subtle); }
+.agp-reading-back.agp-reading-back { justify-self: start; margin-left: calc(-1 * var(--space-2)); }
+.agp-reading-title { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; margin: 0; font: 600 1.375rem/1.25 var(--font-serif); letter-spacing: -0.01em; color: var(--text-primary); }
+.agp-reading-title > svg { flex: none; align-self: center; }
+.agp-reading-title > span { min-width: 0; overflow-wrap: anywhere; }
+.agp-reading { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.agp-reading > .ag-log { padding: var(--space-5) var(--space-6); }
+.agp-reading > :is(.agp-loading, .agp-failed, .agp-reading-none) { margin: 0; padding: var(--space-4) var(--space-6); }
+.agp-reading-none { font-size: 0.8125rem; line-height: 1.5; color: var(--text-secondary); }
+
+/* ── States ── */
+.agp-loading { margin: 0; padding: var(--space-3) var(--space-2); font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--text-tertiary); }
+.agp-failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) 0; }
+.agp-failed > p { margin: 0; font-size: 0.8125rem; color: var(--tint-red-fg); }
+.agp-empty.agp-empty { padding: var(--space-8) var(--space-4); }
+.agp-empty .empty-state-title { font-size: var(--fs-lg); }
+
+/* ── Notes: the field fills the pane ── */
+.agp-notes { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-height: 0; }
+.agp-hint { max-width: 62ch; margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text-secondary); }
+.agp-notes-field.agp-notes-field { flex: 1; min-height: 8rem; field-sizing: fixed; overflow-y: auto; font-size: var(--fs-sm); line-height: 1.6; resize: none; }
+.agp-notes-status { display: flex; align-items: center; gap: var(--space-3); min-height: 32px; }
+.agp-notes-failed { margin: 0; font-size: 0.8125rem; color: var(--tint-red-fg); }
+
+/* ── Narrow: the rail and the project take turns ── */
+@container (max-width: 40rem) {
+  .agp-body { grid-template-columns: minmax(0, 1fr); }
+  .agp-body[data-pane='rail'] .agp-detail,
+  .agp-body[data-pane='detail'] .agp-rail { display: none; }
+  .agp-rail { border-right: 0; }
+  .agp-back.agp-back { display: inline-flex; }
+  .agp-head { padding-left: var(--space-4); }
+  .agp-detail-head { padding-inline: var(--space-4); }
+  .agp-tabs.agp-tabs { padding-inline: var(--space-4); }
+  .agp-pane-solo.agp-pane-solo { margin-inline: var(--space-4); }
+  .agp-reading > .ag-log { padding-inline: var(--space-4); }
+  .agp-reading > :is(.agp-loading, .agp-failed, .agp-reading-none) { padding-inline: var(--space-4); }
+}
+
+:root[data-platform='macos'] .agp {
+  .agp-head { padding-block: 1rem; }
+  .agp-intro.agp-intro { max-width: 42rem; color: var(--text-secondary); }
+  .agp-rail { background: var(--inspector); }
+  .agp-rail-row { min-height: 36px; border-radius: var(--radius-md); gap: var(--space-2); }
+  .agp-rail-name { font: var(--body); }
+  .agp-rail-row[aria-current] { background: var(--selected); }
+  .agp-rail-row[aria-current]::before { content: none; }
+  .agp-rail-row:not([aria-current]):hover { background: var(--row-hover); }
+  .agp-rail-row[aria-current] .agp-rail-name { font-weight: 550; }
+  .agp-count { font: var(--control); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+  .agp-meta, .agp-loading { font: var(--caption); text-transform: none; letter-spacing: normal; color: var(--text-secondary); }
+  .agp-name-heading, .agp-reading-title { font: 575 1.25rem/1.3 var(--font-body); letter-spacing: -.025em; }
+  .agp-path { font: var(--caption); }
+  .agp-tabs { margin-top: 1rem; }
+  .agp-rows { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+  .agp-row { min-height: 48px; border: 0; border-radius: var(--radius-lg); padding-inline: var(--space-3) var(--space-2); background: var(--row); }
+  .agp-row:is(:hover, :focus-within) { background: var(--row-hover); }
+  .agp-chat-main { min-width: 0; }
+  .agp-chat-title, .agp-doc-name { font: var(--body); font-weight: 500; }
+  .agp-notes-field { padding: .875rem; border-radius: var(--radius-lg); background-color: var(--inspector); font: var(--body); line-height: 1.65; }
+  .agp-footnote { font: var(--caption); color: var(--text-secondary); }
+}

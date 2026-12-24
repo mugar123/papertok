@@ -31,12 +31,13 @@ import { useCallback, useEffect, useState } from 'react';
  * still only a request: the parent should unmount on `onOpenChangeComplete`,
  * once the leave has actually played.
  */
-export function usePopupOpenOnMount() {
-  const [open, setOpen] = useState(false);
+export function usePopupOpenOnMount(animateInitialOpen = true) {
+  const [open, setOpen] = useState(!animateInitialOpen);
   useEffect(() => {
+    if (!animateInitialOpen) return undefined;
     const frame = requestAnimationFrame(() => setOpen(true));
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [animateInitialOpen]);
   const requestClose = useCallback(() => setOpen(false), []);
   return { open, setOpen, requestClose };
 }

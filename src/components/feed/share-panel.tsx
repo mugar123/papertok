@@ -1,11 +1,14 @@
 import type { ComponentProps } from 'react';
-import type { ExternalToast } from 'sonner';
 import type { Shared } from './share-targets.ts';
 
-import { ArrowSquareOut, Copy, LinkSimple } from '@phosphor-icons/react';
+import { Copy, LinkSimple } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { Menu } from '@base-ui/react/menu';
 import { DrawerClose } from '../ui/drawer.tsx';
+import { MenuShortcut } from '../ui/menu-shortcut.tsx';
+import { isDesktop } from '../../services/desktop.ts';
 import { paperShareData } from '../../utils/share-link.ts';
+import { paperShortcuts } from './paper-actions.ts';
 import RailMenu from './rail-menu.tsx';
 import { INSTAGRAM_NOTE, NETWORKS, copyLink } from './share-targets.ts';
 
@@ -22,9 +25,8 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
 }) {
   const { text = '' } = paperShareData({ title, url });
   const shown = url.replace(/^https?:\/\//, '');
-  // Either surface closes on a pick, so a copy confirms in a toast; on a phone
-  // it comes in at the top, clear of the thumb and of the sheet leaving below.
-  const copy = (method: string, message: string, position?: ExternalToast['position']) => { void copyLink({ url, onShared, method, message, position }); };
+  const shortcut = isDesktop() ? paperShortcuts.link : undefined;
+  const copy = (method: string, message: string, modal = false) => { void copyLink({ url, onShared, method, message, modal }); };
   return (
     <RailMenu
       title={heading}
@@ -33,9 +35,10 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
       align={align}
       menu={(
         <>
-          <Menu.Item className="pc-share-menu-item" onClick={() => copy('clipboard', 'Link copied')}>
+          <Menu.Item className="pc-share-menu-item" aria-keyshortcuts={shortcut} onClick={() => copy('clipboard', 'Link copied')}>
             <LinkSimple size={16} aria-hidden="true" />
             Copy link
+            <MenuShortcut keys={shortcut} />
           </Menu.Item>
           <Menu.Separator className="pc-share-menu-separator" />
           {NETWORKS.map(({ id, name, Icon, href }) => (href ? (
@@ -65,7 +68,7 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
       sheet={(
         <>
           <li>
-            <DrawerClose className="pc-share-row pc-share-row--link" aria-label={`Copy link ${shown}`} onClick={() => copy('clipboard', 'Link copied', 'top-center')}>
+            <DrawerClose className="pc-share-row pc-share-row--link" aria-label={`Copy link ${shown}`} onClick={() => copy('clipboard', 'Link copied', true)}>
               <LinkSimple size={20} aria-hidden="true" />
               <span className="pc-share-url">{shown}</span>
               <span className="pc-share-copy" aria-hidden="true"><Copy size={16} /></span>
@@ -80,7 +83,7 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
                   {name}
                 </a>
               ) : (
-                <DrawerClose className="pc-share-row" onClick={() => copy(id, INSTAGRAM_NOTE, 'top-center')}>
+                <DrawerClose className="pc-share-row" onClick={() => copy(id, INSTAGRAM_NOTE, true)}>
                   <Icon size={20} aria-hidden="true" />
                   {name}
                   <span className="pc-share-menu-note">copies link</span>
@@ -92,7 +95,7 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
           {links.map(({ label, href }) => (
             <li key={href}>
               <a className="pc-share-row" href={href} target="_blank" rel="noopener noreferrer">
-                <ArrowSquareOut size={20} aria-hidden="true" />
+                <ExternalLinkIcon size={20} aria-hidden="true" />
                 {label}
               </a>
             </li>

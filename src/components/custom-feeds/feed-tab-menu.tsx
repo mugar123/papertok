@@ -6,6 +6,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import { actionStart, toastError } from '../ui/toast.ts';
 import { createLongPress } from '../feed/long-press.ts';
+import { usePrefetchCustomFeed } from './use-custom-feed-papers.ts';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { feedMovedAnnouncement, feedTabMoves, tabAfterDelete, type holdOutcome } from '../../utils/feed-tab-menu.ts';
@@ -36,7 +37,8 @@ const COPY = {
  *
  * - A right click opens the menu under the tab, and so do the keyboard's menu
  *   key and Shift+F10 on the focused tab. Those are handled here rather than
- *   left to the browser, which sends nothing for them on a Mac.
+ *   left to the browser, which sends nothing for them on a Mac. The Mac app
+ *   also opens the menu on a double click or Control-click.
  * - On a phone (`useIsPhone`) a finger held on the tab for half a second
  *   opens the commands as a drawer of 52px rows. Wider touch screens hold the
  *   tab through the context menu's own long press.
@@ -64,7 +66,15 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
 }) {
   const { feeds, moveFeed, openFeedEditor, confirmDeleteFeed } = useCustomFeeds();
   const { pathname } = useLocation();
-  const isPhone = useIsPhone();
+  const macApp = document.documentElement.dataset.platform === 'macos';
+  const prefetch = usePrefetchCustomFeed();
+  const prepare = () => {
+    if (!macApp || customFeedIdFromPath(pathname) === feedId) return;
+    const feed = feeds.find(candidate => candidate.id === feedId);
+    if (feed) prefetch(feed);
+  };
+  const phoneWidth = useIsPhone();
+  const isPhone = phoneWidth && !macApp;
   const moves = feedTabMoves(feeds, feedId);
   const linkRef = useRef<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -191,7 +201,17 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
           // Typed for the <div> it would draw; it draws the tab's <a>.
           ref={(node) => { linkRef.current = node; }}
           render={link}
+          onPointerEnter={prepare}
+          onFocus={prepare}
           onKeyDown={openFromKeyboard}
+          onClickCapture={macApp ? (event: MouseEvent) => {
+            if (event.button !== 0 || event.altKey || event.metaKey || event.shiftKey) return;
+            if (event.detail !== 2 && !event.ctrlKey) return;
+            // The link handles the first click. Its second click would refresh the feed.
+            event.preventDefault();
+            event.stopPropagation();
+            setMenuOpen(true);
+          } : undefined}
           {...(isPhone ? {
             onPointerDown: pressForHold,
             onPointerMove: (event: PointerEvent) => holdRef.current?.onPointerMove(event),
@@ -201,19 +221,20 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
           } : {})}
         />
         <ContextMenuContent anchor={linkRef} side="bottom" sideOffset={4} aria-label={name} finalFocus={returnFocus}>
-          <ContextMenuItem onClick={() => { chosen.current = 'edit'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+E" onClick={() => { chosen.current = 'edit'; }}>
             <PencilSimple size={16} aria-hidden="true" />
             {COPY.edit}
           </ContextMenuItem>
-          <ContextMenuItem disabled={!moves.left} onClick={() => { chosen.current = 'left'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+ArrowLeft" disabled={!moves.left} onClick={() => { chosen.current = 'left'; }}>
             <ArrowLeft size={16} aria-hidden="true" />
             {COPY.left}
           </ContextMenuItem>
-          <ContextMenuItem disabled={!moves.right} onClick={() => { chosen.current = 'right'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+ArrowRight" disabled={!moves.right} onClick={() => { chosen.current = 'right'; }}>
             <ArrowRight size={16} aria-hidden="true" />
             {COPY.right}
           </ContextMenuItem>
-          <ContextMenuItem className="feed-tab-menu-danger" onClick={() => { chosen.current = 'delete'; }}>
+          {macApp && <hr role="separator" />}
+          <ContextMenuItem aria-keyshortcuts="Meta+Backspace" className="feed-tab-menu-danger" onClick={() => { chosen.current = 'delete'; }}>
             <Trash size={16} aria-hidden="true" />
             {COPY.delete}
           </ContextMenuItem>

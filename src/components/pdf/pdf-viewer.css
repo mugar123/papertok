@@ -15,7 +15,37 @@
   background: var(--bg-primary);
 }
 
-/* The veil is the popup itself, so the primitive's scrim draws nothing. */
+/* The signed-in Mac reader shares the toolbar and leaves the sidebar usable. */
+.pdf-overlay[data-shell] {
+  overflow: clip;
+  inset: var(--shell-toolbar-height) 8px 8px;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  z-index: var(--z-nav);
+}
+
+:root[data-sidebar='open'] .pdf-overlay[data-shell] {
+  left: var(--sidebar-width);
+}
+
+/* The outer clip follows the sidebar. The editor, PDF and text measure the
+   space it leaves once, including when a panel has to cover the reader. */
+.pdf-overlay[data-shell] > .pdf-viewer {
+  left: auto;
+  width: calc(100vw - 16px);
+}
+
+:root[data-sidebar='open'] .pdf-overlay[data-shell] > .pdf-viewer {
+  width: calc(100vw - var(--sidebar-width) - 8px);
+}
+
+[data-slot='dialog-portal']:has(> .pdf-overlay[data-shell]) > .pdf-scrim {
+  display: none;
+}
+
+html:has(.pdf-overlay[data-shell][data-open]) {
+  overflow: hidden;
+}
+
 .pdf-scrim {
   z-index: 12099;
   background: transparent;
@@ -45,6 +75,7 @@
 }
 
 .pdf-viewer {
+  container: reader-shell / inline-size;
   position: absolute;
   inset: 0;
   display: flex;
@@ -67,6 +98,10 @@
    the app settled on — no more ghost circle beside a blue pill. */
 
 .pdf-topbar > :first-child { justify-self: start; }
+/* Text or PDF, at the bar's far end whether or not the bar's middle holds anything. */
+.pdf-view-tools { grid-column: 3; justify-self: end; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2); }
+.pdf-view-switch { flex: none; }
+.pdf-view-switch[data-hidden] { visibility: hidden; }
 
 .pdf-title {
   min-width: 0;
@@ -136,6 +171,64 @@
 .pdf-loading .petri .onboarding-petri-body {
   animation: none;
 }
+
+/* The paper's text usually arrives before this could be read: 350 to 450ms after the sheet, measured
+   in the Mac app. Petri and the label wait past that, so an ordinary opening shows the empty sheet
+   and then the text, with no loader flashed between them; at the app's usual 320ms for a placeholder
+   Petri was a third of the way in when the text took her place. The sheet is opaque from its first
+   frame; once the text is painted under it, it leaves (`useReaderLoadingExit`, use-reader-motion.ts)
+   and stops taking the pointer. */
+.pdf-loading[data-waits] > * {
+  animation: pdf-loading-in 160ms linear 480ms backwards;
+}
+.pdf-loading[data-leaving] {
+  pointer-events: none;
+}
+/* Leaving while Petri was still arriving, she comes no further in. */
+.pdf-loading[data-leaving] > * {
+  animation-play-state: paused;
+}
+@keyframes pdf-loading-in {
+  from { opacity: 0; }
+}
+
+/* The paper's PDF, the Original's or My version's. Whatever it shows (its pages, its loading, its
+   hand-off) is placed in this one box, so nothing inside it has to know where the agent's panel
+   ends: a loading placed from the stage inside the pages sat against the window's edge. */
+.pdf-view-layer {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
+/* A PDF out of view (under the text, under another tab, or beside the other version) keeps its
+   box, its drawn pages and its scroll: with display:none the engine let go of all of it, and the
+   PDF came back at its first page. Out of sight it is also out of reach: `inert` (pdf-viewer.tsx)
+   keeps it from focus, selection, Find and assistive technology, and its pages start no drawing
+   meanwhile (`paused`, pdf-pages.tsx). */
+.pdf-view-layer[hidden] { visibility: hidden; pointer-events: none; }
+/* Where the paper has text, the PDF lies over it. The text keeps its box, layout and place under
+   it (full-text-article.css), so going back to it lays nothing out again, and the PDF stays loaded
+   under the text at the width it will have on return. Only the agent stays open in PDF,
+   so Notes never narrows the hidden pages. Avoid inheriting the panel width: dragging
+   the edge would otherwise restyle every line of the PDF's text on every frame. */
+@property --pdf-layer-right { syntax: '*'; inherits: false; }
+/* A PDF out of view takes no room either, whatever else the stage holds: the PDF in view, the
+   text or a notice keep the whole stage. */
+.pdf-stage > .pdf-view-layer[hidden],
+.pdf-stage > .ft-scroll[data-under-pdf] ~ .pdf-view-layer {
+  position: absolute;
+  inset: 0 var(--pdf-layer-right, 0px) 0 0;
+  z-index: 1;
+}
+/* A notice at the top of the stage keeps its line: under it the PDF takes the room that is left,
+   and the text gives up its own meanwhile. */
+.pdf-stage > .pdf-text-failed ~ .ft-scroll[data-under-pdf] { flex: none; height: 0; }
+.pdf-stage > .pdf-text-failed ~ .ft-scroll[data-under-pdf] ~ .pdf-view-layer:not([hidden]) { position: relative; inset: auto; }
+/* Waiting for its first page, the PDF shows its loading on the sheet its pages will lie on. */
+.pdf-pages-loading > .pdf-loading { background: transparent; }
 
 .pdf-fallback {
   position: absolute;
@@ -228,17 +321,37 @@
 .pdf-summary { position: absolute; inset: var(--pdf-topbar-h, 60px) 0 0; z-index: 5; background: var(--bg-primary); }
 .pdf-stage[data-arrive]::after,
 .pdf-summary::after { content: ''; position: absolute; inset: 0; z-index: 6; background: var(--bg-primary); pointer-events: none; animation: pdf-veil-out 220ms var(--ease-out) forwards; }
+/* Desktop tab motion is bounded by the Reader hook and never covers loaded content. */
+:root[data-platform='macos'] .pdf-stage[data-arrive]::after { content: none; }
 .rd-podcast > :not(.rd-podcast-drawer) { animation: pdf-view-in 220ms var(--ease-out) backwards; }
-/* Under another tab the paper is skipped, not made inert: the browser keeps its layout and scroll,
-   so covering and uncovering a long paper costs a frame instead of restyling every node (pdf-viewer.tsx
-   falls back to `inert` where content-visibility is missing). Skipped content is out of the tab order,
-   like inert content. Under the summary the whole stage goes; under Listen only the text, beside the
-   podcast in the dock. The selectors name the element they skip: a `:not()` or `*` keyed on the stage's
-   attribute made the browser restyle the whole paper at every switch. */
+/* Keep the same scroll box while the viewer makes its contents inert. Nesting a
+   content-visibility lock around virtualized paragraphs can crash Chromium when
+   accessibility tools inspect the covering tab. */
 .pdf-stage[data-covered='summary'],
-.pdf-stage[data-covered='listen'] > .ft-scroll { content-visibility: hidden; }
+.pdf-stage[data-covered='listen'] > .ft-scroll,
+.pdf-stage[data-covered='source'] > .ft-scroll,
+.pdf-stage > .ft-scroll[data-under-pdf] { opacity: 0; }
+/* Under the Mac app's editor (editor/latex-editor.css) every other part of the paper is hidden too,
+   by name: the PDF and its fallbacks, the notes, the reading dock, the agent's
+   follow bar. They keep their state for the paper's return, but cannot sit over the editor, take
+   focus behind it or be read by a screen reader. The agent's panel stays beside the editor, whose
+   bar holds the agent's button in the dock's place. */
+.pdf-stage[data-covered='source'] > :is(.pdf-iframe, .pdf-fallback, .pdf-text-failed, .vn-side, .vn-resizer, .vn-touch-highlight, .ag-follow),
+.pdf-stage[data-covered='source'] .pdf-dock-root { visibility: hidden; }
+/* A view chosen from the keyboard arrives at once: the podcast does not slide in after the key. */
+.pdf-stage[data-instant] .rd-podcast > :not(.rd-podcast-drawer) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .pdf-stage[data-arrive]::after,
   .pdf-summary::after { animation-duration: 120ms; animation-timing-function: linear; }
   .rd-podcast > :not(.rd-podcast-drawer) { animation: fadeIn 120ms linear backwards; }
+}
+
+/* The shared toolbar already clears the Mac window controls. */
+:root[data-platform='macos'] .pdf-overlay .pdf-topbar {
+  padding-left: 96px;
+}
+
+.pdf-version-switch { animation: fadeIn var(--motion-base) var(--ease-out) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .pdf-version-switch { animation-duration: 120ms; animation-timing-function: linear; }
 }

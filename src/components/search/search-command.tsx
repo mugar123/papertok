@@ -1,22 +1,25 @@
-import type { ComponentProps, MouseEvent } from 'react';
+import type { ComponentProps, KeyboardEvent } from 'react';
 import type { FollowInput } from '../../utils/following.ts';
 
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
+  ArrowSquareOut,
   ClockCounterClockwise,
   X,
+  BookOpenText,
   Briefcase,
-  Buildings,
   Check,
   CircleNotch,
   FileText,
   Lightbulb,
+  Minus,
   Plus,
   Users,
   WarningCircle,
 } from '@phosphor-icons/react';
+import { InstitutionIcon } from '../ui/institution-icon.ts';
 import {
   CommandDialog,
   CommandEmpty,
@@ -28,12 +31,20 @@ import {
 import { DialogClose } from '../ui/dialog.tsx';
 import { Button } from '../ui/button.tsx';
 import { useEntitySearch } from '../../hooks/use-entity-search.ts';
-import { arxivSearchMiss, doiSearchMiss } from '../../services/paper-search-service.ts';
+import { searchSections } from '../../services/entity-search-service.ts';
 import { useFeed } from '../../context/feed-context.tsx';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { ProfileMark } from '../explorer/profile-mark.tsx';
+import { isDesktop } from '../../services/desktop.ts';
+import { saveReaderPlace } from '../pdf/reader-place.ts';
+import { FollowMenuItem, OpenEntityItems } from '../explorer/entity-menu-items.tsx';
+import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
+import { ContextMenuItem } from '../ui/context-menu.tsx';
+import { QueryMenuItems } from './query-menu-items.tsx';
+import { activeSearchRow, searchCommandMenuTarget } from './search-command-menu.ts';
+import { useUnfollowHover } from '../following/use-unfollow-hover.ts';
 import { useFollowing } from '../../context/following-context.tsx';
-import type { FollowRefusal, RefusalLine } from '../following/follow-refused-toast.ts';
-import { refusalShownTo, sayFollowRefused, toggleFollowOrRefusal } from '../following/follow-refused-toast.ts';
-import { actionStart } from '../ui/toast.ts';
+import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
 import { searchPaperDestination } from '../../utils/search-destinations.ts';
 import { handoverFromSearchRow } from '../../utils/explorer-handover.ts';
 import { getLocalizedInstitutionName } from '../../utils/institution-localization.ts';
@@ -48,6 +59,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { authorDisplayName } from '../../utils/explorer-paths.ts';
+import { SUGGESTIONS } from './search-examples.ts';
 import { readRecentSearches, updateRecentSearches } from './recent-searches.ts';
 import type { RecentOwner } from './recent-search-owner.ts';
 import { recentsShownTo, shouldRememberQuery } from './recent-search-owner.ts';
@@ -60,6 +72,7 @@ const COPY = {
     authors: 'Authors',
     institutions: 'Institutions',
     topics: 'Topics',
+    journals: 'Journals',
     projects: 'Projects',
     empty: 'No results',
     suggested: 'Suggestions',
@@ -70,27 +83,39 @@ const COPY = {
   },
 };
 
-const SUGGESTIONS = [
-  { label: 'Cosmology', query: 'Cosmology', type: 'Topic', section: 'topics', Icon: Lightbulb },
-  { label: 'MIT', query: 'Massachusetts Institute of Technology', type: 'Institution', section: 'institutions', Icon: Buildings },
-  { label: 'CRISPR Cas9', query: 'CRISPR Cas9', type: 'Papers', section: 'papers', Icon: FileText },
-  { label: 'Geoffrey Hinton', query: 'Geoffrey Hinton', type: 'Author', section: 'authors', Icon: Users },
-  { label: 'Human Brain Project', query: 'Human Brain Project', type: 'Project', section: 'projects', Icon: Briefcase },
-];
-
 // Every section the palette can paint. Each one also has to be in
 // searchRelevance's DEFAULT_SECTION_ORDER: a section the palette renders but
 // the ordering module has never heard of scores 99 and sinks to the bottom of
 // every search, silently.
-const SECTIONS = ['papers', 'authors', 'topics', 'institutions', 'projects'] as const;
+const SECTIONS = ['papers', 'authors', 'topics', 'institutions', 'journals', 'projects'] as const;
 
 const SECTION_ICONS = {
   papers: FileText,
   authors: Users,
-  institutions: Buildings,
+  institutions: InstitutionIcon,
   topics: Lightbulb,
+  journals: BookOpenText,
   projects: Briefcase,
 };
+
+function resultKeys(event: KeyboardEvent<HTMLInputElement>) {
+  if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing) return;
+  const field = event.currentTarget;
+  if (event.key === 'ArrowRight' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && field.selectionEnd === field.value.length) {
+    const action = activeSearchRow(field)?.querySelector('button');
+    if (action) {
+      event.preventDefault();
+      action.focus();
+    }
+    return;
+  }
+  if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+  const row = searchCommandMenuTarget(field);
+  if (row && !row.dispatchEvent(new window.KeyboardEvent('keydown', event.nativeEvent))) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
 
 function lastPathSegment(value: unknown) {
   return String(value || '').split('/').pop();
@@ -103,17 +128,27 @@ function lastPathSegment(value: unknown) {
  * same grouping and destinations; what changes is that searching no longer
  * costs you your place in the feed.
  */
-export default function SearchCommand({ open, onOpenChange, finalFocus }: { open: boolean; onOpenChange: (open: boolean) => void; finalFocus?: ComponentProps<typeof CommandDialog>['finalFocus'] }) {
+export default function SearchCommand({ open, onOpenChange, finalFocus, readerPaperId }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  finalFocus?: ComponentProps<typeof CommandDialog>['finalFocus'];
+  readerPaperId?: string;
+}) {
   const navigate = useNavigate();
+  const menu = useDesktopMenu();
+  const desktop = isDesktop();
   const { user } = useAuth();
   const uid = user?.uid;
   const { papers: knownPapers } = useFeed();
   const isPhone = useIsPhone();
   const inputRef = useRef<HTMLInputElement>(null);
   const typedQuery = useRef(false);
-  const selectionAllowed = useRef(true);
   const [selectedValue, setSelectedValue] = useState('');
-  const [manualSelection, setManualSelection] = useState(false);
+  const [manualSelection, setManualSelection] = useState<'keyboard' | 'pointer' | null>(null);
+  const clearSelection = () => {
+    setSelectedValue('');
+    setManualSelection(null);
+  };
   const [activeSection, setActiveSection] = useState<'all' | typeof SECTIONS[number]>('all');
   const [recentOwner, setRecentOwner] = useState<RecentOwner>({ queries: [] });
   const recents = recentsShownTo(recentOwner, uid);
@@ -131,26 +166,13 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   // opened and landed on the page behind it.
   const [leavingBySelect, setLeavingBySelect] = useState(false);
   const copy = COPY.en;
-  const { isFollowing, isFollowPending, toggleFollow } = useFollowing();
+  const follows = useFollowing();
+  const hover = useUnfollowHover();
   const {
     query, setQuery, results, totalResults,
     isPending, hasSearched, searchIssues, pendingSections, resultsTerm, reset, retry,
   } = useEntitySearch(open, knownPapers, activeSection);
   const visibleIssues = searchIssues.filter(issue => activeSection === 'all' || issue.section === activeSection);
-  const [pendingEntity, setPendingEntity] = useState<string | null | undefined>(null);
-  // Why the last Follow or Unfollow pressed here changed nothing. Shown in the
-  // palette, not in a toast: on a phone the palette is the whole screen and a
-  // toast at the top covers its first row's Follow, outside the focus trap,
-  // where Escape closes the palette and leaves the toast (followRefusal).
-  // Kept with the account that pressed, and hidden once another is signed in.
-  const [refusalLine, setRefusalLine] = useState<RefusalLine<FollowRefusal> | null>(null);
-  const refusal = refusalShownTo(refusalLine, uid);
-  // A Follow can settle after the palette has closed, where its line is gone;
-  // that refusal goes to a toast instead.
-  const openNow = useRef(open);
-  useEffect(() => {
-    openNow.current = open;
-  });
 
   const rememberQuery = useEffectEvent(() => {
     if (!shouldRememberQuery({
@@ -175,12 +197,9 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   useLayoutEffect(() => {
     if (open) {
       reset();
-      setRefusalLine(null);
       setLeavingBySelect(false);
       setActiveSection('all');
-      setSelectedValue('');
-      setManualSelection(false);
-      selectionAllowed.current = !window.matchMedia('(pointer: coarse)').matches;
+      clearSelection();
       typedQuery.current = false;
       setRecentOwner({ uid, queries: readRecentSearches(uid) });
     } else {
@@ -189,43 +208,31 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
     }
   }, [open, reset, uid, recentOwner.uid]);
 
-  // cmdk selects the first registered row, even with a controlled empty value.
-  // Clear that automatic choice before paint until a coarse-pointer interaction.
+  // cmdk looks up the active ID before the first row is marked selected.
+  // Clear that automatic choice so even a single match responds to ArrowDown.
   useLayoutEffect(() => {
-    if (!selectionAllowed.current && selectedValue) setSelectedValue('');
-  }, [selectedValue]);
+    if (!manualSelection && selectedValue) setSelectedValue('');
+  }, [manualSelection, selectedValue]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  // The refusal line takes room above the list, which can push the Follow just
-  // pressed, still focused, below the list's visible part. Bring it back
-  // before that frame is painted.
-  useLayoutEffect(() => {
-    if (refusal && document.activeElement instanceof HTMLElement) document.activeElement.scrollIntoView({ block: 'nearest' });
-  }, [refusal]);
-
   const go = useCallback((path: string, state: object | null = null) => {
+    if (desktop && uid && path.startsWith('/search?')) {
+      state = { ...state, searchOwner: uid, paletteSearch: true };
+    }
+    // The title bar stays available above a paper. Store its place on the
+    // reader's own history entry before the destination is pushed.
+    const reader = readerPaperId && document.querySelector('.pdf-overlay[data-shell][data-open]');
+    if (reader && readerPaperId) state = { ...state, ...saveReaderPlace(reader.querySelector('.ft-scroll'), readerPaperId, -1) };
     setLeavingBySelect(true);
     onOpenChange(false);
     // Router state, when there is any: the public paper page paints a paper
     // handed to it and treats its own fetch as an upgrade, so a row the palette
     // has already fetched opens without a second wait.
     void navigate(path, state ? { state } : undefined);
-  }, [navigate, onOpenChange]);
-
-  const follow = useCallback(async (event: MouseEvent, entity: FollowInput) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setPendingEntity(entity.id);
-    setRefusalLine(null);
-    // The palette's own layer is counted while it is open and leaves with it.
-    const startedAt = actionStart({ leaving: 1 });
-    const refused = await toggleFollowOrRefusal(entity, { isFollowing, toggleFollow });
-    if (refused) sayFollowRefused(refused, { inView: () => openNow.current, inOverlay: true, showInLine: shown => setRefusalLine({ uid, refused: shown }), startedAt });
-    setPendingEntity(null);
-  }, [isFollowing, toggleFollow, uid]);
+  }, [desktop, navigate, onOpenChange, readerPaperId, uid]);
 
   // Type positions stay fixed while the result groups retain relevance ordering.
-  const orderedSections = SECTIONS;
+  const orderedSections = SECTIONS.filter(section => searchSections().includes(section));
   const rankedSections = useMemo(() => {
     const preferred = resolvePreferredSearchSection({
       query,
@@ -239,6 +246,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
         authors: results.authors,
         institutions: results.institutions,
         topics: results.topics,
+        journals: results.journals,
         projects: results.projects,
       }),
     });
@@ -248,35 +256,61 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
 
   const changeSection = (section: typeof activeSection) => {
     setActiveSection(section);
-    setSelectedValue('');
-    setManualSelection(false);
+    clearSelection();
   };
 
   const changeQuery = (value: string, typed = false) => {
     typedQuery.current = typed;
-    setRefusalLine(null);
-    setSelectedValue('');
-    setManualSelection(false);
-    selectionAllowed.current = !window.matchMedia('(pointer: coarse)').matches;
+    clearSelection();
     setQuery(value);
   };
 
+  const keepControlKeys = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' || event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) return;
+    event.stopPropagation();
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      inputRef.current?.focus();
+    }
+  };
+  const removeRecent = (term: string) => {
+    inputRef.current?.focus();
+    clearSelection();
+    setRecentOwner({ uid, queries: updateRecentSearches(uid, term, true) });
+  };
+  const resultMenu = (type: string, name?: string, entity?: FollowInput) => menu('Result actions', trigger => (
+    <>
+      <OpenEntityItems type={type} name={name} open={() => { if (trigger.isConnected) trigger.click(); }} />
+      {entity && <FollowMenuItem entity={entity} onClick={(_, current) => { if (trigger.isConnected) void toggleFollowWithNotice(current, entity); }} />}
+    </>
+  ));
+
   const renderFollow = (entity: FollowInput) => {
-    const following = isFollowing(entity);
-    const pending = isFollowPending(entity) || pendingEntity === entity.id;
+    const following = follows.isFollowing(entity);
+    const pending = follows.isFollowPending(entity);
+    const { preview, events, resetPreview } = hover(`${entity.type}:${entity.id}`, desktop && following && !pending);
+    const label = preview ? 'Unfollow' : following ? copy.following : copy.follow;
     return (
       <Toggle
         className={`sc-follow ${following ? 'is-following' : ''}`}
-        onClick={(event) => { void follow(event, entity); }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (desktop) resetPreview();
+          void toggleFollowWithNotice(follows, entity);
+        }}
         pending={pending}
         pressed={following}
-        aria-label={following ? copy.following : copy.follow}
-        onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}
+        aria-label={label}
+        {...(desktop && events)}
+        aria-description={entity.name}
+        onKeyDown={keepControlKeys}
       >
         {pending
           ? <CircleNotch size={12} className="spinning" />
-          : following ? <Check size={12} /> : <Plus size={12} />}
-        <span>{following ? copy.following : copy.follow}</span>
+          : preview ? <Minus size={12} />
+            : following ? <Check size={12} /> : <Plus size={12} />}
+        <span>{label}</span>
       </Toggle>
     );
   };
@@ -284,6 +318,14 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   const sectionContent = {
     papers: () => results.papers.map(paper => (
       <CommandItem
+        {...menu('Paper actions', trigger => (
+          <>
+            <ContextMenuItem aria-keyshortcuts="Meta+O" onClick={() => { if (trigger.isConnected) trigger.click(); }}>
+              <ArrowSquareOut size={15} />Open paper
+            </ContextMenuItem>
+            <PaperCopyItems paper={paper} />
+          </>
+        ))}
         key={paper.id}
         value={`paper-${paper.id}`}
         onSelect={() => {
@@ -300,71 +342,92 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
           <span className="sc-paper-detail">
             <span className="sc-author">{authorDisplayName(paper.authors?.[0])}</span>
             <span className="sc-paper-numbers sc-paper-numbers--mobile">
-              {paper.authors?.length && paperRowNumbers(paper) ? '· ' : ''}
-              {paperRowNumbers(paper)}
+              {!desktop && paper.authors?.length && paperRowNumbers(paper) ? '· ' : ''}
+              {desktop && paper.year ? paper.year : paperRowNumbers(paper)}
             </span>
           </span>
         </span>
         <span className="sc-paper-numbers sc-paper-numbers--desktop">
-          {paperRowNumbers(paper)}
+          {desktop && paper.year ? paper.year : paperRowNumbers(paper)}
         </span>
       </CommandItem>
     )),
     authors: () => results.authors.map(author => {
+      const entity: FollowInput = {
+        type: 'author', id: author.id, name: author.display_name,
+        ...(author.orcid ? { externalIds: { orcid: author.orcid } } : {}),
+      };
       const orcid = author.orcid ? String(author.orcid).replace(/^https?:\/\/orcid\.org\//, '') : '';
       const path = orcid
         ? `/explorer/author/https%3A%2F%2Forcid.org%2F${orcid}`
         : `/explorer/author/${lastPathSegment(author.id)}`;
       return (
-        <CommandItem key={author.id} value={`author-${author.id}`} onSelect={() => go(path, { entity: handoverFromSearchRow('author', author), entityType: 'author' })}>
+        <CommandItem {...resultMenu('author', author.display_name, entity)} key={author.id} value={`author-${author.id}`}
+          action={renderFollow(entity)}
+          onSelect={() => go(path, { entity: handoverFromSearchRow('author', author), entityType: 'author' })}>
           <Users size={14} className="sc-icon" />
           <span className="sc-label">{author.display_name}</span>
           <span className="sc-meta">
             {getLocalizedInstitutionName(author.institutionData || { display_name: author.institution })}
           </span>
-          {renderFollow({ type: 'author', id: author.id, name: author.display_name })}
         </CommandItem>
       );
     }),
-    institutions: () => results.institutions.map(institution => (
-      <CommandItem
-        key={institution.id}
-        value={`institution-${institution.id}`}
-        onSelect={() => go(`/explorer/institution/${lastPathSegment(institution.id)}`, { entity: handoverFromSearchRow('institution', institution), entityType: 'institution' })}
-      >
-        <Buildings size={14} className="sc-icon" />
-        <span className="sc-label">
-          {getLocalizedInstitutionName(institution) || institution.display_name}
-        </span>
-        <span className="sc-meta">{institution.country_code || ''}</span>
-        {renderFollow({
-          type: 'institution',
-          id: institution.id,
-          name: institution.display_name,
-          externalIds: { ror: institution.ror },
-        })}
-      </CommandItem>
-    )),
-    topics: () => results.topics.map(concept => (
-      <CommandItem
-        key={concept.id}
-        value={`topic-${concept.id}`}
-        onSelect={() => go(`/explorer/topic/${encodeURIComponent(lastPathSegment(concept.id)!)}`, { entity: handoverFromSearchRow('topic', concept), entityType: 'topic' })}
-      >
-        <Lightbulb size={14} className="sc-icon" />
-        <span className="sc-label">{concept.display_name || concept.label}</span>
-        <span className="sc-meta">
-          {concept.works_count ? `${concept.works_count.toLocaleString()} ${copy.works}` : ''}
-        </span>
-        {renderFollow({
-          type: 'concept',
-          id: concept.id,
-          name: concept.display_name || concept.label,
-        })}
-      </CommandItem>
-    )),
+    institutions: () => results.institutions.map(institution => {
+      const name = getLocalizedInstitutionName(institution) || institution.display_name;
+      const entity: FollowInput = {
+        type: 'institution', id: institution.id, name: institution.display_name, externalIds: { ror: institution.ror },
+      };
+      return (
+        <CommandItem
+          {...resultMenu('institution', name, entity)}
+          key={institution.id}
+          value={`institution-${institution.id}`}
+          action={renderFollow(entity)}
+          onSelect={() => go(`/explorer/institution/${lastPathSegment(institution.id)}`, { entity: handoverFromSearchRow('institution', institution), entityType: 'institution' })}
+        >
+          {desktop
+            ? <span className="sc-icon"><ProfileMark type="institution" entity={institution} size={18} iconSize={14} /></span>
+            : <InstitutionIcon size={14} className="sc-icon" />}
+          <span className="sc-label">{name}</span>
+          <span className="sc-meta">{institution.country_code || ''}</span>
+        </CommandItem>
+      );
+    }),
+    topics: () => results.topics.map(concept => {
+      const name = concept.display_name || concept.label;
+      const entity: FollowInput = { type: 'concept', id: concept.id, name };
+      return (
+        <CommandItem
+          {...resultMenu('topic', name, entity)}
+          key={concept.id}
+          value={`topic-${concept.id}`}
+          action={renderFollow(entity)}
+          onSelect={() => go(`/explorer/topic/${encodeURIComponent(lastPathSegment(concept.id)!)}`, { entity: handoverFromSearchRow('topic', concept), entityType: 'topic' })}
+        >
+          <Lightbulb size={14} className="sc-icon" />
+          <span className="sc-label">{name}</span>
+          <span className="sc-meta">
+            {concept.works_count ? `${concept.works_count.toLocaleString()} ${copy.works}` : ''}
+          </span>
+        </CommandItem>
+      );
+    }),
+    journals: () => results.journals.map(journal => {
+      const entity: FollowInput = { type: 'journal', id: journal.id, name: journal.display_name };
+      return (
+        <CommandItem {...resultMenu('journal', journal.display_name, entity)} key={journal.id} value={`journal-${journal.id}`}
+          action={renderFollow(entity)}
+          onSelect={() => go(`/explorer/source/${lastPathSegment(journal.id)}`)}>
+          <BookOpenText size={14} className="sc-icon" />
+          <span className="sc-label">{journal.display_name}</span>
+          <span className="sc-meta">{journal.publisher || ''}</span>
+        </CommandItem>
+      );
+    }),
     projects: () => results.projects.map(project => (
       <CommandItem
+        {...resultMenu('project', project.acronym || project.title)}
         key={project.id}
         value={`project-${project.id}`}
         onSelect={() => go(
@@ -380,7 +443,6 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
     )),
   };
 
-  let firstResultValue = '';
   // One arrival sequence runs down the whole answer (search-command.css, "The
   // answer arriving"): a section starts on the step after the last row above it.
   let arrivalStep = 0;
@@ -389,8 +451,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
     const SectionIcon = SECTION_ICONS[section];
     const sectionRows = sectionContent[section]();
     const visibleRows = activeSection === 'all' ? sectionRows.slice(0, 4) : sectionRows;
-    const showAll = activeSection === 'all' && sectionRows.length > 4;
-    if (!firstResultValue) firstResultValue = visibleRows[0]?.props.value || '';
+    const showAll = !desktop && activeSection === 'all' && sectionRows.length > 4;
     const arrivesAt = arrivalStep;
     arrivalStep += 1 + visibleRows.length + (showAll ? 1 : 0);
     return (
@@ -400,7 +461,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
         style={{ '--sc-arrive': arrivesAt }}
         heading={
           <span className="sc-heading">
-            <SectionIcon size={11} /> {copy[section]} · {results[section].length}
+            <SectionIcon size={11} /> {copy[section]}{!desktop && ` · ${results[section].length}`}
           </span>
         }
       >
@@ -415,27 +476,46 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
   });
 
   const hasQuery = Boolean(query.trim());
+  const keyboardChoice = manualSelection === 'keyboard' && Boolean(selectedValue);
+  const openResults = () => {
+    const term = query.trim();
+    const params = new URLSearchParams({ ...(term && { q: term }), ...(activeSection !== 'all' && { scope: activeSection }) });
+    go(params.size ? `/search?${params}` : '/search', { focusSearch: true });
+  };
   const visibleCount = activeSection === 'all' ? totalResults : results[activeSection].length;
   const resultLabel = `${visibleCount} ${visibleCount === 1 ? 'result' : 'results'}`;
-  const showEmpty = hasQuery && hasSearched && visibleCount === 0 && visibleIssues.length === 0;
-  // A pasted arXiv link, id or DOI that found nothing says why, here and in
-  // the status region.
-  const identifierMiss = showEmpty ? arxivSearchMiss(resultsTerm, activeSection) ?? doiSearchMiss(resultsTerm, activeSection) : null;
   const loadingMessage = activeSection === 'all' ? 'Searching all categories…' : `Searching ${copy[activeSection].toLowerCase()}…`;
 
   return (
-    <CommandDialog open={open} onOpenChange={onOpenChange} finalFocus={leavingBySelect ? false : finalFocus} title={copy.placeholder} className={`sc-sheet${manualSelection ? '' : ' sc-sheet--untouched'}${leavingBySelect ? ' sc-sheet--select' : ''}`} overlayClassName={`sc-scrim${leavingBySelect ? ' sc-scrim--select' : ''}`}
+    <CommandDialog open={open} onOpenChange={onOpenChange} finalFocus={leavingBySelect ? false : finalFocus} title={copy.placeholder} className={`sc-sheet${leavingBySelect ? ' sc-sheet--select' : ''}`} overlayClassName={`sc-scrim${leavingBySelect ? ' sc-scrim--select' : ''}`}
       commandProps={{
         label: copy.placeholder,
-        // Enter follows the first row until the user chooses another one.
-        value: hasQuery && !manualSelection && selectedValue ? firstResultValue : selectedValue,
+        value: selectedValue,
         onValueChange: setSelectedValue,
-        onPointerDownCapture: () => { selectionAllowed.current = true; setManualSelection(true); },
-        onPointerMoveCapture: event => { if (event.pointerType === 'mouse') setManualSelection(true); },
-        onKeyDownCapture: event => {
-          if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-            selectionAllowed.current = true;
-            setManualSelection(true);
+        onPointerDownCapture: event => { if ((event.target as Element).closest('[cmdk-item]')) setManualSelection('pointer'); },
+        onPointerMoveCapture: event => { if (event.pointerType === 'mouse' && (event.target as Element).closest('[cmdk-item]')) setManualSelection('pointer'); },
+        onKeyDown: event => {
+          if (event.target !== inputRef.current || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          // A hover or cmdk's automatic choice is not a request to open a row.
+          // Enter submits the current input even before the debounced results arrive.
+          if (desktop && event.key === 'Enter') {
+            if (event.repeat || !open) event.preventDefault();
+            else if (!keyboardChoice) {
+              event.preventDefault();
+              openResults();
+            }
+            return;
+          }
+          if (isPending) return;
+          if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || (event.ctrlKey && ['n', 'j', 'p', 'k'].includes(event.key))) {
+            setManualSelection('keyboard');
+          } else if (event.key === 'Enter' && !selectedValue && !window.matchMedia('(pointer: coarse)').matches) {
+            // The web palette keeps its first-match shortcut on a fine pointer.
+            const first = event.currentTarget.querySelector<HTMLElement>('[cmdk-item]');
+            if (first) {
+              event.preventDefault();
+              first.click();
+            }
           }
         },
       }}
@@ -443,6 +523,8 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
       <Tabs value={activeSection} onValueChange={changeSection} className="sc-index">
         <CommandInput
           ref={inputRef}
+          data-result-menu={manualSelection === 'keyboard' ? '' : undefined}
+          onKeyDown={resultKeys}
           value={query}
           onValueChange={value => changeQuery(value, true)}
           placeholder={activeSection === 'all' ? (isPhone ? 'Search PaperTok' : copy.placeholder) : `Search ${copy[activeSection].toLowerCase()}…`}
@@ -461,9 +543,9 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
             const count = section === 'all' ? totalResults : results[section].length;
             const unavailable = section !== 'all' && searchIssues.some(issue => issue.section === section);
             return <TabsTrigger key={section} value={section}
-              aria-label={`${label}${unavailable ? ', unavailable' : hasQuery && !pending ? `, ${count} ${count === 1 ? 'result' : 'results'}` : ''}`}>
+              aria-label={`${label}${unavailable ? ', unavailable' : hasQuery && !pending ? ` ${count} ${count === 1 ? 'result' : 'results'}` : ''}`}>
               {/* Keyed so a count mounts afresh, and arrives, when it stops being a dash. */}
-              {label}{hasQuery && <span key={pending ? 'pending' : 'settled'} className={pending ? 'sc-count' : 'sc-count sc-count--arrived'} aria-hidden="true">{unavailable ? '!' : pending ? '—' : count}</span>}
+              {label}{' '}{hasQuery && <span key={pending ? 'pending' : 'settled'} className={pending ? 'sc-count' : 'sc-count sc-count--arrived'} aria-hidden="true">{unavailable ? '!' : pending ? '—' : count}</span>}
             </TabsTrigger>;
           })}
         </TabsList>
@@ -479,25 +561,27 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
         </div>
 
         <TabsContent value={activeSection} className="sc-panel">
-          {/* Above the list, so it stays in view however far the list is
-              scrolled. The status span is always there, so the message put
-              into it is announced. */}
-          <div className={refusal ? 'sc-status sc-status--warn sc-refusal' : undefined}>
-            {refusal && <WarningCircle size={14} aria-hidden="true" />}
-            <span role="status">{refusal?.message}</span>
-          </div>
-          <CommandList className="sc-list">
+          <CommandList className="sc-list" label={hasQuery ? 'Search results' : copy.suggested} aria-busy={isPending}>
             {!hasQuery && <>
               {activeSection === 'all' && recents.length > 0 && <CommandGroup heading={<span className="sc-heading">Recent</span>}>
-                {recents.map(term => <CommandItem key={term} value={`recent-${term}`} onSelect={() => changeQuery(term)}>
+                {recents.map(term => <CommandItem key={term} value={`recent-${term}`} onSelect={() => changeQuery(term)}
+                  action={<Button variant="ghost" size="icon-sm" aria-label={`Remove from recent: ${term}`} className="sc-remove"
+                    onClick={event => { event.preventDefault(); event.stopPropagation(); removeRecent(term); }}
+                    onKeyDown={keepControlKeys}><X size={14} /></Button>}
+                  {...menu('Recent search actions', (_, afterClose) => (
+                    <QueryMenuItems query={term}
+                      search={() => afterClose(() => {
+                        changeQuery(term);
+                        inputRef.current?.focus();
+                      })}
+                      remove={() => afterClose(() => removeRecent(term))} />
+                  ))}>
                   <ClockCounterClockwise size={14} className="sc-icon" /><span className="sc-label">{term}</span>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Remove from recent: ${term}`} className="sc-remove"
-                    onClick={event => { event.preventDefault(); event.stopPropagation(); setRecentOwner({ uid, queries: updateRecentSearches(uid, term, true) }); }}
-                    onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}><X size={14} /></Button>
                 </CommandItem>)}
               </CommandGroup>}
               <CommandGroup aria-label={copy.suggested}>
-                {SUGGESTIONS.filter(item => activeSection === 'all' || item.section === activeSection).map(item => <CommandItem key={item.label} value={`suggestion-${item.label}`} onSelect={() => changeQuery(item.query)}>
+                {SUGGESTIONS.filter(item => activeSection === 'all' || item.section === activeSection).map(item => <CommandItem key={item.label} value={`suggestion-${item.label}`} onSelect={() => changeQuery(item.query)}
+                  {...menu('Search actions', trigger => <QueryMenuItems query={item.query} search={() => { if (trigger.isConnected) trigger.click(); }} />)}>
                   <item.Icon size={14} className="sc-icon" /><span className="sc-label">{item.label}</span><span className="sc-suggestion-type">{item.type}</span>
                 </CommandItem>)}
               </CommandGroup>
@@ -513,21 +597,30 @@ export default function SearchCommand({ open, onOpenChange, finalFocus }: { open
                 </div>)}
               </div>
             )}
-            {visibleIssues.length > 0 && hasQuery && <div className="sc-status sc-status--warn"><WarningCircle size={14} />
-              {visibleIssues.map(issue => `${copy[issue.section]} ${issue.reason === 'timeout' ? 'timed out' : 'could not be loaded'}`).join('. ')}.
-              <Button variant="ghost" size="sm" onClick={() => { retry(); inputRef.current?.focus(); }}
-                onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation(); }}>Try again</Button>
+            {visibleIssues.length > 0 && hasQuery && <div role="row">
+              <div role="gridcell" className="sc-status sc-status--warn"><WarningCircle size={14} />
+                {visibleIssues.map(issue => `${copy[issue.section]} ${issue.reason === 'timeout' ? 'timed out' : 'could not be loaded'}`).join('. ')}.
+                <Button variant="ghost" size="sm" onClick={() => { clearSelection(); retry(); inputRef.current?.focus(); }}
+                  onKeyDown={keepControlKeys}>Try again</Button>
+              </div>
             </div>}
-            {showEmpty && <CommandEmpty>{identifierMiss ?? copy.empty}</CommandEmpty>}
+            {hasQuery && hasSearched && visibleCount === 0 && visibleIssues.length === 0 && (
+              <div role="row"><div role="gridcell"><CommandEmpty>{copy.empty}</CommandEmpty></div></div>
+            )}
             {!isPending && hasQuery && renderedSections}
-            <span className="visually-hidden" role="status">{hasQuery ? (isPending ? loadingMessage : identifierMiss ?? `${resultLabel} available.${visibleIssues.length ? ` ${visibleIssues.map(issue => copy[issue.section]).join(', ')} unavailable.` : ''}`) : ''}</span>
           </CommandList>
+          <span className="visually-hidden" role="status">{hasQuery ? (isPending ? loadingMessage : `${resultLabel} available.${visibleIssues.length ? ` ${visibleIssues.map(issue => copy[issue.section]).join(', ')} unavailable.` : ''}`) : ''}</span>
         </TabsContent>
-        <div className="sc-footer" aria-hidden="true">
-          <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
-          <span><kbd>↵</kbd> Open</span>
-          <span><kbd>Tab</kbd> Types</span>
-          <span><kbd>Esc</kbd> Close</span>
+        <div className="sc-footer">
+          <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+          <span aria-hidden="true"><kbd>↵</kbd> {desktop && !keyboardChoice ? 'Search' : 'Open'}</span>
+          <span aria-hidden="true"><kbd>Tab</kbd> Types</span>
+          <span aria-hidden="true"><kbd>Esc</kbd> Close</span>
+          {desktop && hasQuery && (
+            <Button className="sc-more" variant="ghost" size="sm" onKeyDown={keepControlKeys} onClick={openResults}>
+              More results <ArrowRight size={14} aria-hidden />
+            </Button>
+          )}
         </div>
       </Tabs>
     </CommandDialog>

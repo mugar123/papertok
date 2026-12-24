@@ -2,7 +2,8 @@ import type { PointerEvent, UIEvent } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from './paper-menu.tsx';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { PausedRouteContext } from '../../context/contexts.ts';
 import { useLocation } from 'react-router-dom';
 import { ArrowsClockwise, Intersect, X } from '@phosphor-icons/react';
 import { Dialog, DialogContent } from '../ui/dialog.tsx';
@@ -25,11 +26,25 @@ const DRAG_CLOSE_PX = 96;
 type Phase = 'finding' | 'classifying' | 'ready' | 'error';
 interface Load { for: Paper; attempt: number; phase: Phase; papers: Paper[]; unclassified: number; error?: unknown }
 
-/** The rail button's box as a clip of the full-screen layer: what it grows out of and folds back into. */
-function clipFrom(origin: HTMLElement) {
+/**
+ * The layer's box: the window, or in the Mac app's sidebar layout the page
+ * beside the sidebar and under the toolbar, where the layer is a feed of the
+ * window rather than a sheet over it (similar-feed-layer.css).
+ */
+function layerBox(shell: boolean) {
+  const page = shell ? document.getElementById('main-content')?.getBoundingClientRect() : null;
+  const bar = shell ? document.querySelector('.navbar--toolbar')?.getBoundingClientRect() : null;
+  // The main panel has the same inset along its right and bottom edges.
+  const right = page?.right ?? window.innerWidth;
+  return { top: bar?.bottom ?? 0, left: page?.left ?? 0, right, bottom: window.innerHeight - (window.innerWidth - right) };
+}
+
+/** The rail button's box as a clip of the layer: what it grows out of and folds back into. */
+function clipFrom(origin: HTMLElement, shell: boolean) {
   const box = origin.isConnected ? origin.getBoundingClientRect() : null;
   if (!box || box.width === 0) return 'inset(50% 50% 50% 50% round 3px)';
-  return `inset(${box.top}px ${window.innerWidth - box.right}px ${window.innerHeight - box.bottom}px ${box.left}px round 3px)`;
+  const layer = layerBox(shell);
+  return `inset(${box.top - layer.top}px ${layer.right - box.right}px ${layer.bottom - box.bottom}px ${box.left - layer.left}px round 3px)`;
 }
 
 /**
@@ -40,16 +55,30 @@ function clipFrom(origin: HTMLElement) {
  * they left. Nothing is shown until every paper has been classified
  * (similar-feed-service.ts, PAP-50); until then the layer is a skeleton.
  */
-export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, onSaveToList }: {
+export default function SimilarFeedLayer({ anchor, origin, retained, onRestore, onReopen, onClosed, onClosing, onStatus, registerClose, onOpenPdf, onSaveToList }: {
+  retained: boolean;
+  onRestore: () => void;
   onOpenPdf?: (paper: Paper, menu: ReaderMenu) => void;
   onSaveToList?: (paper: Paper) => void;
   anchor: Paper;
   origin: HTMLElement;
   onClosed: () => void;
+  onReopen: () => boolean;
+  /** Told when the layer starts folding back, before `onClosed`. */
+  onClosing?: () => void;
+  /** The counter or the wait, for the Mac toolbar's tab. */
+  onStatus?: (status: string) => void;
+  /** Hands over this layer's close, for the Mac toolbar's Return to feed. */
+  registerClose?: (close: (() => void) | null) => void;
 }) {
   const { notInterestedIds } = useFeed();
   const [open, setOpen] = useState(true);
-  const [originClip, setOriginClip] = useState(() => clipFrom(origin));
+  // In the Mac app's sidebar layout the layer is the page's feed for a while,
+  // under the toolbar that names it, and leaves the rest of the window usable.
+  // Asked of the sidebar itself: its `data-shell` on the root waits for a page leaving over the
+  // reader (desktop-sidebar.tsx), and this layer can be restored under that reader meanwhile.
+  const [shell] = useState(() => document.getElementById('desktop-sidebar') !== null);
+  const [originClip, setOriginClip] = useState(() => clipFrom(origin, shell));
   const [droppedBy, setDroppedBy] = useState<'fold' | 'drag'>('fold');
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ from: number; by: number } | null>(null);
@@ -61,13 +90,32 @@ export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, 
   const { key: routeKey } = useLocation();
   const [openedOn] = useState(routeKey);
   const routeLeft = routeKey !== openedOn;
-  const shown = open && !routeLeft;
+  const paused = useContext(PausedRouteContext);
+  const shown = open && !routeLeft && !paused;
 
   const requestClose = useCallback(() => {
-    setOriginClip(clipFrom(origin));
+    setOriginClip(clipFrom(origin, shell));
     setOpen(false);
-  }, [origin]);
-  useOverlayHistory(shown, requestClose, 'similar');
+    onClosing?.();
+  }, [origin, shell, onClosing]);
+  const park = useOverlayHistory(shown, leave, 'similar', onReopen, { identity: anchor.id, mounted: true });
+  function leave() {
+    if (retained && park(onRestore, onClosed)) return;
+    requestClose();
+  }
+  useEffect(() => {
+    registerClose?.(requestClose);
+    return () => registerClose?.(null);
+  }, [registerClose, requestClose]);
+  // Not modal in the sidebar layout, but the page it covers is out of reach:
+  // the keyboard must not walk into cards hidden under it (WCAG 2.4.11).
+  useLayoutEffect(() => {
+    if (!shell || !shown) return undefined;
+    const page = document.getElementById('main-content');
+    if (!page || page.inert) return;
+    page.inert = true;
+    return () => { page.inert = false; };
+  }, [shell, shown]);
 
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<Load | null>(null);
@@ -104,6 +152,7 @@ export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, 
   const status = phase === 'finding' ? 'Finding…'
     : phase === 'classifying' ? 'Classifying…'
       : phase === 'ready' && papers.length ? `${Math.min(activeIndex, papers.length - 1) + 1} / ${papers.length}` : '';
+  useEffect(() => { onStatus?.(status); }, [onStatus, status]);
 
   const retry = () => setAttempt(value => value + 1);
   const retryAction = (
@@ -113,8 +162,8 @@ export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, 
     </Button>
   );
   const closeAction = useMemo(
-    () => <Button size="sm" onClick={requestClose}>{'Close similar papers'}</Button>,
-    [requestClose],
+    () => <Button size="sm" onClick={requestClose}>{shell ? 'Return to feed' : 'Close similar papers'}</Button>,
+    [requestClose, shell],
   );
   const source = useMemo(() => {
     const left = current?.unclassified || 0;
@@ -217,19 +266,33 @@ export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, 
     <Dialog
       open={shown}
       onOpenChange={(next) => { if (!next) requestClose(); }}
-      onOpenChangeComplete={(next) => { if (!next) onClosed(); }}
-      modal
+      onOpenChangeComplete={(next) => { if (!next && !paused) onClosed(); }}
+      // In the sidebar layout the toolbar's Return to feed and the sidebar
+      // stay usable beside it; elsewhere it is a sheet over the page.
+      modal={!shell}
       disablePointerDismissal
     >
       <DialogContent
         ref={layerRef}
-        className={`similar-layer${dragging ? ' is-dragging' : ''}`}
+        keepMounted={retained}
+        data-paused={paused || undefined}
+        asleep={paused}
+        inert={paused || undefined}
+        aria-modal={!shell}
+        className={`similar-layer${dragging ? ' is-dragging' : ''}${shell ? ' similar-layer--shell' : ''}`}
         overlayClassName="similar-scrim"
         showClose={false}
-        initialFocus={titleRef}
+        // The layer itself in the Mac app, whose toolbar names it: there it has no header.
+        initialFocus={retained ? false : shell ? layerRef : titleRef}
         // Back to the button it grew from, even when the press left no focus
         // behind to restore (Safari does not focus a clicked button).
-        finalFocus={() => (origin.isConnected ? origin : true)}
+        finalFocus={() => {
+          if (paused) return false;
+          // A restored layer can have an old trigger. Its fallback must not
+          // take focus back from a search submitted in the title bar.
+          if (shell && routeLeft && document.activeElement?.closest('.dt-field')) return false;
+          return origin.isConnected ? origin : true;
+        }}
         aria-label={`Papers similar to ${anchor.title}`}
         data-dropped-by={routeLeft ? 'route' : droppedBy}
         style={{ '--similar-origin': originClip }}
@@ -255,7 +318,7 @@ export default function SimilarFeedLayer({ anchor, origin, onClosed, onOpenPdf, 
           {/* Keyed by phase, so each step of the wait arrives as a new word. */}
           <span key={phase} className="similar-status" data-pending={phase === 'finding' || phase === 'classifying' || undefined}>{status}</span>
         </header>
-        <div className="similar-body">{body}</div>
+        <div className="similar-body"><Activity mode={paused ? 'hidden' : 'visible'}>{body}</Activity></div>
         {/* Mounted with the layer, so the wait and its end are both spoken;
             a failure speaks through its own alert. */}
         <span className="visually-hidden" role="status">

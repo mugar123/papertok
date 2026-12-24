@@ -1,17 +1,25 @@
 import type { Paper, PaperAuthor, PaperFollowMatch } from '../models/paper.ts';
-import type { FollowEntity } from './following.ts';
+import { journalFollowId, type FollowEntity } from './following.ts';
 import { getFollowDisplayName } from './follow-display-name.ts';
 
 type FollowType = PaperFollowMatch['type'];
 
 export type CardFollow =
   | { type: FollowType; name: string; source: 'request' }
-  | { type: 'author'; name: string; source: 'card' };
+  | { type: 'author' | 'journal'; name: string; source: 'card' };
 
 // The order a card with several follows names one in.
-// A custom feed's journal comes back as a `journal` match, but no journal is
-// followed, so it never names a card.
-const TYPES: FollowType[] = ['author', 'topic', 'institution', 'project'];
+const TYPES: FollowType[] = ['author', 'topic', 'institution', 'project', 'journal'];
+
+// A merged paper may only carry the source id in the corpus match.
+// When the paper names its primary source, that source takes precedence.
+export function matchesJournalFollow(id: string | undefined, venueId: Paper['venueId'], matches: Paper['_followedEntityMatches']) {
+  const journal = journalFollowId(id);
+  if (!journal) return false;
+  if (venueId) return journalFollowId(venueId) === journal;
+  return matches?.some(match => typeof match === 'object' && match?.type === 'journal'
+    && journalFollowId(match.canonicalId) === journal) ?? false;
+}
 
 /**
  * The follow a card names: the first type that matched, in a fixed order.
@@ -26,10 +34,13 @@ export function followedOnCard(
   matches: Paper['_followedEntityMatches'],
   followedAuthor: PaperAuthor | string | null,
   isFollowing: (match: PaperFollowMatch) => boolean,
-  storedFollow?: (match: PaperFollowMatch) => FollowEntity | undefined,
+  storedFollow?: (match: Pick<PaperFollowMatch, 'type' | 'canonicalId'>) => FollowEntity | undefined,
+  venueId?: Paper['venueId'],
 ): CardFollow | null {
   const followed = (matches || []).filter((match): match is PaperFollowMatch => (
-    Boolean(match) && typeof match === 'object' && TYPES.includes(match.type) && isFollowing(match)
+    Boolean(match) && typeof match === 'object' && TYPES.includes(match.type)
+    && (match.type !== 'journal' || matchesJournalFollow(match.canonicalId, venueId, matches))
+    && isFollowing(match)
   ));
   for (const type of TYPES) {
     const match = followed.find(candidate => candidate.type === type);
@@ -44,6 +55,14 @@ export function followedOnCard(
     if (type === 'author' && followedAuthor) {
       const name = typeof followedAuthor === 'string' ? followedAuthor : followedAuthor.name;
       return { type, name, source: 'card' };
+    }
+  }
+  const journal = journalFollowId(venueId);
+  if (journal) {
+    const stored = storedFollow?.({ type: 'journal', canonicalId: journal });
+    if (stored && isFollowing(stored)) {
+      const name = getFollowDisplayName(stored).trim();
+      return { type: 'journal', name: name === journal ? '' : name, source: 'card' };
     }
   }
   return null;

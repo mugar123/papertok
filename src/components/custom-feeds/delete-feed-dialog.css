@@ -12,3 +12,20 @@
   gap: var(--space-2);
   margin-top: var(--space-4);
 }
+
+:root[data-platform='macos'] .delete-feed-dialog {
+  width: min(28rem, calc(100vw - var(--space-8)));
+  max-height: calc(100dvh - var(--space-8));
+  padding: var(--space-5);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  .delete-feed-actions { margin-top: var(--space-3); }
+  .delete-feed-actions button { font: var(--control); height: 32px; }
+  .delete-feed-actions button:first-child {
+    border-color: var(--border-default);
+    background-color: transparent;
+    @media (hover: hover) {
+      &:hover { background-color: var(--row-hover); }
+    }
+  }
+}

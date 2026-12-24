@@ -97,13 +97,13 @@
 }
 
 /* ── The marks these leave in the text ── */
-/* The model's annotation does not take the pen: a second saturated yellow would
-   claim the reader wrote it. An ink underline says "something is attached here"
-   without pretending to be a highlight. */
+/* Keep the agent's underline when the reader chooses a pen colour on Mac. */
 .rd-mark--ai {
   background: var(--bg-secondary);
   box-shadow: inset 0 -2px 0 var(--accent-primary);
 }
+
+.rd-mark--ai[data-color] { background-color: var(--rd-pen); }
 
 /* The pen laying the colour down, left to right, at the speed of a stroke. It
    is the only thing that says "saved" — a toast would say it worse. */
@@ -114,7 +114,7 @@
   animation: rdPenDown 260ms var(--ease-out-expo) backwards;
 }
 
-.rd-mark--ai[data-fresh] {
+.rd-mark--ai[data-fresh]:not([data-color]) {
   background-image: linear-gradient(var(--bg-secondary), var(--bg-secondary));
 }
 
@@ -160,7 +160,7 @@
     background-image: none;
   }
 
-  .rd-mark--ai[data-fresh] {
+  .rd-mark--ai[data-fresh]:not([data-color]) {
     background-color: var(--bg-secondary);
   }
 }

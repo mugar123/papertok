@@ -45,9 +45,16 @@ export function stubWorker() {
         /** Resolves once a request to the route has arrived. */
         async requested(timeoutMs = 15_000) {
           if (route.count > 0) return;
+          let timer: ReturnType<typeof setTimeout> | undefined;
           const arrived = new Promise<void>(notify => { route.arrived.push(notify); });
-          const late = new Promise<never>((_, reject) => { setTimeout(() => { reject(new Error(`No request to ${path} within ${timeoutMs} ms`)); }, timeoutMs).unref(); });
-          await Promise.race([arrived, late]);
+          const late = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { reject(new Error(`No request to ${path} within ${timeoutMs} ms`)); }, timeoutMs);
+          });
+          try {
+            await Promise.race([arrived, late]);
+          } finally {
+            clearTimeout(timer);
+          }
         },
         refuse(status: number, code: string) {
           const verdict = () => Response.json({ code }, { status });

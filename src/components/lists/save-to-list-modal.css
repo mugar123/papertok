@@ -505,23 +505,8 @@
   min-width: 96px;
 }
 
-.save-modal-save-error,
 .save-modal-discard {
   align-self: stretch;
-}
-
-.save-modal-save-error {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--tint-red-line);
-  border-radius: var(--radius-sm);
-  background: var(--tint-red-bg);
-  color: var(--tint-red-fg);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-normal);
-}
-
-.save-modal-discard {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -579,16 +564,13 @@
 
 /* ── Views ────────────────────────────────────────────────────────────── */
 
-/* The window's content is one view at a time: the main one, or below an iPad's
-   width the create-a-list view. A view is the column the window used to be. */
 .save-modal-view {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
 }
 
-/* The phone's create view: a back arrow and its name, then the form. */
 .save-modal-view-head {
   display: flex;
   align-items: center;

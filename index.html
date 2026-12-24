@@ -41,7 +41,8 @@
     <script>
       (function () {
         try {
-          var stored = window.localStorage.getItem('papertok_theme');
+          var stored;
+          try { stored = window.localStorage.getItem('papertok_theme'); } catch { /* Follow the system. */ }
           var prefersDark = window.matchMedia
             && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var theme = stored === 'light' || stored === 'dark'

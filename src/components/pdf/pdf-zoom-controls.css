@@ -1,0 +1,23 @@
+/* A drawn PDF's zoom (pdf-zoom-controls.tsx): zoom out, the zoom as a figure, zoom in. The figure is
+   set as the citation map's is (.graph-zoom-value): mono, tabular, so it keeps its width. */
+.pdf-zoom {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.pdf-zoom .pdf-zoom-value {
+  min-width: 3.5rem;
+  padding-inline: var(--space-1);
+  color: var(--text-primary);
+  font: var(--fw-semibold) 0.6875rem / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* In the Reader's dock the zoom is about the page, the tools after it about the paper: a hairline
+   keeps them apart (design.md, rule 6). */
+.pdf-dock .pdf-zoom {
+  padding-inline-end: var(--space-1);
+  border-inline-end: 1px solid var(--border-subtle);
+  border-radius: 0;
+}

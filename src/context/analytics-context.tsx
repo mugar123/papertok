@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isDesktop } from '../services/desktop.ts';
 import { Analytics } from '@vercel/analytics/react';
 import { pageview } from '@vercel/analytics';
 import { useLocation } from 'react-router-dom';
@@ -21,7 +22,7 @@ export default function AnalyticsEffects() {
     void trackAcquisition({ language });
   }, [authLoading, consent, language]);
 
-  // Page views go to both services, keyed on the concrete pathname, and report
+  // On the web, page views go to both services, keyed on the concrete pathname, and report
   // only the pattern: Vercel Web Analytics counts visits, pages and countries,
   // and PostHog needs the views beside its events to follow a path through the
   // app. <Analytics route> below is what flips `disableAutoTrack` on the
@@ -37,8 +38,10 @@ export default function AnalyticsEffects() {
   // events carry paper identifiers separately.
   useEffect(() => {
     if (authLoading || consent === ANALYTICS_CONSENT.DENIED) return;
-    const viewPath = normalizeAnalyticsPath(location.pathname);
-    pageview({ route: viewPath, path: viewPath });
+    if (!isDesktop()) {
+      const viewPath = normalizeAnalyticsPath(location.pathname);
+      pageview({ route: viewPath, path: viewPath });
+    }
     void trackPageView(location.pathname);
   }, [authLoading, consent, location.pathname]);
 
@@ -47,6 +50,8 @@ export default function AnalyticsEffects() {
     markWeekOneReturn();
   }, [authLoading, consent, location.pathname]);
 
+  // Vercel serves the Insights script from the website's own origin.
+  if (isDesktop()) return null;
   return (
     <Analytics
       mode={import.meta.env.DEV ? 'development' : 'production'}

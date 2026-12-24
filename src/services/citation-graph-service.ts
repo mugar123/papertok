@@ -1,10 +1,12 @@
 import type { Paper } from '../models/paper.ts';
 interface GraphDependencies { fetchPapersByDois?: typeof fetchPapersByDois; findOpenAccessCopy?: typeof findOpenAccessCopy; authenticatedWorkerFetch?: typeof authenticatedWorkerFetch; apiBase?: string }
-interface GraphPayload { references?: Partial<Paper>[]; citations?: Partial<Paper>[]; counts?: { references?: number; citations?: number }; source?: string; partial?: boolean; degraded?: boolean }
+export interface GraphPage { page: number; cursor?: string | null; references?: boolean; citations?: boolean }
+interface GraphPayload { nextPage?: GraphPage | null; references?: Partial<Paper>[]; citations?: Partial<Paper>[]; counts?: { references?: number; citations?: number }; source?: string; partial?: boolean; degraded?: boolean }
 export type CitationGraph = ReturnType<typeof mapCitationGraphPayload>;
 
 import { PaperBuilder } from './paper-builder.ts';
-import { normalizeCitationDoi } from '../utils/citation-graph.ts';
+import { isDesktop } from './desktop.ts';
+import { deduplicateCitationGraphPapers, normalizeCitationDoi } from '../utils/citation-graph.ts';
 import { fetchPapersByDois } from './open-alex-service.ts';
 import { findOpenAccessCopy } from './unpaywall-service.ts';
 import { authenticatedWorkerFetch } from './worker-api-client.ts';
@@ -120,8 +122,17 @@ export function getCitationGraphDoi(paper: Partial<Paper> | null | undefined) {
 }
 
 export function mapCitationGraphPayload(payload: GraphPayload | null) {
-  const mapPapers = (items: Partial<Paper>[] | undefined) => (Array.isArray(items) ? items : []).map(item => PaperBuilder.create(item));
+  const desktop = isDesktop();
+  const mapPapers = (items: Partial<Paper>[] | undefined) => (Array.isArray(items) ? items : []).map(item => {
+    const paper = PaperBuilder.create(item);
+    // The Worker keys a row by DOI when possible and sends its OpenAlex id separately.
+    if (desktop && typeof item?.openAlexId === 'string' && /^W\d+$/i.test(item.openAlexId)) {
+      paper.openAlexId = item.openAlexId.toUpperCase();
+    }
+    return paper;
+  });
   return {
+    nextPage: payload?.nextPage ?? null,
     references: mapPapers(payload?.references),
     citations: mapPapers(payload?.citations),
     counts: {
@@ -141,7 +152,33 @@ export function citationGraphExportPapers(graph: CitationGraph): Partial<Paper>[
   return [...graph.references, ...graph.citations];
 }
 
-async function requestCitationGraph(doi: string, safeLimit: number, cacheKey: string, dependencies: GraphDependencies) {
+/** A retried page can keep the later pages only while their provider cursor is still valid. */
+export function storeCitationGraphPage(pages: CitationGraph[], index: number, page: CitationGraph) {
+  const prior = pages[index]?.nextPage;
+  const keepTail = prior && prior.page === page.nextPage?.page && prior.cursor === page.nextPage.cursor;
+  return [...pages.slice(0, index), page, ...(keepTail ? pages.slice(index + 1) : [])];
+}
+
+export function combineCitationGraphPages(pages: CitationGraph[]): CitationGraph | undefined {
+  if (pages.length < 2) return pages[0];
+  const merge = (key: 'references' | 'citations') => {
+    const rows = pages.flatMap(page => page[key]);
+    return deduplicateCitationGraphPapers(rows, rows.length);
+  };
+  return {
+    ...pages[pages.length - 1],
+    references: merge('references'),
+    citations: merge('citations'),
+    counts: {
+      references: Math.max(...pages.map(page => page.counts.references)),
+      citations: Math.max(...pages.map(page => page.counts.citations)),
+    },
+    degraded: pages.some(page => page.degraded),
+    partial: pages.some(page => page.partial),
+  };
+}
+
+async function requestCitationGraph(doi: string, selection: number | GraphPage, cacheKey: string, dependencies: GraphDependencies) {
   const workerFetch = dependencies.authenticatedWorkerFetch || authenticatedWorkerFetch;
   const configured = dependencies.apiBase ?? import.meta.env?.VITE_PAPER_API_BASE_URL;
   const apiBase = configured?.replace(/\/$/, '');
@@ -149,7 +186,11 @@ async function requestCitationGraph(doi: string, safeLimit: number, cacheKey: st
 
   const url = new URL(`${apiBase}/citation-graph`);
   url.searchParams.set('doi', doi);
-  url.searchParams.set('limit', String(safeLimit));
+  if (typeof selection === 'number') url.searchParams.set('limit', String(selection));
+  else {
+    url.searchParams.set('page', String(selection.page));
+    if (selection.cursor) url.searchParams.set('cursor', selection.cursor);
+  }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 12_000);
@@ -159,26 +200,26 @@ async function requestCitationGraph(doi: string, safeLimit: number, cacheKey: st
     // The body is read inside the try, so the deadline still covers it: a
     // Worker that answers its headers and then stops is still bounded.
     const data = mapCitationGraphPayload(await response.json());
-    CACHE.set(cacheKey, { data, timestamp: Date.now() });
+    if (!data.degraded) CACHE.set(cacheKey, { data, timestamp: Date.now() });
     return data;
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-export async function getCitationGraph(paper: Partial<Paper>, limit = 8, dependencies: GraphDependencies = {}) {
+export async function getCitationGraph(paper: Partial<Paper>, limit: number | GraphPage = 8, dependencies: GraphDependencies = {}) {
   const doi = getCitationGraphDoi(paper);
   if (!doi) return null;
 
-  const safeLimit = Math.max(1, Math.min(10, Number(limit) || 8));
-  const cacheKey = `${doi}:${safeLimit}`;
+  const selection = typeof limit === 'number' ? Math.max(1, Math.min(10, Number(limit) || 8)) : limit;
+  const cacheKey = JSON.stringify([doi, selection]);
   const cached = CACHE.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) return cached.data;
 
   const alreadyAsked = IN_FLIGHT.get(cacheKey);
   if (alreadyAsked) return alreadyAsked;
 
-  const request = requestCitationGraph(doi, safeLimit, cacheKey, dependencies)
+  const request = requestCitationGraph(doi, selection, cacheKey, dependencies)
     .finally(() => { IN_FLIGHT.delete(cacheKey); });
   IN_FLIGHT.set(cacheKey, request);
   return request;

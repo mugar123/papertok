@@ -99,6 +99,9 @@ export default defineConfig([
   // but ESLint does not read .gitignore and linted them from the main tree.
   globalIgnores([
     'dist', '.wrangler', 'worker-configuration.d.ts', '.claude/**', 'scripts/diagnostics/**',
+    // Verbatim dependency data read by Rust's include_bytes!/include_str!, not application JS.
+    'src-tauri/vendor/lattice/src-tauri/templates/tutorial/slides/understanding-attention/index.tsx',
+    'src-tauri/vendor/lattice/src/papers/venues.ts',
   ]),
   {
     linterOptions: { reportUnusedDisableDirectives: 'error' },

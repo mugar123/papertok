@@ -150,3 +150,65 @@
   gap: var(--space-2);
   margin-top: var(--space-4);
 }
+
+:root[data-shell='sidebar'] .my-profile-page {
+  --nav-total: calc(var(--title-height) + 4px);
+
+  .my-profile-identity {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    margin-bottom: var(--space-6);
+  }
+  .my-profile-identity > div { min-width: 0; }
+  .my-profile-identity h1 { font: 575 1.5rem/1.25 var(--font-body); letter-spacing: -.03em; overflow-wrap: anywhere; }
+  .my-profile-identity p { margin: 4px 0 0; color: var(--text-secondary); font: var(--body); }
+  .my-profile-identity .navbar-avatar {
+    flex: none;
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: var(--radius-xl);
+    color: var(--text-primary);
+    background-color: var(--row);
+    border: var(--seam);
+    font: 550 1.25rem/1 var(--font-body);
+  }
+  .my-profile-note { gap: var(--space-2); font: var(--body); color: var(--text-secondary); }
+  .settings-list.orcid-works { padding: 0; background: transparent; display: grid; gap: var(--space-2); }
+  .orcid-works .orcid-work-row {
+    background: var(--row);
+    border-radius: var(--radius-xl);
+    border: 0;
+    padding: var(--space-3) var(--space-4);
+  }
+  .orcid-work-title { overflow-wrap: anywhere; }
+  [aria-labelledby='publication-areas-heading'] > ul {
+    margin: 0;
+    padding: var(--space-1) var(--space-4);
+    border-radius: var(--radius-xl);
+    background: var(--row);
+    list-style: none;
+    font: var(--body);
+
+    li { padding-block: var(--space-2); overflow-wrap: anywhere; }
+    li + li { border-top: var(--seam); }
+  }
+  .orcid-record-link {
+    display: inline-block;
+    min-height: 1.5rem;
+    line-height: 1.5rem;
+    text-underline-offset: 3px;
+    color: color-mix(in srgb, var(--accent-secondary) 82%, var(--text-primary));
+  }
+  .orcid-work-identifier, .orcid-coauthor-count { font-variant-numeric: tabular-nums; }
+  .settings-row-content > p.orcid-coauthor-name {
+    font: 575 var(--fs-sm)/1.4 var(--font-body);
+    color: var(--text-primary);
+  }
+  .orcid-work-actions button { min-height: 2rem; height: auto; font: var(--control); }
+  @media (max-width: 520px) {
+    .my-profile-identity { gap: var(--space-3); }
+    .settings-row.settings-row-side { grid-template-columns: minmax(0, 1fr); }
+    .settings-row.settings-row-side > .settings-row-action { justify-self: start; }
+  }
+}

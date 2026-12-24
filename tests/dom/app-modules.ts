@@ -1,5 +1,7 @@
+/// <reference types="vite/client" />
+
 import { fileURLToPath } from 'node:url';
-import { createServer, createServerModuleRunner, type Plugin } from 'vite';
+import { createServer, createServerModuleRunner } from 'vite';
 import type { FirebaseStub } from './firebase-stub.ts';
 
 /**
@@ -8,8 +10,10 @@ import type { FirebaseStub } from './firebase-stub.ts';
  * transforms them; React, React DOM and React Router stay the one copy the test
  * imports, so a provider and the hooks that read it share a context.
  *
- * `services/firebase.ts` is the one module replaced: the real one starts a
- * Firebase app and a browser sign-in. The Worker is not replaced. The tests
+ * `services/firebase.ts` is always replaced: the real one starts a Firebase
+ * app and a browser sign-in. A test can replace more through `aliases`, as
+ * `renderFeed({ profile })` does with the interaction profile's load
+ * (`interaction-profile-loader-stub.ts`). The Worker is not replaced. The tests
  * give it an origin and answer its `fetch`, so the app's own request and error
  * code run (see `renderApp`).
  */
@@ -18,8 +22,10 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const FIREBASE_STUB = fileURLToPath(new URL('./firebase-stub.ts', import.meta.url)).replaceAll('\\', '/');
 const WORKER_ORIGIN = 'https://api.papertok.app';
 
-/** `plugins` lets a loader stand in for one more module the tests cannot run (see `email-notifications-provider.ts`). */
-export async function startAppModules({ plugins = [] }: { plugins?: Plugin[] } = {}) {
+/**
+ * `aliases`: more modules a test replaces, matched on the import as written.
+ */
+export async function startAppModules({ aliases = [] }: { aliases?: Array<{ find: RegExp; replacement: string }> } = {}) {
   const server = await createServer({
     root,
     configFile: false,
@@ -30,8 +36,7 @@ export async function startAppModules({ plugins = [] }: { plugins?: Plugin[] } =
     envDir: false,
     optimizeDeps: { noDiscovery: true },
     define: { 'import.meta.env.VITE_PAPER_API_BASE_URL': JSON.stringify(WORKER_ORIGIN) },
-    plugins,
-    resolve: { alias: [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }] },
+    resolve: { alias: [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }, ...aliases] },
   });
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
   return {

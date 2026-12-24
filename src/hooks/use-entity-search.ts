@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { Paper } from '../models/paper.ts';
-import { EMPTY_SEARCH, SEARCH_SECTIONS, searchEntities } from '../services/entity-search-service.ts';
+import { EMPTY_SEARCH, searchEntities, searchSections } from '../services/entity-search-service.ts';
 import type { EntitySearch, SearchScope, SearchSnapshot } from '../services/entity-search-service.ts';
 import { useAnalyticsConsent } from '../context/privacy-context.tsx';
 
@@ -20,7 +20,7 @@ export function useEntitySearch(enabled: boolean, knownPapers: Paper[], section:
   const performSearch = useCallback(async (term: string, papers: Paper[], scope: SearchScope) => {
     request.current?.controller.abort();
     const controller = new AbortController();
-    setAnswer({ term, signal: controller.signal, snapshot: { ...EMPTY_SEARCH, pending: SEARCH_SECTIONS } });
+    setAnswer({ term, signal: controller.signal, snapshot: { ...EMPTY_SEARCH, pending: searchSections() } });
     const search = searchEntities(term, {
       signal: controller.signal, knownPapers: papers,
       onUpdate: snapshot => {
@@ -80,7 +80,7 @@ export function useEntitySearch(enabled: boolean, knownPapers: Paper[], section:
     query, setQuery, results: snapshot.results, resultsTerm: hasSearched ? visible!.term : '',
     totalResults,
     isPending: Boolean(query.trim()) && !hasSearched, hasSearched,
-    pendingSections: hasSearched ? snapshot.pending : SEARCH_SECTIONS,
+    pendingSections: hasSearched ? snapshot.pending : searchSections(),
     searchIssues: snapshot.issues,
     reset, retry,
   };

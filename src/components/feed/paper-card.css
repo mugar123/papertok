@@ -919,6 +919,8 @@ button.pc-topics-pop-item:focus-visible {
   text-box: trim-both cap alphabetic;
 }
 
+.pc-author-avatar[data-initial]::before { content: attr(data-initial); }
+
 /* The same 7px tuck under the one before, for every avatar after the first.
    A flex margin is relative to the previous sibling, so the old
    `index × -7px` compounded: the third tucked 14px of its 24 under the
@@ -1510,15 +1512,8 @@ button.pc-topics-pop-item:focus-visible {
   align-items: center;
   gap: 6px;
   color: var(--text-tertiary);
-  /* Four cycles (9.6s) and then it rests dimmed, at the 0.55 opacity the
-     keyframes settle on. `forwards` is required for that: the default
-     fill-mode ("none") drops the element back to full opacity the instant
-     the animation ends, since the base rule below declares no opacity of
-     its own — a real 0.55 → 1 jump, permanent, the opposite of resting.
-     Nobody is still watching a scroll hint after 10 seconds on the first
-     card — an infinite loop kept it animating for the entire session, one
-     of the two animations still running on a feed nobody is touching. */
-  animation: scrollNudge 2.4s cubic-bezier(0.25, 1, 0.5, 1) 2 forwards;
+  /* Two nudges, then rest at the same contrast as the rest of the label. */
+  animation: scrollNudge 2.4s cubic-bezier(0.25, 1, 0.5, 1) 2;
 }
 
 .pc-scroll-hint-label {
@@ -1536,8 +1531,7 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 @keyframes scrollNudge {
-  0%, 100% { transform: translateX(-50%) translateY(0); opacity: 0.55; }
-  50% { transform: translateX(-50%) translateY(5px); opacity: 1; }
+  50% { transform: translate(-50%, 5px); }
 }
 
 /* ============================================
@@ -1764,6 +1758,33 @@ button.pc-topics-pop-item:focus-visible {
   min-height: 0;
 }
 
+.graph-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.graph-scroll {
+  position: absolute;
+  inset: 0;
+}
+
+.related-sheet--window .graph-scroll {
+  overflow: auto;
+  /* The timeline shows the visible years. Overlay scrollbars obscure the
+     dates and the rightmost targets while the map moves. */
+  scrollbar-width: none;
+  overflow-anchor: none;
+}
+
+.graph-page-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
 .graph-lines {
   position: absolute;
   inset: 0;
@@ -1782,7 +1803,7 @@ button.pc-topics-pop-item:focus-visible {
   /* Dashed at rest: a link to look along. Hovered or selected, it closes into
      a solid line in its paper's ink. */
   stroke-dasharray: 3 4;
-  animation: fadeIn 0.22s var(--ease-out) backwards;
+  animation: fadeIn var(--motion-base) var(--ease-out) backwards;
   animation-delay: var(--edge-delay, 0ms);
   transition: stroke var(--transition-fast), stroke-width var(--transition-fast);
 }
@@ -1805,14 +1826,14 @@ button.pc-topics-pop-item:focus-visible {
 
 /* Links are picked by distance (`nearestCitationLink`), not by their 1px
    stroke, so the lines themselves take no pointer. */
-.graph-lines { pointer-events: none; }
+.graph-lines, .graph-rail { pointer-events: none; }
 
 .graph-plot[data-link-hovered] { cursor: pointer; }
 
 .graph-edge.is-gone {
   opacity: 0;
   animation: none;
-  transition: opacity 160ms ease-out;
+  transition: opacity 160ms var(--ease-out);
 }
 
 .graph-grid--scale { stroke-dasharray: 1 3; }
@@ -1874,7 +1895,7 @@ button.pc-topics-pop-item:focus-visible {
   box-shadow: 0 0 0 3px var(--bg-card);
   top: 0;
   translate: var(--mark-x, 0) var(--mark-y, 0);
-  transition: translate 0.28s var(--ease-out-quad);
+  transition: translate var(--motion-sheet) var(--ease-out-quad);
   animation: rise var(--motion-base) var(--ease-out) 0.14s backwards;
 }
 
@@ -1891,7 +1912,7 @@ button.pc-topics-pop-item:focus-visible {
 .graph-mark.is-gone {
   opacity: 0;
   animation: none;
-  transition: opacity 160ms ease-out;
+  transition: opacity 160ms var(--ease-out);
 }
 
 /* The label is placed by the NATIVE `translate` property, not by `transform`
@@ -1927,7 +1948,7 @@ button.pc-topics-pop-item:focus-visible {
      this long reads as a cut with a tail rather than a move — the exact case
      the token was declared for (styles/variables.css). A hop through the
      graph is the same move over a shorter distance and shares the rule. */
-  transition: translate 0.28s var(--ease-out-quad);
+  transition: translate var(--motion-sheet) var(--ease-out-quad);
   padding: 0 7px;
   background: var(--bg-card);
   color: var(--text-primary);
@@ -1941,7 +1962,7 @@ button.pc-topics-pop-item:focus-visible {
 .graph-chip.is-gone {
   opacity: 0;
   animation: none;
-  transition: opacity 160ms ease-out;
+  transition: opacity 160ms var(--ease-out);
 }
 
 /* The dot is 11px because it is typography. The target is the whole row —
@@ -1998,6 +2019,16 @@ button.pc-topics-pop-item:focus-visible {
   display: none;
 }
 
+/* The tooltip identifies a tightly packed star without covering its neighbour’s target. */
+.related-sheet--window .graph-node {
+  min-width: 24px;
+  gap: 0;
+}
+
+.related-sheet--window .graph-node.is-label-hidden .graph-node-label {
+  display: none;
+}
+
 /* The name and the full year. Only the name gives way (ellipsis) when the
    label runs out of room; the year is always whole. It sits on the map's
    paper, so a link drawn through it passes behind the words rather than
@@ -2024,13 +2055,7 @@ button.pc-topics-pop-item:focus-visible {
   color: var(--text-secondary);
 }
 
-/* While a node is hovered or selected the others step back (`data-lit`), so
-   it and its connection read on their own. */
-.graph-node {
-  transition: opacity 150ms ease;
-}
-
-.graph-plot[data-lit] .graph-node:not(.is-hovered, .is-focused) { opacity: 0.4; }
+/* Dim the other connections, keeping every label at reading contrast. */
 .graph-node.is-hovered { z-index: 5; }
 .graph-node.is-hovered .graph-node-label,
 .graph-node.is-hovered .graph-node-label b { color: var(--text-primary); }
@@ -2069,12 +2094,12 @@ button.pc-topics-pop-item:focus-visible {
 
 /* The centre you came from is almost always in the new neighbourhood, so it
    descends from the rule into its band instead of vanishing. */
-.graph-node.is-arriving-up { animation: graphArrivingUp 0.28s var(--ease-out-expo); }
-.graph-node.is-arriving-down { animation: graphArrivingDown 0.28s var(--ease-out-expo); }
+.graph-node.is-arriving-up { animation: graphArrivingUp var(--motion-sheet) var(--ease-out-expo); }
+.graph-node.is-arriving-down { animation: graphArrivingDown var(--motion-sheet) var(--ease-out-expo); }
 
 .graph-node.is-fading {
   opacity: 0;
-  transition: opacity 160ms ease-out;
+  transition: opacity 160ms var(--ease-out);
 }
 
 .graph-node.is-travelling { opacity: 0; }
@@ -2091,9 +2116,9 @@ button.pc-topics-pop-item:focus-visible {
   margin: -5.5px 0 0 -5.5px;
   border-radius: var(--radius-full);
   transition:
-    translate 0.32s var(--ease-out-expo) 60ms,
-    transform 0.32s var(--ease-out-expo) 60ms,
-    background 0.32s ease 60ms;
+    translate var(--motion-sheet) var(--ease-out),
+    transform var(--motion-sheet) var(--ease-out),
+    background-color var(--motion-sheet) var(--ease-out);
 }
 
 .graph-skeleton {
@@ -2121,6 +2146,8 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 .graph-axis-tick {
+  width: max-content;
+  white-space: nowrap;
   position: absolute;
   top: 5px;
   transform: translateX(-50%);
@@ -2284,7 +2311,7 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 .graph-peek.is-leaving {
-  animation: graphPeekOut 0.18s ease-out forwards;
+  animation: graphPeekOut var(--motion-base) var(--ease-out) forwards;
   pointer-events: none;
 }
 
@@ -2627,6 +2654,19 @@ button.pc-topics-pop-item:focus-visible {
   background: transparent;
 }
 
+/* Keep the map mounted for Back. A reader opened over a graph card
+   crossfades just that card, including a card several graphs deep. */
+[data-slot='dialog-portal']:has(> [data-under-reader='parked']) {
+  display: none;
+}
+
+[data-slot='dialog-portal']:has(> [data-under-reader]) {
+  /* Name the layers. A wildcard after :has() makes Chromium restyle the
+     whole feed when an unrelated figure loads. */
+  > .related-card-scrim, > .related-sheet--window { display: none; }
+  &:has(> [data-slot='dialog-portal'] > [data-under-reader]) > .related-card-overlay { display: none; }
+}
+
 .related-card-scrim[data-open],
 .related-card-scrim[data-closed] {
   animation: none;
@@ -2649,48 +2689,6 @@ button.pc-topics-pop-item:focus-visible {
 .related-card-content.is-ready {
   animation: rise var(--motion-base) var(--ease-out) both;
 }
-
-.related-card-loading {
-  min-height: 100svh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* `svh`, not `dvh`: this sibling's `min-height` is pinned to the small
-     (never-grows) viewport so the skeleton never resizes as the URL bar
-     animates. Padding that tracked `dvh` instead would grow independently of
-     that fixed frame and drift out of proportion with it mid-transition. */
-  padding: clamp(28px, 6vh, 72px) clamp(20px, 4vw, 72px);
-  padding: clamp(28px, 6svh, 72px) clamp(20px, 4vw, 72px);
-  background: var(--bg-secondary);
-}
-
-.related-card-loading-content {
-  width: min(880px, calc(100vw - 64px));
-  display: grid;
-  gap: 14px;
-  padding: clamp(22px, 3.2vw, 40px);
-  background: var(--bg-card);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-2xl);
-}
-
-.related-card-loading-line {
-  display: block;
-  width: 100%;
-  height: 18px;
-  border-radius: var(--radius-sm);
-  background: linear-gradient(90deg, var(--bg-secondary) 20%, var(--border-subtle) 48%, var(--bg-secondary) 76%);
-  background-size: 240% 100%;
-  animation: relatedShimmer 1.45s ease-in-out infinite;
-}
-
-.related-card-loading-meta { width: 34%; height: 14px; margin-bottom: 6px; }
-.related-card-loading-title { height: clamp(30px, 3.4vw, 44px); }
-.related-card-loading-title-short { width: 72%; }
-.related-card-loading-author { width: 48%; height: 26px; margin: 8px 0 12px; }
-.related-card-loading-abstract { display: grid; gap: 10px; margin-top: 2px; }
-.related-card-loading-abstract .related-card-loading-line { height: 14px; }
-.related-card-loading-copy-short { width: 78%; }
 
 .related-card-back {
   position: absolute;
@@ -2727,7 +2725,7 @@ button.pc-topics-pop-item:focus-visible {
 .related-sheet.is-selecting-paper[data-ending-style] {
   opacity: 0;
   transform: translateY(10px) scale(0.99);
-  transition: transform 0.21s cubic-bezier(0.4, 0, 1, 1), opacity 0.21s cubic-bezier(0.4, 0, 1, 1);
+  transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out);
 }
 
 @keyframes graphArrivingUp {
@@ -2749,11 +2747,6 @@ button.pc-topics-pop-item:focus-visible {
 @keyframes graphPulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.38; }
-}
-
-@keyframes relatedShimmer {
-  from { background-position: 100% 0; }
-  to { background-position: -140% 0; }
 }
 
 @keyframes relatedCardIn {
@@ -3219,19 +3212,6 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 @media (max-width: 520px) {
-  .related-card-loading {
-    padding: 0;
-  }
-  .related-card-loading-content {
-    width: 100%;
-    gap: 11px;
-    padding: var(--space-5);
-    border: none;
-    border-radius: 0;
-  }
-  .related-card-loading-meta { width: 48%; }
-  .related-card-loading-title { height: 28px; }
-  .related-card-loading-author { width: 68%; }
   .related-sheet--graph { max-height: calc(min(84vh, 720px) + var(--bleed)); max-height: calc(min(84dvh, 720px) + var(--bleed)); }
   .graph-map { padding: 12px 14px 10px; }
   .graph-node-label { max-width: 84px; }
@@ -3298,7 +3278,6 @@ button.pc-topics-pop-item:focus-visible {
 .related-item,
 .related-card-overlay,
 .related-card-content,
-.related-card-loading-line,
 .graph-now,
 .graph-mark,
 .graph-chip,
@@ -3412,6 +3391,15 @@ button.pc-topics-pop-item:focus-visible {
   translate: 0 0;
   transition-duration: 120ms, 180ms;
   transition-delay: calc(min(var(--i), 5) * 30ms);
+}
+
+/* The names mount on the first unfolding, already in the open list (paper-card.tsx, list-row.tsx):
+   they fade down from where the folded list keeps them, as when they waited there. */
+@starting-style {
+  .pc-authors-list[data-open] li {
+    opacity: 0;
+    translate: 0 -4px;
+  }
 }
 
 .pc-authors-list li {
@@ -3616,5 +3604,827 @@ button.pc-topics-pop-item:focus-visible {
 
   .pc-about button.pc-topics-pop-item:hover > svg {
     translate: none;
+  }
+}
+
+/* ── The Mac app's citation graph header (related-papers-sheet.tsx) ──
+   Map and List as one segmented control, the current view raised on paper
+   from the sunken track, and the export as a named button. */
+.graph-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-sunken);
+}
+
+.related-header .graph-views-option,
+.related-header .graph-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-secondary);
+  font: var(--fw-medium) 0.8125rem / 1 var(--font-body);
+}
+
+.related-header .graph-views-option[aria-pressed='true'] {
+  border-color: var(--border-default);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.related-header .graph-views-option[aria-pressed='true'] svg {
+  color: var(--text-primary);
+}
+
+.related-header .graph-export {
+  height: 30px;
+  margin-left: var(--space-2);
+  border-color: var(--border-default);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .related-header .graph-views-option:not([aria-pressed='true']):hover,
+  .related-header .graph-export:hover {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+}
+
+/* ── The Mac app's citation graph: the whole window (related-papers-sheet.tsx) ──
+   The dialog's popup laid edge to edge, as the reader and the Similar layer
+   lay theirs, so the centred sheet is undone here in an unlayered rule. Three
+   rows: the toolbar, which is the window's title bar and keeps the corner of
+   the window's buttons free; the map or the list; and, under the map, a line
+   that names the two kinds of star. */
+.related-sheet.related-sheet--window {
+  --bleed: 0px;
+  --graph-gutter: 28px;
+  position: fixed;
+  inset: 0;
+  width: auto;
+  max-width: none;
+  height: auto;
+  max-height: none;
+  padding-bottom: 0;
+  translate: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  /* Only the ground grows. The plot keeps its hit targets in place. */
+  background: transparent;
+  transition: opacity var(--motion-base) var(--ease-out);
+  will-change: auto;
+}
+
+.related-sheet--window:is([data-open], [data-closed]) {
+  animation: none;
+}
+
+.related-sheet--window::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--bg-card);
+  transform-origin: var(--graph-origin, center);
+  transition: transform var(--motion-base) var(--ease-out);
+}
+
+.related-sheet--window:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+
+.related-sheet--window:is([data-starting-style], [data-ending-style])::before {
+  transform: scale(.96);
+}
+
+.related-sheet--window[data-ending-style] {
+  transition-duration: 160ms;
+  pointer-events: none;
+}
+
+.related-sheet--window[data-ending-style]::before { transition-duration: 160ms; }
+
+/* Keep the toolbar and the plot on one clock, with the ground just ahead. */
+.related-sheet--window > * {
+  transition: opacity 160ms var(--ease-out) 40ms;
+}
+
+.related-sheet--window:is([data-starting-style], [data-ending-style]) > * {
+  opacity: 0;
+}
+
+.related-sheet--window[data-ending-style] > * {
+  transition: opacity 120ms var(--ease-out);
+}
+
+.related-sheet--window :is(.graph-node.is-entering, .graph-edge, .graph-now, .graph-mark, .graph-chip) { animation: none; }
+
+/* Choosing a paper clears the window for the card arriving over it. */
+.related-sheet--window.is-selecting-paper[data-ending-style] { transition: opacity 145ms linear; }
+.related-sheet--window.is-selecting-paper[data-ending-style]::before { transform: none; transition: none; }
+.related-sheet--window.is-selecting-paper[data-ending-style] > * { opacity: 1; transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .related-sheet.related-sheet--window { transition: opacity 140ms linear; }
+  .related-sheet--window:is([data-starting-style], [data-ending-style])::before {
+    transform: none;
+    transition: none;
+  }
+
+  .related-sheet--window > *,
+  .related-sheet--window:is([data-starting-style], [data-ending-style]) > * {
+    opacity: 1;
+    transition: none;
+  }
+}
+
+.related-sheet--window .related-header {
+  flex: none;
+  min-height: var(--shell-toolbar-height);
+  gap: var(--space-4);
+  padding: 0 var(--space-4) 0 92px;
+}
+
+.related-header .graph-window-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 10px;
+}
+
+.related-sheet--window .related-header-actions {
+  flex: none;
+}
+
+.related-sheet--window .graph-trail,
+.related-sheet--window .related-state {
+  padding-inline: var(--graph-gutter);
+}
+
+.related-sheet--window .graph-degraded {
+  margin-inline: var(--graph-gutter);
+}
+
+.related-sheet--window .graph-map {
+  padding: 48px var(--graph-gutter) var(--space-2);
+}
+
+/* With a window to itself the empty state is a page, not a note in a card. */
+.related-sheet--window .graph-empty .empty-state-art > svg {
+  width: 5rem;
+  height: 5rem;
+}
+
+/* The map key and the link to the full list share the window footer. */
+.graph-dock {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  min-height: 36px;
+  padding: var(--space-1) var(--graph-gutter);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+}
+
+.graph-dock .graph-off-map {
+  margin-left: auto;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-flex;
+  width: auto;
+  min-height: 28px;
+  vertical-align: baseline;
+  padding: 0 var(--space-2);
+  border: 0;
+}
+
+.graph-dock-key {
+  --node-accent: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+/* The map's star at label size: hollow for what the paper cites, filled for
+   what cites it, as on the map. */
+.graph-card-star {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  overflow: visible;
+  fill: var(--node-accent, var(--accent-primary));
+  stroke: var(--node-accent, var(--accent-primary));
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.graph-card-star[data-relation='reference'] {
+  fill: var(--bg-card);
+  stroke-width: 2.4;
+}
+
+/* ── The Mac app's citation map: zoom (use-citation-map-zoom.ts) ──
+   The plot grows and the view scrolls over it; the scroll is the system's.
+   A mouse drags the map, so bare paper takes the hand. */
+.related-sheet--window .graph-scroll {
+  overscroll-behavior: contain;
+  /* A star reached with Tab scrolls clear of what stands over the map's
+     edges: the zoom control, the citation scale and the years. */
+  scroll-padding: 40px 12px 28px 48px;
+}
+
+/* Over the scale, the years and the zoom control too while it has the focus
+   (WCAG 2.4.11). */
+.related-sheet--window .graph-node:focus-visible {
+  z-index: 7;
+}
+
+/* The buttons can scale the plot beyond 7,000 px. Limit rasterization
+   while they move it. Chromium picks a wheel's scroll target before
+   dispatch, so native scrolling must already be on under the pointer. */
+.related-sheet--window .graph-scroll[data-zooming]:not(:hover, :focus-within) {
+  overflow: hidden;
+}
+
+.related-sheet--window .graph-scroll[data-pannable] {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.related-sheet--window .graph-scroll[data-dragging] {
+  cursor: grabbing;
+}
+
+.related-sheet--window .graph-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+/* While the map is zoomed the centre is placed, not slid: its arrival
+   transition would leave it trailing a map that moves every frame. A hop
+   from a zoomed map places it once more, where it stood in the view, before
+   it slides to its new spot (`data-placing`). */
+.graph-scroll:is([data-zooming], [data-placing]) :is(.graph-mark, .graph-chip) {
+  transition: none;
+}
+
+/* In the Mac window the citation scale and its name stay at the view's edge
+   while the map scrolls under them: two rails of no size, stuck there, that
+   the labels are placed from. Fitted, nothing scrolls and they stand where
+   they always did. Anywhere else the rails are not boxes at all, and the
+   labels are placed from the plot as before. */
+.graph-rail {
+  display: contents;
+}
+
+.related-sheet--window .graph-rail {
+  display: block;
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  width: 0;
+  height: 0;
+}
+
+.related-sheet--window .graph-rail--corner {
+  top: 0;
+  z-index: 5;
+}
+
+/* Zoomed, the scale gets a ground of its own, so a star passing under it
+   leaves the figures readable. */
+.graph-plot[data-zoomed] .graph-rail:not(.graph-rail--corner)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 42px;
+  height: var(--plot-height, 100%);
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.graph-plot[data-zoomed] .graph-scale-name {
+  padding: 0 8px 8px 0;
+  background: var(--bg-card);
+}
+
+/* The years ride the view's foot. */
+.related-sheet--window .graph-axis {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--bg-card);
+}
+
+/* Zoom out, the zoom as a figure, zoom in, fit. */
+.graph-zoom {
+  position: absolute;
+  top: -38px;
+  right: 0;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.graph-zoom .graph-zoom-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.5rem;
+  height: 32px;
+  padding: 0 var(--space-1);
+  color: var(--text-primary);
+  font: var(--fw-semibold) 0.6875rem / 1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-zoom .graph-zoom-fit {
+  border-left: 1px solid var(--border-subtle);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+/* ── The whole range under the map (citation-timeline.tsx) ── */
+.graph-timeline {
+  flex: none;
+  height: 62px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.graph-timeline:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.graph-timeline svg {
+  pointer-events: none;
+  display: block;
+  overflow: visible;
+}
+
+.graph-timeline-now {
+  stroke: var(--accent-primary);
+  stroke-opacity: 0.5;
+}
+
+/* Outside the window the range steps back; the window itself is framed in
+   ink, the mark of what is selected. */
+.graph-timeline-shade {
+  fill: var(--bg-card);
+  fill-opacity: 0.66;
+  pointer-events: none;
+}
+
+.graph-timeline-window {
+  fill: color-mix(in srgb, var(--accent-primary) 5%, transparent);
+  stroke: var(--border-ink);
+}
+
+.graph-timeline-grip {
+  stroke: var(--border-ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.graph-timeline-year {
+  fill: var(--text-tertiary);
+  font: 500 0.5625rem / 1 var(--font-mono);
+  text-anchor: middle;
+}
+
+/* Keep the search and sort controls on the same baseline as the library
+   filters. The underline meets the divider at every width. */
+.related-sheet--window {
+  --graph-table-side: max(var(--graph-gutter), calc((100% - 1040px) / 2));
+}
+
+.graph-table-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: var(--space-2);
+  margin: 0 var(--graph-table-side);
+  padding-top: var(--space-2);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.graph-table-controls [data-slot=tabs-list] {
+  flex-wrap: wrap;
+  border-bottom: 0;
+  gap: var(--space-2);
+}
+
+.graph-table-controls [data-slot=tabs-trigger] {
+  min-height: 56px;
+  font-size: var(--fs-sm);
+}
+
+.graph-table-controls [data-slot=tabs-trigger] span {
+  color: var(--text-secondary);
+  font: 400 var(--fs-xs)/1 var(--font-mono);
+}
+
+.graph-table-controls .graph-index-search {
+  flex: 0 1 270px;
+  min-width: 0;
+  margin: 0 0 0 auto;
+}
+
+.graph-table-controls > button {
+  min-height: 36px;
+  margin-block: 8px;
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+}
+
+.graph-table-subset {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex-basis: 100%;
+}
+
+.graph-table-subset .graph-index-subset {
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+  padding: 0;
+}
+
+.related-sheet--window .graph-table {
+  --graph-table-columns: 32px minmax(0, 1fr) 4rem clamp(9rem, 17vw, 12rem);
+  --graph-section-height: 2.75rem;
+  padding: 0 var(--graph-table-side) var(--space-6);
+  position: relative;
+  scroll-padding-block-start: calc(var(--graph-section-height) + var(--space-1));
+  scroll-behavior: auto;
+  animation: none;
+}
+
+.graph-table > section { position: relative; }
+.graph-table-skeleton { pointer-events: none; }
+.graph-table-more { display: flex; justify-content: center; padding: var(--space-4); }
+
+.graph-table ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.graph-table-head,
+.graph-placeholder-row,
+.graph-row-open {
+  display: grid;
+  grid-template-columns: var(--graph-table-columns);
+  align-items: center;
+  column-gap: var(--space-4);
+  padding: 0 54px 0 var(--space-1);
+}
+
+.graph-table-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-height: var(--graph-section-height);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+  text-transform: uppercase;
+  overflow-anchor: none;
+}
+
+.graph-table-section {
+  grid-column: span 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-1);
+  color: var(--text-primary);
+  font: var(--fw-semibold) var(--fs-sm)/1.3 var(--font-body);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.graph-table-section span {
+  color: var(--text-secondary);
+  font: 400 var(--fs-xs)/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-row { position: relative; }
+.graph-row + .graph-row { border-top: 1px solid var(--border-subtle); }
+.graph-row-open,
+.graph-placeholder-row { min-height: 70px; padding-block: 12px; }
+
+.graph-row-open {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.graph-placeholder-row {
+  border-top: 1px solid var(--border-subtle);
+  overflow-anchor: none;
+}
+
+.graph-placeholder-row .sk-block { height: 0.65rem; }
+.graph-placeholder-row .graph-row-description .sk-block:first-child { width: 79%; height: 1rem; }
+.graph-placeholder-row .graph-row-description .sk-block + .sk-block { width: 42%; }
+.graph-placeholder-row:nth-child(even) .graph-row-description .sk-block:first-child { width: 64%; }
+
+.graph-page-gap {
+  min-height: 100dvh;
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--text-secondary);
+}
+
+.graph-page-end { height: 1px; margin-top: -1px; }
+
+/* Releasing a new row starts its transition once. Changing input devices
+   later cannot replay the entrance on a paper that's already in view. */
+.related-sheet--window:not([data-instant]) .graph-row-arriving:not(:focus-within) {
+  transition: opacity var(--motion-base) linear var(--graph-arrival-delay, 0ms);
+  @media (prefers-reduced-motion: no-preference) {
+    transition-property: opacity, transform;
+    transition-timing-function: var(--ease-out);
+  }
+  &[data-arrival-held] {
+    transition: none;
+    opacity: 0;
+    @media (prefers-reduced-motion: no-preference) { transform: translateY(3px); }
+  }
+}
+
+.graph-row-open:disabled { cursor: default; }
+
+.graph-row-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.graph-row-description {
+  grid-column: 2;
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.graph-row-title {
+  overflow-wrap: anywhere;
+  font: 600 1.125rem/1.23 var(--font-serif);
+  letter-spacing: -0.01em;
+}
+
+.graph-row-authors {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font: 400 0.8125rem/1.35 var(--font-body);
+}
+
+.graph-row-year,
+.graph-row-count { text-align: right; }
+
+.graph-row-open :is(.graph-row-year, .graph-row-count) {
+  color: var(--text-secondary);
+  font: 500 0.8125rem/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-row-open .graph-row-count {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  color: var(--text-primary);
+}
+
+/* The same linear scale spans references and citing papers. Unknown counts
+   have no track. A known zero keeps its track empty. */
+.graph-row-track {
+  flex: 0 1 52%;
+  height: 4px;
+  background: var(--border-subtle);
+  order: -1;
+  margin-right: auto;
+}
+
+.graph-row-track > span {
+  display: block;
+  background: var(--node-accent);
+  height: 100%;
+}
+
+.graph-row-locate,
+.graph-row-unmapped {
+  position: absolute;
+  left: var(--space-1);
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+}
+
+.graph-row-locate {
+  cursor: pointer;
+  transition: background var(--transition-fast), scale 120ms var(--ease-out);
+}
+
+.graph-row-locate .graph-card-star { width: 15px; height: 15px; }
+.graph-row-unmapped { pointer-events: none; }
+
+@media (hover: hover) and (pointer: fine) {
+  .graph-row-locate:hover { background: var(--bg-secondary); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .graph-row-locate:active,
+  .graph-row-centre:active { scale: 0.96; }
+}
+
+/* Centre the graph on this row's paper: there for the pointer on the row and
+   for the keyboard, out of the way otherwise. */
+.graph-row-centre {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  translate: 0 -50%;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), scale 120ms var(--ease-out);
+}
+
+.graph-row-centre:focus-visible,
+.graph-row:focus-within .graph-row-centre {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .graph-row:hover .graph-row-open:not(:disabled) {
+    background: var(--bg-secondary);
+  }
+
+  .graph-row:hover .graph-row-centre {
+    opacity: 1;
+  }
+
+  .graph-row-centre:hover:not(:disabled) {
+    border-color: var(--border-ink);
+    background: var(--bg-card);
+    color: var(--text-primary);
+  }
+}
+
+@media (hover: none) {
+  .graph-row-centre { opacity: 1; }
+}
+
+.graph-row.is-selected .graph-row-open {
+  background: var(--bg-secondary);
+}
+
+.related-sheet.is-selecting-paper .graph-row:not(.is-selected) {
+  opacity: 0.35;
+}
+
+@media (max-width: 880px) {
+  .graph-table-controls {
+    padding-top: 0;
+    gap: 0 var(--space-2);
+  }
+  .graph-table-controls .graph-index-search { flex: 1; }
+  .graph-table-controls [data-slot=tabs] { order: 1; flex-basis: 100%; }
+  .graph-table-controls [data-slot=tabs-trigger] { min-height: 42px; }
+  .graph-table-subset { padding-top: var(--space-2); }
+  .related-sheet--window .graph-table {
+    --graph-table-columns: 32px minmax(0, 1fr) 3rem 6rem;
+  }
+  .graph-row-track { display: none; }
+}
+
+@media (max-width: 620px) {
+  .graph-table-controls [data-slot=tabs-list] { gap: 0; }
+  .graph-table-controls [data-slot=tabs-trigger] { padding-inline: 5px; font-size: 0.8125rem; gap: 5px; }
+  .graph-table-controls .graph-index-search kbd { display: none; }
+  .graph-table-controls .graph-index-search input:placeholder-shown { padding-right: var(--space-1); }
+  .graph-table-controls > button { padding-inline: var(--space-2); }
+  .related-sheet--window .graph-table { --graph-section-height: 3.5rem; }
+  .graph-table-section { font-size: 0.8125rem; }
+  .graph-row-title { font-size: 1rem; }
+  .graph-table-head,
+  .graph-placeholder-row,
+  .graph-row-open {
+    column-gap: var(--space-2);
+    padding-left: 0;
+    padding-right: 38px;
+  }
+  .graph-row-locate,
+  .graph-row-unmapped { left: 0; }
+  .graph-row-centre { right: 0; }
+}
+
+@media (max-width: 620px) {
+  .related-sheet.related-sheet--window {
+    --graph-gutter: var(--space-4);
+  }
+
+  .related-sheet--window .graph-toolbar-label {
+    display: none;
+  }
+
+  .related-sheet--window .graph-export {
+    margin-left: var(--space-1);
+  }
+
+}
+
+@media (max-width: 480px) {
+  .related-header .graph-window-title { gap: var(--space-1); }
+  .related-sheet--window .related-header {
+    gap: var(--space-2);
+    padding-right: var(--space-3);
+  }
+
+  .related-sheet--window .graph-table {
+    --graph-table-columns: 28px minmax(0, 1fr) 4.25rem;
+  }
+  .graph-table-section { padding-inline: 0; }
+  .graph-table-section span { font-size: 0.6875rem; text-wrap: balance; }
+  .graph-table-head .graph-row-year,
+  .graph-placeholder-row .graph-row-year { display: none; }
+  .graph-row-open {
+    grid-template-columns: 28px max-content minmax(0, 1fr) 4.25rem;
+    align-content: center;
+    row-gap: 5px;
+  }
+  .graph-row-open .graph-row-description { display: contents; }
+  .graph-row-title { grid-column: 2 / 4; }
+  .graph-row-authors { grid-area: 2 / 3; }
+  .graph-row-open .graph-row-year { grid-area: 2 / 2; }
+  .graph-row-open .graph-row-count { grid-area: 1 / 4 / 3; }
+  .graph-table-head .graph-row-count { font-size: 0.625rem; letter-spacing: 0; }
+  .graph-row-locate, .graph-row-unmapped { width: 28px; }
+}
+
+/* The card already uses the ghost button's hover colour as its background. */
+@media (hover: hover) and (pointer: fine) {
+  :root[data-platform='macos'] .paper-back:hover {
+    background-color: var(--bg-glass-hover);
   }
 }

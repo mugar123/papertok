@@ -18,6 +18,9 @@ const COPY = {
   authors: {
     en: ['No authors matched your search', 'Try a different spelling, or clear the search to see everyone on this entity.', null],
   },
+  'authors-journal': {
+    en: ['No match in the top 200 authors', 'Search checks this journal’s 200 most frequent authors. Try another spelling, or clear the search to browse them.', null],
+  },
   // The same tab with nothing typed into it. The copy above would be telling
   // the reader to clear a search they never ran.
   'authors-none': {
@@ -30,6 +33,7 @@ const POSE = {
   'project-unindexed': 'flask',
   none: 'blankPage',
   authors: 'search',
+  'authors-journal': 'search',
   'authors-none': 'blankPage',
 } as const;
 

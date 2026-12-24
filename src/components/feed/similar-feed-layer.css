@@ -32,6 +32,8 @@
 /* An animation, not a transition: Base UI holds the closing popup only while
    `getAnimations()` reports one on it (design.md, traps). The ground starts
    as the button's violet tint so the layer reads as the button opening up. */
+[data-slot='dialog-portal']:has(> .similar-layer[data-paused]) { display: none; }
+
 .similar-layer[data-open] {
   animation: similarGrow var(--motion-sheet) var(--ease-out-cubic) both;
 }
@@ -295,4 +297,59 @@
   margin: 0 auto;
   padding: var(--space-8);
   justify-content: center;
+}
+
+/* ── The Mac app's sidebar layout ──
+   The layer is the window's feed for a while: beside the sidebar and under
+   the toolbar, which names it with a violet tab and offers Return to feed
+   (navbar.tsx). Its own bar and the band naming the paper would repeat the
+   toolbar, so the feed starts at the top of the layer; it still grows out of
+   the card's button and folds back into it, and nothing dims behind it. */
+:root[data-shell='sidebar'] .similar-layer--shell {
+  inset: var(--shell-toolbar-height) var(--space-2) var(--space-2) var(--space-2);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: var(--panel);
+  /* The dialog's popup is as wide as the window (`w-full`); beside the
+     sidebar that ran past the window's right edge, and everything centred in
+     the layer sat half the sidebar's width to the right. */
+  width: auto;
+  z-index: calc(var(--z-nav) - 1);
+  --similar-bar: 0px;
+  --similar-strip: 0px;
+}
+
+/* The shell has already removed its toolbar and bottom inset from this
+   layer. Size cards against the remaining space, including after a resize. */
+:root[data-shell='sidebar'] .similar-layer--shell .similar-body > :is(.feed-wrapper, .feed-empty, .feed-error) {
+  height: 100%;
+  min-height: 0;
+  margin-top: 0;
+}
+
+:root[data-sidebar='open'] .similar-layer--shell {
+  left: var(--sidebar-width);
+}
+
+/* It moves with the page when a click slides the sidebar (desktop-sidebar.css,
+   The slide). */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell-motion] .similar-layer--shell:not(.is-dragging) {
+    transition: transform 200ms var(--ease-out-cubic), left 240ms var(--ease-drawer);
+  }
+
+  :root[data-shell-motion][data-sidebar='collapsed'] .similar-layer--shell:not(.is-dragging) {
+    transition: transform 200ms var(--ease-out-cubic), left 200ms var(--ease-drawer);
+  }
+}
+
+:root[data-shell='sidebar'] .similar-layer--shell .similar-head {
+  display: none;
+}
+
+:root[data-shell='sidebar'] .similar-scrim {
+  display: none;
+}
+
+:root[data-shell='sidebar'] .similar-layer--shell :is(.similar-body, .feed-container, .feed-error) {
+  background-color: var(--panel);
 }

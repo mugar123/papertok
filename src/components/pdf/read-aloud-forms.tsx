@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isDesktop } from '../../services/desktop.ts';
 
 type Vec3 = [number, number, number];
 type Form = 'node' | 'atom' | 'dna' | 'lattice' | 'galaxy' | 'wave';
@@ -209,17 +210,17 @@ function step(scene: Scene, seconds: number, speaking: boolean, loading: boolean
 }
 
 /** Dots in three colour groups, larger when nearer and as the voice swells; the glow is a blurred copy behind. */
-function render(sharp: HTMLCanvasElement, glow: HTMLCanvasElement, scene: Scene) {
+function render(sharp: HTMLCanvasElement, glow: HTMLCanvasElement, scene: Scene, size: number, desktop: boolean) {
   const { tint } = scene;
   const context = sharp.getContext('2d');
   const glowContext = glow.getContext('2d');
   if (!context || !glowContext) return;
-  const size = sharp.clientWidth;
   const ratio = window.devicePixelRatio || 1;
+  const pixels = Math.round(size * ratio);
   for (const canvas of [sharp, glow]) {
-    if (canvas.width !== Math.round(size * ratio)) {
-      canvas.width = Math.round(size * ratio);
-      canvas.height = Math.round(size * ratio);
+    if (canvas.width !== pixels || (desktop && canvas.height !== pixels)) {
+      canvas.width = pixels;
+      canvas.height = pixels;
     }
   }
   const style = getComputedStyle(sharp);
@@ -265,6 +266,7 @@ export default function ReadAloudForms({ loading, playing }: { loading: boolean;
   useEffect(() => {
     const [canvas, behind] = [sharp.current, glow.current];
     if (!canvas || !behind) return undefined;
+    const desktop = isDesktop();
     const state = scene.current;
     const speaking = playing && ready;
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -274,6 +276,8 @@ export default function ReadAloudForms({ loading, playing }: { loading: boolean;
     const tick = (now: number) => {
       frame = 0;
       if (document.hidden) return;
+      const size = canvas.clientWidth;
+      if (!size) return;
       if (motion.matches) {
         state.tint = loading ? 0 : 1;
         state.level = 0.1;
@@ -283,10 +287,13 @@ export default function ReadAloudForms({ loading, playing }: { loading: boolean;
           state.pos.set(target(FORMS[state.form], i, SETTINGS.particles, state.t * PACE, state.level, state.bands), i * 3);
         }
       } else {
-        step(state, Math.min(0.1, (now - last) / 1000), speaking, loading);
+        // The frame timestamp can predate resume() on a busy tab switch.
+        // Keep the morph between its endpoints, in front of the camera.
+        const elapsed = desktop ? Math.max(0, now - last) : now - last;
+        step(state, Math.min(0.1, elapsed / 1000), speaking, loading);
       }
-      last = now;
-      render(canvas, behind, state);
+      last = desktop ? Math.max(now, last) : now;
+      render(canvas, behind, state, size, desktop);
       if (!motion.matches && (speaking || loading || now < settleUntil)) frame = requestAnimationFrame(tick);
     };
     const resume = () => {

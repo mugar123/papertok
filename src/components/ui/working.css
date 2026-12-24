@@ -1,0 +1,19 @@
+/* The ellipsis of words for work under way (working.tsx): three squares on the baseline, the
+   shape the agent's Thinking mark has, lit in turn from the left on the beat of Listen's wait
+   bar. Only opacity moves. With reduced motion they are a still ellipsis. */
+.working { white-space: nowrap; }
+.working-dots { display: inline-flex; align-items: baseline; gap: 0.16em; margin-inline-start: 0.1em; }
+.working-dots > i {
+  width: max(2px, 0.2em);
+  height: max(2px, 0.2em);
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .working-dots > i { opacity: 0.2; animation: workingDot 1300ms linear var(--beat, 0ms) infinite; }
+  .working-dots > i:nth-child(2) { animation-delay: calc(var(--beat, 0ms) + 180ms); }
+  .working-dots > i:nth-child(3) { animation-delay: calc(var(--beat, 0ms) + 360ms); }
+}
+@keyframes workingDot { 25% { opacity: 1; } 55%, 100% { opacity: 0.2; } }
+/* A button that waits on work under way is not dimmed as one that cannot be pressed is: its words
+   keep their ink, so the dots after them can be seen to move. */
+[data-slot='button'][aria-busy='true']:has(.working) { opacity: 1; }

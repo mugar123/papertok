@@ -18,11 +18,7 @@ export function emailServiceState(health: { available?: boolean; code?: string |
 /** The Worker's code for an email service that has no credential or sender configured yet. */
 export const EMAIL_NOT_CONFIGURED_CODE = 'EMAIL_NOT_CONFIGURED';
 
-/**
- * The reason email updates are paused when the service is not configured, as the
- * notice in the feed, Settings and the Email updates dialog all say it, so
- * hiding the notice (it does not fit on a very short window) loses nothing.
- */
+/** The email reminder, Settings and the Email updates dialog give the same reason. */
 export const EMAIL_NOT_CONFIGURED_REASON = 'The email service is not connected yet, so no digest will go out';
 
 /** What Settings shows for a service that is down: not configured is not the same as not responding. */

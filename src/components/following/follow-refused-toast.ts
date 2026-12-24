@@ -1,109 +1,98 @@
+import type { ReactNode } from 'react';
+import { toast } from 'sonner';
 import type { FollowInput } from '../../utils/following.ts';
 import { getFollowDisplayName } from '../../utils/follow-display-name.ts';
-import type { ActionStart } from '../ui/toast.ts';
-import { afterOverlaysSince, toastError } from '../ui/toast.ts';
-import { createFollowEntity } from '../../utils/following.ts';
+import { createFollowEntity, followActionKeys } from '../../utils/following.ts';
+import { actionStart, afterOverlaysSince, sameAccount, toastError, toastForAccount, type ActionStart } from '../ui/toast.ts';
 
-type RefusalContext = {
-  name: string;
-  // Whether the press was an Unfollow.
-  following: boolean;
-};
-
-// Not taken from following-context.tsx: importing it type-checks the feed
-// components in the test project, whose Node types make setTimeout return a Timeout.
-type FollowCalls = {
-  isFollowing: (entity: FollowInput) => boolean;
-  toggleFollow: (entity: FollowInput) => Promise<boolean>;
-};
-
-export type FollowRefusal = {
-  message: string;
-};
-
-/**
- * Says why a press of Follow or Unfollow changed nothing, when `toggleFollow`
- * rejects. A page
- * shows it in a toast (`toastFollowRefused`); the search palette, the
- * Follows list and About this paper show it in a line of their own, because on a phone they are
- * sheets, and a toast sits over their first rows, outside their focus trap,
- * where Escape closes the sheet instead.
- */
-export function followRefusal(error: unknown, { name, following }: RefusalContext): FollowRefusal {
-  // A write Firestore refused, or a dropped connection.
-  console.error(error);
-  return { message: `Could not ${following ? 'unfollow' : 'follow'} ${name}. Try again.` };
-}
-
-/**
- * The name a refusal gives what was pressed. Each surface fills a different
- * field (`displayName`, `display_name` or `name`); the follow saved reads them
- * in that order, so the refusal does too.
- */
+/** Use the same name as the follow saved from a search result or paper. */
 export function followName(entity: FollowInput) {
   const follow = createFollowEntity(entity);
   return follow ? getFollowDisplayName(follow) : 'this';
 }
 
-/**
- * Presses Follow or Unfollow on `entity` and resolves to why nothing changed,
- * or to null once it changed.
- */
-export async function toggleFollowOrRefusal(entity: FollowInput, { isFollowing, toggleFollow }: FollowCalls) {
-  const following = isFollowing(entity);
-  try {
-    await toggleFollow(entity);
-    return null;
-  } catch (error) {
-    return followRefusal(error, { name: followName(entity), following });
-  }
-}
-
-/**
- * Says a refusal of a press made in the search palette or the Follows list:
- * in the list's own line while it is on screen (`inView`). A press can settle
- * after the reader closed or left it, and a line no longer rendered is
- * neither seen nor announced, so the refusal then becomes an error toast.
- * Either waits for any overlay opened since the press, as a page's Follow
- * does: the line under one would be written unseen, and not said again when
- * it closes. `inView` is read again then, since the reader may have left the
- * list meanwhile. `startedAt` is `actionStart()` at the press, leaving out the
- * list's own layer when it is one (`inOverlay`: the palette, the phone
- * sheet), since that layer leaves with it. A refusal settling after the
- * account changed is said nowhere: it is not the reader's now.
- */
-export function sayFollowRefused(refused: FollowRefusal, { inView, inOverlay = false, showInLine, startedAt }: {
-  inView: () => boolean;
-  inOverlay?: boolean;
-  showInLine: (refused: FollowRefusal) => void;
+/** Name the failed action even if the reader has since left the list. */
+export function toastFollowRefused(error: unknown, { name, following, startedAt, onDismiss }: {
+  name: string;
+  following: boolean;
   startedAt: ActionStart;
+  onDismiss?: () => void;
 }) {
-  const say = () => {
-    if (inView()) showInLine(refused);
-    else toastError(refused.message, { startedAt });
+  console.error(error);
+  return toastError(`Could not ${following ? 'unfollow' : 'follow'} ${name}. Try again.`, { startedAt, onDismiss });
+}
+
+type FollowControls = {
+  isFollowing: (entity: FollowInput) => boolean;
+  isFollowPending: (entity: FollowInput) => boolean;
+  toggleFollow: (entity: FollowInput) => Promise<boolean>;
+};
+
+type Attempt = { startedAt: ActionStart; keys: string[]; pending: boolean; id?: string | number };
+const attempts = new Set<Attempt>();
+
+export function forgetFollowAttempts() {
+  attempts.clear();
+}
+
+/** A retry can come from another view while the first result is still behind a dialog. */
+export async function toggleFollowWithNotice(current: FollowControls, input: FollowInput, {
+  name, startedAt = actionStart(), undo,
+}: {
+  name?: string;
+  startedAt?: ActionStart;
+  undo?: (claim: () => boolean) => ReactNode;
+} = {}) {
+  const entity = createFollowEntity(input);
+  if (!entity || !sameAccount(startedAt) || current.isFollowPending(input)) return;
+  const label = name || getFollowDisplayName(entity);
+  const keys = followActionKeys(entity);
+  const active = new Set(toast.getToasts().map(item => item.id));
+  const previous: Attempt[] = [];
+  for (const other of attempts) {
+    if (!sameAccount(other.startedAt) || (other.id !== undefined && !active.has(other.id))) {
+      attempts.delete(other);
+    } else if (keys.some(key => other.keys.includes(key))) {
+      if (other.pending) return;
+      previous.push(other);
+    }
+  }
+  const following = current.isFollowing(input);
+  const attempt: Attempt = { startedAt, keys, pending: true };
+  attempts.add(attempt);
+  const latest = () => sameAccount(startedAt) && attempts.has(attempt);
+  const release = () => { attempts.delete(attempt); };
+  const claim = () => {
+    if (!latest() || attempt.id === undefined || !toast.getToasts().some(item => item.id === attempt.id)) return false;
+    toast.dismiss(attempt.id);
+    release();
+    return true;
   };
-  if (inView()) afterOverlaysSince(startedAt, say, { inOverlay });
-  else say();
-}
-
-/** A refusal said in a line, and the account (`uid`) whose press it answers. */
-export type RefusalLine<Refused> = { uid: string | undefined; refused: Refused };
-
-/**
- * What a refusal line shows to `uid`, who is signed in now: nothing once the
- * account has changed since it was said, as the error toasts on screen are
- * put away then (`forgetAccountToasts`).
- */
-export function refusalShownTo<Refused>(line: RefusalLine<Refused> | null, uid: string | undefined) {
-  return line && line.uid === uid ? line.refused : null;
-}
-
-/**
- * `followRefusal` in a toast that stays until it is closed: a toast that left
- * after 4 s took the message with it before a keyboard or screen-reader user
- * could get there (WCAG 2.2.1).
- */
-export function toastFollowRefused(error: unknown, context: RefusalContext & { startedAt?: ActionStart }) {
-  const { message } = followRefusal(error, context);
-  return toastError(message, { startedAt: context.startedAt });
+  let result: { nowFollowing: boolean } | { error: unknown };
+  try {
+    result = { nowFollowing: await current.toggleFollow(input) };
+  } catch (error) {
+    result = { error };
+  }
+  attempt.pending = false;
+  if (!latest()) return;
+  if ('nowFollowing' in result && following === result.nowFollowing) {
+    release();
+    return;
+  }
+  for (const other of previous) {
+    attempts.delete(other);
+    if (other.id !== undefined) toast.dismiss(other.id);
+  }
+  afterOverlaysSince(startedAt, () => {
+    if (!latest()) return;
+    if ('error' in result) {
+      attempt.id = toastFollowRefused(result.error, { name: label, following, startedAt, onDismiss: release });
+      return;
+    }
+    const action = !result.nowFollowing && undo ? undo(claim) : undefined;
+    attempt.id = toastForAccount(startedAt, result.nowFollowing ? `Following ${label}` : `Unfollowed ${label}`, {
+      type: 'success', className: 'pt-follow-result', action, onDismiss: release, onAutoClose: release,
+    });
+  });
 }

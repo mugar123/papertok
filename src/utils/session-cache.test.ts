@@ -40,3 +40,32 @@ test('delete and clear remove entries', () => {
   cache.clear();
   assert.equal(cache.get('b'), undefined);
 });
+
+test('a size budget evicts cold entries first and keeps other values when one item cannot fit', () => {
+  const cache = createSessionCache<string>({ budget: { limit: 9, measure: (text, key) => text.length + key.length } });
+  cache.set('a', '12');
+  cache.set('b', '34');
+  cache.set('c', '56');
+  assert.equal(cache.get('a'), '12');
+  cache.set('d', '7890');
+  assert.equal(cache.get('b'), undefined);
+  assert.equal(cache.get('c'), undefined);
+  assert.equal(cache.get('a'), '12');
+  cache.set('a', 'oversized');
+  assert.equal(cache.get('a'), undefined);
+  assert.equal(cache.get('d'), '7890');
+});
+
+test('replacing, deleting and clearing budgeted values returns their space', () => {
+  const cache = createSessionCache<string>({ budget: { limit: 4, measure: text => text.length } });
+  cache.set('a', '1234');
+  cache.set('a', '12');
+  cache.set('b', '34');
+  assert.equal(cache.get('a'), '12');
+  cache.deleteWhere(key => key === 'a');
+  cache.set('c', '56');
+  assert.equal(cache.get('b'), '34');
+  cache.clear();
+  cache.set('d', '7890');
+  assert.equal(cache.get('d'), '7890');
+});

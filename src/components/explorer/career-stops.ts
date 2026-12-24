@@ -1,8 +1,29 @@
+import type { OpenAlexInstitution } from '../../services/adapters/open-alex-types.ts';
+import { normalizeFollowId, normalizeFollowText } from '../../utils/following.ts';
 import type { OrcidRecord } from '../../services/orcid-service.ts';
 
 type Affiliation = NonNullable<OrcidRecord>['employments'][number];
 export type CareerStop = Affiliation & { kind: 'study' | 'work' };
 export type LineSlot = number | 'fold';
+export type CareerInstitutions = (Partial<OpenAlexInstitution> | null | undefined)[];
+
+// Reuse a known affiliation only for the same ROR or a unique exact name.
+// Earlier jobs are not necessarily at the author's current university.
+export function careerInstitution(stop: Pick<CareerStop, 'ror' | 'organization'>, known: CareerInstitutions = []) {
+  const ror = normalizeFollowId(stop.ror);
+  if (ror) return known.find(item => normalizeFollowId(item?.ror) === ror) || { ror };
+  const name = normalizeFollowText(stop.organization);
+  if (!name) return null;
+  const matches = new Map<string, Partial<OpenAlexInstitution>>();
+  for (const item of known) {
+    if (!item) continue;
+    const id = normalizeFollowId(item.id || item.ror);
+    if (!id) continue;
+    const names = [item.display_name, item.localized_names?.en, item.localizedNames?.en, ...(item.aliases ?? []), ...(item.acronyms ?? [])];
+    if (!matches.has(id) && names.some(label => normalizeFollowText(label) === name)) matches.set(id, item);
+  }
+  return matches.size === 1 ? matches.values().next().value : null;
+}
 
 const year = (value: string | undefined, missing: number) => (value ? Number(value) : missing);
 

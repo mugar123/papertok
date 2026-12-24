@@ -2,7 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CITATION_MAP_GEOMETRY,
+  DESKTOP_CITATION_MAP,
   buildCitationMapLayout,
+  citationMapFrame,
+  citationMapScrollFor,
+  citationMapSpan,
+  citationMapWindow,
+  citationMapZoomToWindow,
+  citationTimelineZone,
+  clampCitationMapView,
+  heldCitationMapSlots,
   formatCitationTick,
   isMappableCitationPaper,
   nearestCitationLink,
@@ -37,7 +46,9 @@ function layout(overrides: Partial<Parameters<typeof buildCitationMapLayout>[0]>
 
 const half = CITATION_MAP_GEOMETRY.minGap / 2;
 const square = (node: { x: number; y: number }) => ({ left: node.x - half, right: node.x + half, top: node.y - half, bottom: node.y + half });
-const overlaps = (a: ReturnType<typeof square>, b: ReturnType<typeof square>) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+// Sharing a pixel, not a rounding error: neighbours stand exactly a target apart.
+const overlaps = (a: ReturnType<typeof square>, b: ReturnType<typeof square>) => a.left < b.right - 1e-6 && b.left < a.right - 1e-6
+  && a.top < b.bottom - 1e-6 && b.top < a.bottom - 1e-6;
 
 function assertNoSharedTargets(result: ReturnType<typeof layout>) {
   const boxes = result.nodes.map(square);
@@ -55,6 +66,8 @@ test('a paper is mappable only when both of its coordinates are known', () => {
   // citation axis cannot place what nobody counted.
   assert.equal(isMappableCitationPaper(paper({ citationCount: 0 })), true);
   assert.equal(isMappableCitationPaper(paper({ citationCountKnown: false })), false);
+  assert.equal(isMappableCitationPaper(paper({ citationCount: undefined })), false);
+  assert.equal(isMappableCitationPaper(paper({ citationCount: Number.NaN })), false);
   assert.equal(isMappableCitationPaper(paper({ year: undefined })), false);
   assert.equal(isMappableCitationPaper(paper({ year: Number.NaN })), false);
   assert.equal(isMappableCitationPaper(null), false);
@@ -226,10 +239,14 @@ test('a centre with an unknown citation count stands mid-height rather than at a
 
 test('the stagger restarts for each neighbourhood so a full map does not queue up', () => {
   const result = layout({
+    width: 2400, height: 900,
     references: series(8, index => paper({ id: `r-${index}`, year: 2000 + index, citationCount: 10 + index * 100 })),
     citations: series(8, index => paper({ id: `c-${index}`, year: 2018 + index, citationCount: 10 + index * 100 })),
   });
   const first = (relation: 'reference' | 'citation') => result.nodes.find(node => node.relation === relation)!;
+  const last = result.nodes.filter(node => node.relation === 'citation').at(-1)!;
+  assert.equal(last.delay, 388);
+  assert.equal(last.edgeDelay, 272);
   assert.equal(first('reference').delay, CITATION_MAP_GEOMETRY.nodeDelayBase);
   assert.equal(first('citation').delay, CITATION_MAP_GEOMETRY.nodeDelayBase);
 });
@@ -299,4 +316,333 @@ test('a press picks the nearest link, not the one drawn last, and nothing out of
   assert.equal(nearestCitationLink(nodes, center, { x: 250, y: 150 }), null);
   assert.equal(nearestCitationLink(nodes, center, { x: 320, y: 110 }), 'lower', 'past the star the distance is to the star');
   assert.equal(nearestCitationLink(nodes, center, { x: 330, y: 110 }), null);
+});
+
+test('a fitted desktop map draws every measured paper that fits without changing list order', () => {
+  const group = (prefix: string) => [
+    paper({ id: prefix + '-unknown', citationCount: 10000, citationCountKnown: false }),
+    paper({ id: prefix + '-undated', citationCount: 20000, year: undefined }),
+    ...series(12, i => paper({ id: prefix + i, citationCount: i, year: (prefix === 'r' ? 1980 : 2010) + i })),
+  ];
+  const references = group('r');
+  const citations = group('c');
+  const result = layout({ width: 2000, height: 800, references, citations, mostCited: true });
+  for (const [relation, prefix] of [['reference', 'r'], ['citation', 'c']]) {
+    assert.deepEqual(result.nodes.filter(node => node.relation === relation).map(node => node.paper.id),
+      series(12, i => prefix + (11 - i)));
+  }
+  assert.deepEqual(citations.map(p => p.id), group('c').map(p => p.id));
+  assertNoSharedTargets(result);
+});
+
+test('a desktop centre with missing metadata stays outside the measured years and citation counts', () => {
+  const result = layout({ mostCited: true, center: paper({ year: undefined, citationCountKnown: false }), citations: [paper()] });
+  assert.equal(result.yearTicks.find(tick => tick.year === 'Year unknown')?.x, result.centerX);
+  assert.equal(result.ticks.find(tick => tick.label === 'Unknown')?.y, result.centerY);
+  assert.ok(result.centerX > result.nodes[0].x && result.centerY > result.nodes[0].y);
+});
+
+test('an unmeasured desktop neighbourhood shows only the unknown axes', () => {
+  const unknown = paper({ year: undefined, citationCountKnown: false });
+  const result = layout({ mostCited: true, center: unknown, citations: [unknown] });
+  assert.deepEqual(result.yearTicks.map(tick => tick.year), ['Year unknown']);
+  assert.deepEqual(result.ticks.map(tick => tick.label), ['Unknown']);
+});
+
+test('a narrow desktop map can place a most-cited paper beside a centre with the same date and count', () => {
+  const result = layout({ width: 300, mostCited: true, center: paper(),
+    citations: series(8, i => paper({ id: 'neighbour-' + i })) });
+  assert.ok(result.nodes.length > 0);
+  assertNoSharedTargets(result);
+});
+
+// ── The zoomed desktop map ──
+
+const crowd = () => ({
+  references: series(30, i => paper({ id: 'r' + i, citationCount: 40 + i * 37, year: 2004 + (i % 9) })),
+  citations: series(30, i => paper({ id: 'c' + i, citationCount: 1 + (i % 6), year: 2018 + (i % 2) })),
+});
+
+// Forty a side over five or six years: most of them only fit once the map is zoomed.
+const dense = () => ({
+  center: paper({ id: 'center', year: 2024, citationCount: 54 }),
+  references: series(40, i => paper({ id: 'r' + i, year: 2016 + (i % 6), citationCount: 30 + ((i * 7919) % 5000) })),
+  citations: series(40, i => paper({ id: 'c' + i, year: 2021 + (i % 5), citationCount: 1 + ((i * 31) % 40) })),
+});
+
+type Layout = ReturnType<typeof layout>;
+const offsetsOf = (result: Layout) => new Map(result.nodes.map(node => [node.key, node.offset]));
+
+function represented(result: Layout) {
+  return [...result.centerNeighbors, ...result.nodes.flatMap(node => [node, ...node.neighbors])]
+    .map(entry => [entry.relation, entry.paper.id]).sort();
+}
+
+test('the fitted map represents all measured papers once and zoom separates crowded groups', () => {
+  const papers = crowd();
+  const fitted = layout({ width: 1200, height: 700, mostCited: true, ...papers });
+  const expected = [
+    ...papers.references.map(item => ['reference', item.id]),
+    ...papers.citations.map(item => ['citation', item.id]),
+  ].sort();
+  assert.deepEqual(represented(fitted), expected);
+  assert.ok(fitted.nodes.some(node => node.neighbors.length));
+  assertNoSharedTargets(fitted);
+  const grown = layout({ width: 3600, height: 2100, mostCited: true, slots: offsetsOf(fitted), ...papers });
+  assert.deepEqual(represented(grown), expected);
+  assert.deepEqual(grown.years, fitted.years);
+  assert.deepEqual(grown.overview, fitted.overview);
+  assert.ok(grown.nodes.length > fitted.nodes.length);
+  assertNoSharedTargets(grown);
+});
+
+test('a paper on the centre and two crowded stars keep their own coordinates and relation', () => {
+  const references = [
+    paper({ id: 'same', year: 2017, citationCount: 131204 }),
+    paper({ id: 'low', year: 1990, citationCount: 2 }),
+    paper({ id: 'missing-year', year: undefined }),
+  ];
+  const citations = [
+    paper({ id: 'close', year: 1990, citationCount: 3 }),
+    paper({ id: 'missing-count', year: 1990, citationCountKnown: false }),
+  ];
+  const result = layout({ width: 375, height: 320, mostCited: true, references, citations });
+  assert.deepEqual(result.centerNeighbors, [
+    { paper: references[0], relation: 'reference', x: result.centerX, y: result.centerY },
+  ]);
+  assert.equal(result.nodes.length, 1);
+  const [node] = result.nodes;
+  assert.equal(node.paper.id, 'close');
+  assert.equal(node.neighbors.length, 1);
+  assert.equal(node.neighbors[0].paper, references[1]);
+  assert.equal(node.neighbors[0].relation, 'reference');
+  assert.equal(node.neighbors[0].x, node.x);
+  assert.ok(node.neighbors[0].y > node.y, 'a lower count stays lower even inside a group');
+  assertNoSharedTargets(result);
+});
+
+test('a crowded point joins the nearest star even when that star is placed later', () => {
+  const references = [2000, 2002, 2003].map(year => paper({ year }));
+  const result = layout({ mostCited: true, width: 342, center: paper({ year: 2025, citationCount: 1000 }), references });
+  assert.equal(result.nodes.length, 2);
+  assert.equal(result.nodes[0].neighbors.length, 0);
+  assert.equal(result.nodes[1].paper, references[2]);
+  assert.equal(result.nodes[1].neighbors[0].paper, references[1]);
+  assertNoSharedTargets(result);
+});
+
+test('desktop zero has its own measured axis position below one and above unknown', () => {
+  const result = layout({ mostCited: true, center: paper({ citationCountKnown: false }),
+    citations: [paper({ id: 'zero', year: 2020, citationCount: 0 }), paper({ id: 'one', year: 2023, citationCount: 1 })] });
+  const zero = result.nodes.find(node => node.paper.id === 'zero')!;
+  const one = result.nodes.find(node => node.paper.id === 'one')!;
+  assert.ok(one.y < zero.y && zero.y < result.centerY);
+  assert.equal(result.ticks.find(tick => tick.label === '0')?.y, zero.y);
+  assert.equal(result.ticks.find(tick => tick.label === '1')?.y, one.y);
+  assert.equal(result.ticks.find(tick => tick.label === 'Unknown')?.y, result.centerY);
+  assertNoSharedTargets(result);
+});
+
+test('the last paper on a long map enters with the first group', () => {
+  const references = series(50, i => paper({ id: 'r' + i, citationCount: i, year: 1960 + i }));
+  const result = layout({ width: 2500, height: 700, mostCited: true, references });
+  assert.equal(result.nodes.length, references.length);
+  assert.ok(result.nodes.every(node => node.delay <= 120 && node.edgeDelay <= 120));
+});
+
+test('a star keeps the sideways place it took on the fitted map when the map is zoomed', () => {
+  const fitted = layout({ width: 1200, height: 700, mostCited: true, ...crowd() });
+  const shifted = fitted.nodes.filter(node => node.offset !== 0);
+  assert.ok(shifted.length > 0, 'the fixture crowds at least one year');
+  const zoomed = layout({ width: 2400, height: 1400, mostCited: true, slots: offsetsOf(fitted), ...crowd() });
+  for (const node of fitted.nodes) {
+    assert.equal(zoomed.nodes.find(other => other.key === node.key)?.offset, node.offset, node.key);
+  }
+  assertNoSharedTargets(zoomed);
+  const free = layout({ width: 2400, height: 1400, mostCited: true, ...crowd() });
+  assert.ok(shifted.some(node => free.nodes.find(other => other.key === node.key)?.offset !== node.offset),
+    'without its place, a star goes back to its year as soon as there is room');
+});
+
+test('a zoom keeps keyboard order and group membership stable when new positions settle', () => {
+  const papers = {
+    mostCited: true,
+    center: paper({ year: 2024, citationCount: 1000 }),
+    references: [1990, 1992, 1994, 1993].map(year => paper({ year })),
+  };
+  const fitted = layout({ ...papers, width: 362 });
+  assert.equal(fitted.nodes.length, 2);
+  // 1992 now fits. The last paper is equally close to 1992 and 1994.
+  const expanded = layout({ ...papers, width: 572, slots: offsetsOf(fitted) });
+  const settled = layout({ ...papers, width: 572, slots: offsetsOf(expanded) });
+  assert.equal(expanded.nodes.length, 3);
+  assert.deepEqual(settled.nodes, expanded.nodes);
+});
+
+test('a layout handed the places it has just given out gives out the same ones', () => {
+  // The sheet stores each zoomed layout's places and lays the map out again
+  // with them; a second layout that differed would make it lay out forever.
+  const fitted = layout({ width: 1200, height: 700, mostCited: true, ...dense() });
+  for (const zoom of [1.3, 2, 3.7, 8]) {
+    const size = { width: Math.round(1200 * zoom), height: Math.round(700 * zoom), mostCited: true, ...dense() };
+    const first = layout({ ...size, slots: offsetsOf(fitted) });
+    const held = heldCitationMapSlots(offsetsOf(fitted), first.nodes);
+    const second = layout({ ...size, slots: held });
+    assert.deepEqual(second.nodes.map(node => [node.key, node.x, node.y]), first.nodes.map(node => [node.key, node.x, node.y]), `zoom ${zoom}`);
+    assert.equal(heldCitationMapSlots(held, second.nodes), held, `zoom ${zoom}: nothing left to hold`);
+  }
+});
+
+test('zooming in never moves a star sideways or takes one off the map, in a narrow window too', () => {
+  // 319px is the plot of the narrowest window the Mac app allows.
+  for (const width of [319, 375, 1200]) {
+    for (const stretch of [(zoom: number) => ({ x: zoom, y: zoom }), (zoom: number) => ({ x: zoom, y: 1 })]) {
+      let previous = layout({ width, height: 700, mostCited: true, ...dense() });
+      let held: ReadonlyMap<string, number> = offsetsOf(previous);
+      for (let zoom = 1.03; zoom <= 8; zoom *= 1.03) {
+        const axes = stretch(zoom);
+        const next = layout({
+          width: Math.round(width * axes.x), height: Math.round(700 * axes.y), mostCited: true,
+          slots: held, fittedWidth: width, ...dense(),
+        });
+        const now = offsetsOf(next);
+        for (const node of previous.nodes) {
+          assert.ok(now.has(node.key), `${width}px, zoom ${zoom.toFixed(2)}: ${node.key} left the map`);
+          assert.equal(now.get(node.key), node.offset, `${width}px, zoom ${zoom.toFixed(2)}: ${node.key} moved sideways`);
+        }
+        assertNoSharedTargets(next);
+        held = heldCitationMapSlots(held, next.nodes);
+        previous = next;
+      }
+      assert.ok(previous.nodes.length > 20, `${width}px: ${previous.nodes.length} stars at the furthest zoom`);
+    }
+  }
+});
+
+test('a zoom never changes the years a narrow map spans', () => {
+  const papers = {
+    references: series(4, i => paper({ id: 'r' + i, year: 2023, citationCount: 100 + i })),
+    citations: series(4, i => paper({ id: 'c' + i, year: 2025, citationCount: 3 + i })),
+  };
+  for (const center of [paper({ id: 'center', year: 2024, citationCount: 54 }), paper({ id: 'center', year: undefined, citationCount: 54 })]) {
+    const fitted = layout({ width: 319, height: 640, mostCited: true, ...papers, center });
+    for (const zoom of [1.3, 2, 6]) {
+      const zoomed = layout({ width: Math.round(319 * zoom), height: Math.round(640 * zoom), mostCited: true, fittedWidth: 319, ...papers, center });
+      assert.deepEqual(zoomed.years, fitted.years, `zoom ${zoom}`);
+    }
+  }
+});
+
+test('a place held from a roomier map never takes a star past the middle of the gap to the next year', () => {
+  const wide = layout({ width: 6000, height: 700, mostCited: true, ...dense() });
+  const far = new Map(wide.nodes.map(node => [node.key, 96]));
+  const narrow = layout({ width: 1200, height: 700, mostCited: true, slots: far, ...dense() });
+  const span = citationMapSpan(1200, 'x');
+  const pxPerYear = span.length / (narrow.years.last - narrow.years.first);
+  for (const node of narrow.nodes) assert.ok(Math.abs(node.offset) <= pxPerYear / 2, `${node.key} shifted ${node.offset}px with ${pxPerYear.toFixed(1)}px a year`);
+});
+
+test('the overview stands every paper the scales were drawn for inside the plot, the centre last', () => {
+  const { overview } = layout({ width: 1200, height: 700, mostCited: true, ...crowd() });
+  assert.equal(overview.length, 61);
+  assert.equal(overview.at(-1)?.relation, 'center');
+  for (const spot of overview) assert.ok(spot.x >= 0 && spot.x <= 1 && spot.y >= 0 && spot.y <= 1, JSON.stringify(spot));
+  assert.deepEqual(layout({ ...crowd() }).overview, [], 'only the desktop map has one');
+});
+
+test('a desktop decade with room to spare is marked at its 2 and 5 steps too', () => {
+  const labels = (height: number) => layout({ width: 1200, height, mostCited: true, ...crowd() }).ticks.map(tick => tick.label);
+  assert.ok(!labels(500).includes('20'));
+  assert.ok(labels(2400).includes('20') && labels(2400).includes('500'));
+});
+
+test('the stretch that carries the data is where the layout stands the papers, beside a centre with or without a year and a count', () => {
+  const centres = {
+    known: paper({ id: 'center', year: 2024, citationCount: 54 }),
+    'no year': paper({ id: 'center', year: undefined, citationCount: 54 }),
+    'no count': paper({ id: 'center', year: 2024, citationCountKnown: false }),
+  };
+  for (const [name, center] of Object.entries(centres)) {
+    for (const [width, height] of [[1200, 700], [3000, 1900]]) {
+      const result = layout({ width, height, mostCited: true, ...dense(), center });
+      const x = citationMapSpan(width, 'x', result.reserve.x);
+      const y = citationMapSpan(height, 'y', result.reserve.y);
+      assert.ok(result.nodes.length > 10);
+      for (const node of result.nodes) {
+        const spot = result.overview.find(entry => entry.relation === node.relation && entry.paper === node.paper)!;
+        assert.ok(Math.abs(x.start + spot.x * x.length - (node.x - node.offset)) < 1e-6, `${name} ${width}: ${node.key} x`);
+        assert.ok(Math.abs(y.start + spot.y * y.length - node.y) < 1e-6, `${name} ${height}: ${node.key} y`);
+      }
+    }
+  }
+});
+
+test('the window on the strip starts at the year the view starts at', () => {
+  for (const center of [paper({ id: 'center', year: 2024, citationCount: 54 }), paper({ id: 'center', year: undefined, citationCount: 54 })]) {
+    const papers = { ...dense(), center };
+    const fitted = layout({ width: 1200, height: 700, mostCited: true, ...papers });
+    const zoomed = layout({ width: 3600, height: 2100, mostCited: true, ...papers });
+    const strip = citationMapSpan(1200, 'x', fitted.reserve.x);
+    for (const node of zoomed.nodes.slice(0, 6)) {
+      // Scrolled so this star's year stands at the view's left edge…
+      const left = node.x - node.offset;
+      const window = citationMapWindow(left, 3600, 1200, fitted.reserve.x);
+      // …the window starts where the fitted map stands that year.
+      const spot = fitted.overview.find(entry => entry.relation === node.relation && entry.paper === node.paper)!;
+      assert.ok(Math.abs(window.start - (strip.start + spot.x * strip.length)) < 1e-6, `${node.key}: ${window.start}`);
+    }
+  }
+});
+
+test('asking the strip for a window of years zooms time to show that window', () => {
+  assert.deepEqual(citationMapWindow(0, 1200, 1200), { start: 0, end: 1200 }, 'the fitted map is the whole strip');
+  const { zoom, scrollLeft } = citationMapZoomToWindow(700, 1000, 1200);
+  assert.ok(zoom > 3 && zoom <= DESKTOP_CITATION_MAP.maxZoomX);
+  const shown = citationMapWindow(scrollLeft, Math.round(1200 * zoom), 1200);
+  assert.ok(Math.abs(shown.start - 700) < 1 && Math.abs(shown.end - 1000) < 1, JSON.stringify(shown));
+  assert.equal(citationMapZoomToWindow(600, 601, 1200).zoom, DESKTOP_CITATION_MAP.maxZoomX, 'a sliver stops at the furthest zoom');
+});
+
+test('a jump frames its papers inside the view, clear of the scale and with room for a label', () => {
+  const viewport = { width: 1200, height: 700 };
+  const points = [{ x: 0.82, y: 0.7 }, { x: 0.9, y: 0.95 }, { x: 0.97, y: 0.78 }];
+  const view = citationMapFrame(points, viewport);
+  assert.ok(view.x > 1 && view.y > 1);
+  for (const point of points) {
+    const x = citationMapScrollFor(point.x, 0, Math.round(viewport.width * view.x), 'x') - view.left;
+    const y = citationMapScrollFor(point.y, 0, Math.round(viewport.height * view.y), 'y') - view.top;
+    assert.ok(x > CITATION_MAP_GEOMETRY.scalePadding && x < viewport.width - CITATION_MAP_GEOMETRY.labelWidth, `x ${x}`);
+    assert.ok(y > 24 && y < viewport.height - 24, `y ${y}`);
+  }
+  assert.deepEqual(citationMapFrame([], viewport), { x: 1, y: 1, left: 0, top: 0 });
+});
+
+test('a view is held to what the map can show', () => {
+  const viewport = { width: 1200, height: 700 };
+  const most = DESKTOP_CITATION_MAP.maxZoomY;
+  assert.deepEqual(clampCitationMapView({ x: 0.4, y: 99, left: -50, top: 1e6 }, viewport), { x: 1, y: most, left: 0, top: 700 * most - 700 });
+});
+
+test('zooming in and back out by the same steps lands on the fitted map, not a rounding error off it', () => {
+  const viewport = { width: 1200, height: 700 };
+  let view = { x: 1, y: 1, left: 0, top: 0 };
+  for (const factor of [1.6, 1.6, 1.6, 1 / 1.6, 1 / 1.6, 1 / 1.6]) view = clampCitationMapView({ ...view, x: view.x * factor, y: view.y * factor }, viewport);
+  assert.deepEqual(view, { x: 1, y: 1, left: 0, top: 0 });
+});
+
+test('a press on the strip takes a 24px handle, the window or the strip outside it', () => {
+  const window = { start: 300, end: 600 };
+  assert.equal(citationTimelineZone(289, window, 1200), 'start', 'a handle reaches 12px either side of its edge');
+  assert.equal(citationTimelineZone(611, window, 1200), 'end');
+  assert.equal(citationTimelineZone(450, window, 1200), 'slide');
+  assert.equal(citationTimelineZone(100, window, 1200), 'jump');
+  assert.equal(citationTimelineZone(700, window, 1200), 'jump');
+  // The whole range: both handles stay inside the strip, 24px wide.
+  assert.equal(citationTimelineZone(0, { start: 0, end: 1200 }, 1200), 'start');
+  assert.equal(citationTimelineZone(23, { start: 0, end: 1200 }, 1200), 'start');
+  assert.equal(citationTimelineZone(1177, { start: 0, end: 1200 }, 1200), 'end');
+  assert.equal(citationTimelineZone(1200, { start: 0, end: 1200 }, 1200), 'end');
+  // A window narrower than two handles gives each the nearer half.
+  assert.equal(citationTimelineZone(498, { start: 495, end: 505 }, 1200), 'start');
+  assert.equal(citationTimelineZone(503, { start: 495, end: 505 }, 1200), 'end');
 });

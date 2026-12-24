@@ -152,3 +152,28 @@
     height: 44px;
   }
 }
+
+:root[data-platform='macos'] :is(.fsd-modal, .settings-sheet) {
+  :is(.settings-sheet-head, .eim-header) h2[tabindex='-1'] { width: fit-content; border-radius: var(--radius-sm); }
+  .fsd-row { padding-block: var(--space-3); column-gap: var(--space-3); }
+  .fsd-body { scroll-padding-block: var(--space-2); }
+  .fsd-body .empty-state { padding: var(--space-4); }
+  .fsd-body .empty-state-actions { margin-top: var(--space-3); }
+  .fsd-name { font: 575 var(--fs-sm)/1.4 var(--font-body); }
+  .fsd-position, .fsd-meta { font: var(--caption); font-variant-numeric: tabular-nums; }
+  .fsd-position { padding-top: 1px; }
+  .fsd-meta { margin-top: 2px; gap: var(--space-1); }
+  .fsd-order { text-transform: none; letter-spacing: 0; }
+  .fsd-order::after { margin-left: var(--space-1); }
+  .fsd-ingredients { color: var(--text-secondary); }
+  .fsd-action { width: 2rem; height: 2rem; }
+  .fsd-action > svg { width: 1rem; height: 1rem; }
+  .fsd-edit { color: var(--tint-green-fg); }
+  .fsd-delete { color: var(--tint-red-fg); }
+
+  @media (hover: hover) and (pointer: fine) {
+    .fsd-action:where(:not(:disabled)):hover { background-color: var(--row-hover); }
+    .fsd-edit:hover { background-color: var(--tint-green-bg); }
+    .fsd-delete:hover { background-color: var(--tint-red-bg); }
+  }
+}

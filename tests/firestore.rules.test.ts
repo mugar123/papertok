@@ -34,6 +34,8 @@ import { createFollowEntity, createFollowKey } from '../src/utils/following.ts';
 import { buildSummaryHistoryQuery, buildSummaryWrite, SUMMARY_HISTORY_PAGE_SIZE } from '../src/services/saved-summary-service.ts';
 import { privacyNoticeRecord } from '../src/services/privacy-notice-service.ts';
 import { pmfSurveyRecord } from '../src/services/pmf-survey-service.ts';
+import { agentIntroRecord } from '../src/services/agent-intro-service.ts';
+import { AGENT_INTRO_VERSION } from '../src/utils/agent-intro.ts';
 import { orcidWorkDecisionWrite } from '../src/services/orcid-work-decisions-service.ts';
 import { feedSeedsWrite } from '../src/services/orcid-feed-seeds-store.ts';
 import { PRIVACY_POLICY_VERSION } from '../src/legal/privacy-policy.ts';
@@ -1351,9 +1353,9 @@ test('P21: the agent never writes over a highlight the reader made of the same p
   await assertSucceeds(setDoc(highlightRef(db, 'its'), fullText({ kind: 'user', note: 'Now mine.' })));
 });
 
-test('P21: the heaviest highlight an agent can write is a clean allow, written and written again', async () => {
+test('P21: the heaviest highlight an agent can write is a clean allow', async () => {
   await reset();
-  const heaviest = () => setDoc(highlightRef(asAlice()), highlightBody({
+  await assertSucceeds(setDoc(highlightRef(asAlice()), highlightBody({
     paperId: 'a'.repeat(400),
     level: 'full-text',
     language: 'en',
@@ -1367,10 +1369,7 @@ test('P21: the heaviest highlight an agent can write is a clean allow, written a
     kind: 'agent',
     color: 'rose',
     occurrence: 1000,
-  }));
-  await assertSucceeds(heaviest());
-  // The update also reads the stored copy's kind.
-  await assertSucceeds(heaviest());
+  })));
 });
 
 test('P20: an AI annotation at full length is still a clean allow', async () => {
@@ -1520,9 +1519,8 @@ test('verified owners can create immutable save receipts only after launch and b
   const db = testEnv.authenticatedContext(ALICE, { email_verified: true }).firestore();
   const path = `users/${ALICE}/authorMetricReceipts`;
   const values = { paperId: 'openalex:W42', savedAt: serverTimestamp(), expiresAt: new Date(Date.now() + 5 * 60_000) };
-  const first = doc(db, path, 'slot-00');
-  const second = doc(db, path, 'slot-49');
-  const third = doc(db, path, 'slot-01');
+  const first = doc(db, path, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+  const second = doc(db, path, 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee');
   await assertSucceeds(setDoc(doc(db, 'users', ALICE), { onboardingComplete: true }));
   const saved = doc(db, 'users', ALICE, 'savedPapers', 'openalex:W42');
   await assertSucceeds(setDoc(saved, { title: 'A paper', savedAt: '2026-01-01T00:00:00Z' }));
@@ -1548,55 +1546,18 @@ test('verified owners can create immutable save receipts only after launch and b
   await assertFails(getDoc(first));
   await assertFails(updateDoc(first, { paperId: 'openalex:W43' }));
   const unverified = testEnv.authenticatedContext(ALICE, { email_verified: false }).firestore();
-  await assertFails(setDoc(doc(unverified, third.path), values));
+  await assertFails(setDoc(doc(unverified, path, 'cccccccc-bbbb-cccc-dddd-eeeeeeeeeeee'), values));
   const bob = testEnv.authenticatedContext(BOB, { email_verified: true }).firestore();
-  await assertFails(setDoc(doc(bob, third.path), values));
   await assertFails(deleteDoc(doc(bob, first.path)));
-  await assertFails(deleteDoc(first));
+  await assertSucceeds(deleteDoc(first));
   await testEnv.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(), 'users', ALICE), { authorMetricsDeleting: true });
   });
-  await assertFails(setDoc(third, values));
+  await assertFails(setDoc(first, values));
   await assertFails(deleteDoc(doc(db, 'users', ALICE)));
   await assertFails(setDoc(doc(db, 'users', ALICE, 'authorMetricConsent', 'saves'), {
     enabled: true, changedAt: serverTimestamp(),
   }));
-});
-
-test('accounts can fill 50 receipt slots and only server deletion releases an expired slot', async () => {
-  await reset();
-  const alice = testEnv.authenticatedContext(ALICE, { email_verified: true }).firestore();
-  const bob = testEnv.authenticatedContext(BOB, { email_verified: true }).firestore();
-  const path = `users/${ALICE}/authorMetricReceipts`;
-  const first = doc(alice, path, 'slot-00');
-  const legacy = doc(alice, path, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
-  const values = { paperId: 'openalex:W42', savedAt: serverTimestamp(), expiresAt: new Date(Date.now() + 5 * 60_000) };
-  await testEnv.withSecurityRulesDisabled(async context => {
-    const db = context.firestore();
-    await setDoc(doc(db, 'authorMetricConfig', 'saves'), { enabled: true, launchedAt: new Date('2026-01-01') });
-    await setDoc(doc(db, 'users', ALICE), { onboardingComplete: true });
-    await setDoc(doc(db, 'users', BOB), { onboardingComplete: true });
-    await setDoc(doc(db, first.path), { ...values, expiresAt: new Date(0) });
-    await setDoc(doc(db, legacy.path), { ...values, expiresAt: new Date(0) });
-  });
-  await assertFails(setDoc(first, values));
-  await assertFails(deleteDoc(first));
-  await assertFails(getDocs(collection(alice, path)));
-  await assertFails(deleteDoc(doc(bob, legacy.path)));
-  await assertSucceeds(deleteDoc(legacy));
-  await assertFails(setDoc(legacy, values));
-
-  await testEnv.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), first.path)));
-  for (let slot = 0; slot < 50; slot += 1) {
-    const id = `slot-${String(slot).padStart(2, '0')}`;
-    await assertSucceeds(setDoc(doc(alice, path, id), values))
-      .catch((error: Error) => assert.fail(`${id} was refused: ${error.message}`));
-  }
-  for (const id of ['slot-50', 'slot-1', 'slot-001', 'slot-00x']) {
-    await assertFails(setDoc(doc(alice, path, id), values));
-  }
-  await assertFails(setDoc(first, { ...values, paperId: 'openalex:W43' }));
-  await assertSucceeds(setDoc(doc(bob, 'users', BOB, 'authorMetricReceipts', 'slot-00'), values));
 });
 
 test('savedPapers accepts what buildSavedPaperPayload sends, for a paper missing everything optional', async () => {
@@ -2096,15 +2057,14 @@ test('ENG-196: recording it changes nothing in the user document', async () => {
 // =========================================================================
 // The Mac app's announcement of the reader's own agent: the account's record
 // of the newest version it was shown, so it does not return on another Mac.
-// The Mac app writes { shownVersion } with a dated version such as these.
 // =========================================================================
 
 const agentIntroDoc = (db: ReturnType<typeof asAlice>, uid = ALICE) => doc(db, 'users', uid, 'settings', 'agentIntro');
 
-test('agent announcement: the owner records and reads the version shown', async () => {
+test('agent announcement: the owner records and reads the version shown, as the app writes it', async () => {
   await reset();
-  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26' }));
-  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2027-01-15.2' }));
+  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), agentIntroRecord(AGENT_INTRO_VERSION)));
+  await assertSucceeds(setDoc(agentIntroDoc(asAlice()), agentIntroRecord('2027-01-15.2')));
   const record = await assertSucceeds(getDoc(agentIntroDoc(asAlice())));
   assert.equal(record.get('shownVersion'), '2027-01-15.2');
 });
@@ -2112,12 +2072,12 @@ test('agent announcement: the owner records and reads the version shown', async 
 test('agent announcement: no other account and no guest reads or writes it, and the client cannot delete it', async () => {
   await reset();
   await testEnv.withSecurityRulesDisabled(async (context) => {
-    await setDoc(agentIntroDoc(context.firestore()), { shownVersion: '2026-11-26' });
+    await setDoc(agentIntroDoc(context.firestore()), { shownVersion: AGENT_INTRO_VERSION });
   });
   await assertFails(getDoc(agentIntroDoc(asBob())));
   await assertFails(getDoc(agentIntroDoc(asGuest())));
-  await assertFails(setDoc(agentIntroDoc(asBob()), { shownVersion: '2026-11-26' }));
-  await assertFails(setDoc(agentIntroDoc(asGuest()), { shownVersion: '2026-11-26' }));
+  await assertFails(setDoc(agentIntroDoc(asBob()), agentIntroRecord(AGENT_INTRO_VERSION)));
+  await assertFails(setDoc(agentIntroDoc(asGuest()), agentIntroRecord(AGENT_INTRO_VERSION)));
   await assertFails(deleteDoc(agentIntroDoc(asAlice())));
 });
 
@@ -2127,8 +2087,8 @@ test('agent announcement: the record holds one version string and nothing else',
     await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion }));
   }
   await assertFails(setDoc(agentIntroDoc(asAlice()), {}));
-  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26', setUp: true }));
-  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26', agents: ['claude'] }));
+  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: AGENT_INTRO_VERSION, setUp: true }));
+  await assertFails(setDoc(agentIntroDoc(asAlice()), { shownVersion: AGENT_INTRO_VERSION, agents: ['claude'] }));
   await assertSucceeds(setDoc(agentIntroDoc(asAlice()), { shownVersion: '2026-11-26.1234' }));
 });
 

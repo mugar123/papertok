@@ -14,6 +14,7 @@ import {
   savedAnswered,
   authorMetricsAnswer,
   forgetSettingsAnswers,
+  overleafAnswer,
   zoteroAnswer,
 } from './profile-session-caches.ts';
 
@@ -189,38 +190,83 @@ test('a subscriber hears each saved-read answer, and the answered set changes on
 const connected = { connected: true, username: 'reader', sentAt: null };
 const disconnected = { connected: false, username: null, sentAt: null };
 
-test('a settings read that was out when a disconnect finished does not bring the connection back, even from an earlier visit', () => {
-  const earlierVisit = zoteroAnswer.startRead('uid-s1');
-  const laterVisit = zoteroAnswer.startRead('uid-s1');
-  const disconnect = zoteroAnswer.startChange('uid-s1');
-  assert.equal(disconnect(disconnected), true);
-  assert.equal(earlierVisit(connected), false);
-  assert.equal(laterVisit(connected), false);
+test('a pending read cannot undo a disconnect or repopulate a signed-out session', async () => {
+  const read = zoteroAnswer.refresh('uid-s1', () => Promise.resolve(connected));
+  zoteroAnswer.startChange('uid-s1')(disconnected);
+  await read;
   assert.deepEqual(zoteroAnswer.get('uid-s1'), disconnected);
-  assert.equal(zoteroAnswer.startRead('uid-s1')(connected), true, 'a read begun after the change is kept');
+  await zoteroAnswer.refresh('uid-s1', () => Promise.resolve(connected));
   assert.deepEqual(zoteroAnswer.get('uid-s1'), connected);
   forgetSettingsAnswers('uid-s1');
-});
 
-test('nothing begun before a sign-out lands in the cache, even after the same account signs back in', () => {
-  authorMetricsAnswer.startRead('uid-s2')(true);
-  const read = authorMetricsAnswer.startRead('uid-s2');
+  const pending = authorMetricsAnswer.refresh('uid-s2', () => Promise.resolve(true));
   const save = authorMetricsAnswer.startChange('uid-s2');
   forgetSettingsAnswers('uid-s2');
-  assert.equal(save(false), false);
-  assert.equal(read(true), false);
+  assert.equal(save(true), false);
+  await pending;
   assert.equal(authorMetricsAnswer.get('uid-s2'), undefined);
-  assert.equal(authorMetricsAnswer.startRead('uid-s2')(false), true, 'the new session reads normally');
+  await authorMetricsAnswer.refresh('uid-s2', () => Promise.resolve(false));
   assert.equal(authorMetricsAnswer.get('uid-s2'), false);
   forgetSettingsAnswers('uid-s2');
 });
 
-test('a saved switch does not make a Zotero check stale, nor another account\'s read', () => {
-  const zoteroRead = zoteroAnswer.startRead('uid-s3');
-  const otherAccount = authorMetricsAnswer.startRead('uid-s4');
+test('a saved switch does not make a Zotero check stale, nor a different account’s read', async () => {
+  const zoteroRead = zoteroAnswer.refresh('uid-s3', () => Promise.resolve(connected));
+  const otherAccount = authorMetricsAnswer.refresh('uid-s4', () => Promise.resolve(true));
   authorMetricsAnswer.startChange('uid-s3')(false);
-  assert.equal(zoteroRead(connected), true);
-  assert.equal(otherAccount(true), true);
+  await Promise.all([zoteroRead, otherAccount]);
+  assert.deepEqual(zoteroAnswer.get('uid-s3'), connected);
+  assert.equal(authorMetricsAnswer.get('uid-s4'), true);
   forgetSettingsAnswers('uid-s3');
   forgetSettingsAnswers('uid-s4');
+});
+
+test('desktop settings share a pending read and survive reopening for the same signed-in account', async t => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  for (const [key, value] of Object.entries({ window: { localStorage: storage }, paperTokDesktop: {} })) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (before) Object.defineProperty(globalThis, key, before);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  const uid = 'desktop-reader';
+  let reads = 0;
+  const read = () => { reads++; return Promise.resolve(false); };
+  const first = authorMetricsAnswer.refresh(uid, read);
+  const reopened = authorMetricsAnswer.refresh(uid, read);
+  await Promise.all([first, reopened]);
+  await authorMetricsAnswer.refresh(uid, read);
+  assert.equal(reads, 1);
+  assert.equal(authorMetricsAnswer.get(uid), false);
+  zoteroAnswer.startChange(uid)(connected);
+  overleafAnswer.startChange(uid)({ connected: true, name: 'Ada Lovelace', email: 'ada@example.org' });
+
+  // Evict the in-memory answers, leaving only the copy available at next launch.
+  for (const other of ['second', 'third']) {
+    authorMetricsAnswer.startChange(other)(true);
+    zoteroAnswer.startChange(other)(disconnected);
+    overleafAnswer.startChange(other)({ connected: false, name: null, email: null });
+  }
+  assert.equal(authorMetricsAnswer.get(uid), false);
+  assert.deepEqual(zoteroAnswer.get(uid), { connected: true, username: null, sentAt: null });
+  assert.deepEqual(overleafAnswer.get(uid), { connected: true, name: null, email: null }, 'only the flag is kept on the Mac, not the Overleaf name or email');
+  assert.equal(authorMetricsAnswer.get('stranger'), undefined);
+  await authorMetricsAnswer.refresh(uid, read);
+  assert.equal(reads, 1);
+  t.mock.method(Date, 'now', () => new Date().getTime() + 65_000);
+  await assert.rejects(authorMetricsAnswer.refresh(uid, () => Promise.reject(new Error('offline'))));
+  assert.equal(authorMetricsAnswer.get(uid), false);
+  await authorMetricsAnswer.refresh(uid, () => Promise.resolve(true));
+  assert.equal(authorMetricsAnswer.get(uid), true);
+  forgetSettingsAnswers(uid);
+  assert.equal(authorMetricsAnswer.get(uid), undefined);
+  assert.equal(zoteroAnswer.get(uid), undefined);
+  assert.equal(overleafAnswer.get(uid), undefined);
 });

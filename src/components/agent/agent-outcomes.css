@@ -1,0 +1,125 @@
+/* What the agent's work left behind. One frame serves every outcome. */
+.ag-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+  position: relative;
+  min-width: 0;
+  padding: 11px 12px;
+  border: var(--seam);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+  color: var(--text-primary);
+  transition: background-color 120ms ease;
+}
+/* Room for the longer label, so the name keeps its line breaks through Undo and back. */
+.ag-made { grid-template-columns: 16px minmax(0, 1fr) minmax(92px, auto); }
+.ag-made > .ag-item-act { justify-self: end; }
+.ag-item-glyph { margin-top: 2px; color: var(--text-secondary); }
+.ag-item-main { display: grid; gap: 1px; min-width: 0; }
+.ag-item-name { font: var(--section); min-width: 0; overflow-wrap: anywhere; text-align: start; transition: color 160ms ease; }
+.ag-made .ag-item-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-item-facts { display: flex; align-items: center; gap: 8px; min-height: 18px; font: var(--caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ag-item-check { flex: none; margin-inline-end: -3px; color: var(--tint-green-fg); }
+.ag-tag { padding: 0 6px; border-radius: var(--radius-sm); background: var(--row-hover); font: 500 .6875rem/1.125rem var(--font-body); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+/* The name opens the whole item; the actions stay above it. */
+.ag-item-open { cursor: pointer; }
+.ag-item-open::before { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.ag-log .ag-item [data-slot='button']:not([data-size='icon-sm'], .ag-mark-undo) { min-height: 28px; height: 28px; padding: 0 10px; border-radius: var(--radius-md); font: var(--control); }
+.ag-item-act { position: relative; align-self: center; margin-inline-end: -4px; color: var(--text-secondary); }
+.ag-item-act[data-redo] { color: var(--text-primary); }
+.ag-item-text { margin: 0; padding-top: 6px; font: var(--caption); color: var(--text-secondary); }
+.ag-item > :is(.ag-item-text, .ag-item-actions, .ag-item-fold) { grid-column: 2 / -1; }
+.ag-item-text strong { font-weight: 500; color: var(--text-primary); }
+.ag-item[data-tone='fix'] .ag-item-glyph, .ag-halt[data-tone='red'] .ag-item-glyph { color: var(--tint-red-fg); }
+.ag-item-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
+.ag-item[data-state='undone'] > :is(.ag-item-glyph, .ag-item-main, .ag-item-name) .ag-item-name, .ag-item[data-state='undone'] > .ag-item-name { color: var(--text-secondary); }
+.ag-item-fold[data-open] { transition-duration: 220ms, 0s; }
+.ag-item-fold { transition-duration: 180ms; }
+.ag-item-fold > .ag-fold-inner { margin: -3px; padding: 0 3px; }
+.ag-item-fold[data-open] > .ag-fold-inner { padding-bottom: 3px; }
+.ag-item[data-instant] :is(.ag-item-fold, .ag-item-fold > .ag-fold-inner) { transition: none; }
+
+/* Translation: how far it is. */
+.ag-bar { height: 3px; margin-top: 10px; border-radius: 2px; overflow: hidden; background: var(--row-hover); }
+.ag-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--text-primary); transform-origin: left; transition: transform 280ms var(--ease-out); }
+
+/* Publication: what is done, running and left. */
+.ag-plan { display: grid; gap: 4px; padding-top: 8px; font: var(--caption); }
+.ag-plan > li { display: flex; align-items: center; gap: 8px; color: var(--text-tertiary); transition: color 160ms ease; }
+.ag-plan > li[data-state='done'] { color: var(--text-primary); }
+.ag-plan-dot { position: relative; display: grid; place-items: center; width: 14px; height: 14px; flex: none; border: 1.5px solid color-mix(in srgb, var(--text-tertiary) 45%, transparent); border-radius: 50%; transition: background-color 160ms ease, border-color 160ms ease; }
+.ag-plan-dot > svg { opacity: 0; scale: .9; color: var(--panel); transition: opacity 120ms ease, scale 160ms var(--ease-out); }
+.ag-plan-dot::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--text-primary); opacity: 0; scale: .9; transition: opacity 120ms ease, scale 160ms var(--ease-out); }
+.ag-plan > [data-state='now'] .ag-plan-dot { border-color: var(--text-primary); }
+.ag-plan > [data-state='now'] .ag-plan-dot::after { opacity: 1; scale: 1; }
+.ag-plan > [data-state='done'] .ag-plan-dot { border-color: var(--text-primary); background: var(--text-primary); }
+.ag-plan > [data-state='done'] .ag-plan-dot > svg { opacity: 1; scale: 1; }
+/* What stopped LaTeX, always in view: the reason, and the source line with the place marked. */
+.ag-tex-problem { display: grid; margin: 10px 0 0; border: var(--seam); border-radius: var(--radius-md); overflow: hidden; font: var(--caption); color: var(--text-primary); }
+.ag-tex-problem > figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 7px 10px; font-weight: 500; }
+.ag-tex-place { font-weight: 400; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ag-tex { max-height: 8rem; margin: 0; overflow: auto; padding: 8px 10px; background: var(--row); font: 400 .6875rem/1.6 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.ag-tex-problem > .ag-tex { border-top: var(--seam); }
+.ag-tex > mark { background: none; color: var(--tint-red-fg); font-weight: 600; text-decoration: underline wavy 1px; text-underline-offset: 3px; }
+.ag-tex-problem > p { margin: 0; padding: 6px 10px; border-top: var(--seam); color: var(--text-secondary); }
+.ag-diff { max-height: 11rem; overflow: auto; padding: 8px 10px; border-radius: var(--radius-md); background: var(--row); font: 400 .6875rem/1.55 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary); }
+
+/* Highlights, in the ink they have on the page. */
+.ag-marks > .ag-item-name { line-height: 1.25rem; }
+.ag-marks > .ag-item-act { margin-block: -4px; }
+.ag-marks-list { grid-column: 1 / -1; display: grid; margin: 8px -12px 0; }
+.ag-marks-list > li { position: relative; display: flex; align-items: center; padding: 7px 40px 7px 38px; border-top: var(--seam); --ink: var(--brand-yellow); transition: background-color 120ms ease; animation: agResultIn 200ms var(--ease-out) backwards; }
+.ag-marks-list > li[data-color='yellow'] { --wash: 38%; }
+:root[data-theme='dark'] .ag-marks-list > li { --wash: 26%; }
+.ag-marks-list > li[data-color='teal'] { --ink: var(--accent-teal); }
+.ag-marks-list > li[data-color='sky'] { --ink: var(--accent-sky); }
+.ag-marks-list > li[data-color='violet'] { --ink: var(--accent-violet); }
+.ag-marks-list > li[data-color='rose'] { --ink: var(--accent-rose); }
+.ag-mark-go { flex: 1; min-width: 0; text-align: start; font: 400 .8125rem/1.55 var(--font-body); color: var(--text-primary); }
+.ag-mark-go > q { quotes: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-mark-go:enabled { cursor: pointer; }
+.ag-mark-go::before { content: ''; position: absolute; inset: 0; }
+.ag-ink { background: linear-gradient(color-mix(in srgb, var(--ink) var(--wash, 20%), transparent) 0 0) 0 0 / 100% 100% no-repeat; border-radius: 2px; transition: background-size 280ms var(--ease-out); }
+.ag-marks-list > li:is([data-state='running'], [data-state='undone']) .ag-ink { background-size: 0 100%; }
+.ag-marks-list > li[data-state='undone'] .ag-mark-go { color: var(--text-secondary); }
+.ag-mark-note { position: absolute; left: 13px; color: var(--text-secondary); }
+.ag-log .ag-mark-undo[data-slot] { position: absolute; top: calc(50% - 12px); right: 8px; width: 24px; height: 24px; border-radius: var(--radius-md); color: var(--text-secondary); opacity: 0; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease, scale 150ms var(--ease-out); }
+.ag-log .ag-mark-undo[data-slot]:is([data-redo], :focus-visible), .ag-marks-list > li:hover .ag-mark-undo.ag-mark-undo { opacity: 1; }
+.ag-more { grid-column: 1 / -1; justify-self: start; min-height: 28px; margin: 4px 0 -4px 26px; font: var(--control); color: var(--text-secondary); cursor: pointer; }
+.ag-refused { grid-column: 1 / -1; display: grid; margin: 0 -12px; padding: 7px 12px 0 38px; border-top: var(--seam); font: var(--caption); color: var(--text-secondary); }
+.ag-refused > q { quotes: none; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Source edits */
+.ag-files { grid-column: 1 / -1; display: grid; margin: 8px -12px -11px; }
+.ag-files > li { padding-inline: 12px; border-top: var(--seam); }
+.ag-file { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 11px; align-items: center; gap: 10px; width: 100%; min-height: 34px; font: var(--caption); color: var(--text-primary); text-align: start; cursor: pointer; }
+.ag-file > svg { color: var(--text-secondary); }
+.ag-file > svg:last-child { transition: rotate 160ms var(--ease-out); }
+/* The file row spans its frame, so its ring sits on the frame's inside edge. */
+.ag-log .ag-file:focus-visible { outline-offset: -2px; border-radius: var(--radius-md); }
+.ag-file[aria-expanded='true'] > svg:last-child { rotate: 180deg; }
+.ag-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ag-file-path > span { font-weight: 400; color: var(--text-secondary); }
+.ag-file-count { display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
+.ag-file-count > ins, .ag-diff > ins { color: var(--tint-green-fg); text-decoration: none; }
+.ag-file-count > del, .ag-diff > del { color: var(--tint-red-fg); text-decoration: none; }
+.ag-diff { display: grid; gap: 2px; margin: 0 0 10px; }
+.ag-diff > * { padding-inline-start: 14px; text-indent: -14px; }
+.ag-diff > del::before { content: '− '; } .ag-diff > ins::before { content: '+ '; }
+
+/* A note offered beside the passage. */
+.ag-note-field { grid-column: 1 / -1; margin-top: 8px; max-height: 30dvh; }
+
+.ag-item[data-new] { animation: agResultIn 200ms var(--ease-out) backwards; }
+/* Offered once the last words have settled. */
+.ag-note[data-new] { animation-delay: 240ms; }
+@media (hover: hover) and (pointer: fine) {
+  .ag-item:has(.ag-item-open:hover), .ag-marks-list > li:has(.ag-mark-go:enabled:hover) { background: var(--row); }
+  .ag-more:hover { color: var(--text-primary); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-item[data-new], .ag-marks-list > li { animation-name: agArriveFade; }
+  .ag-ink, .ag-bar > span, .ag-file > svg:last-child { transition: none; }
+}

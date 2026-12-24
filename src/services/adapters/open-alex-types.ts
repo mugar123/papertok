@@ -51,6 +51,7 @@ export interface EntityMetrics {
 }
 
 export interface OpenAlexInstitution extends EntityMetrics {
+  ids?: { wikidata?: string; wikipedia?: string };
   id: string;
   display_name: string;
   ror?: string | null;
@@ -74,6 +75,7 @@ export interface OpenAlexInstitution extends EntityMetrics {
 }
 
 export interface OpenAlexAuthor extends EntityMetrics {
+  ids?: { orcid?: string; wikidata?: string; wikipedia?: string };
   source?: string;
   id: string;
   display_name: string;
@@ -82,10 +84,13 @@ export interface OpenAlexAuthor extends EntityMetrics {
   institution?: string | null;
   institutionData?: Partial<OpenAlexInstitution>;
   last_known_institutions?: Array<Partial<OpenAlexInstitution>>;
+  affiliations?: Array<{ institution?: Partial<OpenAlexInstitution>; years?: number[] }>;
   x_concepts?: PaperSubject[];
   concepts?: PaperSubject[];
   verified?: boolean;
   counts_by_year?: Array<{ year: number; works_count: number; cited_by_count?: number }>;
+  /** The search that found this author by name and institution together (affiliated-author-search.ts). */
+  affiliationQuery?: string;
 }
 
 /** A journal found by name: `publisher` is the name of the organization hosting it. */

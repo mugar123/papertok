@@ -1,12 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadEmailNotificationService } from '../../tests/dom/email-notification-service.ts';
 import {
   buildNotificationPreferencesPayload,
   hasDigestFollows,
   serializeFollowForNotifications,
   serializeUpdateForNotifications,
 } from './email-notification-service.ts';
+
+test('a successful email response must confirm complete weekly preferences, including when a sync finds an unsubscribe', async t => {
+  const { loadAccountForms } = await import('../../tests/dom/component-modules.ts');
+  const { emailService: service, auth, close } = await loadAccountForms();
+  t.after(close);
+  auth.currentUser = { uid: 'reader', getIdToken: async () => 'test' };
+  const preferences = {
+    email: 'reader@example.org', enabled: true, frequency: 'weekly', language: 'en', maxPapers: 3,
+    lastSentAt: null, lastTestAt: '2026-10-19T07:30:00.000Z',
+  };
+  let response: unknown = { preferences };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  assert.deepEqual(await service.getEmailNotificationPreferences(), preferences);
+  assert.deepEqual(await service.saveEmailNotificationPreferences(preferences), preferences);
+  const disabled = { ...preferences, enabled: false, maxPapers: 5, lastTestAt: null };
+  response = { preferences: disabled };
+  assert.deepEqual(await service.saveEmailNotificationPreferences(preferences, [], [], { sync: true }), disabled);
+  assert.deepEqual(await service.saveEmailNotificationPreferences({ enabled: false, maxPapers: 3 }), disabled);
+  const unavailable = { name: 'EmailNotificationServiceError', code: 'EMAIL_UNAVAILABLE' };
+  await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+  response = { preferences: { ...preferences, maxPapers: 10 } };
+  await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+
+  const malformed = [
+    { enabled: 'false' }, { maxPapers: 0 }, { language: 'es' }, { frequency: 'daily' },
+    { email: '' }, { lastSentAt: false }, { lastTestAt: 'invalid' },
+  ].map(fields => ({ preferences: { ...preferences, ...fields } }));
+  for (const invalid of [null, {}, { preferences: {} }, ...malformed]) {
+    response = invalid;
+    await assert.rejects(service.getEmailNotificationPreferences(), unavailable);
+    await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+  }
+  const receipt = { ok: true, paperCount: 0, followCount: 0, providerId: null, preferences };
+  response = receipt;
+  assert.deepEqual(await service.sendEmailNotificationTest(), receipt);
+  for (const fields of [{ ok: false }, { preferences: {} }, { paperCount: -1 }, { providerId: 1 }]) {
+    response = { ...receipt, ...fields };
+    await assert.rejects(service.sendEmailNotificationTest(), unavailable);
+  }
+});
 
 test('a preview names its paper\'s field the way the card does, or not at all', () => {
   // The digest inks each paper with its field, so it needs the card's answer.
@@ -192,68 +231,4 @@ test('uses the requested language for paper follow reasons', () => {
   });
 
   assert.equal(preview.matches[0].displayName, 'Quantum Physics');
-});
-
-// The request itself, through the app's own Worker client: loaded the way the
-// build loads it, with a stub session and an answered `fetch`.
-test('a yes from the welcome is posted to the opt-in route under the account that gave it, and never under another', async t => {
-  const { service, signIn, close } = await loadEmailNotificationService();
-  t.after(() => close());
-  signIn('reader');
-  const preferences = { enabled: true, frequency: 'weekly', maxPapers: 5, language: 'en', email: 'reader@example.com', lastSentAt: null, lastTestAt: null };
-  const requests: Array<{ url: string; method?: string; authorization: string | null; body: unknown }> = [];
-  let respond = () => Response.json({ outcome: 'created', preferences });
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, options?: RequestInit) => {
-    requests.push({
-      url: String(input),
-      method: options?.method,
-      authorization: new Headers(options?.headers).get('authorization'),
-      body: JSON.parse(String(options?.body)),
-    });
-    return respond();
-  });
-
-  const answer = await service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['stat.ML', 'cs.LG', 'stat.ML'] }, 'reader');
-
-  assert.deepEqual(answer, { outcome: 'created', preferences });
-  assert.deepEqual(requests, [{
-    url: 'https://api.papertok.app/notifications/opt-in',
-    method: 'POST',
-    authorization: 'Bearer reader-token',
-    body: { consent: 'topics-from-signup-1', interests: ['cs.LG', 'stat.ML'] },
-  }]);
-
-  // A yes given under the earlier text sends the follows and previews exactly as a save does.
-  const author = { type: 'author' as const, canonicalId: 'A1', displayName: 'Ada Author' };
-  const follows = [author, { type: 'journal' as const, canonicalId: 'S1', displayName: 'A Journal' }];
-  const previewItems = [{ id: 'p1', title: 'A paper', authors: [{ name: 'Ada Author' }], _followedEntityMatches: [author] }];
-  // As the save's body reaches the Worker: JSON drops the fields a paper lacks.
-  const saved = JSON.parse(JSON.stringify(service.buildNotificationPreferencesPayload({ enabled: true }, follows, previewItems)));
-  respond = () => Response.json({ outcome: 'on', preferences });
-  assert.equal((await service.startEmailDigestOptIn({ consent: 'first-follow-1', follows, previewItems, interests: [] }, 'reader')).outcome, 'on');
-  assert.deepEqual(requests[1].body, { consent: 'first-follow-1', follows: saved.follows, previewItems: saved.previewItems, interests: [] });
-  assert.equal(saved.follows.length, 1, 'the journal reached the digest');
-
-  // A refusal keeps the Worker's code and status.
-  respond = () => Response.json({ code: 'EMAIL_FOLLOWS_REQUIRED' }, { status: 409 });
-  await assert.rejects(
-    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: [] }, 'reader'),
-    (error: unknown) => (error as { code?: string }).code === 'EMAIL_FOLLOWS_REQUIRED' && (error as { status?: number }).status === 409,
-  );
-
-  // Firebase already holds another account: the yes is not sent under its token.
-  signIn('someone-else');
-  await assert.rejects(
-    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['cs.LG'] }, 'reader'),
-    (error: unknown) => (error as { code?: string }).code === 'EMAIL_ACCOUNT_CHANGED',
-  );
-  assert.equal(requests.length, 3);
-
-  // The account changes while its token is fetched: the yes is not sent, and the error says so.
-  signIn('reader', () => signIn('someone-else'));
-  await assert.rejects(
-    service.startEmailDigestOptIn({ consent: 'topics-from-signup-1', interests: ['cs.LG'] }, 'reader'),
-    (error: unknown) => (error as { code?: string }).code === 'EMAIL_ACCOUNT_CHANGED',
-  );
-  assert.equal(requests.length, 3);
 });

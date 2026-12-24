@@ -6,11 +6,16 @@ import { canRewritePaper, getRewritablePdfUrl } from './paper-rewrite-service.ts
 import {
   buildSummaryHistoryQuery,
   buildSummaryWrite,
+  forgetSummaryHistory,
+  knownSummaryHistory,
   listSummaryHistory,
+  rememberSummaryHistory,
   SUMMARY_HISTORY_PAGE_SIZE,
+  summaryHistoryOnTheWay,
   summaryHistoryPaper,
   summaryId,
   toSummaryHistoryRow,
+  warmSummaryHistory,
 } from './saved-summary-service.ts';
 
 const PDF = 'https://arxiv.org/pdf/2401.00001.pdf';
@@ -151,3 +156,65 @@ for (const paper of [
     assert.equal(canRewritePaper(reopened), true);
   });
 }
+
+/** Lets the warm-up's read and what it keeps settle. */
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test('the history read ahead is there when the list opens, and is read once', async () => {
+  const history = fakeHistory(3);
+  let reads = 0;
+  const overrides = { ...history.overrides, readDocuments: (async () => { reads += 1; return { docs: history.docs }; }) as never };
+  assert.equal(knownSummaryHistory('uid-warm'), undefined);
+  warmSummaryHistory('uid-warm', overrides);
+  warmSummaryHistory('uid-warm', overrides);
+  // A list that opens now waits for this read instead of starting another.
+  const onTheWay = summaryHistoryOnTheWay('uid-warm');
+  assert.deepEqual((await onTheWay)?.rows.map(row => row.title), ['Paper 0', 'Paper 1', 'Paper 2']);
+  assert.equal(summaryHistoryOnTheWay('uid-warm'), undefined);
+  warmSummaryHistory('uid-warm', overrides);
+  await settled();
+  assert.equal(reads, 1);
+  assert.deepEqual(knownSummaryHistory('uid-warm')?.rows.map(row => row.title), ['Paper 0', 'Paper 1', 'Paper 2']);
+  assert.equal(knownSummaryHistory('uid-other'), undefined);
+
+  // Forgotten (sign-out, or a summary saved since), the next ask reads again.
+  forgetSummaryHistory('uid-warm');
+  assert.equal(knownSummaryHistory('uid-warm'), undefined);
+  warmSummaryHistory('uid-warm', fakeHistory(4).overrides);
+  await settled();
+  assert.equal(knownSummaryHistory('uid-warm')?.rows.length, 4);
+  forgetSummaryHistory('uid-warm');
+});
+
+test('a history that could not be read ahead keeps nothing and is asked for again', async () => {
+  let reads = 0;
+  const failing = { ...fakeHistory(0).overrides, readDocuments: (async () => { reads += 1; throw Object.assign(new Error('refused'), { code: 'permission-denied' }); }) as never };
+  warmSummaryHistory('uid-refused', failing);
+  // A list waiting on it is told to read for itself.
+  assert.equal(await summaryHistoryOnTheWay('uid-refused'), null);
+  assert.equal(knownSummaryHistory('uid-refused'), undefined);
+  warmSummaryHistory('uid-refused', failing);
+  await settled();
+  assert.equal(reads, 2);
+});
+
+test('a read ahead that answers after sign-out, or after the list read for itself, is not kept', async () => {
+  const release: Array<() => void> = [];
+  const slow = (count: number) => {
+    const history = fakeHistory(count);
+    return { ...history.overrides, readDocuments: (() => new Promise(resolve => release.push(() => resolve({ docs: history.docs })))) as never };
+  };
+  warmSummaryHistory('uid-gone', slow(2));
+  forgetSummaryHistory('uid-gone');
+  release.pop()!();
+  await settled();
+  assert.equal(knownSummaryHistory('uid-gone'), undefined);
+
+  warmSummaryHistory('uid-late', slow(1));
+  const own = await listSummaryHistory('uid-late', {}, fakeHistory(5).overrides);
+  rememberSummaryHistory('uid-late', own);
+  release.pop()!();
+  await settled();
+  assert.equal(knownSummaryHistory('uid-late')?.rows.length, 5);
+  forgetSummaryHistory('uid-late');
+});

@@ -2,8 +2,137 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderApp } from '../../../tests/dom/render-app.ts';
 // After render-app, which makes the jsdom browser these queries read.
-import { screen } from '@testing-library/react';
+import { act, createEvent, fireEvent, screen } from '@testing-library/react';
 import { renderErrors, translatePage } from '../../../tests/dom/browser-translation.ts';
+import { clearGuestInterests, readGuestInterests } from '../../utils/guest-interests.ts';
+
+test('a step takes focus immediately and a double press only moves one step in either direction', async () => {
+  const app = await renderApp('/onboarding');
+  try {
+    const heading = (name: string) => {
+      const current = screen.getByRole('heading', { level: 1 });
+      assert.equal(current.textContent, name);
+      assert.equal(document.activeElement, current);
+    };
+    const button = (name: string) => screen.getByRole('button', { name });
+    const press = (name: string) => fireEvent.click(button(name), { detail: 1 });
+    const doublePress = (name: string, count: number) => {
+      // Timestamp both clicks together, even if the DOM queries run slowly.
+      const target = button(name);
+      const first = createEvent.click(target, { detail: 1 });
+      const second = createEvent.click(target, { detail: count });
+      fireEvent(target, first);
+      fireEvent(button(name), second);
+    };
+    const intro = await screen.findByRole('heading', { level: 1 });
+    assert.notEqual(document.activeElement, intro);
+    press('Get started');
+    heading('You read science the way you scroll.');
+    press('Skip the intro');
+    heading('What are you into?');
+    press('Physics');
+    doublePress('Continue', 1);
+    heading('Anything more specific?');
+    doublePress('Back', 2);
+    heading('What are you into?');
+    assert.equal(button('Physics').getAttribute('aria-pressed'), 'true');
+
+    // Keyboard activation is immediate, including a second deliberate press.
+    fireEvent.click(button('Continue'));
+    fireEvent.click(button('Continue'));
+    heading('How deep do you want to go?');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('a live reduced-motion change stops the landing stars without moving focus', async t => {
+  const match = window.matchMedia.bind(window);
+  const listeners = new Set<() => void>();
+  const motion = {
+    ...match('(prefers-reduced-motion: reduce)'),
+    matches: false,
+    addEventListener(_type: string, listener: () => void) { listeners.add(listener); },
+    removeEventListener(_type: string, listener: () => void) { listeners.delete(listener); },
+  };
+  const reduce = (enabled: boolean) => act(() => {
+    motion.matches = enabled;
+    for (const listener of listeners) listener();
+  });
+  t.mock.method(window, 'matchMedia', (query: string) => query.includes('prefers-reduced-motion') ? motion : match(query));
+  const app = await renderApp('/onboarding');
+  try {
+    const account = await screen.findByRole('button', { name: 'I already have an account' });
+    account.focus();
+    assert.ok(document.querySelector('.gw-stars'));
+    reduce(true);
+    assert.ok(document.querySelector('.gw-stars') === null, 'the star field leaves when Reduce Motion turns on');
+    assert.ok(document.activeElement === account, 'focus stays on the account button when stars leave');
+
+    reduce(false);
+    assert.ok(document.querySelector('.gw-stars'));
+    assert.ok(document.activeElement === account, 'focus stays on the account button when stars return');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('the university question saves the guest answers and opens sign-up directly', async () => {
+  const app = await renderApp('/onboarding');
+  try {
+    const button = (name: string) => screen.getByRole('button', { name });
+    fireEvent.click(await screen.findByRole('button', { name: 'Get started' }));
+    fireEvent.click(button('Skip the intro'));
+    fireEvent.click(button('Physics'));
+    fireEvent.click(button('Continue'));
+    assert.equal(document.activeElement?.textContent, 'Anything more specific?');
+    fireEvent.click(button('Quantum Physics'));
+    fireEvent.click(button('Continue'));
+    assert.equal(document.activeElement?.textContent, 'How deep do you want to go?');
+    fireEvent.click(screen.getByRole('radio', { name: /Researcher/ }));
+    fireEvent.click(button('Continue'));
+    assert.equal(document.activeElement?.textContent, 'A little science in your inbox?');
+    fireEvent.click(screen.getByRole('switch', { name: 'Email me the weekly digest' }));
+    fireEvent.click(button('Continue'));
+    assert.equal(document.activeElement?.textContent, 'Do you read through a university library?');
+    assert.equal(screen.getByRole('listitem', { current: 'step' }).textContent, 'Step 7 of 7');
+
+    const email = screen.getByRole('textbox', { name: 'University email' });
+    fireEvent.change(email, { target: { value: 'incomplete@' } });
+    fireEvent.click(button('Create your account'));
+    assert.equal(email.getAttribute('aria-invalid'), 'true');
+    assert.ok(document.activeElement === email, 'the invalid address receives focus');
+    assert.equal(screen.queryByRole('dialog'), null);
+    assert.equal(readGuestInterests(), null);
+
+    fireEvent.change(email, { target: { value: 'reader@example.edu' } });
+    fireEvent.click(button('Create your account'));
+    await screen.findByRole('dialog', { name: 'Join PaperTok' });
+    const answers = {
+      areas: ['physics'], topics: ['quant-ph'], dismissed: false,
+      readingLevel: 'researcher', emailDigest: true,
+    };
+    assert.deepEqual(readGuestInterests(), { ...answers, institutionEmail: 'reader@example.edu' });
+
+    fireEvent.click(button('Close'));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'University email' }), { target: { value: '' } });
+    assert.equal(readGuestInterests(), null, 'the previous university email is no longer submitted');
+    fireEvent.click(button('Create your account'));
+    await screen.findByRole('dialog', { name: 'Join PaperTok' });
+    assert.deepEqual(readGuestInterests(), answers);
+
+    fireEvent.click(button('Close'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Email me the weekly digest' }));
+    fireEvent.click(button('Continue'));
+    fireEvent.click(button('Sign in'));
+    await screen.findByRole('dialog', { name: 'Join PaperTok' });
+    assert.equal(readGuestInterests(), null, 'signing in from the bar must never reuse the previous opt-in');
+  } finally {
+    clearGuestInterests();
+    await app.stop();
+  }
+});
 
 // A visitor translates the welcome with the browser, opens the sign-in options
 // and presses GitHub: the button's mark turns into a spinner beside its

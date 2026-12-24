@@ -185,6 +185,16 @@
   font-size: var(--fs-sm);
 }
 
+.public-list-paper-authors a {
+  display: inline-block;
+  max-width: 100%;
+  line-height: max(24px, 1.5em);
+  overflow-wrap: anywhere;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .public-list-paper-abstract {
   display: -webkit-box;
   margin-top: var(--space-3);
@@ -230,20 +240,6 @@
   font-weight: var(--fw-semibold);
   cursor: pointer;
   transition: border-color var(--transition-fast), color var(--transition-fast);
-}
-
-.public-list-share[data-state='copied'] {
-  border-color: var(--accent-success);
-  color: var(--accent-success);
-}
-
-.public-list-share-feedback {
-  color: var(--text-tertiary);
-  font-size: var(--fs-sm);
-}
-
-.public-list-share[data-state='error'] + .public-list-share-feedback {
-  color: var(--accent-danger);
 }
 
 .public-list-empty,
@@ -325,11 +321,12 @@
 
 @media (hover: hover) and (pointer: fine) {
   .public-list-brand .public-list-auth-cta:hover { border-color: var(--accent-primary); color: var(--text-primary); }
-  .public-list-paper h2 a:hover {
+  .public-list-paper h2 a:hover,
+  .public-list-paper-authors a:hover {
     color: var(--accent-secondary);
     text-decoration-color: var(--accent-secondary);
   }
-  .public-list-share:not([data-state='copied']):hover,
+  .public-list-share:hover,
   .public-list-status button:hover { border-color: var(--accent-primary); color: var(--text-primary); }
 }
 
@@ -349,18 +346,94 @@
   .public-list-paper h2 { font-size: var(--fs-lg); }
 }
 
-/* The share glyph turns into a tick (and back) with a short arrival rather
-   than a cut. */
-@keyframes public-list-glyph-in {
-  from { opacity: 0; transform: scale(0.95); }
-}
-
-.public-list-share-glyph {
-  display: inline-flex;
-  animation: public-list-glyph-in 160ms var(--ease-out);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .public-list-spinner { animation-duration: 1400ms; }
-  .public-list-share-glyph { animation-name: fadeIn; }
+}
+
+:root[data-platform='macos'] .public-list-page {
+  width: 100%;
+  background: var(--panel);
+  font: var(--body);
+
+  .public-list-brand {
+    margin-top: var(--inset-top);
+    background-color: var(--window);
+    padding: var(--space-1) var(--space-4);
+    min-height: 42px;
+    column-gap: var(--space-3);
+    border-bottom: var(--seam);
+  }
+  .public-list-brand a { font: var(--section); letter-spacing: -.01em; }
+  .public-list-brand-label, .public-list-brand .public-list-auth-cta { font: var(--control); }
+  .public-list-brand .public-list-auth-cta { padding: 5px 10px; min-height: 30px; }
+  .public-list-content {
+    width: min(100%, 58rem);
+    padding: var(--edge) var(--edge) var(--space-10);
+  }
+  &.public-list-page--app .public-list-content { padding-top: calc(var(--title-height) + 4px + var(--edge)); }
+  .public-list-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-2) var(--space-4);
+    max-width: none;
+    margin-bottom: var(--space-5);
+  }
+  .public-list-kicker, .public-list-description, .public-list-meta, .public-list-heading h1 {
+    grid-column: 1;
+    margin: 0;
+  }
+  .public-list-kicker { color: var(--text-secondary); font: var(--control); }
+  .public-list-heading h1 { font: var(--display); letter-spacing: -.035em; }
+  .public-list-description { font: var(--body); }
+  .public-list-meta { font: var(--caption); }
+  .public-list-actions { grid-column: 2; grid-row: 2; margin: 0; align-self: center; }
+  .public-list-share {
+    font: var(--control);
+    background: var(--row);
+    border: var(--seam);
+    min-height: 32px;
+    padding: 6px 12px;
+  }
+  .public-list-share:hover { background: var(--row-hover); }
+  .public-list-papers { border: 0; display: grid; gap: 6px; }
+  .public-list-paper {
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: var(--space-3);
+    padding: var(--space-4);
+    background: var(--row);
+    border: 0;
+    border-radius: var(--radius-lg);
+    transition: background-color var(--transition-fast);
+  }
+  .public-list-paper:has(a:is(:hover, :focus-visible)) { background: var(--row-hover); }
+  .public-list-paper-index {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    background: var(--panel);
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+    font: var(--control);
+  }
+  .public-list-paper h2 { font: var(--title); letter-spacing: -.01em; margin-top: var(--space-1); }
+  .public-list-paper-authors { margin-top: 3px; font: var(--caption); }
+  .public-list-paper-authors a { text-decoration: none; }
+  .public-list-paper-authors a:hover { text-decoration: underline; }
+  .public-list-paper-abstract { margin-top: var(--space-2); font: var(--body); }
+  .public-list-paper-footer { margin-top: var(--space-3); gap: var(--space-3); }
+  .public-list-paper-footer span { font: var(--caption); }
+  .public-list-paper-tags span { font: var(--control); }
+  .public-list-paper-tags span:first-child { color: var(--text-secondary); }
+  .public-list-status h1 { font: var(--title); letter-spacing: -.02em; }
+  .public-list-status > svg { color: var(--text-tertiary); }
+  .public-list-empty-icon { background: var(--row); border: var(--seam); border-radius: var(--radius-lg); }
+  .public-list-empty p, .public-list-status p { font: var(--body); }
+  @media (max-width: 640px) {
+    .public-list-heading { grid-template-columns: minmax(0, 1fr); }
+    .public-list-actions { grid-column: 1; grid-row: auto; }
+    .public-list-paper { gap: var(--space-2); padding: var(--space-3); }
+  }
 }

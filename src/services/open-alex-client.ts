@@ -300,7 +300,7 @@ export class OpenAlexClient {
    *
    * Every read used to `getItem` the whole blob — two hundred entries, among
    * them works pages and search responses — and `JSON.parse` it, and the feed
-   * reads it once per paper (`enrichment:<id>`, open-alex-service.ts) each time
+   * reads it once per paper (the versioned enrichment key in open-alex-service.ts) each time
    * it mounts. Profiled on the production build with the CPU at a quarter
    * speed (390×844, back from an author to a thirteen-card feed):
    * `readPersistent` was the largest JavaScript cost of the return, 92 ms in

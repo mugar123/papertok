@@ -21,6 +21,7 @@ import {
   buildRorIdFilter,
   fetchWithTimeout,
   buildRecentImpactUrl,
+  cachedEnrichment,
   dedupeAuthors,
   enrichAuthorInstitutionLocalization,
   enrichPapersBatch,
@@ -29,6 +30,7 @@ import {
   fetchPaperByWorkId,
   fetchPapersByDois,
   fetchPapersByOpenAlexIds,
+  ENTITY_SCREEN_BUDGET_MS,
   getAuthorProfileExact,
   getAuthorsByEntity,
   getLocalTopicEntity,
@@ -36,6 +38,7 @@ import {
   CITING_WORKS_MAX_CITED,
   getWorksByOrcid,
   getWorksCiting,
+  hasCachedEnrichment,
   twelveMonthsBefore,
   isOpenAlexEnrichmentId,
   normalizeRecentImpactEntityId,
@@ -47,7 +50,7 @@ import {
   searchLocalTopics,
   slimWorksPage,
 } from './open-alex-service.ts';
-import { MAX_ENRICHMENT_AUTHORS, mapOpenAlexEnrichmentWork } from '../utils/open-alex-work.ts';
+import { MAX_ENRICHMENT_AUTHORS, OPENALEX_WORK_SEARCH_FIELDS, mapOpenAlexEnrichmentWork } from '../utils/open-alex-work.ts';
 
 test('names local topic entities without changing their canonical category identity', () => {
   const topic = getLocalTopicEntity('gr-qc');
@@ -778,6 +781,145 @@ test('the works and authors requests persist the pages the Explorer shows, not t
   }
 });
 
+test('journal authors preserve publication-count order across pages, match unicode/reordered queries, and propagate errors', async () => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  const realFetch = openAlexClient.fetchImpl;
+  const memory = new Map<string, string>();
+  openAlexClient.storage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v) };
+  openAlexClient.persistentStore = null;
+  const urls: string[] = [];
+  let groups = [
+    { key: 'unknown', key_display_name: 'Unknown', count: 999 },
+    ...Array.from({ length: 32 }, (_, index) => ({
+      key: `https://openalex.org/A50000000${String(index + 1).padStart(2, '0')}`,
+      key_display_name: index === 0 ? 'Mercedes López\u2010Morales'
+        : index === 1 ? 'Joshua N. Winn'
+          : index === 30 ? 'Michał K. Szymański'
+            : `Author ${index + 1}`,
+      count: 100 - index,
+    })),
+  ];
+  let failAuthors = false;
+  openAlexClient.fetchImpl = async (input) => {
+    const url = String(input);
+    urls.push(url);
+    const parsed = new URL(url);
+    if (parsed.pathname === '/works') {
+      assert.equal(parsed.searchParams.get('filter'), 'locations.source.id:S100695177');
+      assert.equal(parsed.searchParams.get('group_by'), 'authorships.author.id');
+      assert.equal(parsed.searchParams.get('per-page'), '200');
+      return Response.json({ meta: { count: 32997 }, group_by: groups });
+    }
+    if (parsed.pathname === '/authors') {
+      if (failAuthors) return new Response('upstream error', { status: 503 });
+      const filter = parsed.searchParams.get('filter') ?? '';
+      assert.ok(filter.startsWith('ids.openalex:'), `expected ids.openalex filter, got ${filter}`);
+      assert.equal(parsed.searchParams.get('sort'), null, 'must not re-sort page slices by citations');
+      const ids = filter.slice('ids.openalex:'.length).split('|');
+      // Return results reversed from pageIds and give later authors higher citations
+      // so the test detects any unintended citation re-sorting.
+      return Response.json({
+        meta: { count: ids.length },
+        results: [...ids].reverse().map((authorId) => {
+          const rank = Number(authorId.slice(-2));
+          return {
+            id: `https://openalex.org/${authorId}`,
+            display_name: rank === 1 ? 'Mercedes López\u2010Morales'
+              : rank === 2 ? 'Joshua N. Winn'
+                : rank === 31 ? 'Michał K. Szymański'
+                  : `Author ${authorId}`,
+            works_count: 100 - rank,
+            cited_by_count: rank === 31 ? 224_498 : rank * 10,
+            summary_stats: { h_index: rank },
+          };
+        }),
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+  try {
+    const page1 = await getAuthorsByEntity('source', 'https://openalex.org/S100695177', 1, '', 'The Astronomical Journal');
+    assert.equal(page1.total, 32);
+    assert.equal(page1.authors.length, 30);
+    assert.equal(page1.authors[0].id, 'https://openalex.org/A5000000001', 'preserves group_by order even when /authors responds reversed');
+    assert.equal(page1.authors[29].id, 'https://openalex.org/A5000000030');
+    assert.equal(urls.length, 2, 'page 1 fetches group_by once and hydrates 30 authors');
+
+    const page2 = await getAuthorsByEntity('source', 'https://openalex.org/S100695177', 2, '', 'The Astronomical Journal');
+    assert.equal(page2.total, 32);
+    assert.deepEqual(page2.authors.map(a => a.id), ['https://openalex.org/A5000000031', 'https://openalex.org/A5000000032']);
+    assert.equal(page2.authors[0].cited_by_count, 224_498);
+    assert.equal(urls.length, 3, 'page 2 reuses cached group_by and only hydrates the remaining 2 authors');
+
+    for (const [query, expected] of [
+      ['lopez-morales', 'Mercedes López\u2010Morales'],
+      ['lopezmorales', 'Mercedes López\u2010Morales'],
+      ['winn joshua', 'Joshua N. Winn'],
+      ['michal', 'Michał K. Szymański'],
+    ] as const) {
+      const searched = await getAuthorsByEntity('source', 'https://openalex.org/S100695177', 1, query, 'The Astronomical Journal');
+      assert.equal(searched.total, 1, query);
+      assert.deepEqual(searched.authors.map(a => a.display_name), [expected], query);
+    }
+    assert.ok(!urls.some(u => u.includes('search=')), 'journal author search filters locally without billed search calls');
+
+    const countBeforeMissing = urls.length;
+    const missing = await getAuthorsByEntity('source', 'https://openalex.org/S100695177', 1, 'nobody', 'The Astronomical Journal');
+    assert.deepEqual(missing, { authors: [], total: 0 });
+    assert.equal(urls.length, countBeforeMissing, 'unmatched local search makes no /authors request');
+
+    // A refreshed group_by returning a different page 2 ID set must not reuse the earlier cached page 2.
+    await Promise.resolve();
+    const persisted = JSON.parse(memory.get('papertok_openalex_cache_v1')!) as Record<string, unknown>;
+    delete persisted['entity-source-authors-v1:S100695177'];
+    memory.set('papertok_openalex_cache_v1', JSON.stringify(persisted));
+    openAlexClient.forgetPersistentStore();
+    openAlexClient.clearMemoryCache();
+    groups = [
+      ...groups.slice(1, 31),
+      { key: 'https://openalex.org/A5000000099', key_display_name: 'New Author 99', count: 5 },
+    ];
+    const refreshedPage2 = await getAuthorsByEntity('source', 'https://openalex.org/S100695177', 2, '', 'The Astronomical Journal');
+    assert.deepEqual(refreshedPage2.authors.map(a => a.id), ['https://openalex.org/A5000000099']);
+
+    // Hydration failure after group_by succeeds must throw rather than return partial/invented rows.
+    failAuthors = true;
+    await assert.rejects(() => getAuthorsByEntity('source', 'https://openalex.org/S100695177', 1, 'Author 10', 'The Astronomical Journal'));
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
+  }
+});
+
+test('topic authors filter by topics.id instead of x_concepts.id', async () => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  const realFetch = openAlexClient.fetchImpl;
+  const memory = new Map<string, string>();
+  openAlexClient.storage = { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => memory.set(k, v) };
+  openAlexClient.persistentStore = null;
+  let requested = '';
+  openAlexClient.fetchImpl = async (input) => {
+    requested = String(input);
+    return Response.json({
+      meta: { count: 1 },
+      results: [{ id: 'https://openalex.org/A5004906254', display_name: 'Ron Moore', works_count: 10, cited_by_count: 100, summary_stats: { h_index: 9 } }],
+    });
+  };
+  try {
+    const page = await getAuthorsByEntity('topic', 'https://openalex.org/T10039', 1, '', 'Stellar Physics');
+    assert.equal(new URL(requested).searchParams.get('filter'), 'topics.id:T10039');
+    assert.equal(page.total, 1);
+    assert.equal(page.authors[0].display_name, 'Ron Moore');
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
+  }
+});
+
 // The previous release built this page with `peerReviewed: true` on the FEDS
 // working paper and persisted it for six hours, and at any age as the answer
 // when OpenAlex fails. Read back, it put the working paper through
@@ -948,6 +1090,48 @@ test('a work with no authorships enriches without an authors key', () => {
   assert.equal('authors' in mapped!.enrichment, false, 'nothing to graft is not the same as an empty list');
 });
 
+test('enrichment refreshes patches missing ORCIDs without invalidating unrelated cached entities', async () => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  const realFetch = openAlexClient.fetchImpl;
+  const memory = new Map<string, string>();
+  openAlexClient.storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value) };
+  openAlexClient.persistentStore = null;
+  const institution = { id: 'https://openalex.org/I114017466', display_name: 'University of Technology Sydney', ror: 'https://ror.org/03f0f6041' };
+  let requests = 0;
+  openAlexClient.fetchImpl = async () => {
+    requests += 1;
+    return Response.json({ results: [{
+      id: 'https://openalex.org/W7000012345',
+      ids: { arxiv: 'https://arxiv.org/abs/2612.00999' },
+      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ada Researcher', orcid: 'https://orcid.org/0000-0002-1825-0097' }, institutions: [institution] }],
+    }] });
+  };
+  try {
+    writeOpenAlexPersistent('enrichment:2612.00999', { authors: [{ name: 'Ada Researcher', id: 'https://openalex.org/A1' }] });
+    writeOpenAlexPersistent('enrichment:v2:2612.00999', { authors: [{ name: 'Ada Researcher', id: 'https://openalex.org/A1', affiliation: institution.display_name }] });
+    writeOpenAlexPersistent('entity:institution:I114017466', institution);
+    assert.equal(hasCachedEnrichment('2612.00999'), false);
+    const patches = await enrichPapersBatch(['2612.00999']);
+    const expectedInstitutions = [{ id: 'https://openalex.org/I114017466', ror: 'https://ror.org/03f0f6041', displayName: 'University of Technology Sydney' }];
+    assert.equal(requests, 1);
+    assert.deepEqual(patches['2612.00999'].institutions, expectedInstitutions);
+    assert.deepEqual(patches['2612.00999'].authors, [{ name: 'Ada Researcher', id: 'https://openalex.org/A1', orcid: '0000-0002-1825-0097', affiliation: 'University of Technology Sydney' }]);
+    assert.equal(hasCachedEnrichment('2612.00999'), true);
+    assert.deepEqual(cachedEnrichment('2612.00999')?.institutions, expectedInstitutions);
+    assert.deepEqual(peekEntity('institution', 'I114017466'), institution);
+    await enrichPapersBatch(['2612.00999']);
+    assert.equal(requests, 1);
+    await Promise.resolve();
+    const persisted = Object.values(JSON.parse(memory.get('papertok_openalex_cache_v1')!) as Record<string, { data: Partial<Paper> }>);
+    assert.ok(persisted.some(entry => entry.data.institutions?.[0]?.id === 'https://openalex.org/I114017466'));
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
+  }
+});
+
 // PAP-31. OpenAlex writes a work's PubMed id as a URL in `ids.pmid`; the feed
 // asks Europe PMC by the bare number in `paper.pmid`. Shaped after the live
 // record of W2107277218 (fetched 2026-10-17): closed, no OpenAlex abstract.
@@ -1074,7 +1258,10 @@ test('a work fetched by arXiv id gives a paper and a cached enrichment without t
     assert.equal(Object.hasOwn(answer.paper, 'openAlexReferenceCount'), false);
     assert.equal(Object.hasOwn(answer.enrichment, 'openAlexReferenceCount'), false);
     await Promise.resolve();
-    const cached = (JSON.parse(memory.get('papertok_openalex_cache_v1')!) as Record<string, { data: Record<string, unknown> }>)['enrichment:2610.70031'];
+    // The Mac line versions its enrichment key (`enrichment:v3:<arXiv id>`).
+    const cached = Object.entries(JSON.parse(memory.get('papertok_openalex_cache_v1')!) as Record<string, { data: Record<string, unknown> }>)
+      .find(([key]) => key.startsWith('enrichment:') && key.endsWith(':2610.70031'))?.[1];
+    assert.ok(cached, 'the enrichment is cached');
     assert.equal(cached.data.citationCount, 4);
     assert.equal(Object.hasOwn(cached.data, 'openAlexReferenceCount'), false);
   } finally {
@@ -1106,6 +1293,27 @@ test('an entity page filtered by area asks OpenAlex for the fields that label th
     urls.length = 0;
     await getWorksByEntity('author', 'A123', 'cited_by_count:desc', 1, '', { category: 'cs' }, 'Ada Lovelace');
     assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A123,primary_topic\.field\.id:17,primary_topic\.subfield\.id:!1702,primary_topic\.subfield\.id:!1707(&|$)/);
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+  }
+});
+
+// The Mac app's "Papers per year" chart filters an author's list to one bar,
+// which counts the works OpenAlex gives that publication year.
+test('an author page filtered to one year asks OpenAlex for the works published that year', async () => {
+  const realFetch = openAlexClient.fetchImpl;
+  const urls: string[] = [];
+  openAlexClient.fetchImpl = async (url) => {
+    urls.push(decodeURIComponent(String(url)));
+    return new Response(JSON.stringify({ meta: { count: 0 }, results: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await getWorksByEntity('author', 'A7000000991', 'cited_by_count:desc', 1, '', { year: 2024 }, 'Ada Lovelace');
+    assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A7000000991,publication_year:2024(&|$)/);
+
+    urls.length = 0;
+    await getWorksByEntity('author', 'A7000000992', 'cited_by_count:desc', 1, '', { year: null }, 'Ada Lovelace');
+    assert.doesNotMatch(new URL(urls.find(url => url.includes('/works?'))!).searchParams.get('filter')!, /publication_year/);
   } finally {
     openAlexClient.fetchImpl = realFetch;
   }
@@ -1309,6 +1517,72 @@ test('a paper with a DOI is looked up by that DOI', async () => {
   }
 });
 
+test('a journal DOI with parentheses reaches the author lookup through the relay', async () => {
+  const realFetch = openAlexClient.fetchImpl;
+  // Synthetic authorship and homonym for a JHEP DOI.
+  openAlexClient.fetchImpl = async url => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/works/doi:10.1007/jhep06%282019%29032')) {
+      return Response.json({ authorships: [{ author: { id: 'https://openalex.org/A111', display_name: 'Yi Ling' } }] });
+    }
+    if (path.endsWith('/authors/A111')) return Response.json({ id: 'https://openalex.org/A111', display_name: 'Yi Ling' });
+    return Response.json({ results: [{ id: 'https://openalex.org/A222', display_name: 'Yi Ling' }] });
+  };
+  try {
+    const profile = await getAuthorProfileExact('Yi Ling', 'doi:10.1007/JHEP06(2019)032');
+    assert.equal(profile?.id, 'https://openalex.org/A111');
+    assert.equal(profile?.verified, true);
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+  }
+});
+
+test('an OpenAlex work identifies its author without a DOI or a name-only fallback', async () => {
+  const realFetch = openAlexClient.fetchImpl;
+  const { urls, impl } = recordingFetch([
+    ['works/W9000000011', () => Response.json({
+      id: 'https://openalex.org/W9000000011',
+      authorships: [{ author: { id: 'https://openalex.org/A9000000011', display_name: 'Quanzhou Li' } }],
+    })],
+    ['authors/A9000000011', () => Response.json({
+      id: 'https://openalex.org/A9000000011', display_name: 'Quanzhou Li', works_count: 12,
+    })],
+    ['authors?search=', () => Response.json({ results: [] })],
+  ]);
+  openAlexClient.fetchImpl = impl;
+  try {
+    const profile = await getAuthorProfileExact('Quanzhou Li', 'openalex:W9000000011');
+    assert.equal(profile?.id, 'https://openalex.org/A9000000011');
+    assert.equal(profile?.verified, true);
+    assert.ok(urls.some(url => url.includes('works/W9000000011')));
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+  }
+});
+
+test('a confirmed authorship survives an unavailable author profile without borrowing a homonym', async () => {
+  const realFetch = openAlexClient.fetchImpl;
+  const { impl } = recordingFetch([
+    ['works/W9000000012', () => Response.json({
+      id: 'https://openalex.org/W9000000012',
+      authorships: [{ author: { id: 'https://openalex.org/A9000000012', display_name: 'Shuang Li' } }],
+    })],
+    ['authors/A9000000012', () => new Response('{}', { status: 404 })],
+    ['authors?search=', () => Response.json({ results: [{
+      id: 'https://openalex.org/A9000000099', display_name: 'Shuang Li', works_count: 555,
+    }] })],
+  ]);
+  openAlexClient.fetchImpl = impl;
+  try {
+    const profile = await getAuthorProfileExact('Shuang Li', 'openalex:W9000000012');
+    assert.equal(profile?.id, 'https://openalex.org/A9000000012');
+    assert.equal(profile?.verified, true);
+    assert.equal(profile?.works_count, null);
+  } finally {
+    openAlexClient.fetchImpl = realFetch;
+  }
+});
+
 // A card's short byline can fit two authors of the same paper: PubMed's
 // "Zhang W" is both Wei Zhang and Wen Zhang on a paper that lists both. The
 // first authorship that matched was taken and marked verified, so whoever
@@ -1429,11 +1703,10 @@ function slowOpenAlexThenCrossref(openAlexDelayMs: number|undefined, crossrefDel
 }
 
 /**
- * The institution page cuts its own wait at 7000 ms (`entity-explorer.tsx`), and
- * OpenAlex was allowed all seven of them before the Crossref fallback was even
- * asked. The fallback existed and could never arrive in time: the reader got the
- * empty state on every institution OpenAlex was slow about. 3500 + 3250 leaves
- * 250 ms of margin for the client's own queue.
+ * The institution page cuts its own wait at `ENTITY_SCREEN_BUDGET_MS`
+ * (`entity-explorer.tsx`), and OpenAlex gets 9 s (past the Worker's 8 s
+ * upstream deadline) before Crossref takes the remaining ~5.75 s when OpenAlex
+ * stalls.
  */
 test('an institution page gets Crossref before the screen budget runs out', async () => {
   const realOpenAlexFetch = openAlexClient.fetchImpl;
@@ -1452,14 +1725,91 @@ test('an institution page gets Crossref before the screen budget runs out', asyn
       '',
       {},
       'Some University',
+      { priority: true },
     );
     const elapsed = Date.now() - started;
 
     assert.ok(works.papers.length > 0, 'the fallback answered');
-    assert.ok(elapsed < 7000, `the screen budget is 7000 ms and the answer took ${elapsed} ms`);
+    assert.ok(elapsed < ENTITY_SCREEN_BUDGET_MS, `the screen budget is ${ENTITY_SCREEN_BUDGET_MS} ms and the answer took ${elapsed} ms`);
   } finally {
     openAlexClient.fetchImpl = realOpenAlexFetch;
     globalThis.fetch = realFetch;
+  }
+});
+
+test('an institution page keeps OpenAlex past 3.5 s instead of aborting into Crossref, and selects only mapped work fields', async () => {
+  const realOpenAlexFetch = openAlexClient.fetchImpl;
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  let crossrefCalls = 0;
+  openAlexClient.fetchImpl = (url, init) => new Promise((resolve, reject) => {
+    urls.push(String(url));
+    const timer = setTimeout(() => {
+      resolve(Response.json({
+        meta: { count: 1 },
+        results: [{ id: 'https://openalex.org/W7000015583', title: 'Royal Observatory study' }],
+      }));
+    }, 3_700);
+    init?.signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    }, { once: true });
+  });
+  globalThis.fetch = async () => {
+    crossrefCalls += 1;
+    return Response.json({ message: { items: [] } });
+  };
+
+  try {
+    const works = await getWorksByEntity(
+      'institution',
+      'I7000015583',
+      'cited_by_count:desc',
+      1,
+      '',
+      {},
+      'Royal Observatory',
+      { priority: true },
+    );
+
+    assert.deepEqual(works.papers.map(paper => paper.title), ['Royal Observatory study']);
+    assert.equal(crossrefCalls, 0);
+    assert.equal(new URL(urls[0]).searchParams.get('select'), OPENALEX_WORK_SEARCH_FIELDS.join(','));
+  } finally {
+    openAlexClient.fetchImpl = realOpenAlexFetch;
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('an Explorer priority works request bypasses busy background OpenAlex slots', async () => {
+  const realOpenAlexFetch = openAlexClient.fetchImpl;
+  const releases: Array<() => void> = [];
+  openAlexClient.fetchImpl = (url) => {
+    if (String(url).includes('I7000015584')) {
+      return Promise.resolve(Response.json({
+        meta: { count: 1 },
+        results: [{ id: 'https://openalex.org/W7000015584', title: 'Priority institution work' }],
+      }));
+    }
+    return new Promise(resolve => {
+      releases.push(() => resolve(Response.json({ meta: { count: 0 }, results: [] })));
+    });
+  };
+
+  const bg1 = openAlexClient.fetch('https://api.openalex.org/works?filter=institutions.id:I7000015585&sample=200', { cacheTtlMs: 0, retries: 0 });
+  const bg2 = openAlexClient.fetch('https://api.openalex.org/works?filter=institutions.id:I7000015586&sample=200', { cacheTtlMs: 0, retries: 0 });
+  try {
+    let titles: string[] = [];
+    const outcome = await settleWithin(1_000, async () => {
+      const works = await getWorksByEntity('institution', 'I7000015584', 'cited_by_count:desc', 1, '', {}, 'Royal Observatory', { priority: true });
+      titles = works.papers.map(paper => paper.title);
+    });
+    assert.equal(outcome, 'resolved');
+    assert.deepEqual(titles, ['Priority institution work']);
+  } finally {
+    while (releases.length > 0) releases.pop()!();
+    await Promise.allSettled([bg1, bg2]);
+    openAlexClient.fetchImpl = realOpenAlexFetch;
   }
 });
 

@@ -3,7 +3,7 @@ export interface OwnList {
   publicShareId?: string | null; description?: string; updatedAt?: unknown; publicSyncedAt?: unknown; createdAt?: unknown;
 }
 export interface ListSnapshot {
-  empty?: boolean; size?: number; metadata?: { fromCache?: boolean };
+  empty?: boolean; size?: number; metadata?: { fromCache?: boolean; hasPendingWrites?: boolean };
   forEach(callback: (item: { id: string; data(): Omit<OwnList, 'id'> }) => void): void;
 }
 
@@ -16,9 +16,16 @@ export interface ListSnapshot {
  * *whether the snapshot is worth believing* lives in `cache-authority.ts`,
  * because three other screens need the same rule.
  */
+import type { Paper } from '../models/paper.ts';
+import { isDesktop } from '../services/desktop.ts';
+import { paperIdentities, storedIdentityKeys } from './interaction-aliases.ts';
 import { queryIsAuthoritative } from './cache-authority.ts';
 
-export { queryIsAuthoritative as snapshotIsAuthoritative };
+export function snapshotIsAuthoritative(snapshot: Pick<ListSnapshot, 'metadata' | 'size' | 'empty'> | null | undefined) {
+  // Firestore memory can hold a single list from a write. It cannot replace the Mac's saved page.
+  return isDesktop() ? snapshot?.metadata?.fromCache === false && !snapshot.metadata.hasPendingWrites
+    : queryIsAuthoritative(snapshot);
+}
 
 /**
  * The ceiling for every read of an account's own `lists` collection: the lists
@@ -28,6 +35,19 @@ export { queryIsAuthoritative as snapshotIsAuthoritative };
  */
 export const OWN_LISTS_PAGE_SIZE = 60;
 
+export function listPaperIdsFor(paper: Paper, interactionId: string, known: (Partial<Paper> | string | undefined)[] = []) {
+  const ids = [paper.id, ...paperIdentities(paper)];
+  for (const item of [interactionId, ...known]) {
+    if (typeof item === 'string') ids.push(item, ...paperIdentities({ id: item }));
+    else if (item) ids.push(...paperIdentities(item));
+  }
+  return storedIdentityKeys(ids);
+}
+
+export function storedPaperIds(list: OwnList, candidates: string[]) {
+  return Array.isArray(list?.paperIds) ? list.paperIds.filter(id => candidates.includes(id)) : [];
+}
+
 /**
  * Turns a lists snapshot into the two things both screens need: the lists
  * themselves, and which of them already hold this paper.
@@ -36,8 +56,8 @@ export const OWN_LISTS_PAGE_SIZE = 60;
  * rendered as an empty account — that is what made the modal tell an account
  * with four lists that it had none and offer to create one.
  */
-export function readOwnLists(snapshot: ListSnapshot | null | undefined, paperId: string) {
-  if (!queryIsAuthoritative(snapshot)) {
+export function readOwnLists(snapshot: ListSnapshot | null | undefined, paperId: string | string[]) {
+  if (!snapshotIsAuthoritative(snapshot)) {
     return { lists: [], inLists: new Set<string>(), authoritative: false };
   }
 
@@ -56,13 +76,12 @@ export function readOwnLists(snapshot: ListSnapshot | null | undefined, paperId:
  * about lists that never came from a snapshot: the save modal now paints from
  * a session cache, and membership is per paper while the cached lists are not.
  */
-export function listsHolding(lists: OwnList[] | null | undefined, paperId: string) {
+export function listsHolding(lists: OwnList[] | null | undefined, paperId: string | string[]) {
   const inLists = new Set<string>();
   if (!paperId || !Array.isArray(lists)) return inLists;
-  lists.forEach((list) => {
-    if (Array.isArray(list?.paperIds) && list.paperIds.includes(paperId)) {
-      inLists.add(list.id);
-    }
+  const candidates = Array.isArray(paperId) ? paperId : [paperId];
+  lists.forEach(list => {
+    if (storedPaperIds(list, candidates).length) inLists.add(list.id);
   });
   return inLists;
 }
@@ -80,7 +99,7 @@ export function listsHolding(lists: OwnList[] | null | undefined, paperId: strin
  * Pure, and it copies rather than mutates: the cached array is shared with
  * whatever is already on screen.
  */
-export function withPaperMembership(lists: OwnList[], paperId: string, { added = [], removed = [] }: { added?: string[]; removed?: string[] } = {}) {
+export function withPaperMembership(lists: OwnList[], paperId: string, { added = [], removed = [], index }: { added?: string[]; removed?: string[]; index?: number } = {}) {
   if (!Array.isArray(lists) || !paperId) return lists;
   const toAdd = new Set(added);
   const toRemove = new Set(removed);
@@ -89,13 +108,32 @@ export function withPaperMembership(lists: OwnList[], paperId: string, { added =
   return lists.map((list) => {
     const paperIds = Array.isArray(list?.paperIds) ? list.paperIds : [];
     if (toAdd.has(list?.id) && !paperIds.includes(paperId)) {
-      return { ...list, paperIds: [...paperIds, paperId] };
+      return { ...list, paperIds: paperIds.toSpliced(index ?? paperIds.length, 0, paperId) };
     }
     if (toRemove.has(list?.id) && paperIds.includes(paperId)) {
       return { ...list, paperIds: paperIds.filter((id) => id !== paperId) };
     }
     return list;
   });
+}
+
+// A new entry uses the card's ID. A removal and its Undo use the IDs
+// each list held before the edit, even when a retry reads a newer cache.
+export function listMembershipChange(lists: OwnList[], candidates: string[], added: boolean, index?: number) {
+  const entries = lists.map(list => {
+    const held = storedPaperIds(list, candidates);
+    return { list, ids: held.length ? held : [candidates[0]] };
+  });
+  const apply = (current: OwnList[]) => {
+    let next = current;
+    for (const { list, ids } of entries) {
+      for (const id of ids) {
+        next = withPaperMembership(next, id, added ? { added: [list.id], index } : { removed: [list.id] });
+      }
+    }
+    return next;
+  };
+  return { entries, apply, added };
 }
 
 /**
@@ -110,13 +148,27 @@ export function withPaperMembership(lists: OwnList[], paperId: string, { added =
  * which `rememberOwnLists` then stamped fresh: for the next thirty seconds
  * every screen in the app agreed the list did not exist.
  *
- * The fetched lists win on content — a rename made elsewhere is real — and only
- * the ids the snapshot has never heard of are carried over. Returns the very
- * same array when there is nothing to merge, so the common case costs nothing.
+ * The snapshot owns names and membership. A desktop read can catch the
+ * private write before publication finishes, so keep the confirmed link and
+ * its sync time when missing. A different link belongs to a later publication.
+ * Return the same array when the snapshot has already caught up.
  */
 export function mergeCreatedLists(fetched: OwnList[], created: OwnList[]) {
   if (!Array.isArray(fetched) || !Array.isArray(created) || created.length === 0) return fetched;
-  const known = new Set(fetched.map((list) => list?.id));
-  const missing = created.filter((list) => list?.id && !known.has(list.id));
-  return missing.length === 0 ? fetched : [...fetched, ...missing];
+  const missing = new Map(created.filter(list => list?.id).map(list => [list.id, list]));
+  let merged = fetched;
+  for (const [index, current] of fetched.entries()) {
+    const confirmed = missing.get(current?.id);
+    if (!confirmed) continue;
+    missing.delete(current.id);
+    if (!isDesktop() || !confirmed.publicShareId || confirmed.publicSyncedAt == null) continue;
+    if (current.publicShareId && (current.publicShareId !== confirmed.publicShareId || current.publicSyncedAt != null)) continue;
+    if (merged === fetched) merged = fetched.slice();
+    merged[index] = {
+      ...current,
+      publicShareId: confirmed.publicShareId,
+      publicSyncedAt: current.publicSyncedAt ?? confirmed.publicSyncedAt,
+    };
+  }
+  return missing.size ? [...merged, ...missing.values()] : merged;
 }

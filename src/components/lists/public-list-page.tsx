@@ -1,23 +1,25 @@
 import type { PropsWithChildren } from 'react';
 import type { AppUser } from '../../context/auth-context.tsx';
 import type { PublicListPaper } from '../../services/public-list-payload.ts';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { ArrowsClockwise, BookOpen, Check, Quotes, ShareNetwork } from '@phosphor-icons/react';
+import { ArrowsClockwise, BookOpen, Quotes, ShareNetwork } from '@phosphor-icons/react';
 import { getCategoryLabel } from '../../data/categories.ts';
 import ScientificText from '../scientific-text.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
-import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import { readPublicList } from '../../services/public-list-service.ts';
 import { safeDoiUrl, safeExternalUrl } from '../../utils/external-url.ts';
-import { getPublicListPath, getPublicListUrl, getPublicPaperPath, getShareImage } from '../../utils/public-navigation.ts';
+import { authorExplorerPath } from '../../utils/explorer-paths.ts';
+import { getAbsoluteShareUrl, getPublicListPath, getPublicPaperPath, getShareImage } from '../../utils/public-navigation.ts';
 import { isReadTimeout, patientRead, slowNoticeStatus } from '../../utils/bounded-read.ts';
-import { shareOrCopyLink } from '../../utils/share-link.ts';
-import { copyText } from '../../utils/clipboard.ts';
+import { useListSharing } from './use-list-sharing.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 import PrivacyPopover from '../public/privacy-popover.tsx';
+import { OpenEntityItems } from '../explorer/entity-menu-items.tsx';
+import { ContextMenuCopy } from '../ui/context-menu.tsx';
 import './public-list-page.css';
 
 // Keep the rendered list for each history entry so Back has its full height
@@ -63,6 +65,29 @@ function PaperLink({ destination, label, children }: PropsWithChildren<{ destina
   );
 }
 
+function PublicListAuthors({ paper, publicMode }: { paper: PublicListPaper; publicMode: boolean }) {
+  const menu = useDesktopMenu();
+  const { id, doi, arxivId, authors } = paper;
+  const reference = { id, doi, arxivId };
+  return (
+    <p className="public-list-paper-authors">
+      {authors.slice(0, 5).map((name, index) => {
+        const actions = menu('Author actions', trigger => {
+          const path = authorExplorerPath(name, reference, { publicMode: true });
+          const address = path && getAbsoluteShareUrl(path);
+          return <>
+            <OpenEntityItems name={name} type="author" open={() => trigger.click()} />
+            {address && <ContextMenuCopy value={address} link>Copy link</ContextMenuCopy>}
+          </>;
+        });
+        return <Fragment key={index}>{index > 0 && ', '}
+          {actions ? <Link {...actions} to={authorExplorerPath(name, reference, { publicMode })}>{name}</Link> : name}
+        </Fragment>;
+      })}{authors.length > 5 ? ' et al.' : ''}
+    </p>
+  );
+}
+
 function AuthCta({ user, onAuthRequired, label }: { user: AppUser | null; onAuthRequired?: () => void; label: string }) {
   if (user) return <Link className="public-list-auth-cta" to="/lists">{label}</Link>;
   if (onAuthRequired) {
@@ -78,12 +103,10 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
   const visitKey = `${shareId}:${locationKey}`;
   const { locale } = useLanguage();
   const { user, onboardingComplete, profileLoadError } = useAuth();
-  const { trackEvent } = useAnalyticsConsent();
+  const sharing = useListSharing(visitKey);
   const [publicList, setPublicList] = useState(() => publicListVisits.get(visitKey) ?? null);
   const [status, setStatus] = useState(publicList ? 'ready' : 'loading');
   const [reloadToken, setReloadToken] = useState(0);
-  const [shareState, setShareState] = useState<string | null>(null);
-  const shareTimer = useRef<number | null>(null);
 
   // Signed in, the app Navbar owns the top of the screen (app.tsx shows it for
   // /public/list/* too); signed out this is the standalone shared-link page and
@@ -151,40 +174,6 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
     [locale, publicList?.updatedAt],
   );
 
-  useEffect(() => () => clearTimeout(shareTimer.current!), []);
-
-  // The share sheet where there is one, the clipboard where there is not —
-  // same helper the owner's Lists page uses, so a link shared from here and a
-  // link shared from there are produced the same way. A dismissed sheet ends
-  // silently: closing it was a decision, not a failure.
-  const handleShare = async () => {
-    const url = getPublicListUrl(shareId);
-    if (!url) return;
-
-    clearTimeout(shareTimer.current!);
-    const restingState = () => {
-      shareTimer.current = setTimeout(() => setShareState(null), 2400);
-    };
-
-    try {
-      const outcome = await shareOrCopyLink({ url, title: publicList?.title, copy: copyText });
-      if (outcome === 'shared') {
-        void trackEvent('share', { method: 'native', content_type: 'list', surface: 'lists' });
-        setShareState(null);
-      } else if (outcome === 'copied') {
-        void trackEvent('share', { method: 'clipboard', content_type: 'list', surface: 'lists' });
-        setShareState('copied');
-        restingState();
-      } else {
-        setShareState(null);
-      }
-    } catch (error) {
-      console.error('Public list link could not be shared:', error);
-      setShareState('error');
-      restingState();
-    }
-  };
-
   const metadata = useMemo(() => {
     const fallbackDescription = {
       en: 'Explore a public scientific reading list curated on PaperTok.',
@@ -225,8 +214,6 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
     empty: 'This public list does not contain any papers yet.',
     authCta: user ? 'Open my lists' : 'Sign in to create a list',
     share: 'Share',
-    shareCopied: 'Link copied',
-    shareError: 'Could not copy the link',
   };
 
   const pageClass = `public-list-page${hasAppChrome ? ' public-list-page--app' : ''}`;
@@ -299,22 +286,13 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
             <button
               type="button"
               className="public-list-share"
-              onClick={() => { void handleShare(); }}
-              data-state={shareState || 'idle'}
+              aria-busy={sharing.busy}
+              aria-disabled={sharing.busy}
+              onClick={() => { void sharing.run({ shareId, title: publicList?.title }); }}
             >
-              {/* Keyed, so the swap plays the glyph's short arrival. */}
-              <span key={shareState === 'copied' ? 'copied' : 'share'} className="public-list-share-glyph" aria-hidden="true">
-                {shareState === 'copied' ? <Check size={16} /> : <ShareNetwork size={16} />}
-              </span>
+              <ShareNetwork size={16} aria-hidden="true" />
               {copy.share}
             </button>
-            {/* The confirmation is a sibling, not the button's own label: a
-                button whose text changes under the cursor moves the thing you
-                just pressed, and screen readers re-announce the control rather
-                than the outcome. */}
-            <span className="public-list-share-feedback" role="status" aria-live="polite">
-              {shareState === 'copied' ? copy.shareCopied : shareState === 'error' ? copy.shareError : ''}
-            </span>
           </div>
         </section>
 
@@ -336,11 +314,7 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
                       <ScientificText>{paper.title}</ScientificText>
                     </PaperLink>
                   </h2>
-                  {paper.authors?.length > 0 && (
-                    <p className="public-list-paper-authors">
-                      {paper.authors.slice(0, 5).join(', ')}{paper.authors.length > 5 ? ' et al.' : ''}
-                    </p>
-                  )}
+                  {paper.authors?.length > 0 && <PublicListAuthors paper={paper} publicMode={!hasAppChrome} />}
                   {/* Through the same KaTeX pass as the title above, and as
                       every other abstract in the app (the feed card, the
                       explorer). This was the one that rendered

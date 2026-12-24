@@ -1,58 +1,68 @@
 import type { PropsWithChildren } from 'react';
-import { useRef } from 'react';
+import { useContext, useLayoutEffect, useRef } from 'react';
+import { PausedRouteContext, ShellReaderContext, ToolbarSlotContext } from '../../context/contexts.ts';
+import { useKeepPage } from '../../hooks/use-keep-page.ts';
 import { ArrowLeft } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import './paper-overlay.css';
 
 /**
- * Opening a paper from anywhere that is not the feed.
- *
- * There were three of these. The explorer and search both took the screen over
- * — an opaque surface edge to edge, with a back arrow in the top-left corner,
- * the way a phone pushes a detail view — while Research floated the same card
- * in a 1080×88vh window with a dimmed backdrop and an X in the top-right. Same
- * card, same gesture, two different promises about where the reader had gone
- * and how to get back.
- *
- * This is the takeover, once. The caller keeps its own `PaperCard` and passes
- * it as children, because what each surface hands the card differs a lot; what
- * is shared is the frame, the way in, and the way back.
- *
- * A full-screen Base UI Dialog (ui/dialog.jsx). The caller owns `open` and
- * keeps the component mounted, so the primitive plays the exit in
- * paper-overlay.css before the popup leaves the document, and owns the focus
- * trap, Escape and the restore to whatever opened it.
- *
- * `onExitComplete` is the end of that exit, and callers need it: dropping the
- * card the moment `open` goes false left the surface fading out over nothing
- * for 200ms. It is `onOpenChangeComplete(false)` from the primitive, the same
- * signal `PaperReader` already listens to.
- *
- * `arriving` is for a card that is open when its page mounts because the
- * reader came to the page for it: the frame is opaque from its first frame,
- * so the page underneath is never seen through the fade.
- *
- * `finalFocus` is asked on close where focus goes, given the closing popup: an
- * element, true for whatever opened the card, or false to leave focus alone.
- * The lists page needs it when the card's row left while the card was open.
+ * Search, Explorer and lists keep the selected card mounted through its exit.
+ * In the desktop shell, the toolbar and sidebar stay usable alongside the card.
+ * Without that shell, the dialog takes the whole window and traps focus.
  */
-export default function PaperOverlay({ open, onClose, onExitComplete, label, finalFocus, arriving, children }: PropsWithChildren<{ open: boolean; onClose: () => void; onExitComplete?: () => void; label?: string; finalFocus?: (overlay: HTMLElement | null) => HTMLElement | boolean; arriving?: boolean }>) {
+export default function PaperOverlay({ open, onClose, onExitComplete, label, finalFocus, arriving, fromLibrary, children }: PropsWithChildren<{ open: boolean; onClose: () => void; onExitComplete?: () => void; label?: string; finalFocus?: (overlay: HTMLElement | null) => HTMLElement | boolean; arriving?: boolean; fromLibrary?: boolean }>) {
   const popupRef = useRef<HTMLDivElement | null>(null);
+  const origin = useRef<HTMLSpanElement | null>(null);
+  const paused = useContext(PausedRouteContext);
+  const reader = useContext(ShellReaderContext);
+  const inShell = Boolean(useContext(ToolbarSlotContext));
+  const shown = open && !paused;
+  // Only the desktop shell keeps this overlay mounted and paused across navigations.
+  useKeepPage(open && inShell);
+  useLayoutEffect(() => {
+    if (!shown || !inShell) return;
+    // The first page in the document may belong to a paused reader. Only
+    // the route containing this portal's origin leaves the tab order.
+    const page = origin.current?.closest<HTMLElement>('.page-transition');
+    if (!page || page.inert) return;
+    page.inert = true;
+    return () => { page.inert = false; };
+  }, [shown, inShell]);
   return (
     <Dialog
-      open={Boolean(open)}
-      onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}
-      onOpenChangeComplete={(nextOpen) => { if (!nextOpen) onExitComplete?.(); }}
+      open={shown}
+      modal={!inShell}
+      disablePointerDismissal={inShell}
+      onOpenChange={(nextOpen, details) => {
+        if (nextOpen) return;
+        if (inShell && details.reason === 'escape-key' && document.documentElement.dataset.sidebar === 'overlay') {
+          details.cancel();
+          details.allowPropagation();
+          return;
+        }
+        onClose();
+      }}
+      onOpenChangeComplete={(nextOpen) => { if (!nextOpen && !open) onExitComplete?.(); }}
     >
+      {inShell && shown && <span ref={origin} hidden />}
       <DialogContent
         className={arriving ? 'paper-overlay paper-overlay--arriving' : 'paper-overlay'}
-        overlayClassName="paper-overlay-scrim"
+        data-shell={(inShell && !paused) || undefined}
+        data-paused={paused || undefined}
+        keepMounted={open && inShell}
+        inert={paused || undefined}
+        asleep={paused}
+        aria-modal={!inShell}
+        data-library={fromLibrary || undefined}
+        overlayClassName={fromLibrary ? 'paper-overlay-scrim ml-paper-scrim' : 'paper-overlay-scrim'}
         showClose={false}
         closeLabel={'Back'}
         aria-label={label || ('Publication details')}
         ref={popupRef}
-        finalFocus={finalFocus && (() => finalFocus(popupRef.current))}
+        initialFocus={reader ? false : undefined}
+        finalFocus={paused ? false : finalFocus && (() => finalFocus(popupRef.current))}
       >
         <div className="paper-overlay-surface">
           {/* Top-left, and an arrow rather than a cross: this is a place the
@@ -62,13 +72,14 @@ export default function PaperOverlay({ open, onClose, onExitComplete, label, fin
               <Button
                 variant="ghost"
                 size="icon"
-                className="paper-overlay-back"
+                className="paper-overlay-back paper-back"
                 aria-label={'Back'}
                 title={'Back'}
               />
             )}
           >
-            <ArrowLeft size={22} />
+            <ArrowLeft size={inShell ? 17 : 22} aria-hidden="true" />
+            {inShell && 'Back'}
           </DialogClose>
           <div className="paper-overlay-content hide-scroll-hint">
             {children}

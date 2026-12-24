@@ -1,0 +1,81 @@
+import '../../../tests/dom/dom-environment.ts';
+import assert from 'node:assert/strict';
+import { after, afterEach, before, test } from 'node:test';
+import { createElement } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
+import { loadAccountForms } from '../../../tests/dom/component-modules.ts';
+
+let app: Awaited<ReturnType<typeof loadAccountForms>>;
+before(async () => { app = await loadAccountForms(); });
+after(async () => app.close());
+afterEach(() => { cleanup(); toast.dismiss(); localStorage.clear(); });
+
+const user = { uid: 'reader', email: 'reader@usal.es', emailVerified: true, getIdToken: async () => 'local-token' };
+const notifications = () => toast.getToasts().flatMap(item => 'title' in item ? [item.title] : []);
+
+function universityForm(value: object) {
+  app.auth.currentUser = user;
+  app.forgetAccountToasts(user.uid);
+  render(createElement(app.AuthContext.Provider, { value }, createElement(app.InstitutionLink)));
+}
+
+test('an invalid university address remains a field error and linking confirms through Sonner', async () => {
+  universityForm({ linkInstitution: async () => ({ name: 'Test University' }) });
+  const field = screen.getByLabelText('University email');
+  const submit = screen.getByRole('button', { name: 'Verify university email' });
+  fireEvent.change(field, { target: { value: 'invalid' } });
+  fireEvent.click(submit);
+  const error = await screen.findByRole('alert');
+  assert.equal(field.getAttribute('aria-describedby'), error.id);
+  assert.deepEqual(notifications(), []);
+  fireEvent.change(field, { target: { value: user.email } });
+  fireEvent.click(submit);
+  await waitFor(() => assert.deepEqual(notifications(), ['Institution linked.']));
+  assert.ok(!screen.queryByText('Institution linked.'));
+});
+
+test('an unavailable registry gives a retry notice and leaves the address valid', async () => {
+  universityForm({ linkInstitution: async () => { throw Object.assign(new Error(), { code: 'INSTITUTION_LOOKUP_UNAVAILABLE' }); } });
+  const field = screen.getByLabelText('University email');
+  fireEvent.change(field, { target: { value: user.email } });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify university email' }));
+  await waitFor(() => assert.deepEqual(notifications(), ['The institution registry could not be reached. Try again in a moment.']));
+  assert.equal(field.getAttribute('aria-invalid'), null);
+});
+
+test('unlinking an institution confirms through Sonner', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ services: [] }));
+  universityForm({ institution: { name: 'Example University', domain: 'example.edu' }, unlinkInstitution: async () => {} });
+  fireEvent.click(screen.getByRole('button', { name: 'Unlink' }));
+  await waitFor(() => assert.deepEqual(notifications(), ['Institution unlinked.']));
+  assert.ok(!screen.queryByText('Institution unlinked.'));
+});
+
+test('sending a verification email confirms once and keeps the inbox instructions with Cancel', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ sent: true }));
+  universityForm({});
+  const field = screen.getByLabelText('University email');
+  fireEvent.change(field, { target: { value: 'reader@example.edu' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify university email' }));
+  const cancel = await screen.findByRole('button', { name: 'Cancel verification' });
+  assert.deepEqual(notifications(), ['Verification email sent']);
+  assert.ok(screen.getByText(/Check your university inbox/));
+  assert.ok(field.hasAttribute('readonly'));
+  fireEvent.click(cancel);
+  assert.ok(!field.hasAttribute('readonly'));
+  assert.ok(document.activeElement === field);
+});
+
+test('uncertain delivery keeps the next step beside the locked field without announcing a success', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'INSTITUTION_VERIFICATION_UNCERTAIN' }, { status: 503 }));
+  universityForm({});
+  const field = screen.getByLabelText('University email');
+  fireEvent.change(field, { target: { value: 'reader@example.edu' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Verify university email' }));
+  assert.ok(await screen.findByText(/We could not confirm delivery/));
+  assert.deepEqual(notifications(), []);
+  assert.ok(screen.getByRole('button', { name: 'Cancel verification' }));
+  assert.ok(field.hasAttribute('readonly'));
+  assert.equal(field.getAttribute('aria-invalid'), null);
+});

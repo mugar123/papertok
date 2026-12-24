@@ -1,0 +1,80 @@
+/* The agent's work as one line of text: it has no frame of its own, only what it leaves behind does
+   (agent-outcomes.css). */
+.ag-run { display: grid; gap: 10px; min-width: 0; }
+
+.ag-swap { display: inline-grid; min-width: 0; }
+.ag-swap > span { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Light passes over the words of what is happening now. Text only, and never on anything finished. */
+.ag-shimmer {
+  color: transparent;
+  background: linear-gradient(90deg, var(--text-secondary) 40%, var(--ag-shine) 50%, var(--text-secondary) 60%) 100% 0 / 300% 100% no-repeat text;
+  -webkit-background-clip: text;
+  animation: agShimmer 1.7s linear infinite;
+  --ag-shine: color-mix(in srgb, var(--text-secondary) 38%, var(--panel));
+}
+:root[data-theme='dark'] .ag-shimmer { --ag-shine: var(--text-primary); }
+@keyframes agShimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.ag-panel[data-hidden] .ag-shimmer { animation-play-state: paused; }
+
+.ag-work-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  border-radius: var(--radius-sm);
+  font: 400 .8125rem/1.5 var(--font-body);
+  color: var(--text-tertiary);
+  text-align: start;
+  cursor: pointer;
+}
+.ag-work-row:disabled { cursor: default; }
+.ag-work-caret { flex: none; opacity: 0; transition: rotate 160ms var(--ease-out), opacity 120ms ease; }
+.ag-work:not([data-live]) .ag-work-caret { opacity: 1; }
+.ag-work-row:disabled .ag-work-caret { display: none; }
+.ag-work-row[aria-expanded='true'] .ag-work-caret { rotate: 90deg; }
+.ag-work-time { display: flex; gap: 10px; flex: none; margin-inline-start: auto; font: var(--caption); font-variant-numeric: tabular-nums; }
+.ag-work-failed { color: var(--tint-red-fg); }
+.ag-steps { display: grid; padding-block: 4px 2px; }
+.ag-step { min-width: 0; }
+.ag-step-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  border-radius: var(--radius-sm);
+  font: var(--caption);
+  color: var(--text-secondary);
+  text-align: start;
+  cursor: pointer;
+}
+.ag-step-row > svg { color: var(--text-tertiary); }
+.ag-step[data-state='failed'] :is(.ag-step-row > svg, .ag-step-result) { color: var(--tint-red-fg); }
+.ag-step-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-step-about { margin-inline-start: 6px; color: var(--text-tertiary); }
+.ag-step-result { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ag-step-detail { display: grid; gap: 6px; margin: 2px 0 8px 22px; }
+.ag-step-tool { display: flex; justify-content: space-between; font: 400 .6875rem/1.5 var(--font-code); color: var(--text-tertiary); }
+.ag-step-detail > pre {
+  max-height: 12rem;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--row-hover);
+  font: 400 .6875rem/1.55 var(--font-code);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+
+@media (hover: hover) and (pointer: fine) {
+  .ag-work-row:not(:disabled):hover, .ag-step-row:hover { color: var(--text-primary); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-shimmer { animation: none; background: none; color: var(--text-secondary); }
+  .ag-work-caret { transition: none; }
+}

@@ -1,22 +1,13 @@
-/* ============================================
-   GuestWelcome — the visitor's first screens
-
-   An app's first screens, not a landing page: one centred column, one idea
-   per screen. The bar keeps language, theme and sign-in in reach; the stage
-   holds an illustration, a kicker, a serif headline and a sentence; the foot
-   is the way forward — progress dots, the button centred, and the quiet ways
-   round it underneath. The vocabulary is the feed's own (serif headlines,
-   mono data, the paper sheet with its field-coloured top edge), so the step
-   from the last screen into the feed lands on something already familiar.
-   ============================================ */
+/* Guest and account onboarding share one column between the header
+   and the progress controls. The landing has its own actions in the column. */
 
 .gw {
   position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
-  min-height: 100vh;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
   isolation: isolate;
 
   background: transparent;
@@ -46,9 +37,6 @@
 .gw-bar {
   isolation: isolate;
   clip-path: inset(0);
-  position: sticky;
-  top: 0;
-  z-index: 3;
   /* Never squeezed: on the welcome the page is exactly the viewport tall,
      and flex would otherwise take the columns' room out of the bar. */
   flex: none;
@@ -128,15 +116,8 @@
   }
 }
 
-/* The bar has room for the label until the reader's text is set larger than
-   it can hold. An `em` media query follows the browser's font size, not the
-   page's, so at the default size this never applies down to a 288px screen.
-   Then Sign in folds to its icon, as the feed header's does, and keeps the
-   label as its name; the icon buttons beside it keep their size. It stays
-   folded under keyboard focus too, unlike the feed's: here the label is
-   folded precisely because it does not fit, so unfolding it on focus would
-   push it off the screen. */
-@media (max-width: 18em) {
+/* Keep Sign in reachable beside the other three controls at large text sizes. */
+@media (max-width: 21em) {
   .gw-bar {
     gap: var(--space-2);
   }
@@ -155,40 +136,67 @@
   }
 }
 
-/* ── Stage: the column ── */
+/* Scroll inside the space between the bars. Neither can cover a focused
+   tile, and the footer stays put when a long step replaces a short one. */
 .gw-stage {
-  flex: 1 0 auto;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   width: 100%;
   padding: var(--space-6) var(--space-5);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-2);
 }
 
-/* The areas are the one screen that can be taller than the viewport, so it
-   starts at the top and scrolls under the foot rather than centring. */
-.gw-stage--topics {
-  justify-content: flex-start;
-  padding-top: clamp(16px, 4vh, 40px);
-}
-
-
-.gw-stage--topics:has(> .gw-step--topics),
-.gw-stage--topics:has(> .gw-step--university),
-.gw-stage--topics:has(> .gw-step--reading),
-.gw-stage--topics:has(> .gw-step--inbox),
-.gw-stage--topics:has(> .gw-step--support) {
-  justify-content: safe center;
-  padding-bottom: clamp(16px, 4vh, 40px);
+@media (min-width: 641px) {
+  .gw-stage {
+    scrollbar-gutter: stable both-edges;
+  }
 }
 
 .gw-step {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
   width: min(520px, 100%);
+  margin-block: auto;
   text-align: center;
+}
+
+.gw-step--subtopics {
+  margin-block: 0;
+}
+
+/* The next heading is readable on its first frame. Keyboard activation
+   skips the entrance, and Reduce Motion keeps only the change in ink. */
+.gw:not([data-instant]) .gw-step {
+  transition: opacity 120ms linear;
+}
+
+.gw:not([data-still]) .gw-step {
+  transition: transform var(--motion-base) var(--ease-out-cubic), opacity 120ms var(--ease-out);
+}
+
+@starting-style {
+  .gw-step { opacity: 0.8; }
+  .gw:not([data-still]) .gw-step[data-direction="1"] { transform: translateX(12px); }
+  .gw:not([data-still]) .gw-step[data-direction="-1"] { transform: translateX(-12px); }
+}
+
+/* Landing has no previous question to slide away from. Keep its two
+   choices and its headline together as they arrive. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform='macos'] .gw--landing:not([data-still]) .gw-step--welcome[data-direction="1"] {
+    transition: transform var(--motion-sheet) var(--ease-out), opacity var(--motion-base) var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
 }
 
 .gw-step--topics,
@@ -223,14 +231,6 @@
   letter-spacing: -0.025em;
   text-wrap: balance;
   color: var(--text-primary);
-}
-
-/* The heading takes focus when the reader moves to its screen (tabIndex
-   -1), so the screen reader starts there. It is never a tab stop of its
-   own; a ring round a headline would read as a rendering fault, not as
-   focus. */
-.gw-title:focus-visible {
-  outline: none;
 }
 
 .gw-lede {
@@ -270,6 +270,7 @@
 
 .gw-demo-track {
   height: 300%;
+  transform: translateY(-66.6667%);
 }
 
 .gw-demo-paper {
@@ -314,6 +315,7 @@
 
 .gw-demo-swipe {
   position: absolute;
+  opacity: 0;
   bottom: 18%;
   left: 50%;
   translate: -50% 0;
@@ -334,6 +336,7 @@
 }
 
 .gw-demo-dense {
+  opacity: 0;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -371,7 +374,7 @@
   height: 11px;
   border-radius: var(--radius-sm);
   background: var(--brand-yellow);
-  transform-origin: left center;
+  clip-path: inset(0);
 }
 
 .gw-demo--learn {
@@ -417,6 +420,7 @@
   gap: 6px;
   padding: 10px 12px;
   border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--area-accent);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-sm);
@@ -440,18 +444,74 @@
   background: var(--border-default);
 }
 
+/* The examples play once, from left to right. Only the drawings wait.
+   The resting styles above are also the reduced-motion illustrations. */
+.gw:not([data-still]) .gw-demo-track {
+  animation: gwSwipeCards 1.6s var(--ease-in-out);
+}
+
+.gw:not([data-still]) .gw-demo-swipe {
+  animation: gwSwipeCue 1.6s var(--ease-out);
+}
+
+@keyframes gwSwipeCards {
+  0%, 20% { transform: translateY(0); }
+  40%, 65% { transform: translateY(-33.3333%); }
+  85%, 100% { transform: translateY(-66.6667%); }
+}
+
+@keyframes gwSwipeCue {
+  0%, 15% { opacity: 0; transform: translateY(8px); }
+  30%, 70% { opacity: 1; transform: translateY(-10px); }
+  90%, 100% { opacity: 0; transform: translateY(-14px); }
+}
+
+.gw:not([data-still]) .gw-demo-dense {
+  transition: opacity var(--motion-base) var(--ease-out) 800ms;
+}
+
+.gw:not([data-still]) .gw-demo-spark {
+  transition: opacity var(--motion-base) var(--ease-out) 800ms, transform var(--motion-base) var(--ease-out) 800ms;
+}
+
+.gw:not([data-still]) .gw-demo-highlight {
+  transition: clip-path var(--motion-sheet) var(--ease-out) 900ms;
+}
+
+.gw:not([data-still]) .gw-demo-highlight:nth-child(3) { transition-delay: 950ms; }
+.gw:not([data-still]) .gw-demo-highlight:nth-child(4) { transition-delay: 990ms; }
+
+.gw:not([data-still]) .gw-demo-key {
+  animation: gwDemoPress 260ms var(--ease-out) 1300ms;
+}
+
+.gw:not([data-still]) .gw-demo-key--save { animation-delay: 1540ms; }
+.gw:not([data-still]) .gw-demo-key--follow { animation-delay: 1780ms; }
+
+@keyframes gwDemoPress {
+  40% { transform: scale(1.16); }
+}
+
+.gw:not([data-still]) .gw-demo-row {
+  transition: transform var(--motion-sheet) var(--ease-in-out) 1440ms;
+}
+
+@starting-style {
+  .gw-demo-dense { opacity: 1; }
+  .gw-demo-spark { opacity: 0; transform: scale(0.95) rotate(-12deg); }
+  .gw-demo-highlight { clip-path: inset(0 100% 0 0); }
+  .gw-demo-row:first-child { transform: translateY(calc(100% + 8px)); }
+  .gw-demo-row:nth-child(2) { transform: translateY(calc(-100% - 8px)); }
+}
+
 /* The welcome's two sentences take two lines on a wide screen. */
 .gw-step--welcome .gw-lede {
   max-width: 50ch;
 }
 
-/* The areas' sentence is one line, and so are the stars screen's and the
-   account's university screen's: their copy runs the screen's width rather
-   than the reading measure above, which is for the welcome's two-line lede
-   and left these sentences broken into short lines. */
+/* Let short questions use the full width to avoid unnecessary wrapping. */
 .gw-step--topics .gw-lede,
 .gw-step--subtopics .gw-lede,
-.gw-step--support .gw-lede,
 .gw-step--university .gw-lede {
   max-width: none;
 }
@@ -467,11 +527,6 @@
   overflow: hidden;
   isolation: isolate;
 }
-
-.gw--landing .gw-foot {
-  display: none;
-}
-
 
 /* Room under the account button for the provider stack. It overlays the foot
    of the stage, and the landing clips what overflows: the stack's offset
@@ -535,6 +590,8 @@
 }
 
 .gw-providers {
+  --gw-list-transition: clip-path 220ms var(--ease-out-expo);
+  --gw-choice-transition: opacity 200ms var(--ease-out-expo), translate 200ms var(--ease-out-expo);
   position: absolute;
   z-index: 1;
   /* Clear of the button's 4px halftone shadow, with room to read as a list of its own. */
@@ -551,7 +608,7 @@
   gap: var(--space-2);
   background: var(--bg-primary);
   clip-path: inset(0 0 100% 0);
-  transition: clip-path 220ms var(--ease-out-expo);
+  transition: var(--gw-list-transition);
 }
 
 .gw-providers[data-open] > div {
@@ -565,7 +622,7 @@
 .gw-providers > div > * {
   opacity: 0;
   translate: 0 -6px;
-  transition: opacity 200ms var(--ease-out-expo), translate 200ms var(--ease-out-expo);
+  transition: var(--gw-choice-transition);
 }
 
 .gw-providers[data-open] > div > * {
@@ -722,17 +779,34 @@
 }
 
 
-.gw-subtopics {
-  animation: gwAreaIn 200ms var(--ease-out-expo) calc(var(--i, 0) * 60ms) backwards;
-}
-
-.gw-subtopics .gw-area {
-  animation: none;
-}
-
 .gw-petri text {
   text-transform: none;
   letter-spacing: normal;
+}
+
+.gw[data-still] .petri .onboarding-petri-body,
+.gw[data-still] .onboarding-petri-stamp,
+.gw-step--reading:has(input:focus-visible) .petri .petri-swap {
+  animation: none;
+}
+
+.gw [data-slot="button"]:focus-visible,
+.gw-area:focus-visible,
+.gw-digest-optin:has(:focus-visible),
+.gw-digest-optin:has(:focus-visible) [data-slot="switch-thumb"],
+.gw-cta:has(:focus-visible) .gw-account-caret {
+  transition: none;
+}
+
+/* A universal descendant after :has() made Chromium restyle the paper
+   on each PDF page insertion, even when the welcome screen was closed. */
+.gw-cta:has(:focus-visible) .gw-providers {
+  --gw-list-transition: none;
+  --gw-choice-transition: none;
+}
+
+.gw [data-slot="button"]:focus-visible:active {
+  scale: none;
 }
 
 /* ── What you do here: three gestures in a row ── */
@@ -762,6 +836,22 @@
   margin-bottom: var(--space-4);
 }
 
+.gw:not([data-still]) .gw-beat-demo,
+.gw:not([data-still]) .gw-env,
+.gw:not([data-still]) .gw-library {
+  transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out);
+}
+
+.gw:not([data-still]) .gw-beat:nth-child(2) .gw-beat-demo { transition-delay: 50ms; }
+.gw:not([data-still]) .gw-beat:nth-child(3) .gw-beat-demo { transition-delay: 90ms; }
+
+@starting-style {
+  .gw-beat-demo, .gw-env, .gw-library {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 .gw-beat-copy {
   display: flex;
   flex-direction: column;
@@ -787,9 +877,7 @@
   color: var(--text-secondary);
 }
 
-/* ── The areas ──
-   Compact tiles — glyph, name, box — so twelve fit in a glance and the
-   screen stays a question rather than a catalogue. */
+/* ── The areas ── */
 .gw-areas {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -821,12 +909,21 @@
     border-color var(--transition-fast),
     background var(--transition-fast),
     box-shadow var(--transition-fast),
-    scale 150ms ease-out;
-  animation: gwAreaIn 150ms var(--ease-out-expo) min(calc(var(--i, 0) * 20ms), 300ms) backwards;
+    scale 150ms var(--ease-out);
 }
 
-@keyframes gwAreaIn {
-  from { opacity: 0; translate: 0 8px; }
+.gw:not([data-still]) .gw-step--topics > .gw-areas,
+.gw:not([data-still]) .gw-subtopics {
+  transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out);
+  transition-delay: min(calc(var(--i, 0) * 40ms), 80ms);
+}
+
+@starting-style {
+  .gw-step--topics > .gw-areas,
+  .gw-subtopics {
+    opacity: 0.8;
+    transform: translateY(6px);
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -837,8 +934,9 @@
   }
 }
 
-.gw-area:active {
-  scale: 0.98;
+.gw-area:active:not(:focus-visible) {
+  scale: var(--press-scale);
+  transition-duration: 120ms;
 }
 
 /* Picked: the field's own ink on the edge and a wash of it, and the box
@@ -865,6 +963,7 @@
 .gw-area-name {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 0.875rem;
   font-weight: var(--fw-semibold);
   line-height: 1.3;
@@ -876,7 +975,7 @@
   place-items: center;
   width: 18px;
   height: 18px;
-  border: 1.5px solid var(--border-strong);
+  border: 1.5px solid var(--text-tertiary);
   border-radius: var(--radius-md);
   color: transparent;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
@@ -919,12 +1018,6 @@
   margin-top: var(--space-3);
 }
 
-/* A topic with one long word ("Telecommunications") has no space to wrap
-   at; in a tile too narrow for it, it would run under the box beside it. */
-.gw-subtopics .gw-area-name {
-  overflow-wrap: anywhere;
-}
-
 /* "Show more" under a folded group: a quiet text control, left-aligned
    under the grid it opens. */
 .gw-more {
@@ -952,8 +1045,8 @@
   }
 }
 
-.gw-more svg {
-  transition: rotate var(--transition-base);
+.gw-more:not(:focus-visible) svg {
+  transition: rotate var(--motion-base) var(--ease-out);
 }
 
 .gw-more svg.is-flipped {
@@ -964,9 +1057,6 @@
 .gw-foot {
   isolation: isolate; /* keeps the grain (below) under its content */
   clip-path: inset(0); /* cuts the viewport-fixed grain to this box */
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -976,7 +1066,7 @@
   background: var(--bg-primary);
 }
 
-/* On the areas screen the tiles scroll under the foot, so it earns a rule. */
+/* A hairline separates the picker from the controls. */
 .gw-stage--topics + .gw-foot {
   border-top: 1px solid var(--border-subtle);
 }
@@ -988,32 +1078,41 @@
   gap: 6px;
   height: 16px;
   margin: 0;
-  padding: 0;
+  padding: 0 16px 0 0;
   list-style: none;
 }
 
-/* The current screen is a longer bar, not only a darker dot: the shape
-   carries it as well as the ink, and `aria-current` names it. */
-.gw-dots--fixed {
-  justify-content: flex-start;
+/* One 22px mark travels over the 6px dots. Those after it make room for
+   the extra 16px without changing the layout of the row. */
+.gw-dots::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: 22px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  transform: translateX(calc(var(--i) * 12px));
 }
 
 .gw-dot {
   width: 6px;
   height: 6px;
   border-radius: var(--radius-full);
-  background: var(--border-strong);
-  /* The width is WelcomeShell's motion (born, folded, the current bar). */
-  transition: background var(--transition-base);
+  background: var(--text-tertiary);
+}
+
+.gw:not([data-still]) .gw-dots::after,
+.gw:not([data-still]) .gw-dot {
+  transition: transform var(--motion-base) var(--ease-out), background-color var(--transition-fast);
 }
 
 .gw-dot.is-done {
-  background: var(--text-secondary);
+  background: var(--accent-primary);
 }
 
-.gw-dot.is-active {
-  width: 22px;
-  background: var(--accent-primary);
+.gw-dot[aria-current] ~ .gw-dot {
+  transform: translateX(16px);
 }
 
 .gw-dot-label {
@@ -1050,7 +1149,10 @@
 
 .gw-primary {
   flex: 1 1 auto;
+  min-width: 0;
   max-width: 340px;
+  white-space: normal;
+  line-height: 1.15;
 }
 
 @media (max-width: 640px) {
@@ -1066,10 +1168,6 @@
 
   .gw-stage {
     padding: var(--space-4) var(--space-4);
-  }
-
-  .gw-stage.gw-stage--topics {
-    padding-bottom: var(--space-4);
   }
 
   .gw-areas {
@@ -1100,6 +1198,10 @@
 
   .gw-actions {
     gap: var(--space-2);
+  }
+
+  .gw-primary {
+    padding-inline: var(--space-3);
   }
 
   /* Three across does not fit a phone: the gestures stack, each a row of a
@@ -1146,35 +1248,30 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gw-providers > div,
   .gw-account-caret {
     transition: none;
   }
 
-  .gw-providers > div > * {
-    translate: none;
-    transition: opacity 160ms ease-out;
+  .gw-providers {
+    --gw-list-transition: none;
+    --gw-choice-transition: opacity 160ms var(--ease-out);
   }
 
-  .gw-library-chip > span { transform: none !important; transition: opacity 150ms ease; }
-
-  .gw-subtopics {
-    animation: none;
+  .gw-providers > div > * {
+    translate: none;
   }
 
   .gw-area {
-    animation: none;
     transition: border-color var(--transition-fast), background var(--transition-fast);
   }
 
-  .gw-area:active {
+  .gw-area:active:not(:focus-visible) {
     scale: none;
   }
 
-  .gw-dot,
   .gw-area-icon,
   .gw-area-box,
-  .gw-more svg {
+  .gw-more:not(:focus-visible) svg {
     transition: none;
   }
 }
@@ -1193,7 +1290,7 @@
 .gw-level > span { font-size: var(--fs-xs); line-height: 1.7; color: var(--text-secondary); }
 
 .gw-level:has(input:checked) { border-color: var(--border-ink); box-shadow: inset 0 -3px 0 var(--text-primary); }
-.gw-level:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+:where(:root:not([data-platform='macos'])) .gw-level:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .gw-preference-note { margin: var(--space-4) 0 0; font-size: var(--fs-xs); line-height: 1.8; color: var(--text-secondary); }
 /* The digest arriving: an envelope on a sunken panel. Stage 260 × 410, the
    envelope the bottom 240 × 150 of it; the letters rise from inside and the
@@ -1226,7 +1323,7 @@
 /* On is said by the switch, in the same green as the envelope's label; the
    row only warms a little, so the pair does not read as a block of ink. */
 .gw-digest-optin[data-checked] { border-color: color-mix(in srgb, var(--accent-success) 45%, var(--border-strong)); background: color-mix(in srgb, var(--accent-success) 5%, var(--bg-card)); }
-.gw-digest-optin:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+:where(:root:not([data-platform='macos'])) .gw-digest-optin:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .gw-digest-optin-text { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0; }
 .gw-digest-optin-text strong { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .gw-digest-optin-text span { font-size: var(--fs-xs); line-height: 1.6; color: var(--text-secondary); }
@@ -1253,10 +1350,9 @@
 /* The chip's two readings in one cell: locked, amber; opened, the blue the
    real pill wears beside the reader's name. */
 .gw-library-chip { display: grid; justify-items: start; margin: 2px 0 4px; }
-.gw-library-chip > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 7px; border: 1px solid var(--tint-amber-line); border-radius: var(--radius-sm); background: var(--tint-amber-bg); color: var(--tint-amber-fg); font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; white-space: nowrap; transition: opacity 220ms cubic-bezier(0.23, 1, 0.32, 1), transform 220ms cubic-bezier(0.23, 1, 0.32, 1); }
-.gw-library-chip > span:last-child { border-color: var(--tint-blue-line); background: var(--tint-blue-bg); color: var(--tint-blue-fg); opacity: 0; transform: translateY(5px); }
-.gw-library-chip[data-opened] > span:first-child { opacity: 0; transform: translateY(-5px); }
-.gw-library-chip[data-opened] > span:last-child { opacity: 1; transform: translateY(0); }
+.gw-library-chip > span { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 7px; border: 1px solid var(--tint-amber-line); border-radius: var(--radius-sm); background: var(--tint-amber-bg); color: var(--tint-amber-fg); font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; white-space: nowrap; }
+.gw-library-chip > span:first-child { opacity: 0; transform: translateY(-5px); }
+.gw-library-chip > span:last-child { border-color: var(--tint-blue-line); background: var(--tint-blue-bg); color: var(--tint-blue-fg); }
 /* The library card: ID-card proportions, landing over the paper's corner. */
 .gw-library-card { position: absolute; right: 10px; bottom: 0; display: flex; flex-direction: column; gap: 8px; width: 150px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: var(--shadow-md); text-align: left; }
 .gw-library-card-head { display: flex; align-items: center; gap: 5px; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--text-secondary); }
@@ -1266,50 +1362,31 @@
 .gw-library-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
 .gw-library-card-bars { display: block; flex: 1; height: 12px; background: repeating-linear-gradient(90deg, var(--text-primary) 0 1px, transparent 1px 3px, var(--text-primary) 3px 5px, transparent 5px 7px); opacity: 0.55; }
 .gw-library-card-ok { display: inline-flex; align-items: center; gap: 3px; font: var(--mono-label); letter-spacing: var(--mono-track); text-transform: uppercase; color: var(--accent-success); }
-/* Support: the words and the browser side by side, browser on the right, so
-   the browser can be large. Reversed in CSS rather than in the markup: the
-   browser is decoration (aria-hidden) and still comes first where a phone,
-   with no room for the pair, stacks them (below). */
-.gw-step--support { width: min(900px, 100%); }
-.gw-support { display: flex; flex-direction: row-reverse; align-items: center; justify-content: center; gap: var(--space-10); }
-.gw-support-copy { display: flex; flex: 0 1 280px; flex-direction: column; align-items: flex-start; gap: var(--space-5); text-align: left; }
-.gw-support-copy p { margin: 0; font-size: var(--fs-base); line-height: 1.7; color: var(--text-secondary); }
-/* The star demo: a browser on the repository. The page is 340 × 186 and
-   zooms from its top-right corner, where GitHub keeps the Star button, so the
-   cursor (a child of the page) stays on the button through the zoom. */
-.gw-gh { flex: none; width: 340px; zoom: 1.45; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-2xl); background: var(--bg-elevated); box-shadow: var(--shadow-md); text-align: left; }
-.gw-gh-chrome { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--border-default); background: var(--bg-sunken); }
-.gw-gh-dots { display: flex; gap: 5px; }
-.gw-gh-dots i { width: 7px; height: 7px; border: 1px solid var(--border-strong); border-radius: var(--radius-full); }
-.gw-gh-url { display: flex; flex: 1; align-items: center; justify-content: center; gap: 5px; min-width: 0; padding: 4px 8px; border: 1px solid var(--border-default); border-radius: var(--radius-full); background: var(--bg-elevated); font: 500 0.625rem/1 var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
-.gw-gh-view { position: relative; height: 186px; overflow: hidden; }
-.gw-gh-page { position: absolute; inset: 0; padding: 12px; transform-origin: 100% 0; color: var(--text-primary); }
-.gw-gh-head { display: flex; align-items: center; gap: 6px; height: 22px; font-size: 0.6875rem; white-space: nowrap; }
-.gw-gh-repo { color: var(--accent-secondary); }
-.gw-gh-pill { padding: 2px 6px; border: 1px solid var(--border-default); border-radius: var(--radius-full); font-size: 0.5625rem; color: var(--text-secondary); }
-.gw-gh-star { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 64px; height: 22px; margin-left: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-sunken); font-size: 0.625rem; font-weight: var(--fw-semibold); }
-.gw-gh-star-icon { display: grid; color: var(--text-secondary); }
-.gw-gh-star[data-starred] .gw-gh-star-icon,.gw-gh-plus { color: var(--accent-save); }
-.gw-gh-ring { position: absolute; inset: -1px; border: 1px solid var(--accent-save); border-radius: inherit; }
-.gw-gh-plus { position: absolute; top: -4px; right: 4px; font: 600 0.5625rem/1 var(--font-mono); }
-.gw-gh-tabs { display: flex; gap: 14px; margin: 12px -12px 0; padding: 0 12px; border-bottom: 1px solid var(--border-default); font-size: 0.625rem; color: var(--text-secondary); }
-.gw-gh-tabs span { padding-bottom: 7px; }
-.gw-gh-tabs .is-active { margin-bottom: -1px; border-bottom: 2px solid var(--text-primary); color: var(--text-primary); font-weight: var(--fw-semibold); }
-.gw-gh-files { margin: 10px 0 0; padding: 0; border: 1px solid var(--border-default); border-radius: var(--radius-lg); list-style: none; }
-.gw-gh-files li { display: flex; align-items: center; gap: 7px; height: 19px; padding: 0 8px; font: 500 0.625rem/1 var(--font-mono); color: var(--text-secondary); }
-.gw-gh-files li + li { border-top: 1px solid var(--border-subtle); }
-.gw-gh-files li > span { width: 62px; color: var(--text-primary); }
-.gw-gh-files li > i { flex: 1; height: 4px; max-width: 46%; border-radius: var(--radius-sm); background: var(--border-default); }
-.gw-gh-files li:nth-child(even) > i { max-width: 32%; }
-.gw-gh-cursor { position: absolute; top: 0; left: 0; display: grid; transform-origin: 0 0; color: var(--text-primary); filter: drop-shadow(0 1px 1px var(--bg-elevated)); }
-@media (max-width: 900px) { .gw-gh { zoom: 1.15; } }
-@media (max-width: 760px) {
-  .gw-support { flex-direction: column; gap: var(--space-5); }
-  .gw-support-copy { flex: none; align-items: center; text-align: center; }
-  .gw-support-copy p { max-width: 42ch; font-size: var(--fs-sm); }
-  .gw-gh { zoom: 1; }
+
+/* The letter slides out of the envelope. On the next step the library
+   card unlocks the paper, then Petri stamps it. */
+.gw-library-card {
+  transform: rotate(-6deg);
 }
-@media (max-width: 380px) { .gw-gh { zoom: 0.84; } }
+
+.gw:not([data-still]) .gw-env-letter:last-child {
+  transition: transform 500ms var(--ease-out) 200ms;
+}
+
+.gw:not([data-still]) .gw-library-card {
+  transition: transform 500ms var(--ease-out) 400ms, opacity var(--motion-base) var(--ease-out) 400ms;
+}
+
+.gw:not([data-still]) .gw-library-chip > span {
+  transition: opacity var(--motion-base) var(--ease-out) 700ms, transform var(--motion-base) var(--ease-out) 700ms;
+}
+
+@starting-style {
+  .gw-env-letter:last-child { transform: translateY(45%); }
+  .gw-library-card { opacity: 0; transform: translate(32px, 24px) rotate(8deg); }
+  .gw-library-chip > span:first-child { opacity: 1; transform: translateY(0); }
+  .gw-library-chip > span:last-child { opacity: 0; transform: translateY(5px); }
+}
 
 @media (max-width: 640px) {
   .gw [data-slot=button].h-11,
@@ -1320,17 +1397,8 @@
   .gw-icon-action {
     width: 40px;
   }
-
-  .gw-gh-view {
-    height: 132px;
-  }
-
-  .gw-support-copy {
-    gap: var(--space-3);
-  }
 }
 .gw-preferences :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
-.gw-preferences [data-slot=button],.gw-level { scroll-margin-block: 100px 160px; }
 @media (max-width: 640px) {
   .gw-levels { grid-template-columns: minmax(0, 1fr); }
   .gw-level { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 6px 12px; padding: var(--space-4); padding-right: 48px; }
@@ -1340,4 +1408,291 @@
   /* Keep the illustration short enough that the sign-in action stays near. */
   .gw-env { zoom: 0.72; }
   .gw-library { zoom: 0.8; }
+}
+
+/* Give the last row of areas priority over the size of the drawing. */
+.gw-step--topics > .gw-preference-note:empty {
+  margin: 0;
+}
+
+@media (max-height: 840px) {
+  .gw-stage--topics {
+    padding-block: var(--space-4);
+  }
+
+  .gw-step--topics .petri {
+    width: auto;
+    height: clamp(4rem, 100dvh - 700px, 8.25rem);
+  }
+}
+
+@media (max-height: 540px) {
+  .gw-stage {
+    padding-block: var(--space-3);
+  }
+
+  .gw-foot {
+    gap: var(--space-1);
+    padding-block: var(--space-2) calc(var(--space-2) + var(--inset-bottom));
+  }
+
+  .gw-kicker .petri {
+    width: auto;
+    height: 3rem;
+    margin-bottom: 0;
+  }
+
+  /* Keep the question above the fold in landscape and at high zoom. */
+  .gw-step--inbox > .gw-digest-preview,
+  .gw-step--university > .gw-library-preview {
+    order: 1;
+    margin: var(--space-4) 0 0;
+  }
+}
+
+/* The signed-out and first-account flows share one scrollable stage.
+   Keep the controls in place when a preference expands or a provider loads. */
+:root[data-platform='macos'] .gw {
+  --gw-bar-height: calc(var(--inset-top) + 42px);
+  background: var(--window);
+  padding: 0 var(--space-2) var(--space-2);
+  overflow: hidden;
+  &::before, .gw-foot::before, .gw-bar::before { content: none; }
+  .gw-bar {
+    height: var(--gw-bar-height);
+    padding: var(--inset-top) 6px 6px;
+    background: transparent;
+  }
+  .gw-wordmark { font: var(--section); letter-spacing: -.015em; }
+  .gw-wordmark span { box-shadow: none; }
+  .gw-bar-button, .gw-sign-in {
+    min-height: 28px;
+    height: 28px;
+    color: var(--text-secondary);
+    background-color: transparent;
+    border: 0;
+    border-radius: var(--radius-md);
+    box-shadow: none;
+  }
+  .gw-bar-button { width: 28px; min-width: 28px; margin: 0; padding: 0; }
+  /* The 44px touch extension would cover part of Privacy on this bar. */
+  .gw-bar-button.theme-toggle::after { content: none; }
+  .gw-sign-in { font: var(--control); }
+  .gw-bar-button[data-popup-open] { background-color: var(--selected); color: var(--text-primary); }
+  .gw-stage {
+    background: var(--panel);
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    overscroll-behavior: none;
+    padding-top: var(--edge);
+  }
+  .gw-foot {
+    padding: 12px var(--space-4) var(--space-4);
+    height: auto;
+    gap: var(--space-2);
+    background: var(--panel);
+    border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+    border-top: var(--seam);
+  }
+  .gw-copy { max-width: 100%; }
+  .gw-title {
+    max-width: 100%;
+    border-radius: var(--radius-md);
+    outline-offset: 3px;
+    font: var(--display);
+    letter-spacing: -.035em;
+    margin-bottom: var(--space-2);
+  }
+  .gw-lede { font: 400 .875rem/1.5 var(--font-body); color: var(--text-secondary); }
+  .gw-kicker { text-transform: none; font: var(--caption); margin-bottom: var(--space-2); }
+  .gw-kicker:has(.petri) { margin-bottom: var(--space-3); }
+  .btn-engraved::before, .btn-halftone::before, .btn-halftone::after { content: none; }
+  .btn-engraved, .gw-cta button {
+    border: 0;
+    box-shadow: none;
+    border-radius: var(--radius-md);
+    min-height: 36px;
+    height: auto;
+    padding-block: 8px;
+    font: 525 .8125rem/1.45 var(--font-body);
+    transition: background-color var(--transition-fast), scale var(--transition-fast);
+  }
+  .btn-engraved { background: var(--accent-primary); color: var(--text-inverse); }
+  .gw-cta button:not(.btn-engraved) { background: var(--row); color: var(--text-primary); }
+  .gw-cta button[aria-expanded=true] { background: var(--row-hover); }
+  .gw-primary { max-width: 16.5rem; }
+  .gw-icon-action { width: 2rem; height: 2rem; border-radius: var(--radius-md); }
+  .gw-step--welcome .gw-kicker { display: none; }
+  .gw-step--welcome .gw-title {
+    font-size: clamp(2rem, 4.25vw, 3.5rem);
+    line-height: 1.07;
+    letter-spacing: -.05em;
+    margin-bottom: var(--space-4);
+  }
+  .gw-step--welcome .gw-title em { display: block; font-style: normal; color: var(--text-secondary); }
+  .gw-step--welcome .gw-lede { font-size: 1rem; text-wrap: balance; max-width: 45ch; }
+  .gw-cta { width: min(100%, 18rem); gap: var(--space-2); }
+  .gw-or { font: var(--caption); }
+  .gw-providers {
+    top: calc(100% + var(--space-2));
+    scroll-margin-top: 3rem;
+  }
+  .gw-providers-note, .gw-university-error { color: var(--tint-red-fg); font: var(--body); overflow-wrap: anywhere; }
+  .gw-providers > div { background: var(--panel); }
+  /* Keep the engravings and brief glints inside the panel, clear of the
+     window controls, the utility buttons and the outer gutter. */
+  .gw-backdrop {
+    position: absolute;
+    z-index: 0;
+    inset: var(--gw-bar-height) var(--space-2) var(--space-2);
+    overflow: clip;
+    border-radius: var(--radius-xl);
+    pointer-events: none;
+  }
+  .gw-plate {
+    z-index: 0;
+    opacity: .14;
+    max-width: 21vw;
+    max-height: 33vh;
+    mask-size: contain;
+  }
+  .gw-plate--scrolls { top: var(--space-1); }
+  .gw-plate--lab { bottom: var(--space-2); right: var(--space-2); }
+  .gw-plate--microscope { bottom: var(--space-2); }
+  .gw-step--welcome { position: relative; }
+  .gw-beats { margin-top: var(--space-6); gap: var(--space-5); }
+  .gw-beat { padding: var(--space-3); }
+  .gw-beat-title { font: var(--title); }
+  .gw-demo-phone, .gw-demo-sheet, .gw-demo-row { background-color: var(--row); }
+  .gw-demo-phone, .gw-demo-sheet { border-radius: var(--radius-xl); }
+  .gw-demo-row { border-radius: var(--radius-md); }
+  .gw-beat-body { font: var(--body); }
+  .gw-step--topics, .gw-step--subtopics { width: min(52rem, 100%); }
+  .gw-areas { gap: var(--space-2); }
+  .gw-subtopics .gw-areas { margin-top: var(--space-2); }
+  .gw-area {
+    padding: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+    background: var(--row);
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    min-height: 48px;
+    scroll-margin-block: var(--space-1);
+  }
+  .gw-area-icon {
+    background-color: color-mix(in srgb, var(--area-accent) 9%, var(--panel));
+    border-radius: var(--radius-md);
+  }
+  .gw-area-icon svg { width: 16px; height: 16px; }
+  .gw-area-name { font: 500 .8125rem/1.36 var(--font-body); }
+  .gw-area-box { width: 16px; height: 16px; border-radius: var(--radius-sm); }
+  .gw-area[data-pressed] { border-color: var(--border-default); background: var(--inset); box-shadow: none; }
+  .gw-area[data-pressed] .gw-area-box { border-color: var(--ink-follow); background: var(--ink-follow); }
+  .gw-subtopics-title { font: var(--section); text-transform: none; }
+  .gw-more { font: var(--control); min-height: 1.75rem; }
+  .gw-preference-note { font: var(--caption); }
+  .gw-level, .gw-digest-optin {
+    border: 1px solid transparent;
+    background: var(--row);
+    border-radius: var(--radius-lg);
+    padding: var(--space-4);
+  }
+  /* The label is clickable throughout. The radio also gets a 24px
+     keyboard and pointer target around its 16px mark. */
+  .gw-level input {
+    display: grid;
+    place-items: center;
+    top: var(--space-3);
+    right: var(--space-3);
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .gw-level input::before {
+    content: '';
+    width: 1rem;
+    height: 1rem;
+    border: 1.5px solid var(--text-secondary);
+    border-radius: var(--radius-full);
+  }
+  .gw-level input:checked::before {
+    border-color: var(--text-primary);
+    background-color: var(--text-primary);
+    box-shadow: inset 0 0 0 3px var(--panel);
+  }
+  @media (forced-colors: active) {
+    .gw-level input { appearance: auto; }
+    .gw-level input::before { content: none; }
+  }
+  .gw-level:has(input:checked), .gw-digest-optin[data-checked] {
+    background: var(--inset);
+    border-color: var(--border-default);
+    box-shadow: none;
+  }
+  .gw-digest-optin [role='switch'] { height: 1.375rem; }
+  .gw-digest-optin [role='switch']:not([data-checked]) { border-color: var(--text-tertiary); }
+  .gw-level strong, .gw-digest-optin strong { font: var(--section); }
+  .gw-level > span, .gw-digest-optin-text span { font: var(--caption); }
+  .gw-university-field label { font: var(--control); text-transform: none; }
+  .gw-university-field input { height: 2.25rem; min-height: 2.25rem; background: var(--row); font: var(--body); }
+  .gw-step--university .gw-title { max-width: 100%; }
+  @media (hover: hover) and (pointer: fine) {
+    .gw-bar-button:hover, .gw-sign-in:hover { background-color: var(--selected); color: var(--text-primary); }
+    .btn-engraved:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-primary) 90%, var(--panel)); }
+    .gw-cta button:not(.btn-engraved, [data-disabled]):hover,
+    .gw-area:not([data-pressed]):hover, .gw-level:hover, .gw-digest-optin:hover { background: var(--row-hover); }
+  }
+  @media (max-width: 860px) {
+    .gw-plate { opacity: .08; }
+    .gw-beats { gap: var(--space-2); }
+    .gw-beat { padding-inline: var(--space-1); }
+  }
+  @media (min-width: 641px) and (max-width: 860px), (min-width: 641px) and (max-height: 740px) {
+    .gw-beat-demo { margin-bottom: var(--space-2); height: 150px; }
+    .gw-beat-demo > .gw-demo { zoom: .78; }
+  }
+  @media (max-width: 640px) {
+    .gw-title { font-size: 1.5rem; }
+    .gw-plate { display: none; }
+    .gw-beat { flex: auto; gap: var(--space-3); padding: var(--space-2) 0; }
+    .gw-beat + .gw-beat { border-top: var(--seam); padding-top: var(--space-4); }
+    .gw-beat-demo { height: 6rem; margin-bottom: 0; border-radius: var(--radius-xl); background: var(--row); }
+    .gw-beat-demo :is(.gw-demo-phone, .gw-demo-sheet, .gw-demo-row) { background-color: var(--panel); }
+    .gw-beat-title { font: var(--section); }
+    .gw-beat-body { max-width: none; }
+    .gw-level { padding-right: var(--space-12); }
+    .gw-levels { gap: var(--space-2); }
+  }
+  @media (max-width: 480px) {
+    .gw-areas { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .gw-area { min-height: 2.5rem; padding: 6px var(--space-2); }
+    .gw-actions { gap: var(--space-2); }
+    .gw-action-slot { flex-basis: 2rem; }
+  }
+  @media (max-height: 34rem) {
+    --gw-bar-height: calc(var(--inset-top) + 36px);
+    .gw-bar { padding-bottom: var(--space-1); }
+    .gw-stage { padding-top: var(--space-3); }
+    .gw-foot { gap: var(--space-1); padding-block: var(--space-2); }
+    .gw-title { font-size: 1.375rem; }
+    .gw-kicker:has(.petri) { margin-bottom: var(--space-2); }
+    .gw-step--welcome .gw-title { font-size: 1.875rem; margin-bottom: var(--space-2); }
+    .gw-step--welcome .gw-lede { font: var(--body); margin-bottom: var(--space-4); }
+    .gw-beats, .gw-areas, .gw-subtopics { margin-top: var(--space-3); }
+    .gw-level { padding-block: var(--space-3); }
+  }
+  @media (max-height: 26rem) {
+    .gw-kicker:has(.petri) { display: none; }
+    .gw-step--welcome .gw-title { font-size: 1.625rem; }
+    .gw-digest-optin { margin-top: var(--space-2); padding-block: var(--space-2); }
+    .gw-digest-optin-text { gap: var(--space-1); }
+    .gw-stage { padding-top: var(--space-2); }
+    .gw-step--welcome .gw-lede { margin-bottom: var(--space-3); }
+    .gw-university-field { margin-top: var(--space-2); }
+  }
+}
+:root[data-platform='macos'] .gw--landing .gw-stage {
+  border-radius: var(--radius-xl);
+  padding-bottom: calc(6rem + var(--gw-provider-note));
 }

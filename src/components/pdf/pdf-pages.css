@@ -4,14 +4,25 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
   padding: var(--space-2) var(--space-2) calc(var(--space-6) + env(safe-area-inset-bottom));
   background: var(--bg-secondary);
+}
+
+/* The pages' column, as wide as the zoom makes it (pdf-pages.tsx sets its width; fitted, it is the
+   scroller's). Narrower than the scroller it is centred; wider, its auto margins come to nothing
+   and it overflows to the right only, so its left edge can still be scrolled to. */
+.pdf-pages-sheet {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  margin-inline: auto;
 }
 
 .pdf-pages:focus-visible {
@@ -19,17 +30,40 @@
   outline-offset: -2px;
 }
 
-/* A page is white paper whichever theme the app is in: the PDF draws its own
-   ink, usually black, and assumes a white sheet under it. */
+.pdf-pages-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--bg-secondary);
+  pointer-events: none;
+}
+
+/* A drawn page is white paper whichever theme the app is in: the PDF draws its
+   own ink, usually black, and assumes a white sheet under it. A page not drawn
+   yet, or let go far from the screen, is the theme's paper, so scrolling past
+   it in the dark theme does not flash white sheets. */
 .pdf-page {
   position: relative;
   flex-shrink: 0;
   width: 100%;
-  background: #fff;
+  background: var(--bg-card);
   box-shadow: var(--shadow-sm);
   /* pdf.js sizes the text layer with these (setLayerDimensions). */
   --scale-round-x: 1px;
   --scale-round-y: 1px;
+}
+.pdf-page[data-drawn] { background: #fff; }
+
+/* Only rendered pages fade in. A long document can have hundreds of empty page boxes. */
+.pdf-pages[data-arrive] .pdf-page[data-drawn] { animation: pdfPagesArrive var(--motion-base) var(--ease-out) backwards; }
+@keyframes pdfPagesArrive { from { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) {
+  .pdf-pages[data-arrive] .pdf-page[data-drawn] { animation-duration: 120ms; animation-timing-function: linear; }
+}
+
+.pdf-page-surface {
+  position: absolute;
+  inset: 0;
 }
 
 .pdf-page-canvas {
@@ -37,12 +71,38 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  transition: opacity 0.2s ease;
 }
 
 .pdf-page-canvas.is-drawn {
   opacity: 1;
 }
+
+.pdf-page-detail {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* The highlights over a page (pdf-marks.ts), in the bands and the ink the text has. They tint the
+   paper and leave the print as dark as it was. The page is white in both themes, so the washes and
+   the inks are the light ones in both. */
+.pdf-marks {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: clip;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+  --brand-yellow-soft: #ffeb9e;
+  --accent-teal: #0f766e;
+  --accent-teal-soft: #bfe5e0;
+  --accent-sky: #0369a1;
+  --accent-sky-soft: #c2e0f2;
+  --accent-violet: #6d28d9;
+  --accent-violet-soft: #ded0fb;
+  --accent-rose: #be123c;
+  --accent-rose-soft: #f8cdd7;
+}
+.pdf-page:not([data-drawn]) .pdf-marks { visibility: hidden; }
 
 /* pdf.js's own text-layer rules (web/pdf_viewer.css), trimmed to what a
    reading view uses: transparent text laid exactly over the drawing, so it can
@@ -95,10 +155,4 @@
 
 .pdf-page .textLayer br::selection {
   background: transparent;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pdf-page-canvas {
-    transition: none;
-  }
 }

@@ -89,3 +89,11 @@ test('every supported target outside the Latin script gets the larger output lim
     .sort();
   assert.deepEqual(extended, ['ar', 'bn', 'fa', 'he', 'hi', 'ja', 'ko', 'ru', 'uk', 'ur', 'zh-Hans', 'zh-Hant']);
 });
+
+test('reading-warning classification does not relax translation eligibility', () => {
+  const metadataOnly: FullText = { ...doc, conversionErrors: 3, readingIssues: [] };
+  assert.equal(planFullPaperTranslation(metadataOnly), null);
+  const missingFigure: FullText = { ...doc, conversionErrors: 1, readingIssues: [{ kind: 'figure', target: 'S1.F2' }] };
+  assert.equal(planFullPaperTranslation(missingFigure), null);
+  assert.ok(planFullPaperTranslation({ ...doc, readingIssues: [] }));
+});

@@ -1,6 +1,7 @@
 import type { Paper } from '../models/paper.ts';
 
-import type { InteractionDocumentData } from '../utils/interaction-profile.ts';
+import { isPlaceholderPaperTitle } from '../utils/paper-display-title.ts';
+import type { InteractionDocument, InteractionDocumentData } from '../utils/interaction-profile.ts';
 
 import { readStoredClassification, withJournalOf, withPublicationEvidenceOf } from '../models/paper.ts';
 import { readStoredStudyType } from '../models/paper-evidence.ts';
@@ -128,10 +129,13 @@ export function libraryAfterLoad(
   entries: Record<string, LibraryEntry>,
   papers: Record<string, Partial<Paper>>,
 ) {
-  const next = { ...entries, ...current };
+  const next = { ...entries };
   for (const [id, entry] of Object.entries(current)) {
-    const paper = withPublicationEvidenceOf(entry.paper, papers[id] ?? entries[id]?.paper);
-    if (paper !== entry.paper) next[id] = { ...entry, paper };
+    // An early row can be marked read before its note and Read later flag
+    // arrive. Preserve local changes, including explicit clears.
+    const stored = entries[id];
+    const paper = withPublicationEvidenceOf(entry.paper, papers[id] ?? stored?.paper);
+    next[id] = stored || paper !== entry.paper ? { ...stored, ...entry, paper } : entry;
   }
   return next;
 }
@@ -192,4 +196,39 @@ export function readInteractionPaper(id: string, record: InteractionDocumentData
   return copy
     ? { ...copy, studyType: readStoredStudyType(copy), ...readStoredClassification({ ...copy, id }) }
     : copyOfRecordWithoutCopy(id, record);
+}
+
+export function mergeLibraryRecords(
+  current: LibraryState, beforeRead: LibraryState, records: InteractionDocument[],
+  source: { readLaterEdits: ReadonlySet<string> } | 'sample' | 'sampleAfterReadLater' | 'cache' | 'desktopCache',
+) {
+  const library: Library = {};
+  const papers: LibraryState['libraryPapers'] = {};
+  for (const { id, data } of records) {
+    const paper = readInteractionPaper(id, data);
+    // Likes and saves can supply a title even when they carry no reading marks.
+    if (!isPlaceholderPaperTitle(paper.title, id)) papers[id] = paper;
+    if (!(data.read || data.readLater || data.note || data.tags?.length)) continue;
+    library[id] = {
+      paperId: id, paper, readLater: source !== 'sampleAfterReadLater' && Boolean(data.readLater),
+      readAt: data.readAt || (data.read ? data.timestamp : null),
+      note: data.note || '', tags: Array.isArray(data.tags) ? data.tags : [],
+      updatedAt: data.libraryUpdatedAt || data.timestamp || null,
+    };
+  }
+  const merged = libraryAfterRead(current, beforeRead, source === 'desktopCache' ? {} : library,
+    papers, source === 'cache' || source === 'desktopCache');
+  if (typeof source === 'object') {
+    // The full query supersedes sampled marks. A local save or removal can still be in flight.
+    for (const [id, entry] of Object.entries(current.personalLibrary)) {
+      if (source.readLaterEdits.has(id)) continue;
+      const saved = library[id];
+      if (saved && !entry.readLater && entry.updatedAt === beforeRead.personalLibrary[id]?.updatedAt) {
+        merged.personalLibrary[id] = { ...merged.personalLibrary[id], readLater: true, updatedAt: saved.updatedAt };
+      } else if (Boolean(saved) !== Boolean(entry.readLater)) {
+        merged.personalLibrary[id] = { ...merged.personalLibrary[id], readLater: Boolean(saved) };
+      }
+    }
+  }
+  return merged;
 }

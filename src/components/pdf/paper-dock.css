@@ -1,13 +1,20 @@
-/* The shadow is the container's, so it follows the card while it is clipped to the bar. */
+/* While the card is out (or a timeline tip over the bar), the shadow is the
+   container's, so it follows the card while it is clipped to the bar. With the bar
+   alone, an opaque rounded box, the same shadow is the bar's own: a filter over the
+   scrolling text made WebKit paint the text nearly twice as slowly. */
 .pdf-dock-root {
   position: absolute;
   bottom: max(var(--space-5), env(safe-area-inset-bottom));
   left: 50%;
   z-index: 2;
   translate: -50% 0;
+}
+.pdf-dock-root:has(.pdf-info-positioner:not([hidden]), .rd-listen-tip) {
   filter: drop-shadow(0 6px 18px color-mix(in srgb, var(--text-primary) 14%, transparent));
 }
-[data-theme="dark"] .pdf-dock-root { filter: none; }
+/* The dark theme has no shadow, the card out or not. */
+[data-theme="dark"] .pdf-dock-root,
+[data-theme="dark"] .pdf-dock-root:has(.pdf-info-positioner:not([hidden]), .rd-listen-tip) { filter: none; }
 @media (max-width: 767px), (max-height: 500px) {
   .pdf-dock-root { transition: translate 220ms var(--ease-out-expo), opacity 150ms linear; }
   .pdf-dock-root[data-stowed]:not(:focus-within) { translate: -50% calc(100% + var(--space-8)); opacity: 0; pointer-events: none; }
@@ -26,8 +33,11 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xl);
   background: var(--bg-card);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--text-primary) 14%, transparent);
   transition: border-color 150ms ease;
 }
+.pdf-dock-root:has(.pdf-info-positioner:not([hidden]), .rd-listen-tip) .pdf-dock,
+[data-theme="dark"] .pdf-dock { box-shadow: none; }
 /* Open, the bar sits inside the card, whose ground it shares: it draws none of
    its own, so the card's border runs unbroken under it. */
 .pdf-dock[data-info-open] { border-color: transparent; background: transparent; }
@@ -39,7 +49,16 @@
 .pdf-dock-toggle[data-pressed] { background: transparent; color: var(--text-primary); box-shadow: none; font-weight: var(--fw-medium); }
 .pdf-dock-toggle:not([data-pressed]) { color: var(--text-tertiary); }
 
+@media (hover: hover) and (pointer: fine) {
+  :root[data-platform='macos'] .pdf-dock-notes:hover {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+  }
+}
+
 .pdf-info-positioner { z-index: 0; }
+/* The Mac app's More actions menu (feed/paper-menu.tsx) opens over the viewer, which sits above the menus' own layer. */
+.pdf-menu-positioner { z-index: 12110; }
 .pdf-info {
   width: max(var(--dock-w, 0px), min(440px, calc(100vw - 2 * var(--space-4))));
   padding: var(--space-2) var(--space-2) calc(var(--dock-h, 50px) + var(--space-2));

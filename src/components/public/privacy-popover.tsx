@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowUpRight, ShieldCheck } from '@phosphor-icons/react';
+import { ShieldCheck } from '@phosphor-icons/react';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { cn } from '../../lib/utils.ts';
 import { ANALYTICS_CONSENT } from '../../services/analytics-service.ts';
@@ -85,7 +86,7 @@ export default function PrivacyPopover({ className = ICON_BUTTON }) {
           className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'privacy-popover-policy')}
         >
           {COPY.policy}
-          <ArrowUpRight size={14} aria-hidden="true" />
+          <ExternalLinkIcon diagonal size={14} aria-hidden="true" />
           <span className="visually-hidden">{COPY.newTab}</span>
         </a>
       </PopoverContent>

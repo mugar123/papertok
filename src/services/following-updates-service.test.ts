@@ -1,12 +1,75 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { withStubbedFetch } from '../test-support/deadline-harness.ts';
 import { CACHE } from './open-aire-service.ts';
+import { openAlexClient } from './open-alex-client.ts';
 import { fetchFollowingUpdates, orderFollowsForRefresh } from './following-updates-service.ts';
+import type { OpenAlexWork } from './adapters/open-alex-types.ts';
 import type { Paper } from '../models/paper.ts';
 import type { FollowEntity } from '../utils/following.ts';
+import { followingRefreshPlan } from '../utils/following-updates.ts';
 
 const emptyOpenAire = () => Response.json({ header: { numFound: 0 }, results: [] });
+
+function serveSyntheticWorks(t: TestContext, results: OpenAlexWork[]) {
+  const requests: string[] = [];
+  const previous = openAlexClient.fetchImpl;
+  t.after(() => { openAlexClient.fetchImpl = previous; });
+  openAlexClient.fetchImpl = async url => {
+    const params = new URL(String(url)).searchParams;
+    requests.push([params.get('filter'), params.get('sort'), params.get('page')].join(' '));
+    return Response.json({ meta: { count: results.length }, results });
+  };
+  return requests;
+}
+
+test('a journal credits only primary articles and reviews, before taking its five newest papers', async t => {
+  const journal: FollowEntity = { type: 'journal', canonicalId: 'S800001', displayName: 'Research Letters' };
+  const source = { id: 'https://openalex.org/S800001', type: 'journal', display_name: journal.displayName };
+  const work = (id: number, type = 'article') => ({
+    id: `https://openalex.org/W${id}`, title: `Study ${id}`, type,
+    publication_date: `2026-08-${String(id).padStart(2, '0')}`, primary_location: { source },
+  });
+  const requests = serveSyntheticWorks(t, [
+    { ...work(12), is_retracted: true },
+    { ...work(11), doi: 'https://doi.org/10.1038/162006a0' },
+    { ...work(10), primary_location: { source: { ...source, type: 'repository' } } },
+    { ...work(9), primary_location: { source: { ...source, id: 'https://openalex.org/S800002' } }, locations: [{ source }] },
+    work(8, 'editorial'), { ...work(7), primary_location: null }, work(6, 'review'),
+    work(5), work(4), work(3), work(2), work(1),
+  ]);
+  const now = Date.parse('2026-08-10');
+  const recent = await fetchFollowingUpdates([journal], { now });
+  assert.deepEqual(recent.papers.map(paper => paper.id), ['W6', 'W5', 'W4', 'W3', 'W2']);
+  assert.deepEqual(recent.papers[0]._followedEntityMatches, [{ ...journal, source: undefined, externalIds: {}, metadata: {} }]);
+  const shorter = await fetchFollowingUpdates([journal], { now, maxAgeDays: 5 });
+  assert.deepEqual(shorter.papers.map(paper => paper.id), ['W6', 'W5']);
+  assert.deepEqual(requests, ['locations.source.id:S800001 publication_date:desc 1']);
+});
+
+test('a journal and an author sharing a paper keep both credits and a single card', async t => {
+  const journal: FollowEntity = { type: 'journal', canonicalId: 'S800003', displayName: 'Research Letters' };
+  const author: FollowEntity = { type: 'author', canonicalId: 'A800004', displayName: 'Ada' };
+  serveSyntheticWorks(t, [{
+    id: 'https://openalex.org/W800005', doi: 'https://doi.org/10.1000/shared', title: 'Shared study',
+    publication_date: '2026-08-03', type: 'article',
+    authorships: [{ author: { display_name: 'Ada', id: 'https://openalex.org/A800004' } }],
+    primary_location: { source: { id: 'https://openalex.org/S800003', type: 'journal', display_name: 'Research Letters' } },
+  }]);
+  const result = await fetchFollowingUpdates([author, journal], { now: Date.parse('2026-08-10') });
+  assert.deepEqual(result.papers.map(paper => paper.doi), ['10.1000/shared']);
+  assert.deepEqual(result.papers[0]._followedEntityMatches?.map(row => typeof row === 'string' ? row : row.canonicalId).sort(), ['A800004', 'S800003']);
+});
+
+test('an invalid journal id or a listed working-paper series cannot start a publication lookup', async t => {
+  const requests = serveSyntheticWorks(t, []);
+  const result = await fetchFollowingUpdates(['Research Letters', 'A123', 'S4210171147'].map((canonicalId): FollowEntity => ({
+    type: 'journal', canonicalId, displayName: 'Research Letters',
+  })));
+  assert.deepEqual(requests, []);
+  assert.deepEqual(result.papers, []);
+  assert.equal(result.checkedEntities, 3);
+});
 
 /** Runs one project follow through the real chain and returns the URLs it asked for. */
 async function urlsForProjectFollow(follow: Partial<FollowEntity> & Pick<FollowEntity, 'canonicalId'>) {
@@ -79,6 +142,48 @@ test('a refresh asks for the first 40 follows, the OpenAlex ones first', async (
   assert.equal(asked.includes('T109') || asked.includes('T110'), false, 'the 41st and 42nd follows are not asked for');
   assert.equal(result.checkedEntities, 40);
   assert.deepEqual(orderFollowsForRefresh([{ type: 'author', canonicalId: 'ada lovelace', displayName: 'Ada Lovelace' }, follows[25]]).map(follow => follow.type), ['institution', 'author']);
+});
+
+test('journal lookups start before name searches but stay within the first forty follows', async () => {
+  const follows: FollowEntity[] = Array.from({ length: 39 }, (_, i) => ({ type: 'author', canonicalId: `legacy:${i}`, displayName: `Author ${i}` }));
+  const asked: string[] = [];
+  const result = await fetchFollowingUpdates([
+    ...follows,
+    { type: 'journal', canonicalId: 'S800006', displayName: 'Research Letters' },
+    { type: 'journal', canonicalId: 'S800007', displayName: 'New Science' },
+  ], {
+    fetchUpdatesForFollow: async follow => { asked.push(follow.canonicalId); return []; },
+  });
+  assert.equal(asked[0], 'S800006');
+  assert.equal(asked.includes('S800007'), false);
+  assert.equal(result.checkedEntities, 40);
+  assert.equal(result.totalEntities, 41);
+});
+
+test('a journal added after forty follows gets a turn immediately, and old papers stay through the rotation', async () => {
+  const authors = Array.from({ length: 40 }, (_, i): FollowEntity => ({
+    type: 'author', canonicalId: 'A' + i, displayName: 'Author ' + i,
+  }));
+  const journal: FollowEntity = { type: 'journal', canonicalId: 'S800007', displayName: 'New Science' };
+  const all = [...authors, journal];
+  const now = Date.parse('2026-08-10');
+  const first = followingRefreshPlan(all);
+  const checked = new Set<string>();
+  const fetchUpdatesForFollow = async (item: FollowEntity) => {
+    checked.add(item.canonicalId);
+    return item.type === 'journal' ? [{ id: 'W111', title: 'Recent paper', published: '2026-08-02' } as Paper] : [];
+  };
+  const recent = await fetchFollowingUpdates(first.ordered, { now, fetchUpdatesForFollow });
+  assert.ok(checked.has(journal.canonicalId));
+  assert.equal(checked.size, 40);
+  assert.equal(recent.papers[0].id, 'W111');
+  const next = followingRefreshPlan(all, () => first.nextOrder);
+  const again = await fetchFollowingUpdates(next.ordered, { now, previous: recent.papers, fetchUpdatesForFollow });
+  assert.equal(checked.size, 41);
+  assert.equal(again.papers[0].id, 'W111');
+  const removed = followingRefreshPlan(authors, () => next.nextOrder);
+  const final = await fetchFollowingUpdates(removed.ordered, { now, previous: recent.papers, fetchUpdatesForFollow });
+  assert.deepEqual(final.papers, []);
 });
 
 test('counts a failed topic independently and returns successful topic updates', async () => {

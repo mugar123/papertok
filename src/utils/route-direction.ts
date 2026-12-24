@@ -34,7 +34,7 @@ export function directionForNavigationType(navigationType: string|null, { histor
 }
 
 /**
- * The direction of the current entry, from the history index alone.
+ * The history index supplies direction when the router reports a pop.
  *
  * React Router 7.18 reported POP for every navigation here — measured on the
  * tab bar under the HashRouter this app mounted until 2026-09-18: a NavLink
@@ -59,6 +59,13 @@ const historyDirectionMemory: { index?: number; direction?: number } = {};
 
 export function directionForHistoryIndex(historyIndex: number | null | undefined, memory = historyDirectionMemory, navigationType: string | null = null) {
   if (typeof historyIndex !== 'number') return directionForNavigationType(navigationType);
+  // Closing a desktop reader can pop its entry without a route render.
+  // The next push can reuse that index, even after a Back from a profile.
+  if (navigationType === 'PUSH') {
+    memory.index = historyIndex;
+    memory.direction = 1;
+    return memory.direction;
+  }
   if (memory.index === historyIndex) return memory.direction;
   const direction = typeof memory.index === 'number'
     ? Math.sign(historyIndex - memory.index)

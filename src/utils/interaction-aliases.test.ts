@@ -56,6 +56,6 @@ test('a card reads its like and save under the id the marks live under, so a fav
   const idFor = (paper: Parameters<typeof resolveInteractionId>[0]) => resolveInteractionId(paper, index, id => marks.liked.has(id) || marks.saved.has(id));
   const shared = { id: 'b2c7e1d3f4a5968778695a4b3c2d1e0f9a8b7c6d', doi: '10.1103/PhysRevApplied.2.064003' };
 
-  assert.deepEqual(interactionMarksOf(shared, marks, idFor), { isLiked: true, isSaved: true, isRead: false });
-  assert.deepEqual(interactionMarksOf({ id: 'openalex:W1', doi: '10.1/never' }, marks, idFor), { isLiked: false, isSaved: false, isRead: false });
+  assert.deepEqual(interactionMarksOf(shared, marks, idFor), { saveIdentity: 'openalex:W77', isLiked: true, isSaved: true, isRead: false });
+  assert.deepEqual(interactionMarksOf({ id: 'openalex:W1', doi: '10.1/never' }, marks, idFor), { saveIdentity: 'openalex:W1', isLiked: false, isSaved: false, isRead: false });
 });

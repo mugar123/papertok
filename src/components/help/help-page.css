@@ -110,3 +110,41 @@
     row-gap: var(--space-1);
   }
 }
+
+:root[data-platform='macos'] .help-page {
+  .help-legend {
+    padding: var(--space-4);
+    color: var(--text-primary);
+    border: var(--seam);
+    border-radius: var(--radius-xl);
+    background: var(--row);
+  }
+  .help-legend dd { font: var(--body); }
+  .help-legend > div { grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); }
+  .help-row:not(.help-row--plain) { grid-template-columns: 2rem minmax(0, 1fr); }
+  .help-icon {
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--radius-md);
+    background-color: var(--inset);
+    border: 0;
+    svg { width: 1.125rem; height: 1.125rem; }
+  }
+  .help-row .settings-row-content > p:not(.help-stamps) {
+    font: 400 var(--fs-sm)/1.6 var(--font-body);
+    text-wrap: pretty;
+  }
+  .help-row .help-stamps { line-height: 1.3; }
+  @media (max-width: 640px) {
+    .help-legend > div { grid-template-columns: minmax(0, 1fr); }
+    .help-legend { padding: var(--space-3); }
+  }
+}
+
+:root[data-platform='macos'] .settings-page.help-page--bare {
+  padding-top: calc(var(--inset-top) + var(--edge));
+  .settings-heading { margin-bottom: var(--space-6); }
+  .settings-heading h1 { font: var(--display); letter-spacing: -.035em; }
+  .settings-heading p { font: var(--body); }
+  .help-content > .settings-section:first-child .settings-section-heading h2 { font: 560 1.125rem/1.35 var(--font-body); letter-spacing: -.02em; }
+}

@@ -1,5 +1,5 @@
 import type { AnimationEvent, MouseEvent, PointerEvent, RefObject } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Menu } from '@base-ui/react/menu';
 import { useReducedMotion } from 'framer-motion';
@@ -13,18 +13,23 @@ import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import { useFeedTabs } from '../../hooks/use-feed-tabs.ts';
 import type { Icon } from '@phosphor-icons/react';
 import type { FeedTabEntry, FeedTabKey } from '../../utils/feed-tabs.ts';
-import { CaretDown, Check, ClockCounterClockwise, MagnifyingGlass, Plus, Stack, UserCheck } from '@phosphor-icons/react';
-import { customFeedIdFromPath } from '../../utils/feed-tabs.ts';
+import { ArrowUUpLeft, CaretDown, Check, ClockCounterClockwise, Intersect, MagnifyingGlass, Plus, Stack, UserCheck } from '@phosphor-icons/react';
+import { customFeedIdFromPath, FEED_TABS } from '../../utils/feed-tabs.ts';
+import DesktopTitlebar from './desktop-titlebar.tsx';
+import { PRIVATE_LIST_IDS } from '../lists/mac-library-model.ts';
 import AccountMenu from './account-menu.tsx';
 import RailMenu from '../feed/rail-menu.tsx';
 import FeedTabMenu from '../custom-feeds/feed-tab-menu.tsx';
 import { holdOutcome } from '../../utils/feed-tab-menu.ts';
 import { DrawerClose } from '../ui/drawer.tsx';
-import { shouldOpenSearchOnSlash } from './search-shortcut.ts';
+import { IS_MAC, searchShortcutTarget } from './search-shortcut.ts';
+import { DesktopNavigationContext } from '../../context/desktop-navigation-context.ts';
+import { SettingsToolbarTabs } from '../settings/settings-pages-nav.tsx';
+import { SETTINGS_PAGES, settingsPageAt } from '../settings/settings-pages.ts';
+import { Button } from '../ui/button.tsx';
+import { useSimilarFeedState } from '../../hooks/use-similar-feed.ts';
+import { useReaderReturn } from '../../hooks/use-reader-return.ts';
 
-// The palette's chord is shown the way this keyboard spells it (search-shortcut.ts takes both).
-const IS_MAC = typeof navigator !== 'undefined'
-  && /mac|iphone|ipad/i.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || '');
 import './navbar.css';
 
 /**
@@ -55,7 +60,7 @@ import './navbar.css';
  * (feed-tab-menu.tsx), so the line holds links alone and each is measured by
  * its own box.
  */
-function useActiveTabRule(rowRef: RefObject<HTMLDivElement | null>, tab: string, tabs: readonly FeedTabEntry[]) {
+function useActiveTabRule(rowRef: RefObject<HTMLElement | null>, tab: string, tabs: readonly unknown[]) {
   const [rule, setRule] = useState({ transform: '', measured: false });
 
   useLayoutEffect(() => {
@@ -94,7 +99,7 @@ function tabLink(row: HTMLElement, tab: string) {
  * those ends, and only those: an end with nothing past it stays sharp.
  * Re-read on scroll and whenever the row or a tab changes size.
  */
-function useScrollLineEdges(rowRef: RefObject<HTMLDivElement | null>, tabs: readonly FeedTabEntry[]) {
+function useScrollLineEdges(rowRef: RefObject<HTMLElement | null>, tabs: readonly FeedTabEntry[]) {
   const [edges, setEdges] = useState({ start: false, end: false });
 
   useLayoutEffect(() => {
@@ -128,7 +133,7 @@ function useScrollLineEdges(rowRef: RefObject<HTMLDivElement | null>, tabs: read
  * (`lineScrollEvent`) or stops (`scrollend`). A finger that touches the line
  * meanwhile takes it over, so from that press on every event counts again.
  */
-function useLineScrollClock(rowRef: RefObject<HTMLDivElement | null>) {
+function useLineScrollClock(rowRef: RefObject<HTMLElement | null>) {
   const lastScrollAtRef = useRef(-Infinity);
   const revealToRef = useRef<number | null>(null);
 
@@ -169,7 +174,7 @@ function useLineScrollClock(rowRef: RefObject<HTMLDivElement | null>) {
  * Where it heads goes in `revealToRef`, so the scroll clock knows the events
  * that follow are the line's own.
  */
-function useRevealActiveTab(rowRef: RefObject<HTMLDivElement | null>, tab: string, tabs: readonly FeedTabEntry[], revealToRef: RefObject<number | null>) {
+function useRevealActiveTab(rowRef: RefObject<HTMLElement | null>, tab: string, tabs: readonly FeedTabEntry[], revealToRef: RefObject<number | null>) {
   const reduceMotion = useReducedMotion();
   const revealedRef = useRef<{ tab: string; left: number; width: number } | null>(null);
 
@@ -326,8 +331,15 @@ function useSearchFieldResize(fieldRef: RefObject<HTMLElement | null>, onSearchP
   }, [fieldRef, onSearchPage]);
 }
 
-export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void }) {
-  const { user } = useAuth();
+/**
+ * `shell`: the Mac app, where desktop-sidebar.tsx holds the mark, search and
+ * account, and this bar is the toolbar over the page. It keeps the feed tabs
+ * on a feed and the search page's field on /search, and is empty elsewhere.
+ * All of it is the window's drag region, which moves the window and zooms it
+ * on a double click; its tabs and buttons stay clickable.
+ */
+export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot, onToolbarSlot, onReaderToolbar, shell = false }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void; onToolbarSlot?: (node: HTMLDivElement | null) => void; onReaderToolbar?: (node: HTMLDivElement | null) => void; shell?: boolean }) {
+  const { user, loading } = useAuth();
   const [arriving, setArriving] = useState(() => !navbarHasArrived);
   const handleArrived = (event: AnimationEvent<HTMLElement>) => {
     // Children animate too (the preferences sheet, the search state); only
@@ -345,8 +357,12 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   const tabs = useFeedTabs();
   const navigate = useNavigate();
   const location = useLocation();
+  const backToPaper = useReaderReturn();
   const pathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '');
   const onSearchPage = pathname === '/search';
+  const listToolbar = pathname === '/lists'
+    || (pathname.startsWith('/lists/') && !backToPaper && !location.state?.fromAgent
+      && !PRIVATE_LIST_IDS.has(pathname.slice('/lists/'.length)));
   const searchFieldRef = useRef<HTMLElement | null>(null);
   const attachSearchField = useCallback((node: HTMLElement | null) => {
     searchFieldRef.current = node;
@@ -357,17 +373,18 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   }, [onSearchSlot]);
   useSearchFieldResize(searchFieldRef, onSearchPage);
 
+  const desktopNavigation = useContext(DesktopNavigationContext);
   useEffect(() => {
+    if (loading) return;
     const handleShortcut = (event: KeyboardEvent) => {
-      // Bound on `window`, so a modal dialog's inertness does not filter it:
-      // the guard has to be asked explicitly (search-shortcut.ts).
-      if (onSearchPage || !shouldOpenSearchOnSlash(event, document)) return;
+      if (searchShortcutTarget(event, document, shell, onSearchPage) !== 'palette') return;
       event.preventDefault();
+      desktopNavigation?.confirmCard();
       onOpenSearch();
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [onOpenSearch, onSearchPage]);
+  }, [desktopNavigation, loading, onOpenSearch, onSearchPage, shell]);
 
   // Which tab is current is the pathname, and nothing else. This used to also
   // require `feedMode === 'top'`, from a time when this feed had more than one
@@ -385,7 +402,10 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   // tabs in the same list, and the same holds for them: a feed's tab is
   // current when the pathname is its `/feeds/<id>`.
   const activeTab = tabs.find(tab => tab.path === pathname)?.key ?? '';
-  const linksRef = useRef<HTMLDivElement | null>(null);
+  const linksRef = useRef<HTMLElement | null>(null);
+  const attachLinks = useCallback((node: HTMLElement | null) => { linksRef.current = node; }, []);
+  const pagesRef = useRef<HTMLElement | null>(null);
+  const attachPages = useCallback((node: HTMLElement | null) => { pagesRef.current = node; }, []);
   /**
    * The press is remembered only to decide, on `pointerup`, whether the finger
    * lifted on the tab it pressed.
@@ -411,12 +431,23 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
     const scrollLeft = linksRef.current?.scrollLeft ?? 0;
     touchRef.current = { tab: tab.key, x: event.clientX, y: event.clientY, at: Date.now(), scrollLeft };
   };
+  // In the Mac app the Similar feed is a tab of its own while it is open: the
+  // yellow rule leaves For you for it, and comes back as it folds away.
+  const similarState = useSimilarFeedState();
+  const similar = shell ? similarState?.similar ?? null : null;
+  const similarShown = Boolean(similar && !similar.closing);
   /**
    * For you starts from its top mode; pressing the tab you are already on
    * reloads its feed. Most recent and the reader's feeds are asked through
-   * `requestRefresh`, by their tab key.
+   * `requestRefresh`, by their tab key. Over the Similar feed, the tab of the
+   * feed under it is the way back to that feed, as Return to feed is; any
+   * other tab leaves both (the layer goes with the page it was opened on).
    */
   const chooseTab = (tab: FeedTabEntry) => {
+    if (similarShown && pathname === tab.path) {
+      similarState?.closeSimilar();
+      return;
+    }
     if (tab.key === 'home') setFeedMode('top');
     if (pathname !== tab.path) return;
     if (tab.key === 'home') {
@@ -509,16 +540,40 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   const announceMove = useCallback((text: string) => {
     setMoved(current => ({ text, n: current.n + 1 }));
   }, []);
-  const rule = useActiveTabRule(linksRef, activeTab, tabs);
+  const rule = useActiveTabRule(linksRef, similarShown ? '' : activeTab, tabs);
   const edges = useScrollLineEdges(linksRef, tabs);
   useRevealActiveTab(linksRef, activeTab, tabs, revealToRef);
+  // A custom feed's tab arrives after its page, so the route decides, not the tabs.
+  const onFeedRoute = FEED_TABS.some(tab => tab.path === pathname) || customFeedIdFromPath(pathname) !== null;
+  const onSettingsRoute = pathname.startsWith('/settings') || pathname === '/help';
+  const pagesRule = useActiveTabRule(pagesRef, shell && onSettingsRoute ? settingsPageAt(pathname)?.slug ?? '' : '', SETTINGS_PAGES);
+  // One element whatever the route, so the tab line keeps its listeners;
+  // in the Mac app the line itself is the Feeds navigation.
+  const Bar = shell ? 'header' : 'nav';
+  const Line = shell ? 'nav' : 'div';
+  const similarBadge = similar && (
+    <span
+      className="navbar-similar"
+      data-closing={similar.closing || undefined}
+      title={`Similar to ${similar.anchor.title}`}
+    >
+      <Intersect size={15} weight="fill" aria-hidden="true" />
+      {'Similar papers'}
+      {similar.status && <span className="navbar-similar-count">{similar.status}</span>}
+    </span>
+  );
+  const barClass = `navbar${shell ? ' navbar--toolbar' : ''}${arriving ? ' navbar--arriving' : ''}`;
 
   return (
-    <nav
-      className={arriving ? 'navbar navbar--arriving' : 'navbar'}
+    <Bar
+      inert={loading}
+      className={barClass}
+      data-strip={shell && (Boolean(similar) || onFeedRoute || onSettingsRoute || listToolbar) || undefined}
       onAnimationEnd={handleArrived}
-      aria-label={'Main navigation'}
+      aria-label={shell ? undefined : 'Main navigation'}
     >
+      {shell && <DesktopTitlebar apple={IS_MAC} backToPaper={backToPaper} openSearch={onOpenSearch} searchOpen={searchOpen} searchSlot={onSearchPage && !similarShown ? attachSearchSlot : undefined} />}
+      {shell && <div className="navbar-reader-slot" ref={onReaderToolbar} />}
       <div className={onSearchPage ? 'navbar-inner navbar-inner--search' : 'navbar-inner'}>
         {/* Sin `aria-label`. El botón ya se llama a sí mismo: el nombre sale de
             `.navbar-brand-word`, que dice «PaperTok» en texto. Con el
@@ -527,6 +582,7 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
             sea `aria-hidden`, porque quien maneja la interfaz por voz la ve
             igual. Que el rótulo siga en el árbol por debajo de 768 px lo
             sostiene navbar.css: ahí se recorta, no se borra. */}
+        {!shell && (
         <button
           type="button"
           className="navbar-brand"
@@ -539,17 +595,18 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           </span>
           <span className="navbar-brand-word">Paper<span>Tok</span></span>
         </button>
+        )}
 
-        {onSearchPage && <PagePicker search={location.search} tabs={tabs} />}
+        {onSearchPage && !shell && <PagePicker search={location.search} tabs={tabs} />}
 
         {/* Open, the bar holds the state it put the reader in. Without it you
             clicked a bar and a sheet appeared somewhere else, with nothing
             connecting the two — and closing left nothing behind either. The
             transition is already on the element, so the state fades in and out
             rather than snapping. */}
-        {onSearchPage ? (
-          <div className="navbar-search-slot" ref={attachSearchSlot} />
-        ) : (
+        {onSearchPage && !shell ? (
+          <div className="navbar-search-slot" ref={attachSearchSlot} data-window-control={shell ? '' : undefined} />
+        ) : !shell && (
           <button
             type="button"
             ref={attachSearchField}
@@ -563,9 +620,12 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           </button>
         )}
 
-        <div
+        <Line
           className="navbar-links"
-          ref={linksRef}
+          ref={attachLinks}
+          aria-label={shell ? 'Feeds' : undefined}
+          hidden={shell && !onFeedRoute}
+          data-similar={similarShown || undefined}
           data-fade-start={edges.start || undefined}
           data-fade-end={edges.end || undefined}
         >
@@ -615,9 +675,30 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           >
             <Plus size={15} aria-hidden="true" />
           </button>
-        </div>
+          {onFeedRoute && similarBadge}
+        </Line>
 
-        <div className="navbar-right">
+        {!onFeedRoute && similarBadge}
+        {similar && similarState && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="navbar-return navbar-toolbar-btn"
+            data-closing={similar.closing || undefined}
+            onClick={similarState.closeSimilar}
+            aria-label={'Return to feed'}
+            title={'Return to feed'}
+          >
+            <ArrowUUpLeft size={17} aria-hidden="true" />
+          </Button>
+        )}
+
+        {shell && onSettingsRoute && <SettingsToolbarTabs ref={attachPages} rule={pagesRule} />}
+
+        {/* A page's own toolbar items (My lists' New list) are portalled here. */}
+        {shell && <div className="navbar-toolbar-slot" ref={onToolbarSlot} />}
+
+        {!shell && <div className="navbar-right">
           {!onSearchPage && (
             <button
               className={`navbar-icon-btn navbar-icon-btn--search-compact ${searchOpen ? 'is-open' : ''}`}
@@ -635,11 +716,11 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
               <AccountMenu />
             </div>
           )}
-        </div>
+        </div>}
       </div>
       {/* Present before the first move: a live region speaks only when its
           text changes. Every other announcement ends in a no-break space. */}
       <p className="visually-hidden" role="status">{moved.n % 2 ? `${moved.text}\u00A0` : moved.text}</p>
-    </nav>
+    </Bar>
   );
 }

@@ -16,7 +16,7 @@ jobs:
   check:
     name: check
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
@@ -53,6 +53,7 @@ jobs:
       - name: Check types, lint, tests and builds
         run: npm run check
         env:
+          NODE_OPTIONS: --max-old-space-size=8192
           VITE_PAPER_API_BASE_URL: ${{ vars.VITE_PAPER_API_BASE_URL || 'https://api.papertok.app' }}
           VITE_SCOPUS_ENABLED: ${{ vars.VITE_SCOPUS_ENABLED }}
           VITE_UNPAYWALL_EMAIL: ${{ vars.VITE_UNPAYWALL_EMAIL }}
@@ -99,3 +100,49 @@ jobs:
 
       - name: Firestore rules against the emulator
         run: npm run test:rules
+
+  desktop-check:
+    name: desktop-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # Nothing here launches Electron, so its binary stays out of the job.
+      - name: Install dependencies
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: Desktop tests
+        run: node --test "scripts/electron/*.test.ts" "worker/desktop-releases.test.ts"
+
+      - name: Desktop script types
+        run: npx tsc --noEmit -p tsconfig.node.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # lattice-core stores keys in the Secret Service through libdbus, and rfd
+      # pulls Wayland client headers on Linux even with xdg-portal.
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libdbus-1-dev libwayland-dev pkg-config
+
+      - name: Native module
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked

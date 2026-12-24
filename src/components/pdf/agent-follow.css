@@ -1,0 +1,52 @@
+/* The way back to the agent's tour after the reader takes over scrolling. */
+.ag-follow {
+  position: absolute;
+  top: var(--space-3);
+  left: 50%;
+  z-index: 2;
+  translate: -50% 0;
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: 500 var(--fs-xs)/1 var(--font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  /* No wider than the column it is centred over (--follow-col, below): the label gives way,
+     and the viewer's status line still says it whole. */
+  max-width: calc(var(--follow-col, 100%) - 2 * var(--space-3));
+}
+.ag-follow-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ag-follow > :not(.ag-follow-label) { flex: none; }
+/* Centre the Follow bar over the same text column as the dock, clear of the agent and Notes. */
+.pdf-stage[data-notes-open] .ag-follow { --follow-col: calc(100% - var(--notes-w)); left: calc((100% - var(--notes-w)) / 2); }
+@container reader-shell (min-width: 720px) {
+  .pdf-stage[data-agent-open] .ag-follow { --follow-col: calc(100% - var(--agent-col)); left: calc((100% - var(--agent-col)) / 2); }
+}
+@container reader-shell (min-width: 720px) {
+  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] .ag-follow {
+    --follow-col: calc(100% - var(--agent-col) - var(--notes-w));
+    left: calc((100% - var(--agent-col) - var(--notes-w)) / 2);
+    translate: -50% 0;
+  }
+}
+/* A narrow window gives the whole stage to the agent or the notes and hides the text: the
+   bar goes with it, out of reach of the keyboard as well as of sight. */
+@container reader-shell (max-width: 719px) {
+  .pdf-stage[data-agent-open] .ag-follow { display: none; }
+}
+@media (max-width: 719px) {
+  .pdf-stage[data-notes-open] .ag-follow { display: none; }
+}
+.ag-follow-glyph { flex: none; color: var(--text-primary); }
+.ag-follow-count {
+  min-width: 2ch;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.ag-follow-toggle { text-transform: none; letter-spacing: normal; }

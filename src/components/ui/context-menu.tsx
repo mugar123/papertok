@@ -1,8 +1,15 @@
 import type { StyledProps } from './props.ts';
-import type { ComponentProps } from 'react';
+import { useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { Copy, LinkSimple } from '@phosphor-icons/react';
+import { copyText } from '../../utils/clipboard.ts';
+import { confirmCopy, toastError } from './toast.ts';
+import { isDesktop } from '../../services/desktop.ts';
 
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu';
+import { menuShortcut } from './handle-menu-shortcut.ts';
+import { MenuShortcut } from './menu-shortcut.tsx';
 import { cn } from '../../lib/utils.ts';
+import './context-menu.css';
 
 /**
  * The menu a right click opens on its trigger: the same `role="menu"`, arrow
@@ -21,13 +28,31 @@ function ContextMenuTrigger(props: ComponentProps<typeof ContextMenuPrimitive.Tr
   return <ContextMenuPrimitive.Trigger data-slot="context-menu-trigger" {...props} />;
 }
 
+// The primitive records the return target during layout. A desktop menu
+// can hide the focused link a frame before it receives focus itself.
+function focusMenu(popup: HTMLDivElement | null) {
+  if (!popup || !isDesktop()) return;
+  queueMicrotask(() => {
+    if (popup.isConnected && !popup.closest('[inert], [hidden], [data-closed]')
+      && popup.ownerDocument.activeElement?.closest('[inert], [aria-hidden=true]')) {
+      popup.focus({ preventScroll: true });
+    }
+  });
+}
+
 /**
  * Opens at the pointer unless given an `anchor`. It arrives on opacity alone:
  * a scale entrance would carry its row icons a pixel (design.md, Traps).
  */
-function ContextMenuContent({ anchor, align = 'start', alignOffset, side, sideOffset, className, ...props }: StyledProps<typeof ContextMenuPrimitive.Popup> & Pick<ComponentProps<typeof ContextMenuPrimitive.Positioner>, 'anchor' | 'align' | 'alignOffset' | 'side' | 'sideOffset'>) {
+function ContextMenuContent({ ref, container, anchor, align = 'start', alignOffset, side, sideOffset, className, ...props }: StyledProps<typeof ContextMenuPrimitive.Popup> & Pick<ComponentProps<typeof ContextMenuPrimitive.Portal>, 'container'> & Pick<ComponentProps<typeof ContextMenuPrimitive.Positioner>, 'anchor' | 'align' | 'alignOffset' | 'side' | 'sideOffset'>) {
+  const secondaryPress = useRef<HTMLDivElement | null>(null);
+  const mount = useCallback((popup: HTMLDivElement | null) => {
+    focusMenu(popup);
+    if (typeof ref === 'function') return ref(popup);
+    if (ref) ref.current = popup;
+  }, [ref]);
   return (
-    <ContextMenuPrimitive.Portal>
+    <ContextMenuPrimitive.Portal container={container}>
       <ContextMenuPrimitive.Positioner
         className="isolate z-[12055] outline-none"
         anchor={anchor}
@@ -37,7 +62,28 @@ function ContextMenuContent({ anchor, align = 'start', alignOffset, side, sideOf
         sideOffset={sideOffset}
       >
         <ContextMenuPrimitive.Popup
+          ref={mount}
           data-slot="context-menu-content"
+          onKeyDownCapture={menuShortcut}
+          {...(isDesktop() && {
+            onContextMenu: event => { event.preventDefault(); event.stopPropagation(); },
+            onMouseDownCapture: event => {
+              secondaryPress.current = event.button === 2 || event.ctrlKey ? event.currentTarget : null;
+            },
+            onMouseUpCapture: event => {
+              // Only a drag from the opening press should activate a row on secondary release.
+              if (secondaryPress.current === event.currentTarget) event.stopPropagation();
+              if (event.button !== 0) secondaryPress.current = null;
+            },
+            onClickCapture: event => {
+              // WKWebView sends a primary click after a Control-click's mouseup.
+              if (secondaryPress.current === event.currentTarget && event.detail > 0) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+              secondaryPress.current = null;
+            },
+          })}
           className={cn(
             'max-h-(--available-height) min-w-40 overflow-y-auto overflow-x-hidden',
             'rounded-lg border border-border bg-card p-1 text-[0.8125rem] text-foreground shadow-[var(--shadow-lg)] outline-none',
@@ -52,7 +98,7 @@ function ContextMenuContent({ anchor, align = 'start', alignOffset, side, sideOf
   );
 }
 
-function ContextMenuItem({ className, ...props }: StyledProps<typeof ContextMenuPrimitive.Item>) {
+function ContextMenuItem({ className, children, ...props }: StyledProps<typeof ContextMenuPrimitive.Item>) {
   return (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
@@ -63,12 +109,29 @@ function ContextMenuItem({ className, ...props }: StyledProps<typeof ContextMenu
         className,
       )}
       {...props}
-    />
+    >
+      {children}
+      <MenuShortcut keys={props['aria-keyshortcuts']} />
+    </ContextMenuPrimitive.Item>
+  );
+}
+
+function ContextMenuCopy({ value, link, children, shortcut = link ? 'Shift+Meta+C' : 'Meta+C' }: {
+  value: string; link?: boolean; children: ReactNode; shortcut?: string;
+}) {
+  const Icon = link ? LinkSimple : Copy;
+  return (
+    <ContextMenuItem aria-keyshortcuts={shortcut} onClick={() => {
+      copyText(value).then(() => confirmCopy()).catch(() => toastError('Could not copy to the clipboard.'));
+    }}>
+      <Icon size={15} />{children}
+    </ContextMenuItem>
   );
 }
 
 export {
   ContextMenu,
+  ContextMenuCopy,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,

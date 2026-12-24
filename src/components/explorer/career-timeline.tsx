@@ -1,9 +1,14 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
+import { ProfileMark } from './profile-mark.tsx';
+import { CaretRight } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
 import { AnimatePresence, MotionConfig, animate, motion, useIsPresent, usePresenceData, useReducedMotion } from 'framer-motion';
 import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S, MOTION_SHEET_S } from '../../utils/motion-curves.ts';
-import type { CareerStop, LineSlot } from './career-stops.ts';
-import { foldYears, isCurrent, lineStops, stopWidth, stopYears } from './career-stops.ts';
+import type { CareerStop, LineSlot, CareerInstitutions } from './career-stops.ts';
+import { careerInstitution, foldYears, isCurrent, lineStops, stopWidth, stopYears } from './career-stops.ts';
+import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
+import { OpenEntityItems } from './entity-menu-items.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.tsx';
 import './career-timeline.css';
 
@@ -42,6 +47,7 @@ const intoFold = (at: number) => ({
 function Station({ ref, id, stop, at, side, column, onOrganization }: {
   ref?: Ref<HTMLLIElement>; id: string; stop: CareerStop; at: number; side: Side; column: number; onOrganization: (stop: CareerStop) => void;
 }) {
+  const menu = useDesktopMenu();
   const span = stopYears(stop);
   const current = isCurrent(stop);
   const textRef = useRef<HTMLDivElement | null>(null);
@@ -71,7 +77,10 @@ function Station({ ref, id, stop, at, side, column, onOrganization }: {
         </span>
         <div ref={textRef} className="career-text">
           <Tooltip open={tooltipOpen} onOpenChange={onTooltipOpenChange}>
-            <TooltipTrigger render={<button type="button" className="career-org" onClick={() => onOrganization(stop)} />}>
+            <TooltipTrigger render={<button type="button" className="career-org" onClick={() => onOrganization(stop)}
+              {...menu('Institution actions', trigger => (
+                <OpenEntityItems type="institution" name={stop.organization} open={() => { if (trigger.isConnected) trigger.click(); }} />
+              ))} />}>
               <span className="career-clamp">{stop.organization}</span>
             </TooltipTrigger>
             <TooltipContent>{[stop.organization, stop.role, span].filter(Boolean).join(' · ')}</TooltipContent>
@@ -119,7 +128,88 @@ function Segment({ dashed, column }: { dashed: boolean; column: number }) {
   );
 }
 
-export default function CareerTimeline({ career, onOrganization, onHeightChange }: { career: CareerStop[]; onOrganization: (stop: CareerStop) => void; onHeightChange: () => void }) {
+interface CareerProps {
+  career: CareerStop[];
+  institutions?: CareerInstitutions;
+  onOrganization: (stop: CareerStop) => void;
+  onHeightChange: () => void;
+}
+
+export default function CareerTimeline(props: CareerProps) {
+  return isDesktop() ? <CareerList {...props} /> : <CareerLine {...props} />;
+}
+
+function CareerRecord({ stop, institutions, onOrganization }: Pick<CareerProps, 'onOrganization' | 'institutions'> & { stop: CareerStop }) {
+  const menu = useDesktopMenu();
+  const years = stop.startDate && stop.startDate === stop.endDate
+    ? stop.startDate
+    : stopYears(stop)?.replace(' → ', '–').replace('Present', 'present') ?? 'Dates not given';
+  const content = (
+    <>
+      <span className="career-mark" aria-hidden="true">
+        <ProfileMark type="institution" entity={careerInstitution(stop, institutions)} size={32} />
+      </span>
+      <span className="career-position">
+        <span className="visually-hidden">{`${KIND_LABEL[stop.kind]}, `}</span>
+        {stop.role || stop.organization || KIND_LABEL[stop.kind]}
+        <small>{stop.role && stop.organization ? `${stop.organization} (${years})` : years}</small>
+      </span>
+    </>
+  );
+  if (!stop.organization) return <div className="career-record">{content}</div>;
+  return (
+    <button
+      type="button"
+      className="career-record career-org"
+      onClick={() => onOrganization(stop)}
+      {...menu('Institution actions', trigger => (
+        <OpenEntityItems type="institution" name={stop.organization} open={() => { if (trigger.isConnected) trigger.click(); }} />
+      ))}
+    >
+      {content}
+      <CaretRight size={14} aria-hidden="true" />
+    </button>
+  );
+}
+
+// In the inspector a horizontal timeline would fit only two stops. Reading
+// latest first keeps the current affiliation in view without a second scroller.
+function CareerList({ career, institutions, onOrganization, onHeightChange }: CareerProps) {
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const section = useRef<HTMLElement | null>(null);
+  const recent = [...career].reverse();
+  const visible = expanded ? recent : recent.slice(0, 3);
+
+  useLayoutEffect(() => {
+    if (!section.current) return;
+    const observer = new ResizeObserver(() => onHeightChange());
+    observer.observe(section.current);
+    return () => observer.disconnect();
+  }, [onHeightChange]);
+
+  return (
+    <section ref={section} className="career career--list" aria-labelledby={`${id}-title`}>
+      <header className="career-head">
+        <h2 id={`${id}-title`} className="career-title">Career</h2>
+        {recent.length > 3 && (
+          <button type="button" className="career-toggle" aria-expanded={expanded} aria-controls={`${id}-line`} onClick={() => setExpanded(value => !value)}>
+            {expanded ? 'Show fewer' : `+${recent.length - 3} more`}
+          </button>
+        )}
+      </header>
+      <ol id={`${id}-line`} className="career-records">
+        {visible.map((stop, i) => (
+          <li key={`${stop.organization}-${stop.startDate}-${i}`}>
+            <CareerRecord stop={stop} institutions={institutions} onOrganization={onOrganization} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function CareerLine({ career, onOrganization, onHeightChange }: CareerProps) {
   const id = useId();
   const [expanded, setExpanded] = useState(true);
   // Only records the reader lets out of the fold start gray.

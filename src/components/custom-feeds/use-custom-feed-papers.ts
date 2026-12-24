@@ -5,6 +5,7 @@ import { useAuth } from '../../context/auth-context.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useCorpusFeedPages } from '../../hooks/use-corpus-feed-pages.ts';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
+import { auth } from '../../services/firebase.ts';
 import { fetchCorpusPage } from '../../services/paper-store-service.ts';
 import { changeDismissed, readDismissed, subscribeDismissed } from '../../utils/custom-feed-dismissed.ts';
 import {
@@ -15,8 +16,10 @@ import {
   feedPageRequest,
   feedPagesKey,
   feedRunSignals,
+  firstPageInFlight,
   loadingIngredientsOf,
   passedPapers,
+  prefetchFeedFirstPage,
   type CustomFeedPages,
   type FeedRunSignals,
 } from '../../utils/custom-feed-pages.ts';
@@ -86,11 +89,14 @@ export function useCustomFeedPapers(feed: CustomFeed | null): {
   const dismissed = useSyncExternalStore(subscribe, readRemoved);
 
   // What the reader viewed is read when the page is asked for, as Most recent reads it.
-  const ask = useCallback((signals: FeedRunSignals, page: number) => {
+  const ask = useCallback((signals: FeedRunSignals, page: number, { blocking }: { blocking: boolean }) => {
     // Not reached: the pages hook asks for nothing without a key (no feed).
     if (!feed) return Promise.reject(new Error('The feed names nothing the corpus can serve.'));
-    return askFeedPage(feed, signals, page, getInterestRunSignals().viewedIds, request => fetchCorpusPage(request));
-  }, [feed, getInterestRunSignals]);
+    // The feed's opening run, already asked for before the page opened (`usePrefetchCustomFeed`).
+    const prefetched = page === 0 && !signals.received && key ? firstPageInFlight(key) : undefined;
+    if (prefetched) return prefetched;
+    return askFeedPage(feed, signals, page, getInterestRunSignals().viewedIds, request => fetchCorpusPage({ ...request, firstScreen: blocking }));
+  }, [feed, getInterestRunSignals, key]);
   const shown = useCallback((papers: Paper[]) => {
     const kept = withoutNotInterested(papers, notInterestedIds);
     if (!dismissed.length) return kept;
@@ -124,4 +130,31 @@ export function useCustomFeedPapers(feed: CustomFeed | null): {
   const loadingIngredients = useMemo(() => (feed && pages ? loadingIngredientsOf(feed, pages.loading) : []), [feed, pages]);
 
   return { ...list, walksUnseen: run?.received !== undefined, loadingIngredients, dismiss, restore };
+}
+
+/**
+ * Asks a feed's first page before its page opens, as the page would ask it
+ * (the reader's newest examples, the papers removed from the feed and what
+ * they viewed), into the pages the page starts from. Nothing before this
+ * account's profile has loaded, so the run never locks in empty examples,
+ * and nothing for a feed the corpus cannot serve.
+ */
+export function usePrefetchCustomFeed(): (feed: CustomFeed) => boolean {
+  const { user } = useAuth();
+  const uid = user?.uid ?? null;
+  const { getPositiveExampleIds, getInterestRunSignals, getRecommendationProfileSnapshot } = useFeed();
+  return useCallback((feed: CustomFeed) => {
+    const profile = getRecommendationProfileSnapshot();
+    if (!uid || !profile.ready || profile.userId !== uid) return false;
+    if (feedPageRequest(feed, NO_SIGNALS, 0) === null) return true;
+    void prefetchFeedFirstPage(
+      feedPagesKey(uid, feed),
+      () => {
+        const run = feedRunSignals(null, 0, { positiveIds: getPositiveExampleIds(), dismissed: storedDismissed(uid, feed.id) });
+        return askFeedPage(feed, run, 0, getInterestRunSignals().viewedIds, request => fetchCorpusPage({ ...request, firstScreen: true }));
+      },
+      () => auth.currentUser?.uid === uid,
+    );
+    return true;
+  }, [getInterestRunSignals, getPositiveExampleIds, getRecommendationProfileSnapshot, uid]);
 }

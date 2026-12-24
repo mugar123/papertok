@@ -161,3 +161,28 @@
     transition: none;
   }
 }
+
+:root[data-platform='macos'] .pmf-survey {
+  --pmf-survey-pad: min(var(--space-5), 6vw);
+  scroll-padding-block: var(--space-3);
+  .pmf-survey-question-text { font: var(--section); }
+  .pmf-survey-optional { font: var(--caption); }
+  :is(.pmf-survey-choice, .pmf-survey-score, .pmf-survey-role) {
+    background: var(--row);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    font: var(--body);
+    min-height: 36px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(.pmf-survey-choice, .pmf-survey-score, .pmf-survey-role):hover { background-color: var(--row-hover); }
+  }
+  .pmf-survey-actions button { min-height: 2rem; height: auto; font: var(--section); }
+  :is(.pmf-survey-choice, .pmf-survey-score, .pmf-survey-role)[data-checked] {
+    background: var(--selected);
+    border-color: var(--border-ink);
+    box-shadow: none;
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+}

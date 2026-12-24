@@ -4,21 +4,26 @@
    CSS owns transform and opacity; PageTransition owns presence and scroll.
    A short linear fade covers overlapping text before the travel settles. */
 
-.page-transition {
-  /* The only place a duration is written. A held page has no clock of its
-     own: it rides the one of the entrance above it (`hold` the enter clock,
-     `hold-lateral` the lateral one), because it has to end in the very
-     frame that page settles — earlier, and the arriving page is translucent
-     over nothing; later, and it paints OVER a page that has already dropped
-     its stacking (below). One hold timed for the longest entrance was
-     measured doing that under every tab switch: eight frames of the For you
-     card at 60% over a Research page already at rest. */
-  --page-enter-ms: 280ms;
-  --page-leave-ms: 240ms;
+/* The only place a duration is written. A held page has no clock of its
+   own: it rides the one of the entrance above it (`hold` the enter clock,
+   `hold-lateral` the lateral one), because it has to end in the very
+   frame that page settles — earlier, and the arriving page is translucent
+   over nothing; later, and it paints OVER a page that has already dropped
+   its stacking (below). One hold timed for the longest entrance was
+   measured doing that under every tab switch: eight frames of the For you
+   card at 60% over a Research page already at rest. On the root, because
+   the paper reader of the Mac app holds and is revealed on these clocks too
+   (paper-reader.css), and it is no descendant of a page. */
+:root {
+  --page-enter-ms: 220ms;
+  --page-leave-ms: 180ms;
   --page-lateral-ms: 120ms;
   --page-fade-ms: 150ms;
-  --page-reveal-ms: 240ms;
+  --page-reveal-ms: 180ms;
   --page-reduced-ms: 120ms;
+}
+
+.page-transition {
   /* The box the motion.div used to set inline: without an explicit width a
      flex-column route root measures against its content and jumps on load. */
   width: 100%;
@@ -67,7 +72,35 @@
   z-index: 2;
 }
 
-/* The detail covers early, then finishes its travel at full opacity. */
+/* A page opened from the Mac app's reader (a cited paper, an author, a topic)
+   travels over the reader and its reference tray,
+   which sit above every route: arriving, it covers them while the reader
+   holds underneath; going back, it leaves over the reader being revealed
+   (paper-reader.css). Only while it moves: at rest it drops back under any
+   reader opened from it. */
+.page-transition[data-over-reader]:is([data-page-motion="enter"], [data-page-motion="leave"]) {
+  z-index: 12112;
+}
+
+/* Leaving, it keeps the pointer out with a sheet over itself instead of
+   `pointer-events: none`, which every element of the page inherits. That
+   restyle ran in the commit that restores the reader with its text: measured
+   in the Mac app's engine on an author's page of 2,900 elements, 45 ms before
+   the first frame of the way back. The sheet is one box. */
+.page-transition[data-over-reader][data-page-motion="leave"] {
+  pointer-events: auto;
+}
+
+.page-transition[data-over-reader][data-page-motion="leave"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2147483647;
+}
+
+/* A local Mac card and a routed paper share the same motion. A card
+   restored inside an arriving route moves with that route. */
+.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving),
 .page-transition[data-page-motion="enter"] {
   animation:
     pageEnterTravel var(--page-enter-ms) var(--ease-out-cubic) both,
@@ -130,6 +163,63 @@
   animation:
     pageLeaveTravel var(--page-leave-ms) var(--ease-out-cubic) both,
     pageFadeOut calc(var(--page-leave-ms) * 0.45) linear both;
+}
+
+/* Mac exploration uses the reader's motion at every depth. The background
+   stays in place. Back slides the opaque page clear of the window. */
+body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving)) #main-content > .page-transition[data-page-motion="rest"],
+.page-transition[data-exploration][data-page-motion="hold"] {
+  animation: pageDim var(--page-enter-ms) linear both;
+}
+
+body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transition[data-page-motion="rest"],
+.page-transition[data-exploration][data-page-motion="reveal"] {
+  animation: pageUncover var(--page-enter-ms) var(--ease-out-cubic) both;
+}
+
+.paper-overlay[data-shell][data-closed],
+.page-transition[data-exploration][data-page-motion="leave"] {
+  animation: pageLeaveOverReader var(--page-enter-ms) var(--ease-out-cubic) both;
+}
+
+/* As Back uncovers the reader, its toolbar shows through the space above the card. */
+:root[data-shell='sidebar'] .page-transition[data-over-reader][data-page-motion='leave'] {
+  clip-path: inset(var(--nav-total) 0 0 -1px);
+}
+
+.page-transition[data-exploration][data-page-motion="leave"]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 1px;
+  background: var(--border-default);
+}
+
+@keyframes pageLeaveOverReader {
+  from { transform: none; }
+  to { transform: translateX(calc(100% + 1px)); }
+}
+
+/* A reader link travels the same short distance in both directions. The
+   reader, citation tray and route below all hold on the page clock. Back
+   uses one animation because the first animationend wakes the reader. */
+@media (prefers-reduced-motion: no-preference) {
+  .page-transition[data-reader-link][data-page-motion="enter"] {
+    animation:
+      pageEnterFromRight var(--page-enter-ms) var(--ease-out-cubic) both,
+      pageCover calc(var(--page-enter-ms) * 0.36) linear both;
+  }
+
+  .page-transition[data-reader-link][data-page-motion="leave"] {
+    animation: pageReturnToReader var(--page-enter-ms) var(--ease-out-cubic) both;
+  }
+}
+
+@keyframes pageReturnToReader {
+  from { transform: none; opacity: 1; }
+  to { transform: translateX(36px); opacity: 0; }
 }
 
 /* A replace, or a redirect: no step to animate, the old page dissolves. */
@@ -214,18 +304,23 @@
    is shorter. The lateral selectors repeat both attributes to match the
    specificity of the rules they override. */
 @media (prefers-reduced-motion: reduce) {
+  .paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving),
   .page-transition[data-page-motion="enter"],
   .page-transition[data-page-motion="enter-lateral"][data-nav-direction="1"],
   .page-transition[data-page-motion="enter-lateral"][data-nav-direction="-1"] {
     animation: pageCover var(--page-reduced-ms) linear both;
   }
 
+  .paper-overlay[data-shell][data-closed],
   .page-transition[data-page-motion="leave"],
-  .page-transition[data-page-motion="fade"] {
+  .page-transition[data-page-motion="fade"],
+  .page-transition[data-exploration][data-page-motion="leave"] {
     animation: pageFadeOut var(--page-reduced-ms) linear both;
   }
 
+  body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving)) #main-content > .page-transition[data-page-motion="rest"],
   .page-transition[data-page-motion="hold"],
+  .page-transition[data-exploration][data-page-motion="hold"],
   .page-transition[data-page-motion="hold-lateral"] {
     animation: pageDim var(--page-reduced-ms) linear both;
   }
@@ -235,7 +330,21 @@
     animation: pageYield var(--page-reduced-ms) linear both;
   }
 
-  .page-transition[data-page-motion="reveal"] {
+  body:has(.paper-overlay[data-shell][data-closed]) #main-content > .page-transition[data-page-motion="rest"],
+  .page-transition[data-page-motion="reveal"],
+  .page-transition[data-exploration][data-page-motion="reveal"] {
     animation: pageUncover var(--page-reduced-ms) linear both;
   }
+}
+
+/* Held on its first keyframe until the first frame is painted
+   (start-on-first-frame.ts), so a long commit cannot run it ahead unseen. */
+.page-transition[data-page-motion="enter"]:not([data-live="enter"]),
+.page-transition[data-page-motion="enter-lateral"]:not([data-live="enter-lateral"]),
+.page-transition[data-page-motion="reveal"]:not([data-live="reveal"]),
+.page-transition[data-page-motion="hold"]:not([data-live="hold"]),
+.page-transition[data-page-motion="hold-lateral"]:not([data-live="hold-lateral"]),
+.page-transition[data-page-motion="leave"]:not([data-live="leave"]),
+.page-transition[data-page-motion="fade"]:not([data-live="fade"]) {
+  animation-play-state: paused;
 }

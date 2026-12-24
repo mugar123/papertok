@@ -679,8 +679,9 @@ export function proseSourceOffset(normalizedRun: string, displayOffset: number) 
   return source;
 }
 
-export function splitLatexText(text: unknown) {
-  const normalized = normalizeLatexText(text);
+export function splitLatexText(text: unknown, source: 'paper' | 'note' = 'paper') {
+  // Notes are plain text. Publisher cleanup would drop line breaks and literal tags.
+  const normalized = source === 'note' ? String(text ?? '') : normalizeLatexText(text);
   const chunks: LatexChunk[] = [];
   let cursor = 0;
   const next: number[] = [];
@@ -698,6 +699,20 @@ export function splitLatexText(text: unknown) {
 
     const contentStart = match.index + match.delimiter.left.length;
     const contentEnd = findDelimiterEnd(normalized, match.delimiter, contentStart);
+    if (source === 'note') {
+      // A price can precede another price or a formula. Reconsider the next $ as an opener.
+      const price = match.delimiter.left === '$' && contentEnd > contentStart
+        && /\d/.test(normalized[contentStart])
+        && /[\s\-–—]/.test(normalized[contentEnd - 1])
+        && /[\p{L}\d\\$({]/u.test(normalized[contentEnd + 1] ?? '');
+      if (price || contentEnd < 0) {
+        // After an unmatched opener, other delimiter pairs can still close.
+        if (contentEnd < 0) next[LATEX_DELIMITERS.indexOf(match.delimiter)] = -1;
+        chunks.push({ type: 'text', value: match.delimiter.left });
+        cursor = contentStart;
+        continue;
+      }
+    }
     if (contentEnd === -1) {
       chunks.push({ type: 'text', value: normalized.slice(match.index) });
       break;
