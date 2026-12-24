@@ -283,8 +283,8 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       });
     }
   }
-  // PaperTok Preview's private builds and its releases dashboard, for the
-  // accounts in DESKTOP_DEVELOPER_UIDS only.
+  // PaperTok Preview's private builds (DESKTOP_DEVELOPER_UIDS and
+  // DESKTOP_PREVIEW_TESTER_UIDS) and its releases dashboard (DESKTOP_DEVELOPER_UIDS only).
   if (isDesktopReleasesPath(url.pathname)) return handleDesktopReleases(request, env);
   if (url.pathname === '/notifications/unsubscribe' && ['GET', 'POST'].includes(request.method)) {
     return handleEmailUnsubscribe(request, env);

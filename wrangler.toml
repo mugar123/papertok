@@ -248,12 +248,15 @@ bucket_name = "papertok-tts-audio"
 binding = "AUTHOR_PORTRAITS"
 bucket_name = "papertok-author-portraits"
 
-# PaperTok Preview, the developers' desktop app (worker/desktop-releases.ts), needs two
-# secrets, set with `npx wrangler secret put <name>`:
-#   DESKTOP_DEVELOPER_UIDS  Firebase user IDs, separated by commas. Unset, nobody gets in.
-#   GITHUB_DESKTOP_TOKEN    fine-grained token. On mugar123/papertok: Contents, Issues, Pull
-#                           requests and Commit statuses (read), Actions (read and write). On
-#                           mugar123/papertok-preview-releases: Contents (read).
+# PaperTok Preview (worker/desktop-releases.ts) uses these secrets, set with
+# `npx wrangler secret put <name>`:
+#   DESKTOP_DEVELOPER_UIDS       Firebase user IDs, separated by commas. Full Preview access and
+#                                Releases dashboard/publishing. Unset, nobody gets developer access.
+#   DESKTOP_PREVIEW_TESTER_UIDS  Optional comma-separated Firebase user IDs for beta testers.
+#                                Grants Preview access and private updates without Releases access.
+#   GITHUB_DESKTOP_TOKEN         fine-grained token. On mugar123/papertok: Contents, Issues, Pull
+#                                requests and Commit statuses (read), Actions (read and write). On
+#                                mugar123/papertok-preview-releases: Contents (read).
 # GITHUB_DESKTOP_REPO and GITHUB_PREVIEW_REPO, under [vars], replace those two repositories.
 # Preview builds come from the second one unless this bucket exists and holds them:
 # [[r2_buckets]]

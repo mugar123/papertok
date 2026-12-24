@@ -285,8 +285,8 @@ export default function DesktopSidebar({ onOpenEditor, onOpenSearch, onShow }: {
             )}
           </div>
           <ul className="ds-places ds-places--foot">
-            {/* Only Preview, and only for an account the Worker confirmed (preview-access-gate.tsx). */}
-            {developer && <Place to="/developer/releases" label="Releases" icon={Package} active={section === 'releases'}
+            {/* Only Preview, and only for a developer allowed to manage releases (preview-access-gate.tsx). */}
+            {developer?.developer.canPublishReleases && <Place to="/developer/releases" label="Releases" icon={Package} active={section === 'releases'}
               news={updateWaiting(developer.updaterState) ? { text: 'Update', spoken: 'a Preview update is waiting' } : undefined} />}
             <Place to="/profile" label="Profile" icon={UserCircle} active={section === 'profile'}
               commands={[destination('/settings/profile', 'Account settings', GearSix)]} />

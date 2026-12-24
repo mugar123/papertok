@@ -27,7 +27,12 @@ const CLOCK = new Intl.DateTimeFormat('en-US', { timeStyle: 'short' });
 /** The desktop app's releases: what is installed and public, what waits on main, and the way to publish it. */
 export default function DeveloperReleasesPage() {
   const desktop = useDesktopDeveloper();
-  const { loaded, failure, loading, busy, refresh, recordDispatch } = useReleasesOverview(desktop?.verifyAccess);
+  if (!desktop?.developer.canPublishReleases) return null;
+  return <DeveloperReleasesView desktop={desktop} />;
+}
+
+function DeveloperReleasesView({ desktop }: { desktop: DesktopDeveloper }) {
+  const { loaded, failure, loading, busy, refresh, recordDispatch } = useReleasesOverview(desktop.verifyAccess);
   const [preparing, setPreparing] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
@@ -38,7 +43,6 @@ export default function DeveloperReleasesPage() {
     return () => { if (document.title === TITLE) document.title = previous; };
   }, []);
 
-  if (!desktop) return null;
   const overview = loaded?.overview ?? null;
   const blocker = loaded && releaseBlocker(loaded.overview, loaded.receivedAt);
   return (
