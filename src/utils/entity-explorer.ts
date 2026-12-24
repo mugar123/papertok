@@ -256,6 +256,17 @@ export function explorerShownBefore({ shownBefore, previousRows, previousRowsOnS
 }
 
 /**
+ * Whether the desktop app is still waiting for the first rows of a list, which
+ * take the place of its skeleton. It stops with the change after they land,
+ * and at once when they land behind the other tab.
+ */
+export function explorerListOpening({ opening, previousRows, reloading, rows, onScreen }: {
+  opening: boolean; previousRows: number; reloading: boolean; rows: number; onScreen: boolean;
+}) {
+  return opening && (reloading || previousRows === 0) && (onScreen || rows === 0);
+}
+
+/**
  * Each row's place in the sequence its arriving rows enter in, in reading
  * order, or null for a row already shown (`explorerShownBefore`).
  */

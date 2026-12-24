@@ -1,4 +1,14 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useState, type AnimationEvent } from 'react';
+
+/**
+ * A row that has arrived drops its mark: the browser starts a node's animations
+ * again when React moves it, as sorting the desktop authors list does. React
+ * does not put the attribute back, since its value has not changed.
+ */
+function settleRow({ target, currentTarget }: AnimationEvent<HTMLElement>) {
+  if (target !== currentTarget || currentTarget.getAnimations().some(animation => animation instanceof CSSAnimation)) return;
+  currentTarget.removeAttribute('data-arriving');
+}
 
 /**
  * The attributes of an Explorer list row that arrives when it mounts,
@@ -23,6 +33,7 @@ export function useRowArrival<Style extends object>(arrivalStep: number | null, 
   return {
     'data-arriving': '',
     'data-arrival-held': held ? '' : undefined,
+    onAnimationEnd: settleRow,
     style: { ...style, '--arrival-step': step },
   };
 }

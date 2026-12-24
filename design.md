@@ -1894,6 +1894,20 @@ search keeps its ambiguity notice and shows no biography or metrics from the
 first matching profile. Its Papers count describes the loaded results; a generic
 text-search result is included only when its byline matches the requested author.
 
+In the desktop app the facts beside an Explorer list (`explorer/desktop-inspector.tsx`) replace their
+skeleton once, with everything they will hold: figures, career, Wikipedia text, a journal's topics
+and the logos of the rows shown. The header and the list do not wait for them. The contents fade in
+over 200ms inside the cards the skeleton drew. Once the profile itself has answered, the panel waits
+up to 5 seconds for the rest and up to 1.5 more for logos alone, then opens with what it has. A
+card, a Wikipedia text or an impact score that arrives later opens its own room over 240ms (with
+Reduce Motion it only fades), and a logo fades in. Back to a profile whose facts were shown paints
+them at once.
+
+In the desktop app the list's rows take their skeleton's place one after another, 30ms apart up to
+the ninth, each rising 6px as it fades in over 200ms (with Reduce Motion they only fade). That
+covers the first papers or authors and every further page. A list sorted, filtered, shown again by
+its tab or restored by Back stays still.
+
 A confirmed author's header draws "Papers per year" from OpenAlex's counts
 (`utils/author-activity.ts`). On the web the count is printed under each bar.
 In the Mac app (`explorer/author-year-chart.tsx`) the year is under each bar,

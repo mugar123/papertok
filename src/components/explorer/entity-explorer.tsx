@@ -87,6 +87,7 @@ import {
   authorIdentityVerified,
   explorerArrivalSteps,
   explorerLandingRowBudget,
+  explorerListOpening,
   explorerListErrorCode,
   explorerShownBefore,
   explorerListState,
@@ -122,11 +123,12 @@ import { ProfileMark } from './profile-mark.tsx';
 import ProfilePhoto from '../profile/profile-photo.tsx';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import CareerTimeline from './career-timeline.tsx';
-import { DesktopInspector, type InspectorVisit } from './desktop-inspector.tsx';
+import { DesktopInspector, InspectorSkeleton, type InspectorVisit } from './desktop-inspector.tsx';
+import { INSPECTOR_MARK_SIZE, useInspectorReady } from './use-inspector-ready.ts';
 import OrcidLinks from './orcid-links.tsx';
 import { foldMotion } from './explorer-fold.ts';
 import OrcidBiography from './orcid-biography.tsx';
-import { careerStops } from './career-stops.ts';
+import { CAREER_RECORDS_SHOWN, careerInstitution, careerStops } from './career-stops.ts';
 import ExplorerHeroTop from './explorer-hero-top.tsx';
 import { Button } from '../ui/button.tsx';
 import { buttonVariants } from '../ui/button-variants.ts';
@@ -266,6 +268,7 @@ function AuthorActivity({ counts }: { counts: Array<{ year: number; works_count:
 
 // The side sheet stays near the height of the reading column beside it.
 const PARTICIPANTS_SHOWN = 3;
+const RELATIONS_SHOWN = 4;
 
 // Where a project stands between its dates. With no published end there is
 // nothing to measure today against, so the line runs dashed from the start
@@ -410,7 +413,11 @@ export default function EntityExplorer({
   const [entityError, setEntityError] = useState<string | null>(null);
   // Whether the entity on screen is the answer for this route, not a search row or a cached copy it upgrades.
   const [isEntityFetched, setIsEntityFetched] = useState(false);
+  // The load whose entity has answered, and whether what is looked up from it (impact, ORCID, the
+  // author's institution) has settled too. By key: a new visit can render once before its load starts.
+  const [answeredLoad, setAnsweredLoad] = useState<{ key: string; details: boolean } | null>(null);
   const [entityReloadKey, setEntityReloadKey] = useState(0);
+  const entityLoadKey = JSON.stringify([type, id, searchParams.toString(), entityReloadKey]);
   const [isLoadingEntity, setIsLoadingEntity] = useState(() => !bornResolved);
   const [heroOpening] = useState(() => (bornResolved ? ' is-born-resolved' : ''));
   const [papersReloadKey, setPapersReloadKey] = useState(0);
@@ -707,7 +714,8 @@ export default function EntityExplorer({
     ? entity?.institutionData || entity?.last_known_institutions?.[0] || (entity?.institution ? { display_name: entity.institution } : null)
     : null;
   const authorInstitutionDisplayName = getLocalizedInstitutionName(authorInstitution);
-  const wikiRequestKey = `${entityReloadKey}:${language}:${type}:${id}:${entityDisplayName}`;
+  // With the load's own key: each load clears the text, so each asks for it again.
+  const wikiRequestKey = `${entityLoadKey}:${language}:${entityDisplayName}`;
   const visibleWikiInfo = !authorIdentityUnverified && wikiInfo?._requestKey === wikiRequestKey ? wikiInfo : null;
   // Wikipedia only lends a free image, so a non-free logo leaves it empty; the
   // Wikimedia thumbnail OpenAlex links stands in once Wikipedia has answered.
@@ -801,11 +809,32 @@ export default function EntityExplorer({
     { enabled: !desktop && !prefersReducedMotion, suspended: isPageArriving, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', duration: 280 },
   );
 
+  // The inspector opens once, with everything it will hold: an institution's
+  // Wikipedia text and a journal's topics, read off its first papers, included.
+  const careerInstitutions = [
+    authorInstitution,
+    ...(entity?.last_known_institutions ?? []),
+    ...(entity?.affiliations?.map(entry => entry.institution) ?? []),
+  ];
+  const isAboutSettled = type !== 'institution' || !canLoadWikiInfo || settledWikiRequestKey === wikiRequestKey;
+  const areTopicsSettled = !journalId || !isLoadingPapers;
+  const inspectorReady = useInspectorReady({
+    loadKey: entityLoadKey,
+    complete: !desktop || Boolean(resumed?.entity && resumed.inspector?.ready) || entityIsLocalTopic || entityIsQueryTopic,
+    step: !entity || answeredLoad?.key !== entityLoadKey ? 'entity' : answeredLoad.details && isAboutSettled && areTopicsSettled ? 'settled' : 'details',
+    marks: type === 'author'
+      ? career.slice(-CAREER_RECORDS_SHOWN).map(stop => ({ type: 'institution', entity: careerInstitution(stop, careerInstitutions) }))
+      : type === 'institution'
+        ? (entity?.relationships ?? []).slice(0, RELATIONS_SHOWN).map(({ rorId }) => ({ type: 'institution', id: rorId }))
+        : (entity?.participants ?? []).slice(0, PARTICIPANTS_SHOWN)
+          .map(({ website }) => ({ type: 'institution', entity: { homepage_url: safeCatalogUrl(website) } })),
+  });
+
   // Seed the next mount before its route transition starts.
   useEffect(() => {
     visits.set(visitKey, {
       inspector: desktop ? {
-        position: factsPosition, open: factsOpen,
+        position: factsPosition, ready: inspectorReady, open: factsOpen,
         summary: expandedSummary, summaryExpandable: isProjectSummaryExpandable,
         biography: expandedBiography, participants: participantsExpanded,
       } : undefined,
@@ -829,7 +858,7 @@ export default function EntityExplorer({
       loadedWikiImageUrl,
       recentImpact,
     });
-  }, [visits, desktop, factsPosition, factsOpen, expandedSummary, isProjectSummaryExpandable, expandedBiography, participantsExpanded, publicationPages, sortBy, filters, rowBudget, areaCounts, lastRow, page, papers, isFetchingMore, hasMore, papersError, resumed, answeredAuthorsKey, entity, entityError, isEntityFetched, orcidInfo, activeTab, authorOrder, authorsOpened, authorsPage, debouncedSearch, entityAuthors, hasMoreAuthors, loadedWikiImageUrl, recentImpact, settledWikiRequestKey, visitKey, wikiInfo]);
+  }, [visits, desktop, factsPosition, inspectorReady, factsOpen, expandedSummary, isProjectSummaryExpandable, expandedBiography, participantsExpanded, publicationPages, sortBy, filters, rowBudget, areaCounts, lastRow, page, papers, isFetchingMore, hasMore, papersError, resumed, answeredAuthorsKey, entity, entityError, isEntityFetched, orcidInfo, activeTab, authorOrder, authorsOpened, authorsPage, debouncedSearch, entityAuthors, hasMoreAuthors, loadedWikiImageUrl, recentImpact, settledWikiRequestKey, visitKey, wikiInfo]);
 
   const getInteractionState = useCallback((paper: Paper) => interactionMarksOf(
     paper, { liked: likedPaperIds, saved: savedPaperIds, read: readPaperIds }, interactionIdFor,
@@ -916,9 +945,10 @@ export default function EntityExplorer({
   }, []);
 
   useLayoutEffect(() => {
-    // On a narrow window the summary has no layout until Project details opens.
+    // On a narrow window the summary has no layout until Project details opens,
+    // and the inspector has no summary until it replaces its skeleton.
     measureExpandableDescriptions();
-  }, [entity?.summary, factsOpen, measureExpandableDescriptions]);
+  }, [entity?.summary, factsOpen, inspectorReady, measureExpandableDescriptions]);
 
   // `resize` fires repeatedly on mobile — as the URL bar collapses while
   // scrolling, and again when the soft keyboard opens — and the unthrottled
@@ -953,7 +983,7 @@ export default function EntityExplorer({
       clearTimeout(timer!);
       window.removeEventListener('resize', onResize);
     };
-  }, [desktop, entity?.summary, measureExpandableDescriptions]);
+  }, [desktop, entity?.summary, inspectorReady, measureExpandableDescriptions]);
 
   const canFollowJournals = desktop && !publicMode;
   const followEntity = useMemo<FollowInput | null>(() => explorerFollowEntity({
@@ -1028,7 +1058,6 @@ export default function EntityExplorer({
   }
 
   useEffect(() => {
-    const entityLoadKey = JSON.stringify([type, id, searchParams.toString(), entityReloadKey]);
     if (loadedEntityKeyRef.current === entityLoadKey) return undefined;
     let isCancelled = false;
 
@@ -1036,6 +1065,7 @@ export default function EntityExplorer({
       loadedEntityKeyRef.current = null;
       setEntityError(null);
       setIsEntityFetched(false);
+      setAnsweredLoad(null);
       if (initialRecord) {
         setEntity(initialRecord);
         setIsLoadingEntity(false);
@@ -1067,6 +1097,7 @@ export default function EntityExplorer({
         setEntity(resolveQueryTopicRoute(id, searchParams));
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        setAnsweredLoad({ key: entityLoadKey, details: true });
         loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
@@ -1079,6 +1110,7 @@ export default function EntityExplorer({
         setEntity(local);
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        setAnsweredLoad({ key: entityLoadKey, details: true });
         loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
@@ -1100,6 +1132,7 @@ export default function EntityExplorer({
         setEntity(projectEntityFromLookup({ routeId: id, name, funder, details }));
         setIsLoadingEntity(false);
         setIsEntityFetched(true);
+        setAnsweredLoad({ key: entityLoadKey, details: true });
         loadedEntityKeyRef.current = entityLoadKey;
         return;
       }
@@ -1152,6 +1185,7 @@ export default function EntityExplorer({
       setEntity(data || initialRecord);
       setIsLoadingEntity(false);
       setIsEntityFetched(true);
+      setAnsweredLoad({ key: entityLoadKey, details: false });
 
       const confirmedIdentity = authorIdentityVerified({ type, routeId: id, entity: data });
       const wantsRecentImpact = confirmedIdentity && ['institution', 'author'].includes(type) && Boolean(data);
@@ -1187,7 +1221,8 @@ export default function EntityExplorer({
       const loadOrcid = async () => {
         try {
           const record = prefetchedOrcid || await getOrcidRecord(profileOrcid!);
-          if (!isCancelled) setOrcidInfo(record);
+          // A refresh that failed keeps the career a return already shows.
+          if (!isCancelled) setOrcidInfo(current => record ?? (isDesktop() ? current : null));
         } catch (e) {
           if (!isCancelled) console.error("Error loading ORCID", e);
         }
@@ -1211,7 +1246,9 @@ export default function EntityExplorer({
         wantsOrcid ? loadOrcid() : null,
         confirmedIdentity && type === 'author' && data ? loadAuthorInstitution() : null,
       ]);
-      if (!isCancelled) loadedEntityKeyRef.current = entityLoadKey;
+      if (isCancelled) return;
+      setAnsweredLoad({ key: entityLoadKey, details: true });
+      loadedEntityKeyRef.current = entityLoadKey;
     }
     loadEntity().catch(error => {
       if (isCancelled) return;
@@ -1237,11 +1274,12 @@ export default function EntityExplorer({
       setRecentImpactError('unavailable');
       setIsLoadingEntity(false);
       setIsEntityFetched(true);
+      setAnsweredLoad({ key: entityLoadKey, details: true });
     });
     return () => {
       isCancelled = true;
     };
-  }, [type, id, searchParams, entityReloadKey, initialRecord, resumed, afterPageArrival]);
+  }, [type, id, searchParams, entityReloadKey, entityLoadKey, initialRecord, resumed, afterPageArrival]);
 
   useEffect(() => {
     // Looked up once, by the fetched entity's identifiers: a lookup by the
@@ -1735,7 +1773,9 @@ export default function EntityExplorer({
   // arrives whole and is what the entity's own numbers are drawn from; what
   // the cut does prevent is page 2, by taking the sentinel off the page.
   const visiblePapers = useMemo(() => guestPreviewRows(mountedPapers, { publicMode }), [mountedPapers, publicMode]);
-  const listedTopics = useMemo(() => journalId ? journalTopics(journalId, visiblePapers) : [], [journalId, visiblePapers]);
+  // From every paper loaded, not the rows mounted so far: those come in chunks,
+  // and each would rank the inspector's topics again.
+  const listedTopics = useMemo(() => journalId ? journalTopics(journalId, guestPreviewRows(filteredPapers, { publicMode })) : [], [journalId, filteredPapers, publicMode]);
   const authorDirectory = useMemo(() => isDesktop() && !publicMode
     ? directoryOrder(entityAuthors, authorOrder, locale, hasMoreAuthors || authorsPage > 1, type === 'source' ? 'journal-papers' : 'citations')
     : null, [publicMode, entityAuthors, authorOrder, locale, hasMoreAuthors, authorsPage, type]);
@@ -1747,19 +1787,26 @@ export default function EntityExplorer({
   // (`explorerShownBefore`), and the step each other row enters on. What was
   // on screen is read from the state this render replaces, not from the flags
   // of this one: a first page the filters emptied lands in the same render
-  // that asks for the next one.
-  const [rowArrival, setRowArrival] = useState<{ firstBatch: boolean; list: Paper[]; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
+  // that asks for the next one. In the desktop app only a list's first rows and
+  // a further page's arrive: a list sorted, filtered or shown again by its tab
+  // comes back still.
+  const [rowArrival, setRowArrival] = useState<{ opening: boolean; list: Paper[]; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
     // A list the Mac app restored from its session cache was shown on the
     // earlier visit and comes back still, like the rest of a revisited profile.
-    () => ({ firstBatch: desktop && !skipEntrance, list: filteredPapers, tab: activeTab, reloading: papersReloading, shownBefore: new Set(filteredPapers.map(paper => paper.id)) }),
+    () => ({ opening: desktop && !filteredPapers.length, list: filteredPapers, tab: activeTab, reloading: papersReloading, shownBefore: new Set(filteredPapers.map(paper => paper.id)) }),
   );
   if (rowArrival.list !== filteredPapers || rowArrival.tab !== activeTab || rowArrival.reloading !== papersReloading) {
+    const opening = explorerListOpening({
+      opening: rowArrival.opening, previousRows: rowArrival.list.length, reloading: rowArrival.reloading,
+      rows: filteredPapers.length, onScreen: activeTab === 'papers',
+    });
+    const furtherPage = page > 1 && rowArrival.list.length > 0 && rowArrival.list !== filteredPapers && !rowArrival.reloading && !papersReloading;
     setRowArrival({
-      firstBatch: rowArrival.firstBatch && activeTab === 'papers' && (rowArrival.reloading || !rowArrival.list.length),
+      opening,
       list: filteredPapers,
       tab: activeTab,
       reloading: papersReloading,
-      shownBefore: explorerShownBefore({
+      shownBefore: desktop && !opening && !furtherPage ? new Set(filteredPapers.map(paper => paper.id)) : explorerShownBefore({
         shownBefore: rowArrival.shownBefore,
         previousRows: guestPreviewRows(rowArrival.list.slice(0, rowBudget), { publicMode }).map(paper => paper.id),
         previousRowsOnScreen: rowArrival.tab === 'papers' && !rowArrival.reloading,
@@ -1772,15 +1819,21 @@ export default function EntityExplorer({
   }
   // The authors list's cards arrive the same way: only those not shown before.
   const authorsReloading = isLoadingAuthors && !isFetchingMoreAuthors;
-  const [authorArrival, setAuthorArrival] = useState<{ list: typeof entityAuthors; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
-    () => ({ list: entityAuthors, tab: activeTab, reloading: authorsReloading, shownBefore: new Set(entityAuthors.map(author => author.id)) }),
+  const [authorArrival, setAuthorArrival] = useState<{ opening: boolean; list: typeof entityAuthors; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
+    () => ({ opening: desktop && !entityAuthors.length, list: entityAuthors, tab: activeTab, reloading: authorsReloading, shownBefore: new Set(entityAuthors.map(author => author.id)) }),
   );
   if (authorArrival.list !== entityAuthors || authorArrival.tab !== activeTab || authorArrival.reloading !== authorsReloading) {
+    const opening = explorerListOpening({
+      opening: authorArrival.opening, previousRows: authorArrival.list.length, reloading: authorArrival.reloading,
+      rows: entityAuthors.length, onScreen: activeTab === 'authors',
+    });
+    const furtherPage = authorsPage > 1 && authorArrival.list.length > 0 && authorArrival.list !== entityAuthors && !authorArrival.reloading && !authorsReloading;
     setAuthorArrival({
+      opening,
       list: entityAuthors,
       tab: activeTab,
       reloading: authorsReloading,
-      shownBefore: explorerShownBefore({
+      shownBefore: desktop && !opening && !furtherPage ? new Set(entityAuthors.map(author => author.id)) : explorerShownBefore({
         shownBefore: authorArrival.shownBefore,
         previousRows: guestPreviewRows(authorArrival.list, { publicMode }).map(author => author.id),
         previousRowsOnScreen: authorArrival.tab === 'authors' && !authorArrival.reloading,
@@ -2175,7 +2228,7 @@ export default function EntityExplorer({
 
         {desktop && (
           <aside className="explorer-inspector" aria-hidden="true">
-            <div className="ee-overview"><div className="ex-skel ex-skel-stat-label" />{skeletonStats}</div>
+            <InspectorSkeleton type={type} />
           </aside>
         )}
         <div className="explorer-toolbar-wrapper" aria-hidden="true">
@@ -2424,7 +2477,7 @@ export default function EntityExplorer({
       disabled={resolvingParticipant === p.name}
       aria-label={`${'Open institution profile for'} ${p.name}`}
     >
-      {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" entity={{ homepage_url: safeCatalogUrl(p.website) }} size={32} /></span>}
+      {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" entity={{ homepage_url: safeCatalogUrl(p.website) }} size={INSPECTOR_MARK_SIZE} /></span>}
       <span className="project-participant-info">
         <ParticipantName name={p.name || ''} />
         {p.country && <span className="project-participant-country">{!desktop && <MapPin size={11} />} {p.country}</span>}
@@ -2505,7 +2558,7 @@ export default function EntityExplorer({
     <div className="project-participants">
       {desktop ? <h2>Related institutions</h2> : <h4 className="project-section-title"><Buildings size={14} /> {'Related institutions'}</h4>}
       <div className="project-participants-grid">
-        {entity.relationships!.slice(0, 4).map((relationship) => {
+        {entity.relationships!.slice(0, RELATIONS_SHOWN).map((relationship) => {
           const label = ROR_RELATION_LABELS[language][relationship.type as keyof typeof ROR_RELATION_LABELS.en] || ROR_RELATION_LABELS[language].related;
           return (
             <button
@@ -2516,7 +2569,7 @@ export default function EntityExplorer({
               onClick={() => navigateToEntity('institution', relationship.rorId, null, relationship.label)}
               aria-label={`${label}: ${relationship.label}`}
             >
-              {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" id={relationship.rorId} size={32} /></span>}
+              {desktop && <span className="ee-relation-icon"><ProfileMark type="institution" id={relationship.rorId} size={INSPECTOR_MARK_SIZE} /></span>}
               <span className="project-participant-info">
                 <ParticipantName name={relationship.label || ''} />
                 {!desktop && <span className="project-participant-country">{label}</span>}
@@ -2624,11 +2677,7 @@ export default function EntityExplorer({
       {career.length > 0 && (
         <CareerTimeline
           career={career}
-          institutions={desktop ? [
-            authorInstitution,
-            ...(entity.last_known_institutions ?? []),
-            ...(entity.affiliations?.map(entry => entry.institution) ?? []),
-          ] : undefined}
+          institutions={desktop ? careerInstitutions : undefined}
           onHeightChange={remeasureHero}
           onOrganization={(stop) => {
             void findInstitution({ rorUrl: stop.ror, name: stop.organization }).then((inst) => {
@@ -2702,7 +2751,7 @@ export default function EntityExplorer({
   const publication = journalId ? journalPublication(entity) : null;
   const publicationYears = journalId ? journalYears(entity.counts_by_year, new Date().getFullYear()) : [];
   const desktopInspector = desktop && (
-    <DesktopInspector title={title} open={factsOpen} onToggle={() => setFactsOpen(open => !open)} positionRef={factsPosition}>
+    <DesktopInspector title={title} type={type} ready={inspectorReady} open={factsOpen} onToggle={() => setFactsOpen(open => !open)} positionRef={factsPosition}>
       <section className="ee-overview">
         <h2>Overview</h2>
         {statsGrid}
@@ -3204,7 +3253,7 @@ export default function EntityExplorer({
               {(!isLoadingPapers || isFetchingMore) && visiblePapers.map((paper, idx) => (
                 <ArrivingPaperRow
                   key={paper.id}
-                  arrivalStep={desktop ? (rowArrival.firstBatch && idx < 5 ? idx : null) : arrivalSteps[idx]}
+                  arrivalStep={arrivalSteps[idx]}
                   paper={paper}
                   data-return-row={previousList?.lastRow === paper.id || undefined}
                   showField={!desktop}
@@ -3324,7 +3373,7 @@ export default function EntityExplorer({
             {(!isLoadingAuthors || isFetchingMoreAuthors) && visibleAuthors.map((author, idx) => (
               <ArrivingAuthorCard
                 key={author.id}
-                arrivalStep={desktop ? null : authorArrivalSteps[idx]}
+                arrivalStep={authorArrivalSteps[idx]}
                 className="ee-author-card"
                 data-return-row={previousList?.lastRow === author.id || undefined}
                 {...entityMenu('author', author.display_name)}
