@@ -154,6 +154,53 @@
 .graph-index-empty p { margin: 0 0 12px; }
 .graph-index-foot { border-top: 1px solid var(--border-default); padding: 9px 12px; gap: 6px; }
 .graph-index-foot button { font-size: 0.75rem; padding-inline: 8px; }
+.graph-index-notice { flex: 1 0 100%; }
+.graph-index-notice, .graph-table-more > p { margin: 0; font: var(--fs-xs)/1.5 var(--font-body); color: var(--text-secondary); }
+
+/* Both labels share one place, so the button keeps its size while it loads. */
+.graph-more {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* Room for the longest label, so a retry keeps the width too. */
+  min-width: min(11rem, 100%);
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  white-space: normal;
+  /* At 200% zoom the panel is narrower than either label. */
+  .working { white-space: normal; }
+}
+.graph-index-foot .graph-more { flex: 1 1 10rem; min-width: 0; }
+.graph-more-label {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  visibility: hidden;
+  opacity: 0;
+  filter: blur(2px);
+  transition: opacity 120ms var(--ease-out), filter 120ms var(--ease-out), visibility 0s 120ms;
+  /* The wait starts a beat late, so an answer already in the cache does not flash it. */
+  &[data-shown] {
+    visibility: visible;
+    opacity: 1;
+    filter: none;
+    transition: opacity 160ms var(--ease-out) 60ms, filter 160ms var(--ease-out) 60ms, visibility 0s;
+  }
+}
+.related-sheet--window[data-instant] :is(.graph-more, .graph-more-label) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .graph-more-label { filter: none; }
+}
+/* The reason a page failed has its line kept, so the button does not move. */
+.graph-table > .graph-table-more {
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 0;
+  > p { min-height: 1lh; }
+}
 
 .graph-workspace .graph-node-label { font-size: 0.6875rem; }
 .graph-workspace .graph-node.is-filtered:not(.is-hovered, [data-hover], :focus-visible) .graph-node-star {
@@ -546,7 +593,16 @@
   .graph-index-empty { text-align: center; padding: var(--space-4); font: var(--body); }
   .graph-index-foot { border-top: var(--seam); padding: var(--space-2) var(--space-4); }
   .graph-index-foot button { font: var(--control); }
-  .graph-index-more { margin-left: auto; }
+  .graph-index-notice, .graph-table-more > p { font: var(--caption); }
+  /* Quieter than a paper's own actions: the plate of the search field above the
+     rows, and of the rows themselves where it stands on the page. */
+  .graph-more {
+    font: var(--control);
+    background: var(--row);
+    border-color: var(--border-default);
+  }
+  .graph-index-foot .graph-more { background: var(--panel); }
+  .graph-page-actions { font: var(--body); color: var(--text-secondary); }
 
   .graph-table-controls { padding-block: 12px; border: 0; }
   .graph-table-controls > button { min-height: 32px; margin-block: 0; font: var(--control); border: var(--seam); }
@@ -581,17 +637,19 @@
   @media (hover: hover) and (pointer: fine) {
     .related-header-actions :is(.graph-views-option:not([aria-pressed='true']),.graph-export):hover { background-color: var(--bg-glass-hover); }
     .graph-index-entry:not([aria-current]):hover, .graph-row:hover .graph-row-open:not(:disabled) { background: var(--row-hover); }
+    .graph-more:hover { background: var(--row-hover); }
     .graph-picked-actions button:not(.graph-picked-open):hover { background: var(--bg-glass-hover); }
     .graph-row-locate:hover { background: color-mix(in srgb, var(--node-accent) 18%, var(--row)); }
     .graph-row-centre:hover:not(:disabled) { background: var(--inset); border-color: transparent; }
   }
+  .graph-more:active { background: color-mix(in srgb, var(--text-primary) 14%, var(--panel)); }
   /* The axes, controls and hit targets keep their final positions. The arcs
      grow as one group and the markers travel by the same fraction from the
      centre. Labels arrive in place as their markers settle. */
   @media (prefers-reduced-motion: no-preference) {
     &:not([data-instant]) {
       [data-slot='tabs-indicator'] { transition-property: translate; }
-      .graph-mark, .graph-chip, .graph-table, .graph-index-rows, .graph-node.is-revealed {
+      .graph-mark, .graph-chip, .graph-table, .graph-index-rows, .graph-index-foot, .graph-node.is-revealed {
         transition: opacity 160ms var(--ease-out);
         @starting-style { opacity: 0; }
       }

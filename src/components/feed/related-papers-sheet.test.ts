@@ -727,6 +727,126 @@ test('when no connection has coordinates the map explains the empty plot and the
   assert.equal(page, 2);
 });
 
+/** The first page answers at once. Each later request waits for `answer`. */
+function laterPages(t: import('node:test').TestContext, first: object) {
+  const pages: string[] = [];
+  const waiting: Array<(response: Response) => void> = [];
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => {
+    pages.push(new URL(input).searchParams.get('page')!);
+    return pages.length === 1 ? Promise.resolve(Response.json(first)) : new Promise<Response>(resolve => { waiting.push(resolve); });
+  });
+  return { pages, answer: async (response: Response) => {
+    await waitFor(() => assert.equal(waiting.length, 1));
+    await act(async () => { waiting.pop()!(response); });
+  } };
+}
+const button = (name: string) => screen.getByRole('button', { name });
+
+test('one button beside the map asks for a page, waits, retries a failed one and keeps the focus until none is left', async t => {
+  const show = await desktopSheet(t);
+  const { pages, answer } = laterPages(t, { references: [paper('B')], nextPage: { page: 2, references: true, citations: true } });
+  show('A');
+  const more = await screen.findByRole('button', { name: 'Load more connections' });
+  const index = screen.getByRole('complementary', { name: 'Connected papers' });
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  assert.equal(more.getAttribute('aria-busy'), 'true');
+  assert.equal(more.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(more);
+  await answer(new Response(null, { status: 503 }));
+  assert.equal(await screen.findByRole('button', { name: 'Retry' }), more);
+  assert.deepEqual(pages, ['1', '2'], 'a second press during the wait asks for nothing');
+  assert.equal(document.activeElement, more);
+  assert.equal(within(index).getByText('Could not load connections.', { selector: '[aria-live]' }).getAttribute('aria-live'), 'polite');
+  assert.ok(within(index).getByText('Could not load connections.', { selector: '.graph-index-notice' }));
+
+  fireEvent.click(more);
+  assert.equal(screen.queryByText('Could not load connections.'), null);
+  await answer(Response.json({ references: [paper('C')], nextPage: { page: 3, references: true, citations: false } }));
+  assert.equal(button('Load more connections'), more);
+  assert.equal(more.getAttribute('aria-busy'), null);
+  assert.equal(document.activeElement, more);
+
+  fireEvent.click(more);
+  await answer(Response.json({ references: [paper('D')] }));
+  assert.deepEqual(pages, ['1', '2', '2', '3']);
+  assert.equal(more.isConnected, false);
+  assert.equal(document.activeElement, screen.getByRole('searchbox', { name: 'Find connections' }));
+});
+
+test('a degraded page beside the map offers Retry with the papers it did bring', async t => {
+  const show = await desktopSheet(t);
+  const { pages, answer } = laterPages(t, { references: [paper('B')], degraded: true });
+  show('A');
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  assert.ok(screen.getByText('Could not load some connections.', { selector: '.graph-index-notice' }));
+  fireEvent.click(retry);
+  assert.equal(button('Loading connections…'), retry);
+  await answer(Response.json({ references: [paper('B'), paper('C')] }));
+  assert.deepEqual(pages, ['1', '1']);
+  assert.equal(retry.isConnected, false);
+  assert.equal(screen.queryByText('Could not load some connections.'), null);
+});
+
+test('loading more during a list search holds the button, its focus and the sentence above it through a failed page', async t => {
+  const show = await desktopSheet(t);
+  observePageEnds(t, () => {});
+  const { answer } = laterPages(t, { references: [paper('B')], nextPage: { page: 2, references: true, citations: false } });
+  show('A');
+  await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
+  fireEvent.click(button('List'));
+  await answer(Response.json({ references: [paper('C')], nextPage: { page: 3, references: true, citations: false } }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'periodic' } });
+  const more = button('Load more connections');
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  assert.ok(screen.getByText('No matching papers in the loaded connections.'));
+  await answer(new Response(null, { status: 503 }));
+  assert.equal(await screen.findByRole('button', { name: 'Retry' }), more);
+  assert.ok(screen.getByText('Could not load connections.'));
+  assert.equal(document.activeElement, more);
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  await answer(Response.json({ references: [paper('D')], nextPage: { page: 4, references: true, citations: false } }));
+  assert.equal(button('Load more connections'), more);
+  assert.equal(document.activeElement, more);
+  fireEvent.click(more);
+  await answer(Response.json({ references: [paper('Periodic clocks')] }));
+  assert.ok(screen.getByText('Periodic clocks'));
+  assert.equal(document.activeElement, screen.getByRole('searchbox'));
+});
+
+test('a session that ends between pages leaves the reason beside the map and no button', async t => {
+  const show = await desktopSheet(t);
+  // Without a session the client refuses the request with this code before sending it.
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => new URL(input).searchParams.get('page') === '1'
+    ? Promise.resolve(Response.json({ references: [paper('B')], nextPage: { page: 2, references: true, citations: false } }))
+    : Promise.reject(Object.assign(new Error('no session'), { code: 'WORKER_AUTH_REQUIRED' })));
+  show('A');
+  const more = await screen.findByRole('button', { name: 'Load more connections' });
+  more.focus();
+  fireEvent.click(more);
+  assert.ok(await screen.findByText('Sign in to load more connections.', { selector: '.graph-index-notice' }));
+  assert.equal(more.isConnected, false);
+  assert.equal(screen.queryByRole('button', { name: 'Retry' }), null);
+  assert.equal(document.activeElement, screen.getByRole('searchbox', { name: 'Find connections' }));
+});
+
+test('loading past an empty first page keeps the focus in the graph', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = laterPages(t, { counts: { references: 3 }, nextPage: { page: 2, references: true, citations: false } });
+  show('A');
+  await screen.findByText('No connections found');
+  const more = button('Load more connections');
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(document.activeElement, button('Back from Citation graph'));
+  await answer(Response.json({ references: [paper('B')] }));
+  assert.ok(screen.getByRole('button', { name: /Cited by this paper.*B$/ }));
+});
+
 test('a provider returning the centre itself never creates a connection to it, even on a later page', async t => {
   const show = await desktopSheet(t);
   let page = 0;

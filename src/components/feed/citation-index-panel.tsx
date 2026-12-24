@@ -1,8 +1,9 @@
 import type { RefObject, MouseEvent as ReactMouseEvent, HTMLAttributes } from 'react';
-import { memo, useCallback, useId, useLayoutEffect, useRef } from 'react';
+import { memo, useId, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, CaretDown, Crosshair, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { authorsLine, relationInk } from './citation-index.ts';
 import { IndexSkeleton } from './connection-skeleton.tsx';
+import { LoadConnections } from './load-connections.tsx';
 import { getCitationGraphDoi } from '../../services/citation-graph-service.ts';
 import { doubleClickInterval } from '../../utils/double-click.ts';
 import { STAR_PATH } from '../../utils/star-path.ts';
@@ -31,6 +32,10 @@ type IndexProps = {
   offMap: number;
   busy: boolean;
   canLoad: boolean;
+  /** The last page did not load, so the button asks for it again. */
+  retry: boolean;
+  /** Why the rest is missing, or an empty string. */
+  notice: string;
   search: RefObject<HTMLInputElement | null>;
   locale: string;
   onLoad: () => void;
@@ -153,15 +158,9 @@ const IndexEntryBody = memo(function IndexEntryBody({ entry, locale, titleId }: 
   );
 });
 
-export function CitationIndexPanel({ rows, counts, arriving, count, offMap, filter, busy, canLoad, search, locale, onChange, onLoad, onSelect, rowProps, selection, onOpen, onCentre, centreDisabled }: IndexProps) {
+export function CitationIndexPanel({ rows, counts, arriving, count, offMap, filter, busy, canLoad, retry, notice, search, locale, onChange, onLoad, onSelect, rowProps, selection, onOpen, onCentre, centreDisabled }: IndexProps) {
   const scroller = useRef<HTMLUListElement>(null);
   const pressed = useRef<{ entry: ConnectionEntry; at: number }>(null);
-  const lastPageFocus = useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return;
-    return () => {
-      if (button === document.activeElement) search.current?.focus({ preventScroll: true });
-    };
-  }, [search]);
   const { group, scope, query, order } = filter;
   const unmapped = scope === 'unmapped';
   const selectedKey = selection?.key;
@@ -188,6 +187,7 @@ export function CitationIndexPanel({ rows, counts, arriving, count, offMap, filt
         }} />
       <span className="sr-only" role="status">{busy ? 'Loading connections…'
         : `${rows.length} ${rows.length === 1 ? 'connection' : 'connections'} shown.`}</span>
+      <span className="sr-only" aria-live="polite">{notice}</span>
       <div className="graph-index-results">
         <ul className="graph-index-rows" aria-label="Connection results" ref={scroller} aria-busy={busy}
           onClickCapture={event => {
@@ -254,12 +254,13 @@ export function CitationIndexPanel({ rows, counts, arriving, count, offMap, filt
         </ul>
         {(!counts || arriving) && <IndexSkeleton leaving={Boolean(counts)} />}
       </div>
-      {((offMap > 0 && !group && !unmapped) || canLoad) && <div className="graph-index-foot">
+      {((offMap > 0 && !group && !unmapped) || canLoad || notice) && <div className="graph-index-foot">
+        {notice && <p className="graph-index-notice" aria-hidden="true">{notice}</p>}
         {offMap > 0 && !group && !unmapped && <Button size="sm" variant="ghost" title="Missing a year or citation count" onClick={event => {
           onChange({ ...filter, query: '', scope: 'unmapped' }, event.detail > 0);
           search.current?.focus();
         }}>{offMap} off map</Button>}
-        {canLoad && <Button className="graph-index-more" ref={lastPageFocus} size="sm" variant="outline" disabled={busy} focusableWhenDisabled onClick={onLoad}>{busy ? 'Loading…' : 'Load more connections'}</Button>}
+        {canLoad && <LoadConnections busy={busy} retry={retry} focusAfter={search} onLoad={onLoad} />}
       </div>}
     </aside>
   );

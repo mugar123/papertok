@@ -1200,9 +1200,25 @@ its width and Home shows every year.
 Opening List preloads the second page once the first succeeds. Scrolling
 near the end of a section loads the next one. During a search, **Load more
 connections** requests another page. If a source fails, the papers already loaded stay available
-beside Retry. Placeholder rows give way to the new papers with a short
+beside Retry.
+Placeholder rows give way to the new papers with a short
 stagger across the first few rows. With Reduce Motion the rows fade in
 without rising. Reopening a loaded list shows its rows immediately.
+
+**Load more connections** is a quiet plate, below a paper's own actions. Beside the
+map it fills the foot of the index and takes the search field's surface. In List it
+sits under the last match on the rows' surface. While a request runs the button
+keeps its place, size and focus and reads "Loading connections" with the moving
+ellipsis of work under way (`ui/working.tsx`). A page that fails beside the map
+or during a search in List leaves its reason above the button and turns that button
+into Retry, so neither the map nor the button moves. Without a search or the off-map
+filter List loads as it scrolls, and the reason and Retry stand under the table. The labels
+crossfade, 120ms out and 160ms in, and the wait starts 60ms late so a cached page
+does not flash it. From the keyboard they change at once. With Reduce Motion they
+crossfade without the blur and the ellipsis is still. When the button goes, the
+focus it held moves to the search field. From the empty state, and from Retry under
+the table, it moves to the graph's window, or to Back when the graph has its own
+header.
 
 While a paper's first connections load, the index and List show
 placeholders in the layout of their own rows, with the shimmer going down them.

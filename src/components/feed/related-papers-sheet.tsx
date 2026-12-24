@@ -39,6 +39,7 @@ import type { ConnectionEntry, ConnectionFilter } from './citation-index.ts';
 import { ALL_CONNECTIONS, authorsLine, indexConnections, filterConnections, relationInk, scopeRelation } from './citation-index.ts';
 import { CitationIndexPanel, ConnectionControls } from './citation-index-panel.tsx';
 import { MapSkeleton, PlaceholderRow, TableColumns, TableSkeleton } from './connection-skeleton.tsx';
+import { LoadConnections } from './load-connections.tsx';
 import { citationArcs, citationChart, citationLabels, citationTitle, publicationYears } from './citation-chart.ts';
 import { downloadCitationFile, papersToBibTeX } from '../../utils/reading-library.ts';
 import { normalizedProviderId, paperIdentities } from '../../utils/interaction-aliases.ts';
@@ -682,6 +683,9 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const hasRows = connectionCount > 0;
   const status = centerEntry?.status ?? 'pending';
   const canRetryPage = status === 'error' || graph.degraded;
+  const pageNotice = status === 'error' ? 'Could not load connections.'
+    : status === 'signin' ? 'Sign in to load more connections.'
+      : graph.degraded ? 'Could not load some connections.' : '';
   const reportedCitations = Math.max(graph.counts.citations, center.citationCountKnown ? center.citationCount ?? 0 : 0);
 
   // Fetch one page ahead on opening the list. A heavily cited work can have thousands of pages.
@@ -713,9 +717,6 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     if (windowed && hasRows) setIsMapReturning(true);
     let page = graph.nextPage;
     if (retry) {
-      // The Retry button disappears on success. Keep focus in the window
-      // while the request runs, without stealing it again when it settles.
-      homeRef.current?.focus({ preventScroll: true });
       const gap = pages?.findIndex(part => part.degraded) ?? -1;
       page = status === 'error' ? centerEntry.page ?? null : gap > 0 ? pages![gap - 1].nextPage : { page: 1 };
     }
@@ -1794,7 +1795,9 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const emptyPage = unresolved && !lastPage.degraded && graph.nextPage ? pages?.length ?? 0 : 0;
   const restricted = Boolean(filter.group || filter.query.trim() || filter.scope === 'unmapped');
   const listEmpty = !awaitingFirstPage && !rows.length && (restricted || filter.scope !== 'all');
-  const moreMatches = restricted && !filter.group && graph.nextPage && !canRetryPage && status !== 'signin';
+  const moreMatches = restricted && !filter.group && (graph.nextPage || canRetryPage) && status !== 'signin';
+  // The index and a search in List keep one button in place through a failed page.
+  const loadsInPlace = (isMap || moreMatches) && (graphStatus === 'ready' || graphStatus === 'loading');
   const table = windowed && isList && (
     <>
       <ConnectionControls variant="list" filter={filter} counts={awaitingFirstPage ? null : counts} count={entries.length} shown={rows.length}
@@ -1880,7 +1883,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             </CitationTableSection>
           );
         })}
-        {listEmpty && !fetchingPage && <div className="graph-index-empty">
+        {listEmpty && (!fetchingPage || moreMatches) && <div className="graph-index-empty">
           <p>No matching papers in the loaded connections.</p>
           <Button variant="outline" size="sm" onClick={() => {
             changeFilter({ ...ALL_CONNECTIONS, order: filter.order });
@@ -1888,10 +1891,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           }}>Clear filters</Button>
         </div>}
         {moreMatches && <div className="graph-table-more">
-          <Button size="sm" variant="outline" disabled={fetchingPage} focusableWhenDisabled
-            onClick={() => { search.current?.focus({ preventScroll: true }); loadPage(false); }}>
-            {fetchingPage ? 'Loading…' : 'Load more connections'}
-          </Button>
+          <p aria-live="polite">{fetchingPage ? '' : pageNotice}</p>
+          <LoadConnections busy={fetchingPage} retry={canRetryPage} focusAfter={search} onLoad={() => loadPage(canRetryPage)} />
         </div>}
       </CitationTable>
     </>
@@ -2204,7 +2205,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             <CitationIndexPanel filter={filter} rows={rows} counts={graphStatus === 'loading' ? null : counts} count={entries.length} offMap={unmapped}
               arriving={arrivingRows}
               search={search} locale={locale} busy={fetchingPage} onChange={changeFilter}
-              canLoad={Boolean(graph.nextPage && !canRetryPage && status !== 'signin')} onLoad={() => loadPage(false)}
+              canLoad={Boolean((graph.nextPage || canRetryPage) && status !== 'signin')} retry={canRetryPage} notice={fetchingPage ? '' : pageNotice}
+              onLoad={() => loadPage(canRetryPage)}
               rowProps={entry => ({
                 ...connectionMenu(entry.paper, entry.key), ...hoverProps(entry.key),
                 'data-lit': litKey && pointFor.get(entry.key) === litKey ? '' : undefined,
@@ -2219,12 +2221,10 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
         ) : renderMap())}
         {isList && (windowed && (graphStatus === 'loading' || graphStatus === 'ready') ? table : graphStatus === 'ready' && renderList())}
 
-        {windowed && centerEntry && (canRetryPage || (hasRows && status === 'signin')) && (
+        {windowed && centerEntry && !loadsInPlace && (canRetryPage || (hasRows && status === 'signin')) && (
           <div className="graph-page-actions">
-            <span role="status">{status === 'error' ? 'Could not load connections.'
-              : status === 'signin' ? 'Sign in to load more connections.'
-                : graph.degraded ? 'Could not load some connections.' : ''}</span>
-            {canRetryPage && <Button size="sm" variant="outline" disabled={fetchingPage || status === 'signin'} onClick={() => loadPage(true)}>Retry</Button>}
+            <span role="status">{pageNotice}</span>
+            {canRetryPage && status !== 'signin' && <LoadConnections busy={fetchingPage} retry focusAfter={homeRef} onLoad={() => loadPage(true)} />}
           </div>
         )}
         {visibleStatus === 'unavailable' && (
@@ -2244,7 +2244,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             art={<Petri pose="star" className="graph-empty-petri" />}
             title={'No connections found'}
             actions={windowed && graph.nextPage && !canRetryPage ? (
-              <Button variant="outline" size="sm" onClick={() => loadPage(false)}>Load more connections</Button>
+              <LoadConnections busy={fetchingPage} focusAfter={homeRef} onLoad={() => loadPage(false)} />
             ) : isWalking ? (
               <button type="button" className="graph-back-button" onClick={() => goToVisit(trail.length - 2)}>
                 <ArrowLeft size={15} aria-hidden="true" />
