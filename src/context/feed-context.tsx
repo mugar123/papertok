@@ -62,6 +62,8 @@ export interface FeedContextValue {
   /** Whether a next-page load started, or waits for the commit of the load that just ended. */
   loadMore: (attempt?: FeedLoadAttempt) => boolean; refreshFeed: (attempt?: FeedLoadAttempt) => Promise<void>;
   getRecommendationProfileSnapshot: () => RecommendationProfileSnapshot;
+  /** Whether the account's stored interactions are in the profile. The snapshot's `ready` also turns true when they take too long. */
+  interactionProfileLoaded: boolean;
   /** The paper ids of the examples For You plans its ranking from (likes, saves, long reads), newest first. */
   getPositiveExampleIds: () => string[];
   /** What a new list of the reader's interests asks the corpus with (Most recent): read-only, a new identity only when the reader's topics change. */
@@ -681,7 +683,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       markChangeLog.takesBack(markKey(owner.uid, 'readLater', id), !beforeRead.personalLibrary[id].readLater)));
     const request = { store: desktopNotes, edits };
     readLaterRequest.current = request;
-    setReadLaterStatus('loading');
+    // A complete earlier answer, and its count in the sidebar, stands while it is refreshed.
+    if (previous?.loadedAt === undefined) setReadLaterStatus('loading');
     // Firebase can replace its user object while the same account stays signed in.
     const currentRequest = () => auth.currentUser?.uid === owner.uid
       && activeUserId.current === owner.uid && readLaterRequest.current === request;
@@ -2800,6 +2803,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
   // depend on `user?.uid`, not `user` — unless it genuinely needs a field of
   // `user` beyond the id, which none of the current ones do.
   // Generation 0 is before the profile arrived, when the library has no ids to ask for.
+  const interactionProfileLoaded = recommendationProfileReady && interactionProfileGeneration > 0;
   const personalLibraryReady = interactionProfileGeneration > 0
     && personalLibraryReadyFor === `${user?.uid}:${interactionProfileGeneration}`;
 
@@ -2807,7 +2811,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     papers, loading, error, autoRetryPending, resetFailed, lastVisit: lastVisit.status, hasMore, isRefreshing, loadingAbstractIds,
     likedPaperIds, notInterestedIds, savedPaperIds, readPaperIds, personalLibrary,
     // Only a signed-in reader has marks to wait for.
-    libraryPapers, personalLibraryReady, desktopNotes, savedMarksPending: Boolean(user?.uid) && !recommendationProfileReady,
+    libraryPapers, personalLibraryReady, interactionProfileLoaded, desktopNotes, savedMarksPending: Boolean(user?.uid) && !recommendationProfileReady,
     ensurePersonalLibrary, lastLibraryBatch, ensureReadLater, readLaterStatus,
     interactionIdFor, libraryCopyFor, saveStateFor,
     feedMode, setFeedMode: handleSetFeedMode,
@@ -2820,7 +2824,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
   }), [
     papers, loading, error, autoRetryPending, resetFailed, lastVisit, hasMore, isRefreshing, loadingAbstractIds,
     likedPaperIds, notInterestedIds, savedPaperIds, readPaperIds, personalLibrary,
-    libraryPapers, personalLibraryReady, desktopNotes, recommendationProfileReady, user?.uid,
+    libraryPapers, personalLibraryReady, interactionProfileLoaded, desktopNotes, recommendationProfileReady, user?.uid,
     ensurePersonalLibrary, lastLibraryBatch, ensureReadLater, readLaterStatus,
     interactionIdFor, libraryCopyFor, saveStateFor,
     feedMode, handleSetFeedMode,

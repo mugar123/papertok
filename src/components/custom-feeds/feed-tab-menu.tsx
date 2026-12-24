@@ -71,7 +71,7 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
   const prepare = () => {
     if (!macApp || customFeedIdFromPath(pathname) === feedId) return;
     const feed = feeds.find(candidate => candidate.id === feedId);
-    if (feed) prefetch(feed);
+    if (feed) void prefetch(feed);
   };
   const phoneWidth = useIsPhone();
   const isPhone = phoneWidth && !macApp;

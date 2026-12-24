@@ -828,6 +828,23 @@ export async function loadCustomFeedsProvider() {
   return { ...provider, ...contexts, ...feeds, store, storage, firebase: await app.firebase(), close };
 }
 
+/** What the desktop app reads as it opens, with the real corpus client and page caches. */
+export async function loadDesktopStartupReads() {
+  const { modules: [hook, contexts, feeds, pages, firebase], close } = await loadModules<[
+    { useDesktopStartupReads: () => void },
+    Record<'AuthContext' | 'FeedContext', Context<unknown>>,
+    { CustomFeedsContext: Context<unknown> },
+    {
+      forgetCustomFeedPages: () => void;
+      feedPagesKey: (uid: string, feed: import('../../src/utils/custom-feeds.ts').CustomFeed) => string;
+      customFeedPagesCache: { get: (key: string) => { papers: Array<{ id: string }> } | undefined };
+    },
+    import('./firebase-stub.ts').FirebaseStub,
+  ]>('/src/hooks/use-desktop-startup-reads.ts', '/src/context/contexts.ts', '/src/context/custom-feeds-context.ts',
+    '/src/utils/custom-feed-pages.ts', '/src/services/firebase.ts');
+  return { ...hook, ...contexts, ...feeds, pages, auth: firebase.auth, close };
+}
+
 /** The feed provider with its real corpus client, for deferred-source and account races. */
 export async function loadFeedProvider() {
   const { modules: [feed, contexts, firebase], close } = await loadModules<[
@@ -839,6 +856,8 @@ export async function loadFeedProvider() {
         loadPapers: (reset: boolean) => Promise<void>;
         reportVisiblePaper: (id: string) => void;
         desktopNotes: import('../../src/services/desktop-paper-notes.ts').DesktopNotes;
+        savedMarksPending: boolean;
+        interactionProfileLoaded: boolean;
         ensureReadLater: () => Promise<void>;
         readLaterStatus: 'idle' | 'loading' | 'ready' | 'failed';
         personalLibrary: Record<string, import('../../src/context/library-entry.ts').LibraryEntry>;

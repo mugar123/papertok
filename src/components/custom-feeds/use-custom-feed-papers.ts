@@ -137,17 +137,18 @@ export function useCustomFeedPapers(feed: CustomFeed | null): {
  * (the reader's newest examples, the papers removed from the feed and what
  * they viewed), into the pages the page starts from. Nothing before this
  * account's profile has loaded, so the run never locks in empty examples,
- * and nothing for a feed the corpus cannot serve.
+ * and nothing for a feed the corpus cannot serve. Null while the profile has
+ * not loaded; otherwise it resolves when the request ends, failed or not.
  */
-export function usePrefetchCustomFeed(): (feed: CustomFeed) => boolean {
+export function usePrefetchCustomFeed(): (feed: CustomFeed) => Promise<void> | null {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
   const { getPositiveExampleIds, getInterestRunSignals, getRecommendationProfileSnapshot } = useFeed();
   return useCallback((feed: CustomFeed) => {
     const profile = getRecommendationProfileSnapshot();
-    if (!uid || !profile.ready || profile.userId !== uid) return false;
-    if (feedPageRequest(feed, NO_SIGNALS, 0) === null) return true;
-    void prefetchFeedFirstPage(
+    if (!uid || !profile.ready || profile.userId !== uid) return null;
+    if (feedPageRequest(feed, NO_SIGNALS, 0) === null) return Promise.resolve();
+    return prefetchFeedFirstPage(
       feedPagesKey(uid, feed),
       () => {
         const run = feedRunSignals(null, 0, { positiveIds: getPositiveExampleIds(), dismissed: storedDismissed(uid, feed.id) });
@@ -155,6 +156,5 @@ export function usePrefetchCustomFeed(): (feed: CustomFeed) => boolean {
       },
       () => auth.currentUser?.uid === uid,
     );
-    return true;
   }, [getInterestRunSignals, getPositiveExampleIds, getRecommendationProfileSnapshot, uid]);
 }
