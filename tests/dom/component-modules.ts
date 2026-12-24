@@ -561,6 +561,30 @@ export async function loadRelatedPapersSheet() {
   return { Sheet: sheet.default, RelatedCardLayer: card.default, contexts, auth: firebase.auth, DesktopPageMenu: menu.default, ...navigation, close };
 }
 
+/** The Mac shell's pages and the layers a page keeps open, with the stylesheets that stack and move them. */
+export async function loadShellLayers() {
+  const { modules: [pages, page, overlay, sheet, card, navigation, routes, contexts, firebase, ...styles], close } = await loadModules<[
+    { default: Component<{ route: string; kept: string[]; keep: import('../../src/hooks/use-kept-routes.ts').KeepRoute; custom: unknown; children?: ReactNode }> },
+    { default: Component<{ children?: ReactNode }> },
+    { default: Component<{ open: boolean; onClose: () => void; children?: ReactNode }> },
+    { default: Awaited<ReturnType<typeof loadRelatedPapersSheet>>['Sheet'] },
+    { default: Awaited<ReturnType<typeof loadRelatedPapersSheet>>['RelatedCardLayer'] },
+    { PageTransitionCustomProvider: Context<{ direction: number; lateral: boolean; historyDirection: number; exploration: boolean }>['Provider'] },
+    typeof import('../../src/hooks/use-kept-routes.ts'),
+    Record<'LanguageContext' | 'AnalyticsContext' | 'TitlebarSlotContext' | 'ToolbarSlotContext', Context<unknown>>,
+    import('./firebase-stub.ts').FirebaseStub,
+    ...Array<{ default: string }>,
+  ]>('/src/components/layout/route-pages.tsx', '/src/components/layout/page-transition.tsx', '/src/components/feed/paper-overlay.tsx',
+    '/src/components/feed/related-papers-sheet.tsx', '/src/components/feed/related-card-layer.tsx', '/src/hooks/use-page-transition-custom.ts',
+    '/src/hooks/use-kept-routes.ts', '/src/context/contexts.ts', '/src/services/firebase.ts',
+    '/src/styles/variables.css?inline', '/src/components/feed/paper-overlay.css?inline', '/src/components/feed/desktop-feed.css?inline',
+    '/src/components/layout/page-transition.css?inline');
+  return {
+    RoutePages: pages.default, PageTransition: page.default, PaperOverlay: overlay.default, Sheet: sheet.default, RelatedCardLayer: card.default,
+    ...navigation, ...routes, contexts, auth: firebase.auth, styles: styles.map(style => style.default), close,
+  };
+}
+
 const SAVE_STORES_STUB = fileURLToPath(new URL('./quick-save-stores-stub.ts', import.meta.url)).replaceAll('\\', '/');
 
 type UseQuickSave = (pickList: (paper: Paper) => void, surface: string) =>

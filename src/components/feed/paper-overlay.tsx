@@ -1,8 +1,9 @@
 import type { PropsWithChildren } from 'react';
 import { useContext, useRef } from 'react';
+import { useIsPresent } from 'framer-motion';
 import { PausedRouteContext, ShellReaderContext, ToolbarSlotContext } from '../../context/contexts.ts';
 import { useKeepPage } from '../../hooks/use-keep-page.ts';
-import { shellTakesEscape, useCoveredHost } from '../../hooks/use-shell-layer.ts';
+import { shellTakesEscape, useCoveredHost, useUncoveredLayer } from '../../hooks/use-shell-layer.ts';
 import { ArrowLeft } from '@phosphor-icons/react';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
@@ -22,6 +23,8 @@ export default function PaperOverlay({ open, onClose, onExitComplete, label, fin
   // Only the desktop shell keeps this overlay mounted and paused across navigations.
   useKeepPage(open && inShell);
   const origin = useCoveredHost(shown && inShell);
+  const uncovered = useUncoveredLayer(open);
+  const present = useIsPresent();
   return (
     <Dialog
       open={shown}
@@ -35,9 +38,10 @@ export default function PaperOverlay({ open, onClose, onExitComplete, label, fin
     >
       {inShell && shown && <span ref={origin} hidden />}
       <DialogContent
-        className={arriving ? 'paper-overlay paper-overlay--arriving' : 'paper-overlay'}
+        className={arriving || uncovered ? 'paper-overlay paper-overlay--arriving' : 'paper-overlay'}
         data-shell={(inShell && !paused) || undefined}
         data-paused={paused || undefined}
+        data-leaving={!present || undefined}
         keepMounted={open && inShell}
         inert={paused || undefined}
         asleep={paused}

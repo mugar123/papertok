@@ -1132,7 +1132,10 @@ bar and the sidebar stay in place and usable, and Back sits in the title bar as
 it does on an author's page. The centre paper's header holds Map, List and
 BibTeX. The graph, and each paper opened from it, arrives and leaves with the
 Mac page motion; the graph's branches still grow from the centre paper once it
-has loaded. From the keyboard both open at once.
+has loaded. From the keyboard both open at once. Back from an author, a topic
+or another page opened from the graph or one of its papers slides that page off
+them: they wait under it in the order they had and brighten as it goes, without
+arriving again.
 Escape closes the sidebar if it lies over the page, then the active menu or
 details, then clears a search or leaves a group or the off-map results.
 Otherwise it returns to the card.

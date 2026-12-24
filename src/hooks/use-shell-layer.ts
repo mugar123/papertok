@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
-import { useLayoutEffect, useRef } from 'react';
+import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { PausedRouteContext } from '../context/contexts.ts';
 
 const HOSTS = '.page-transition, .paper-overlay, .similar-layer, .related-card-overlay';
 
@@ -21,6 +22,17 @@ export function useCoveredHost(active: boolean) {
     return () => { host.inert = false; };
   }, [active]);
   return origin;
+}
+
+/**
+ * Whether the layer waited under a page opened from it since it was opened.
+ * Back uncovers it where it was, so its entrance must not play again.
+ */
+export function useUncoveredLayer(open: boolean) {
+  const paused = useContext(PausedRouteContext);
+  const [uncovered, setUncovered] = useState(false);
+  if (open ? paused && !uncovered : uncovered) setUncovered(open);
+  return uncovered;
 }
 
 /**

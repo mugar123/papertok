@@ -202,6 +202,33 @@ body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #ma
   animation: pageUnveil var(--page-enter-ms) var(--ease-out-cubic) both;
 }
 
+/* In the Mac app the layers a page keeps open (a paper, its citation graph,
+   Similar papers) lie over every route, and would hide the page that leaves
+   them with Back. They wait under it, in their own order, and brighten as it
+   uncovers them. The layers of the page that leaves stay on top. */
+:is(:is(.related-sheet--window, .related-card-overlay)[data-shell]:not([data-under-reader]), .paper-overlay[data-shell]:not([data-leaving]), .similar-layer--shell[data-uncovered][data-open]) {
+  body:has(#main-content > .page-transition[data-page-motion="leave"]) & {
+    z-index: 0;
+    &:is(.related-sheet--window, .related-card-overlay) { z-index: 1; }
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 1000;
+      background: var(--panel);
+      pointer-events: none;
+      animation: pageUnveil var(--page-enter-ms) var(--ease-out-cubic) both;
+      @media (prefers-reduced-motion: reduce) { animation: pageUnveil var(--page-reduced-ms) linear both; }
+    }
+  }
+  body:has(#main-content > .page-transition[data-page-motion="leave"]:not([data-live="leave"])) &::after { animation-play-state: paused; }
+}
+#main-content:has(> .page-transition[data-page-motion="leave"]):not(:has(> .page-transition[data-page-motion="enter"])) > .page-transition {
+  &[data-page-motion="leave"]:not([data-over-reader]) { z-index: 2; }
+  /* Its own stacked controls stay under the layers. */
+  &[data-page-motion="rest"] { isolation: isolate; }
+}
+
 /* As Back uncovers the reader, its toolbar shows through the space above the card. */
 :root[data-shell='sidebar'] .page-transition[data-over-reader][data-page-motion='leave'] {
   clip-path: inset(var(--nav-total) 0 0 -1px);
