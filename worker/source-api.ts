@@ -24,7 +24,7 @@ import {
   SOURCE_CACHE_SECONDS,
   SOURCE_UPSTREAM_TIMEOUT_MS,
 } from './provider-runtime.ts';
-import { fetchPaperFigures, FIGURE_CACHE_SECONDS, FIGURE_EMPTY_CACHE_SECONDS, isArxivFigureId } from './paper-figures.ts';
+import { fetchPaperFigures, FIGURE_CACHE_SECONDS, FIGURE_EMPTY_CACHE_SECONDS, FIGURE_FORMAT, isArxivFigureId } from './paper-figures.ts';
 import { fetchFullText, FULL_TEXT_CACHE_SECONDS, FULL_TEXT_EMPTY_CACHE_SECONDS, normalizeFullTextRequest } from './full-text.ts';
 
 function utcDateOffset(days: number) {
@@ -420,7 +420,7 @@ export async function handlePaperFigures(request: Request, env: WorkerEnv) {
     env,
     (payload) => (payload?.figures?.length ? FIGURE_CACHE_SECONDS : FIGURE_EMPTY_CACHE_SECONDS),
     () => fetchPaperFigures(arxivId),
-    { canonicalParams: { arxiv_id: arxivId }, callerMinute: FIGURES_CALLER_MINUTE },
+    { canonicalParams: { arxiv_id: arxivId, version: FIGURE_FORMAT }, callerMinute: FIGURES_CALLER_MINUTE },
   );
 }
 

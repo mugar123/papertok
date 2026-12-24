@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withStubbedFetch } from '../src/test-support/deadline-harness.ts';
+import { splitLatexText } from '../src/utils/latex.ts';
 import {
   extractFiguresFromHtml,
   fetchPaperFigures,
@@ -161,6 +162,51 @@ test('strips markup out of captions', () => {
     BASE, ARXIV,
   );
   assert.equal(figures[0].caption, 'Figure 1 : A bold claim & more.');
+});
+
+/** A formula as LaTeXML writes it: MathML, with its TeX in `alttext` and again in an annotation. */
+function math(tex: string, glyphs: string) {
+  return `<math class="ltx_Math" alttext="${tex}" display="inline"><semantics><mi>${glyphs}</mi><annotation encoding="application/x-tex">${tex}</annotation></semantics></math>`;
+}
+
+function captionOf(caption: string) {
+  return extractFiguresFromHtml(
+    `<figure><img src="2608.20340v1/Fig1.jpg"><figcaption>${caption}</figcaption></figure>`, BASE, ARXIV,
+  )[0].caption;
+}
+
+test('gives each formula of a caption once, as delimited TeX', () => {
+  assert.equal(
+    captionOf(`Figure 3: An annulus of 2–5 pixels (${math('0.06^{\\prime\\prime}', '0.06′′')}–${math('0.15^{\\prime\\prime}', '0.15′′')}).`),
+    'Figure 3: An annulus of 2–5 pixels (\\(0.06^{\\prime\\prime}\\)–\\(0.15^{\\prime\\prime}\\)).',
+  );
+});
+
+test('the card reads back every formula the Worker delimits', () => {
+  const formulas = (caption: string) => splitLatexText(captionOf(caption)).filter(chunk => chunk.type === 'math').map(chunk => chunk.value.trim());
+  // Unspaced, `<b ... >` between the two would be dropped as a provider's tag.
+  assert.deepEqual(formulas(`${math('a&lt;b c', 'a')} and ${math('d&gt;e', 'd')}`), ['a< b c', 'd>e']);
+  assert.deepEqual(formulas(`${math('a&#60;b c', 'a')} and ${math('d&gt;e', 'd')}`), ['a< b c', 'd>e']);
+  // A price must not pair with the delimiters around it.
+  assert.deepEqual(formulas(`From $5 with ${math('x', 'x')} to $6`), ['\\$', 'x', '\\$']);
+  // A backslash the author printed must not escape the delimiter after it.
+  assert.deepEqual(formulas(`\\$HOME and C:\\${math('x', 'x')}`), ['\\$', 'x']);
+  // A closing control space must not escape the delimiter after it.
+  assert.deepEqual(formulas(`${math('x\\geq\\ ', 'x')} holds`), ['x\\geq\\']);
+  assert.deepEqual(formulas(math('\\mbox{if }x', 'x')), ['\\text{if }x']);
+});
+
+test('formulas that never close do not each search the rest of the caption', () => {
+  const started = performance.now();
+  captionOf('<math alttext="x">'.repeat(200_000));
+  assert.ok(performance.now() - started < 5_000);
+});
+
+test('cuts a long caption between words, never inside a formula', () => {
+  const words = 'word '.repeat(56);
+  assert.equal(captionOf(`${words}${math('a + b + c + d + e + f + g', 'a')} tail`), `${words.trim()}…`);
+  assert.equal(captionOf(`${words}${math('a + b', 'a')} ${'tail '.repeat(9)}`), `${words}\\(a + b\\) tail tail…`);
+  assert.equal(captionOf(`Figure 1: ${'字'.repeat(400)}`), `Figure 1: ${'字'.repeat(289)}…`);
 });
 
 test('keeps escaped markup escaped instead of decoding it twice', () => {

@@ -962,7 +962,10 @@ run reaches at most about 90-120 subscribers with arXiv follows within its 12-mi
 
 `/resources/figures?arxiv_id=` returns up to six figures of an arXiv paper, read from
 arxiv.org/html and ar5iv, which are asked at the same time. A result with figures is kept at
-the edge for 30 days, an empty one for an hour. The route needs no `Origin`, so misses share
+the edge for 30 days, an empty one for an hour. A caption holds at most 300 characters and
+gives each formula as `\(TeX\)`, which the card renders as it does the abstract; a longer one
+is cut before a word or a formula, or at the limit in text without spaces, and ends in `…`. A change to what the route returns raises
+`FIGURE_FORMAT`, part of the cache key. The route needs no `Origin`, so misses share
 an app-wide ceiling of their own, `FIGURES_GLOBAL_MINUTE_LIMIT` (60 a minute, so at most 120
 renderer fetches), and each address may send 20 of them a minute (see
 [Public lookup caller limits](#public-lookup-caller-limits)). One address cannot spend the
