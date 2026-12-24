@@ -827,7 +827,7 @@ test('the palette keyboard menu follows the active suggestion and restores focus
   fireEvent.keyDown(field, { key: 'ContextMenu' });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Copy search' }));
   await dismissed();
-  assert.deepEqual(copies, ['Human Brain Project', 'Geoffrey Hinton']);
+  assert.deepEqual(copies, ['Human Brain Project', 'Nature']);
 });
 
 test('an empty author search announces zero results and clears the previous active row', async () => {

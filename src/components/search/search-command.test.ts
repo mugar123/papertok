@@ -29,6 +29,9 @@ test('a refused Follow uses Notifications and leaves the search result and focus
         createElement(FeedContext.Provider, { value: { papers: [] } },
           createElement(FollowingContext.Provider, { value },
             createElement(SearchCommand, { open: true, onOpenChange() {} })))))));
+  // The web has no journals section, so it offers no journal to try.
+  assert.ok(await screen.findByText('Human Brain Project'));
+  assert.ok(!screen.queryByText('Nature'));
   fireEvent.click(await screen.findByRole('tab', { name: 'Authors' }));
   const field = screen.getByRole<HTMLInputElement>('combobox');
   fireEvent.change(field, { target: { value: 'Ada Lovelace' } });

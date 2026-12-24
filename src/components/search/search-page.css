@@ -634,11 +634,10 @@
   }
   .ee-author-icon img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
   .search-visual svg { width: 18px; height: 18px; color: inherit; }
-  .search-loading-line { animation: none; }
   .search-section .list-row { padding: 9px 12px; border-radius: var(--radius-lg); }
   .search-section .list-row-title { font-size: .84375rem; }
   .search-section :is(.list-row-byline, .list-row-byline-btn) { font: var(--caption); }
-  .search-section, .search-loading-state { gap: 4px; }
+  .search-section { gap: 4px; }
   .search-empty { font: var(--body); color: var(--text-secondary); overflow-wrap: anywhere; min-height: min(300px, 52dvh); }
   .search-service-state { flex-wrap: wrap; }
   .search-section[data-section='papers'] {
@@ -671,12 +670,81 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :root[data-platform='macos'] .search-filtered-results[data-fade] {
-    animation: search-content-in 160ms var(--ease-out);
-  }
+/* ─── The wait on the desktop ───
+   The results' own columns and rows (search-skeleton.tsx), laid over the place
+   the answer takes and cut off at the panel's foot. */
+:root[data-platform='macos'] .search-results-list { position: relative; }
+
+.search-skeleton {
+  position: absolute;
+  inset: 0 var(--edge);
+  z-index: 1;
+  max-height: 100dvh;
+  overflow: hidden;
+  pointer-events: none;
+
+  .search-section-title .sk-block { width: 6.5rem; height: 10px; margin-block: calc((1.5em - 10px) / 2); }
+  .search-skeleton-line { display: flex; align-items: center; height: 24px; }
+  .search-skeleton-line .sk-block { height: 12px; }
+  .search-skeleton-line + .search-skeleton-line .sk-block { height: 10px; }
+  .search-visual + .list-row-content .search-skeleton-line + .search-skeleton-line { height: 18px; }
+  .sk-block::after { animation-delay: calc(var(--line) * 60ms); }
 }
 
-@keyframes search-content-in {
-  from { opacity: 0; }
+/* ─── The answer arriving ───
+   Each row of the skeleton gives way to the row under it, from the top down,
+   on the palette's step (search-command.css). A row's surface is the same in
+   both, so it holds still while its bars turn into words: only what is inside
+   the row moves. The words start 40ms after their bars begin to go, so the two
+   are never read at once. A later section in a column starts further down, and
+   from the eighth step on everything shares the last delay. */
+:root[data-platform='macos'] .search-section {
+  & + & { --from: 3; }
+  & + & + & { --from: 6; }
+  > * { --line: 8; }
+  > :nth-child(1) { --line: 0; }
+  > :nth-child(2) { --line: 1; }
+  > :nth-child(3) { --line: 2; }
+  > :nth-child(4) { --line: 3; }
+  > :nth-child(5) { --line: 4; }
+  > :nth-child(6) { --line: 5; }
+  > :nth-child(7) { --line: 6; }
+  > :nth-child(8) { --line: 7; }
+}
+
+/* The skeleton itself only keeps the time: it is gone when its last row is. */
+.search-skeleton[data-leaving] {
+  animation: vanish 1ms linear 416ms forwards;
+
+  .search-section > * { animation: vanish 160ms var(--ease-out) calc(min(var(--from, 0) + var(--line), 8) * 32ms) forwards; }
+}
+
+.search-filtered-results[data-arriving] :is(.search-section-title, .list-row > *) {
+  animation: appear 200ms linear backwards, search-line-rise 320ms var(--ease-out-expo) backwards;
+  animation-delay: calc(40ms + min(var(--from, 0) + var(--line), 8) * 32ms);
+}
+
+/* An answer rarely has the skeleton's exact groups (a Best match moves the papers
+   down), so a surface waits for its turn too, instead of filling the gaps. It is
+   whole at once: the row dissolving over it still covers it. */
+.search-filtered-results[data-arriving] .list-row {
+  animation: search-surface-wait 1ms step-end calc(min(var(--from, 0) + var(--line), 8) * 32ms) backwards;
+}
+
+@keyframes search-surface-wait {
+  from { background-color: transparent; }
+}
+
+@keyframes search-line-rise {
+  from { transform: translateY(8px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-skeleton[data-leaving] {
+    animation: vanish 120ms linear forwards;
+
+    .search-section > * { animation: none; }
+  }
+
+  .search-filtered-results[data-arriving] :is(.search-section-title, .list-row, .list-row > *) { animation: none; }
 }

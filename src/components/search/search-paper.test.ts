@@ -11,7 +11,7 @@ import { searchPaperDestination } from '../../utils/search-destinations.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 
 let app: Awaited<ReturnType<typeof loadReaderRouteOwner>>;
-let fetchOverride: ((url: URL) => Response | null) | null = null;
+let fetchOverride: ((url: URL) => Response | Promise<Response> | null) | null = null;
 before(async () => {
   mockDesktop(() => null);
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
@@ -106,6 +106,78 @@ test('a suggestion on the empty search page keeps the field while setting both t
   assert.ok(field.isConnected && document.activeElement === field);
   assert.equal(field.value, 'Geoffrey Hinton');
   assert.ok(screen.getByRole('heading', { name: 'Geoffrey Hinton' }));
+});
+
+test('the journal suggestion searches journals by title', async () => {
+  fetchOverride = url => url.pathname.endsWith('/autocomplete/sources')
+    ? Response.json({ results: [{ id: 'https://openalex.org/S137773608', display_name: 'Nature', hint: 'Nature Portfolio' }] })
+    : null;
+  renderSearch('');
+  fireEvent.click(await screen.findByRole('button', { name: /^Nature/ }));
+  await waitFor(() => assert.equal(screen.getByLabelText('Search URL').textContent, '?q=Nature&scope=journals'));
+  assert.ok(await screen.findByRole('tab', { name: 'Journals 1', selected: true }));
+  assert.ok(screen.getByRole('button', { name: 'Nature' }));
+});
+
+test('the skeleton stays over the answer until it has dissolved, and a query typed meanwhile brings it back whole', async () => {
+  fetchOverride = url => url.pathname.endsWith('/autocomplete/sources')
+    ? Response.json({ results: [{ id: 'https://openalex.org/S137773608', display_name: 'Nature', hint: 'Nature Portfolio' }] })
+    : null;
+  const skeleton = () => document.querySelector('.search-skeleton');
+  const arriving = () => document.querySelector('.search-filtered-results[data-arriving]');
+  renderSearch('?q=nature&scope=journals');
+  const field = screen.getByRole('searchbox');
+  assert.ok(skeleton() && !skeleton()!.hasAttribute('data-leaving'));
+  assert.ok(await screen.findByRole('button', { name: 'Nature' }));
+  assert.ok(skeleton()!.hasAttribute('data-leaving') && arriving());
+  // JSDOM: see page-transition.test.ts. A row ending before the last one leaves the skeleton there.
+  fireEvent(skeleton()!.querySelector('.list-row')!, new window.Event('webkitAnimationEnd', { bubbles: true }));
+  assert.ok(skeleton());
+
+  fireEvent.change(field, { target: { value: 'nature phys' } });
+  assert.ok(skeleton() && !skeleton()!.hasAttribute('data-leaving'));
+  assert.ok(await screen.findByRole('button', { name: 'Nature' }));
+  fireEvent(skeleton()!, new window.Event('webkitAnimationEnd', { bubbles: true }));
+  assert.ok(!skeleton());
+  assert.ok(arriving());
+});
+
+test('Windows and Linux keep the plain skeleton, as the new one is only drawn for macOS', async t => {
+  t.after(() => { mockDesktop(() => null); });
+  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
+  renderSearch('?q=nature&scope=journals');
+  assert.ok(document.querySelector('.search-loading-state'));
+  assert.ok(!document.querySelector('.search-skeleton'));
+});
+
+test('results that were never waited for are there without an arrival', async () => {
+  renderSearch();
+  const arrival = () => document.querySelector('.search-skeleton, .search-filtered-results[data-arriving]');
+  assert.ok(await screen.findByRole('button', { name: 'Optical signals' }));
+  assert.ok(!arrival());
+  fireEvent.click(screen.getByRole('tab', { name: 'Papers 1' }));
+  assert.ok(await screen.findByRole('tab', { name: 'Papers 1', selected: true }));
+  assert.ok(!arrival());
+});
+
+test('a tab already answered has no arrival when the reader leaves another that is still loading', async () => {
+  let release = () => {};
+  const held = new Promise<Response>(resolve => { release = () => resolve(new Response('offline', { status: 503 })); });
+  fetchOverride = url => url.pathname.endsWith('/autocomplete/sources')
+    ? Response.json({ results: [{ id: 'https://openalex.org/S137773608', display_name: 'Nature', hint: 'Nature Portfolio' }] })
+    : url.hostname === 'api.ror.org' ? held : null;
+  const arrival = () => document.querySelector('.search-skeleton, .search-filtered-results[data-arriving]');
+  try {
+    renderSearch('?q=nature&scope=journals');
+    assert.ok(await screen.findByRole('button', { name: 'Nature' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Institutions/ }));
+    await waitFor(() => assert.ok(document.querySelector('.search-skeleton:not([data-leaving])')));
+    fireEvent.click(screen.getByRole('tab', { name: /^Journals/ }));
+    assert.ok(await screen.findByRole('button', { name: 'Nature' }));
+    assert.ok(!arrival());
+  } finally {
+    release();
+  }
 });
 
 test('syncing typed text to the URL leaves the focused search field mounted', async () => {
@@ -226,7 +298,8 @@ test('returning to a kept Search page after opening another tab keeps its result
     const build = (mode: 'visible' | 'hidden') => {
       let tree: ReactNode = createElement(MemoryRouter, { initialEntries: [entry], useTransitions: false },
         createElement('div', { id: 'main-content' }, createElement('div', { className: 'page-transition' },
-          createElement(Activity, { mode, children: createElement(AppRoutes, { toolbar, visits }) }))));
+          createElement(contexts.PausedRouteContext.Provider, { value: mode === 'hidden' },
+            createElement(Activity, { mode, children: createElement(AppRoutes, { toolbar, visits }) })))));
       tree = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } }, tree);
       for (const [name, value] of Object.entries(values)) tree = createElement(contexts[name].Provider, { value }, tree);
       return tree;
@@ -238,6 +311,8 @@ test('returning to a kept Search page after opening another tab keeps its result
     fireEvent.click(institutionsTab);
     assert.ok(await screen.findByText('University of Salamanca'));
     assert.equal(rorRequests, 1);
+    const arrival = () => document.querySelector('.search-skeleton, .search-filtered-results[data-arriving]');
+    assert.ok(arrival());
 
     // Hide the kept page, expire ROR's in-memory cache, and bring the page back while ROR fails.
     view.rerender(build('hidden'));
@@ -246,6 +321,7 @@ test('returning to a kept Search page after opening another tab keeps its result
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
 
     assert.ok(screen.getByText('University of Salamanca'));
+    assert.ok(!arrival(), 'returning to settled results must not play their arrival again');
     assert.equal(rorRequests, 1, 'reconnecting a settled tab must not refetch ROR');
     assert.equal(searchEvents, 1, 'reconnecting a settled search must not log search_performed again');
   } finally {
