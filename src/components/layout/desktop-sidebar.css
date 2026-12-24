@@ -926,11 +926,13 @@
 :root[data-shell='sidebar'] .navbar-links .navbar-link:focus-visible { outline-offset: -2px; }
 :root[data-shell='sidebar'] .navbar-links .navbar-link--add { padding-inline: 7px; }
 :root[data-shell='sidebar'] .navbar--toolbar .navbar-reader-slot .pdf-topbar { background: var(--panel); }
+/* The gap between the title bar and the page. It ends where the page starts:
+   any taller, it shows as a line of the window's colour under the rim. */
 :root[data-shell='sidebar'] .dt-bar::after {
   content: '';
   position: absolute;
   inset: 100% 0 auto;
-  height: 5px;
+  height: 4px;
   background: var(--window);
   pointer-events: none;
 }
