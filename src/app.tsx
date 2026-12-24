@@ -22,6 +22,7 @@ import { settingsRouteKey } from './components/settings/settings-pages.ts'
 import { ShellReaderContext, ToolbarSlotContext } from './context/contexts.ts'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
 import { useOverlayHistory, useOverlayState } from './hooks/use-overlay-history.ts'
+import { useDesktopStartupReads } from './hooks/use-desktop-startup-reads.ts'
 import { isSamePageVisit, type RouteVisit, useKeptRoutes } from './hooks/use-kept-routes.ts'
 import useIsPhone from './hooks/use-is-phone.ts'
 import { INITIAL_ACCOUNT_SCOPE, accountScopeKey, nextAccountScope } from './utils/account-scope.ts'
@@ -162,6 +163,12 @@ function AgentSession({ children }: PropsWithChildren) {
   const { user } = useAuth()
   if (!isDesktop()) return children
   return <AgentSessionProvider uid={user?.uid ?? null}>{children}</AgentSessionProvider>
+}
+
+// The Read later list and the custom feeds' first pages, read before their first visit.
+function DesktopStartupReads() {
+  useDesktopStartupReads()
+  return null
 }
 
 function PageStack(props: ComponentProps<typeof RoutePages>) {
@@ -524,6 +531,7 @@ function AppContent() {
     <ShellReaderContext value={Boolean(readerToolbar && pdfOpen?.route === location.key)}>
     <SimilarFeedProvider kept={kept} keep={keep} onOpenPdf={openPdf} onSaveToList={openSaveModal}>
     <AgentSession>
+      {isDesktop() && <DesktopStartupReads />}
       {/* Electron collects drag regions in document order. The title bar must
           precede every control that cuts a clickable area out of it. */}
       {isDesktop() && <div className="mac-titlebar" data-window-drag="" aria-hidden="true" />}

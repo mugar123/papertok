@@ -49,6 +49,25 @@ test('Read later finishes across a renewed sign-in and keeps the complete result
   assert.equal(result.current.personalLibrary.last?.readLater, true);
   await act(() => result.current.ensureReadLater());
   assert.equal(read.mock.callCount(), 1);
+
+  // Past the 30 seconds it is asked again, and the complete answer stands meanwhile.
+  const later = performance.now() + 31_000;
+  t.mock.method(performance, 'now', () => later);
+  let answer!: (result: { records: typeof records; fromCache: boolean }) => void;
+  read.mock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  let refreshing!: Promise<void>;
+  act(() => { refreshing = result.current.ensureReadLater(); });
+  assert.equal(read.mock.callCount(), 2);
+  assert.equal(result.current.readLaterStatus, 'ready');
+  await act(async () => {
+    answer({ records: records.slice(0, 1), fromCache: false });
+    await refreshing;
+  });
+  assert.equal(result.current.readLaterStatus, 'ready');
+  assert.equal(result.current.personalLibrary.last?.readLater, false);
+  // This account's profile could not be read: the feed may start, without the reader's marks.
+  assert.equal(result.current.savedMarksPending, false);
+  assert.equal(result.current.interactionProfileLoaded, false);
 });
 
 test('a late profile preserves Read later pages after a failure and allows a full retry', async t => {
@@ -65,7 +84,7 @@ test('a late profile preserves Read later pages after a failure and allows a ful
   });
   view.showFeed(false);
   type Library = Pick<ReturnType<Awaited<ReturnType<typeof loadFeedProvider>>['useFeed']>,
-    'desktopNotes' | 'readLaterStatus' | 'personalLibrary' | 'ensureReadLater'>;
+    'desktopNotes' | 'readLaterStatus' | 'personalLibrary' | 'ensureReadLater' | 'interactionProfileLoaded'>;
   const feed = () => view.feed() as ReturnType<typeof view.feed> & Library;
   const marked = () => Object.values(feed().personalLibrary).filter(row => row.readLater).length;
   const notes = feed().desktopNotes;
@@ -86,6 +105,7 @@ test('a late profile preserves Read later pages after a failure and allows a ful
   assert.equal(feed().savedMarksPending, true);
   await act(async () => { releaseProfile(); });
   assert.equal(feed().savedMarksPending, false);
+  assert.equal(feed().interactionProfileLoaded, true);
   assert.equal(feed().readLaterStatus, 'failed');
   assert.equal(marked(), first.length);
   await act(() => feed().ensureReadLater());

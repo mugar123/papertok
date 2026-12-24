@@ -140,9 +140,15 @@ flowchart TD
   or tags also counts as a cache hit on the next opening. Saving checks the fields
   the reader edited against their current values in Firestore. The lists page
   still reads displayed papers outside the library's 600-record sample in batches.
-  On Mac, opening Read later queries the account's marked interactions directly,
-  in pages of 200. Only a complete answer sets the sidebar count. For 30 seconds,
-  reopening reuses that answer with the reader's changes. This query and the
+  The desktop app queries the account's Read later interactions directly, in
+  pages of 200, as soon as the account is known, and again when the list opens.
+  Only a complete answer sets the sidebar count, which stays while the list is
+  refreshed. For 30 seconds, reopening reuses that answer with the reader's
+  changes. Once the interaction profile has loaded, and while For you is not
+  loading, the app also reads the first page of each custom feed, one at a time
+  ([use-desktop-startup-reads.ts](src/hooks/use-desktop-startup-reads.ts)). A page
+  nobody opens within 30 minutes is dropped, so a later first visit asks again.
+  The web app reads both on their first visit. The Read later query and the
   lookup of a linked list missing from the index use Firestore Lite so they can
   finish while the main Firestore connection reconnects.
   The Mac app accepts complete server results, including deletions, and discards the
