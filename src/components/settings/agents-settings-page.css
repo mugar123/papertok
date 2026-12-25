@@ -237,7 +237,7 @@
   }
 }
 
-:root[data-platform='macos'] .settings-page {
+:root[data-platform] .settings-page {
   .agent-settings-heading {
     align-items: center;
     margin-bottom: var(--space-3);
@@ -277,7 +277,7 @@
   }
 }
 
-:root[data-platform='macos'] .agent-settings-dialog {
+:root[data-platform] .agent-settings-dialog {
   .agent-settings-path-input, .agent-settings-dialog-hint code { font-family: var(--font-code); }
   .agent-settings-dialog-error, .agent-settings-dialog-hint { font: var(--caption); }
   .agent-settings-dialog-field { margin-top: var(--space-1); }

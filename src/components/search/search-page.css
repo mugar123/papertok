@@ -502,7 +502,7 @@
 
 /* Keep the query in the window title bar as the landing page becomes
    a set of results. An embedded search without a slot owns its field. */
-:root[data-platform='macos'] .dt-field {
+:root[data-platform] .dt-field {
   width: 100%;
   -webkit-app-region: no-drag;
 
@@ -528,7 +528,7 @@
   }
 }
 
-:root[data-platform='macos'] .search-page-container {
+:root[data-platform] .search-page-container {
   container: search / inline-size;
   gap: 0;
   width: 100%;
@@ -673,7 +673,7 @@
 /* ─── The wait on the desktop ───
    The results' own columns and rows (search-skeleton.tsx), laid over the place
    the answer takes and cut off at the panel's foot. */
-:root[data-platform='macos'] .search-results-list { position: relative; }
+:root[data-platform] .search-results-list { position: relative; }
 
 .search-skeleton {
   position: absolute;
@@ -698,7 +698,7 @@
    the row moves. The words start 40ms after their bars begin to go, so the two
    are never read at once. A later section in a column starts further down, and
    from the eighth step on everything shares the last delay. */
-:root[data-platform='macos'] .search-section {
+:root[data-platform] .search-section {
   & + & { --from: 3; }
   & + & + & { --from: 6; }
   > * { --line: 8; }

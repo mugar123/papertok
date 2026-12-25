@@ -787,7 +787,8 @@ The single trailing ellipsis and right-click open the same paper menu. Edit
 note and tags opens the private editor. Organize paper opens the full picker. Move to another list transfers a paper between custom
 lists. Undo keeps a copy that was already in the destination.
 
-In the macOS app, a double click on a custom feed tab also opens its commands.
+In the desktop app, a double click on a custom feed tab also opens its commands;
+on macOS a Control-click does too.
 Right-clicking the bookmark on a feed card, or pressing Shift+F10 with the
 bookmark focused, opens the reader’s lists. Choosing a list saves the paper
 there. Undo removes only the entry added by that action. In the macOS app,

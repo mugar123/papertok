@@ -4358,7 +4358,7 @@ button.pc-topics-pop-item:focus-visible {
 
 /* The card already uses the ghost button's hover colour as its background. */
 @media (hover: hover) and (pointer: fine) {
-  :root[data-platform='macos'] .paper-back:hover {
+  :root[data-platform] .paper-back:hover {
     background-color: var(--bg-glass-hover);
   }
 }

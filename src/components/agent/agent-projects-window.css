@@ -165,7 +165,7 @@ button.agp-chat-main[aria-disabled='true'] { color: var(--text-secondary); curso
   .agp-reading > :is(.agp-loading, .agp-failed, .agp-reading-none) { padding-inline: var(--space-4); }
 }
 
-:root[data-platform='macos'] .agp {
+:root[data-platform] .agp {
   .agp-head { padding-block: 1rem; }
   .agp-intro.agp-intro { max-width: 42rem; color: var(--text-secondary); }
   .agp-rail { background: var(--inspector); }

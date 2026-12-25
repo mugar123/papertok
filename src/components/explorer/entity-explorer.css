@@ -677,8 +677,8 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-platform='macos'] .explorer-container:not(.is-born-resolved, .explorer-container--author) .explorer-hero-content:not(.is-skeleton),
-  :root[data-platform='macos'] .explorer-container--author:not(.is-born-resolved, .has-seed-name) .ehc-header {
+  :root[data-platform] .explorer-container:not(.is-born-resolved, .explorer-container--author) .explorer-hero-content:not(.is-skeleton),
+  :root[data-platform] .explorer-container--author:not(.is-born-resolved, .has-seed-name) .ehc-header {
     animation: settle 160ms var(--ease-out);
   }
 }
@@ -1723,7 +1723,7 @@
 }
 
 
-:root[data-platform='macos'] .explorer-grid > .list-row:not(.ex-skel-row) {
+:root[data-platform] .explorer-grid > .list-row:not(.ex-skel-row) {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }

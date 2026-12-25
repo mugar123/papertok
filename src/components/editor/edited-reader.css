@@ -121,7 +121,7 @@
 
 /* Use the same mark and actions as the global stack, but keep the Reader's
    own measured placement over the margin of the current text. */
-:root[data-platform='macos'] .le-reader-notice {
+:root[data-platform] .le-reader-notice {
   --notice-ink: var(--tint-blue-fg);
   padding: 5px 8px;
   background-color: var(--row);

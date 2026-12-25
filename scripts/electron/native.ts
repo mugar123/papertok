@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { app, net, shell, type BrowserWindow } from 'electron';
+import { app, nativeTheme, net, shell, type BrowserWindow } from 'electron';
 import type { DesktopAppInfo, DesktopChannel, DesktopReply, KeyboardEdit } from '../../src/types/desktop.d.ts';
 import { buildInfo } from './build-info.ts';
 import { channels } from './channels.ts';
@@ -14,6 +14,7 @@ import { readerPrinter } from './reader-print.ts';
 import { nativeSession, type NativeModule } from './native-session.ts';
 import { updateFeed, UpdateError } from './update-feed.ts';
 import { desktopUpdater } from './updater.ts';
+import { setWindowTheme } from './window-theme.ts';
 
 type Notification = { name: string; payload: unknown };
 type Bindings = {
@@ -98,6 +99,10 @@ export function desktop(window: BrowserWindow, development: boolean) {
       if (window.isFocused()) return { value: null };
       if (process.platform === 'darwin') app.dock?.bounce('informational');
       else window.flashFrame(true);
+      return { value: null };
+    }
+    if (command === 'desktop_theme') {
+      if (!setWindowTheme(nativeTheme, process.platform, args.theme)) throw new Error('Unsupported theme');
       return { value: null };
     }
     if (command === 'desktop_app_info') {

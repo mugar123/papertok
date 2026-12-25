@@ -569,7 +569,7 @@
   .is-stopped .petri .onboarding-petri-body { animation: none; }
 }
 
-:root[data-platform='macos'] {
+:root[data-platform] {
   .institution-title {
     width: fit-content;
     max-width: calc(100% - var(--space-8));

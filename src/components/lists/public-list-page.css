@@ -350,7 +350,7 @@
   .public-list-spinner { animation-duration: 1400ms; }
 }
 
-:root[data-platform='macos'] .public-list-page {
+:root[data-platform] .public-list-page {
   width: 100%;
   background: var(--panel);
   font: var(--body);

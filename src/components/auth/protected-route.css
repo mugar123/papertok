@@ -20,7 +20,7 @@
   margin: 0;
 }
 
-:root[data-platform='macos'] :is(.profile-loading, .profile-load-error) {
+:root[data-platform] :is(.profile-loading, .profile-load-error) {
   padding: calc(var(--inset-top) + var(--space-4)) var(--space-4) var(--space-4);
   background: var(--panel);
   font: var(--body);

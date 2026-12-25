@@ -23,10 +23,10 @@
   .pdf-stage[data-agent-open] > .pdf-loading { right: var(--agent-col); }
   .pdf-stage[data-agent-open] > .pdf-view-layer { --pdf-layer-right: var(--agent-col); }
 
-  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] {
+  :root[data-platform] .pdf-stage[data-agent-open][data-notes-open] {
     --notes-edge: var(--agent-col);
   }
-  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] .pdf-dock-root {
+  :root[data-platform] .pdf-stage[data-agent-open][data-notes-open] .pdf-dock-root {
     left: calc((100% - var(--agent-col) - var(--notes-w)) / 2);
     max-width: calc(100% - var(--agent-col) - var(--notes-w) - 2 * var(--space-3));
     translate: -50% 0;
@@ -411,7 +411,7 @@ a.ag-papers-title::before { content: ''; position: absolute; inset: 0; }
 }
 .ag-ext { color: var(--accent-secondary); text-decoration: underline; text-underline-offset: 3px; }
 .ag-ext svg { display: inline-block; margin-left: 2px; vertical-align: -1px; }
-:root[data-platform='macos'] .ag-ext svg[data-external-mark] { margin-left: var(--space-1); vertical-align: -.2em; }
+:root[data-platform] .ag-ext svg[data-external-mark] { margin-left: var(--space-1); vertical-align: -.2em; }
 @media (hover: hover) and (pointer: fine) {
   a.ag-link-inline:hover { text-decoration-color: currentColor; }
   .ag-result:not([data-pending]):hover { background: var(--row-hover); }

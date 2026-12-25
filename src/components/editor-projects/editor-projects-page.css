@@ -1,5 +1,5 @@
 /* The Mac editor index uses the library rows with each edit time above the title. */
-:root[data-platform='macos'] .edp-page {
+:root[data-platform] .edp-page {
   container: editor-index / inline-size;
   width: 100%;
   max-width: 80rem;

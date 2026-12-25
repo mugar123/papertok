@@ -5,12 +5,12 @@
   from { opacity: 0; }
 }
 
-:root[data-platform='macos'] .page-transition:has(> .explorer-container) {
+:root[data-platform] .page-transition:has(> .explorer-container) {
   container: profile-page / inline-size;
 }
 
 @container profile-page (width >= 60rem) {
-  :root[data-platform='macos'] .explorer-container {
+  :root[data-platform] .explorer-container {
     height: 100dvh;
     .explorer-toolbar-wrapper { position: static; }
     .explorer-content {
@@ -25,8 +25,8 @@
   }
 }
 
-:root[data-platform='macos'] .explorer-error { background: var(--panel); }
-:root[data-platform='macos'] .explorer-container {
+:root[data-platform] .explorer-error { background: var(--panel); }
+:root[data-platform] .explorer-container {
   --facts-width: clamp(17rem, 23cqw, 20rem);
   transition: none;
   --top: var(--inset-top);
@@ -517,13 +517,18 @@
 
 :root[data-shell='sidebar'] .explorer-container .explorer-hero-top > .eht-left { display: none; }
 
-:root[data-platform='macos']:not([data-shell]) .explorer-container {
+:root[data-platform]:not([data-shell]) .explorer-container {
   /* Reserve the title bar while the desktop session resolves. */
+  padding-top: calc(var(--title-height) + 4px);
+}
+
+/* The Mac's window buttons need 52 native points. */
+:root[data-platform='macos']:not([data-shell]) .explorer-container {
   padding-top: max(var(--inset-top), 52px * var(--native-window-scale) + 4px);
 }
 
 @container profile-page (width < 60rem) {
-  :root[data-platform='macos'] .explorer-container {
+  :root[data-platform] .explorer-container {
     .explorer-content :is(a,button,[tabindex]) { scroll-margin-block: calc(var(--top) + 10rem) var(--space-4); }
     .explorer-grid .list-row { scroll-margin-top: calc(var(--nav-total) + 7.5rem); }
     grid-template-areas: "head" "facts" "tools" "list";
@@ -566,7 +571,7 @@
 }
 
 @container explorer (max-width: 43rem) {
-  :root[data-platform='macos'] .explorer-container {
+  :root[data-platform] .explorer-container {
     .explorer-hero { flex-direction: column; align-items: stretch; gap: 12px; padding-block: 16px; }
     .ehc-name { font-size: 1.375rem; }
     .ehc-main { gap: var(--space-3); }
@@ -579,7 +584,7 @@
 
 /* Projects share the profile header, facts and article rows. The dates
    describe the grant, so they stay with its figures even without a budget. */
-:root[data-platform='macos'] .explorer-container--project {
+:root[data-platform] .explorer-container--project {
   .ee-facts-toggle { border-radius: var(--radius-md); }
   .ee-overview .ehc-stat-box { gap: var(--space-2); }
   .ee-overview .ehc-stat-value { min-width: 0; text-align: right; overflow-wrap: anywhere; }
@@ -629,7 +634,7 @@
 }
 @container profile-page (width < 60rem) {
   @container explorer (width >= 33rem) {
-    :root[data-platform='macos'] .explorer-container--project .explorer-inspector .ee-facts-list:has(.ee-description):has(.ehc-stat-box,.ehc-timeline) {
+    :root[data-platform] .explorer-container--project .explorer-inspector .ee-facts-list:has(.ee-description):has(.ehc-stat-box,.ehc-timeline) {
       display: grid;
       align-items: start;
       grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
@@ -647,14 +652,14 @@
 }
 
 @container explorer-tools (width < 36rem) {
-  :root[data-platform='macos'] .explorer-container {
+  :root[data-platform] .explorer-container {
     .explorer-toolbar .ee-seg { width: 100%; margin-right: 0; }
     .explorer-search-box, .ex-skel-search { min-width: 7rem; flex-basis: 7rem; max-width: none; }
   }
 }
 
 @container explorer-results (width < 30rem) {
-  :root[data-platform='macos'] .explorer-container {
+  :root[data-platform] .explorer-container {
     .ee-author-card {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr) auto;
@@ -669,7 +674,7 @@
   }
 }
 
-:root[data-platform='macos'] .explorer-grid .list-row {
+:root[data-platform] .explorer-grid .list-row {
   --list-row-inset: 1.25rem;
   min-height: 4.375rem;
   padding-block: 11px;
@@ -733,7 +738,7 @@
   }
 }
 
-:root[data-platform='macos'] .ee-author-credits {
+:root[data-platform] .ee-author-credits {
   display: grid;
   gap: var(--space-2);
   width: min(17rem, 90vw);
@@ -752,7 +757,7 @@
   .ehc-photo-credit { display: grid; }
 }
 
-:root[data-platform='macos'] .ee-filter-popup {
+:root[data-platform] .ee-filter-popup {
   width: min(18rem, calc(100vw - 2rem));
   max-height: min(27rem, var(--available-height));
   overflow: auto;
@@ -786,7 +791,7 @@
   .ee-toggle-label { grid-column: 1 / -1; margin: 0; flex-direction: row-reverse; }
 }
 
-:root[data-platform='macos'] .explorer-grid .list-row.ex-skel-row {
+:root[data-platform] .explorer-grid .list-row.ex-skel-row {
   grid-template-columns: 2rem minmax(0, 1fr);
   column-gap: var(--space-4);
   .ex-skel-kicker { width: 100%; margin: 0; }
@@ -794,8 +799,8 @@
   .ex-skel-title + .ex-skel-title { display: none; }
   .ex-skel-dots { grid-column: 2; width: 45%; height: 12px; margin: 0; border-radius: var(--radius-sm); }
 }
-:root[data-platform='macos'] .explorer-list-foot {
+:root[data-platform] .explorer-list-foot {
   display: grid;
   gap: var(--space-2);
 }
-:root[data-platform='macos'] .list-row + .explorer-list-foot > .ex-skel-row:first-child::before { content: none; }
+:root[data-platform] .list-row + .explorer-list-foot > .ex-skel-row:first-child::before { content: none; }

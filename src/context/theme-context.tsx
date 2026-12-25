@@ -17,6 +17,7 @@ import {
   useState,
 } from 'react';
 import { ThemeContext } from './contexts.ts';
+import { invoke, isDesktop } from '../services/desktop.ts';
 import {
   applyTheme,
   clearStoredTheme,
@@ -64,6 +65,12 @@ export function ThemeProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  // The desktop app's native title bar is outside the document. It gets the
+  // preference, not the resolved theme, so 'system' hands it back to the system.
+  useEffect(() => {
+    if (isDesktop()) invoke('desktop_theme', { theme: chosen ?? 'system' }).catch(console.error);
+  }, [chosen]);
 
   const toggleTheme = useCallback(() => {
     const next = theme === 'dark' ? 'light' : 'dark';

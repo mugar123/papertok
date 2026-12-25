@@ -1,4 +1,4 @@
-:root[data-platform='macos'] {
+:root[data-platform] {
   svg[data-external-mark] {
     box-sizing: border-box;
     flex: none;

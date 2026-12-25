@@ -685,11 +685,11 @@
   .sc-paper-numbers--mobile { display: inline; }
 }
 
-:root[data-platform='macos'] .sc-scrim {
+:root[data-platform] .sc-scrim {
   background: color-mix(in srgb, var(--scrim) 58%, transparent);
 }
 
-:root[data-platform='macos'] .sc-sheet {
+:root[data-platform] .sc-sheet {
   --sheet-width: min(calc(100vw - 1rem), 43rem);
   --edge-center: calc(var(--sheet-width) / 2 + .5rem);
   top: calc(var(--title-height) + 4px);
@@ -788,7 +788,7 @@
    from where it stands instead of restarting. desktop.css makes an open or
    close from the keyboard immediate. The classes are repeated to outrank the
    web rules above, whose own doubling answers the shared overlay. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   .sc-group [cmdk-group-heading],
   .sc-group [cmdk-item],
   .sc-sheet [cmdk-empty],
