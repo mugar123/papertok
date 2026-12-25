@@ -203,7 +203,7 @@
   }
 }
 
-:root[data-platform='macos'] .public-paper-page {
+:root[data-platform] .public-paper-page {
   background: var(--panel);
 
   &:not(.public-paper-page--app) { --public-paper-bar: calc(var(--inset-top) + 42px); }

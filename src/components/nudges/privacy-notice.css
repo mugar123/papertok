@@ -81,7 +81,7 @@
   margin-top: var(--space-1);
 }
 
-:root[data-platform='macos'] .privacy-notice {
+:root[data-platform] .privacy-notice {
   .privacy-notice-summary { padding: var(--space-4); background: var(--row); font: var(--body); border-radius: var(--radius-lg); }
   .privacy-notice-policy { font: var(--caption); }
   --privacy-notice-pad: min(var(--space-5), 6vw);

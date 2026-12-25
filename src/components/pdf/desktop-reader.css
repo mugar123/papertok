@@ -100,7 +100,7 @@
   }
 }
 
-:root[data-platform='macos'] {
+:root[data-platform] {
   /* Reading controls have the same baseline in the sidebar and in a
      paper opened from its public link before an account is available. */
   .pdf-topbar :is(.rd-reading-control,.pdf-version-switch):not([data-hidden]) {
@@ -173,12 +173,9 @@
     background-color: var(--panel);
     border-bottom: var(--seam);
 
-    /* Count native window buttons as part of the leading group so that the
-       middle of the grid remains the middle of the window. */
     > :first-child {
       grid-area: 1 / 1;
       justify-self: start;
-      margin-inline-start: calc(88px * var(--window-control-scale, 1));
     }
     .pdf-view-tools[hidden], .pdf-view-switch[data-hidden] { display: none; }
     @media (max-width: 840px) {
@@ -460,5 +457,11 @@
   @container reader-shell (max-width: 440px) {
     .pdf-stage :is(.ft-scroll, .reader-wait) { padding-inline: var(--space-3); }
   }
+}
+
+/* Count native window buttons as part of the leading group so that the
+   middle of the grid remains the middle of the window. */
+:root[data-platform='macos'] .pdf-overlay:not([data-shell]) .pdf-topbar > :first-child {
+  margin-inline-start: calc(88px * var(--window-control-scale, 1));
 }
 @keyframes readerWaitPulse { from { opacity: .58; } to { opacity: 1; } }

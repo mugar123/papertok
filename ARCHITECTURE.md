@@ -234,7 +234,10 @@ to events and reads the zoom factor so the title bar keeps room for the
 native window controls at any zoom.
 [Main](scripts/electron/native.ts) accepts commands only from the app window's
 local main frame. It handles external links, Dock attention and offline
-PDF printing. For [editing commands](scripts/electron/edit-menu.ts), it sends
+PDF printing. On Windows and Linux, where the system draws the window's
+frame, it also [sets the frame's theme](scripts/electron/window-theme.ts) to
+the reader's light, dark or system preference at startup and on each change.
+For [editing commands](scripts/electron/edit-menu.ts), it sends
 the renderer a one-use menu with Chromium's available actions. The renderer
 draws the same menu as for papers. Main keeps the image coordinates and
 rejects stale or disabled commands. It loads `papertok.node` on demand.

@@ -8,6 +8,7 @@ import { buildInfo } from './electron/build-info.ts';
 import { channels } from './electron/channels.ts';
 import { desktop } from './electron/native.ts';
 import { prepareLegacyStorage } from './electron/legacy-storage.ts';
+import { setWindowTheme } from './electron/window-theme.ts';
 
 declare const __PAPERTOK_CSP__: string;
 const mac = process.platform === 'darwin';
@@ -137,6 +138,7 @@ async function startApp() {
     if (event.senderFrame === contents.mainFrame && local(event.senderFrame.url)
       && (theme === 'dark' || theme === 'light')) {
       window.setBackgroundColor(theme === 'dark' ? '#14161d' : '#fbf8f0');
+      setWindowTheme(nativeTheme, process.platform, theme);
     }
     event.returnValue = null;
   });

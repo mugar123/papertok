@@ -190,7 +190,7 @@
 /* Landing has no previous question to slide away from. Keep its two
    choices and its headline together as they arrive. */
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-platform='macos'] .gw--landing:not([data-still]) .gw-step--welcome[data-direction="1"] {
+  :root[data-platform] .gw--landing:not([data-still]) .gw-step--welcome[data-direction="1"] {
     transition: transform var(--motion-sheet) var(--ease-out), opacity var(--motion-base) var(--ease-out);
     @starting-style {
       opacity: 0;
@@ -1290,7 +1290,7 @@
 .gw-level > span { font-size: var(--fs-xs); line-height: 1.7; color: var(--text-secondary); }
 
 .gw-level:has(input:checked) { border-color: var(--border-ink); box-shadow: inset 0 -3px 0 var(--text-primary); }
-:where(:root:not([data-platform='macos'])) .gw-level:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+:where(:root:not([data-platform])) .gw-level:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .gw-preference-note { margin: var(--space-4) 0 0; font-size: var(--fs-xs); line-height: 1.8; color: var(--text-secondary); }
 /* The digest arriving: an envelope on a sunken panel. Stage 260 × 410, the
    envelope the bottom 240 × 150 of it; the letters rise from inside and the
@@ -1323,7 +1323,7 @@
 /* On is said by the switch, in the same green as the envelope's label; the
    row only warms a little, so the pair does not read as a block of ink. */
 .gw-digest-optin[data-checked] { border-color: color-mix(in srgb, var(--accent-success) 45%, var(--border-strong)); background: color-mix(in srgb, var(--accent-success) 5%, var(--bg-card)); }
-:where(:root:not([data-platform='macos'])) .gw-digest-optin:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+:where(:root:not([data-platform])) .gw-digest-optin:has(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .gw-digest-optin-text { display: flex; flex: 1; flex-direction: column; gap: 6px; min-width: 0; }
 .gw-digest-optin-text strong { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .gw-digest-optin-text span { font-size: var(--fs-xs); line-height: 1.6; color: var(--text-secondary); }
@@ -1452,7 +1452,7 @@
 
 /* The signed-out and first-account flows share one scrollable stage.
    Keep the controls in place when a preference expands or a provider loads. */
-:root[data-platform='macos'] .gw {
+:root[data-platform] .gw {
   --gw-bar-height: calc(var(--inset-top) + 42px);
   background: var(--window);
   padding: 0 var(--space-2) var(--space-2);
@@ -1692,7 +1692,7 @@
     .gw-university-field { margin-top: var(--space-2); }
   }
 }
-:root[data-platform='macos'] .gw--landing .gw-stage {
+:root[data-platform] .gw--landing .gw-stage {
   border-radius: var(--radius-xl);
   padding-bottom: calc(6rem + var(--gw-provider-note));
 }

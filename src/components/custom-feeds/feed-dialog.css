@@ -371,7 +371,7 @@
 /* A desktop feed keeps its name, order and search in place. Only the matching
    sources scroll in a full-size window, with a second route to every field
    in a short one through the dialog body. */
-:root[data-platform='macos'] .feed-dialog {
+:root[data-platform] .feed-dialog {
   width: min(36rem, calc(100vw - var(--space-6)));
   height: min(36rem, 92dvh);
   max-height: calc(100dvh - var(--space-6));

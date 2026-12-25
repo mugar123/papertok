@@ -226,7 +226,7 @@
   }
 }
 
-:root[data-platform='macos'] .list-row {
+:root[data-platform] .list-row {
   --list-row-inset: clamp(.875rem, 1.5vw, 1.25rem);
   margin-inline: 0;
   padding: .875rem var(--list-row-inset);

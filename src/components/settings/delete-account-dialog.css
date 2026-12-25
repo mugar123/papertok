@@ -93,7 +93,7 @@
   }
 }
 
-:root[data-platform='macos'] .delete-account-dialog {
+:root[data-platform] .delete-account-dialog {
   h2 { margin: 0 var(--space-6) var(--space-2) 0; }
   p { font: var(--body); margin: 0; }
   p a { display: inline-flex; min-height: 1.5rem; align-items: center; text-underline-offset: 3px; }

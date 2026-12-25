@@ -29,7 +29,7 @@
   .pdf-stage[data-agent-open] .ag-follow { --follow-col: calc(100% - var(--agent-col)); left: calc((100% - var(--agent-col)) / 2); }
 }
 @container reader-shell (min-width: 720px) {
-  :root[data-platform='macos'] .pdf-stage[data-agent-open][data-notes-open] .ag-follow {
+  :root[data-platform] .pdf-stage[data-agent-open][data-notes-open] .ag-follow {
     --follow-col: calc(100% - var(--agent-col) - var(--notes-w));
     left: calc((100% - var(--agent-col) - var(--notes-w)) / 2);
     translate: -50% 0;

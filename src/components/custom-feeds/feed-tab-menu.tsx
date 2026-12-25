@@ -9,7 +9,8 @@ import { createLongPress } from '../feed/long-press.ts';
 import { usePrefetchCustomFeed } from './use-custom-feed-papers.ts';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
-import { feedMovedAnnouncement, feedTabMoves, tabAfterDelete, type holdOutcome } from '../../utils/feed-tab-menu.ts';
+import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
+import { clickOpensFeedTabMenu, feedMovedAnnouncement, feedTabMoves, tabAfterDelete, type holdOutcome } from '../../utils/feed-tab-menu.ts';
 import { allFeedTabs, customFeedIdFromPath } from '../../utils/feed-tabs.ts';
 // The phone's drawer rows are the rail menus' (52px, share-panel.css).
 import '../feed/share-panel.css';
@@ -37,8 +38,8 @@ const COPY = {
  *
  * - A right click opens the menu under the tab, and so do the keyboard's menu
  *   key and Shift+F10 on the focused tab. Those are handled here rather than
- *   left to the browser, which sends nothing for them on a Mac. The Mac app
- *   also opens the menu on a double click or Control-click.
+ *   left to the browser, which sends nothing for them on a Mac. The desktop
+ *   app also opens the menu on a double click, and on macOS on a Control-click.
  * - On a phone (`useIsPhone`) a finger held on the tab for half a second
  *   opens the commands as a drawer of 52px rows. Wider touch screens hold the
  *   tab through the context menu's own long press.
@@ -66,15 +67,15 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
 }) {
   const { feeds, moveFeed, openFeedEditor, confirmDeleteFeed } = useCustomFeeds();
   const { pathname } = useLocation();
-  const macApp = document.documentElement.dataset.platform === 'macos';
+  const desktop = isDesktop();
   const prefetch = usePrefetchCustomFeed();
   const prepare = () => {
-    if (!macApp || customFeedIdFromPath(pathname) === feedId) return;
+    if (!desktop || customFeedIdFromPath(pathname) === feedId) return;
     const feed = feeds.find(candidate => candidate.id === feedId);
     if (feed) void prefetch(feed);
   };
   const phoneWidth = useIsPhone();
-  const isPhone = phoneWidth && !macApp;
+  const isPhone = phoneWidth && !desktop;
   const moves = feedTabMoves(feeds, feedId);
   const linkRef = useRef<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -204,14 +205,13 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
           onPointerEnter={prepare}
           onFocus={prepare}
           onKeyDown={openFromKeyboard}
-          onClickCapture={macApp ? (event: MouseEvent) => {
-            if (event.button !== 0 || event.altKey || event.metaKey || event.shiftKey) return;
-            if (event.detail !== 2 && !event.ctrlKey) return;
+          onClickCapture={(event: MouseEvent) => {
+            if (!clickOpensFeedTabMenu(event, desktopPlatform())) return;
             // The link handles the first click. Its second click would refresh the feed.
             event.preventDefault();
             event.stopPropagation();
             setMenuOpen(true);
-          } : undefined}
+          }}
           {...(isPhone ? {
             onPointerDown: pressForHold,
             onPointerMove: (event: PointerEvent) => holdRef.current?.onPointerMove(event),
@@ -233,7 +233,7 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
             <ArrowRight size={16} aria-hidden="true" />
             {COPY.right}
           </ContextMenuItem>
-          {macApp && <hr role="separator" />}
+          {desktop && <hr role="separator" />}
           <ContextMenuItem aria-keyshortcuts="Meta+Backspace" className="feed-tab-menu-danger" onClick={() => { chosen.current = 'delete'; }}>
             <Trash size={16} aria-hidden="true" />
             {COPY.delete}

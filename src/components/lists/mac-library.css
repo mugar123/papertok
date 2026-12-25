@@ -469,7 +469,7 @@
   padding-top: var(--shell-toolbar-height);
 }
 .paper-overlay[data-library]:not([data-shell]) .paper-overlay-content { border-top: 1px solid var(--border-default); }
-:root[data-platform='macos'] .paper-overlay[data-library]:not([data-shell]) .paper-overlay-back {
+:root[data-platform] .paper-overlay[data-library]:not([data-shell]) .paper-overlay-back {
   top: calc((var(--shell-toolbar-height) - 40px) / 2);
   left: var(--shell-controls, 92px);
 }
@@ -856,7 +856,7 @@
   min-height: 40px;
   text-align: left;
 }
-.ml-confirm, :root[data-platform='macos'] .lists-remove-dialog {
+.ml-confirm, :root[data-platform] .lists-remove-dialog {
   width: min(92vw, 26rem);
   max-height: 90dvh;
   overflow-y: auto;
@@ -869,8 +869,8 @@
   padding: var(--space-5);
 }
 .ml-confirm .ml-buttons { margin-top: var(--space-3); }
-.ml-confirm [data-slot=alert-dialog-title], :root[data-platform='macos'] .lists-remove-dialog [data-slot=alert-dialog-title] {
+.ml-confirm [data-slot=alert-dialog-title], :root[data-platform] .lists-remove-dialog [data-slot=alert-dialog-title] {
   font: var(--title);
   max-width: 100%;
 }
-:root[data-platform='macos'] .lists-remove-dialog [data-slot=alert-dialog-description] { max-width: 100%; }
+:root[data-platform] .lists-remove-dialog [data-slot=alert-dialog-description] { max-width: 100%; }

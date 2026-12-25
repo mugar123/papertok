@@ -57,7 +57,7 @@ export function packageUpdater(feed: UpdateFeed, arch: string): UpdateEngine {
     async check(headers) {
       updater.requestHeaders = headers;
       const result = await updater.checkForUpdates().catch((error: unknown) => { throw failure(error); });
-      if (!result) throw new UpdateError('This copy of PaperTok cannot update itself. Use the AppImage from papertok.app.');
+      if (!result) throw new UpdateError(`This copy of PaperTok cannot update itself. Use the ${process.platform === 'win32' ? 'installer' : 'AppImage'} from papertok.app.`);
       if (!result.isUpdateAvailable || !latest) return;
       // Do not offer a release that has nothing for this computer.
       releaseFile(latest, extension(), arch);

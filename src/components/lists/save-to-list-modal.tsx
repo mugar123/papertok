@@ -5,7 +5,7 @@ import { paperSaves } from '../../hooks/quick-save-operation.ts';
 import { paperSaveTarget } from '../../hooks/use-quick-save.ts';
 import { enteringEditMenu } from '../../context/desktop-menu-context.ts';
 import { useOrganizerPaper } from '../../hooks/use-desktop-paper-notes.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop, primaryModifier } from '../../services/desktop.ts';
 import { ListGlyph, PublicMark } from './mac-library.tsx';
 import type { ComponentProps, KeyboardEvent, MutableRefObject, ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
@@ -887,7 +887,7 @@ export default function SaveToListModal({
       className={notesOnly ? 'save-modal ml-editor' : macDialog ? 'save-modal ml-organize' : 'save-modal'}
       initialFocus={notesOnly ? noteRef : macDialog ? readLaterRef : undefined}
       onKeyDown={event => {
-        if ((notesOnly || macDialog) && !creatingList && event.metaKey && event.key === 'Enter' && !event.nativeEvent.isComposing && !noteConflict && !confirmingDiscard) {
+        if ((notesOnly || macDialog) && !creatingList && primaryModifier(event) && event.key === 'Enter' && !event.nativeEvent.isComposing && !noteConflict && !confirmingDiscard) {
           event.preventDefault();
           if (hasWrites && !saving && !needsOwner) void handleSave();
         }
@@ -1148,7 +1148,7 @@ export default function SaveToListModal({
             focusableWhenDisabled={saving}
             aria-busy={saving || undefined}
           >
-            {saving ? copy.saving : notesOnly || macDialog ? <>{notesOnly ? 'Save changes' : copy.save} <kbd aria-hidden>⌘ ↵</kbd></> : copy.save}
+            {saving ? copy.saving : notesOnly || macDialog ? <>{notesOnly ? 'Save changes' : copy.save} <kbd aria-hidden>{desktopShortcut('⌘ ↵')}</kbd></> : copy.save}
           </Button>
           </>
         )}

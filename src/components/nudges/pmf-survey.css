@@ -162,7 +162,7 @@
   }
 }
 
-:root[data-platform='macos'] .pmf-survey {
+:root[data-platform] .pmf-survey {
   --pmf-survey-pad: min(var(--space-5), 6vw);
   scroll-padding-block: var(--space-3);
   .pmf-survey-question-text { font: var(--section); }

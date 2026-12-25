@@ -1,6 +1,6 @@
 /* What surrounds the paper in the desktop feed, and what opens from it. The
    card is in desktop-paper-card.css. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   .feed-empty--veil[data-launch] {
     overflow: auto;
     padding: var(--space-3);
@@ -130,7 +130,7 @@
   to { opacity: 1; }
 }
 
-:root[data-platform='macos'] :is(.feed-empty, .feed-error) {
+:root[data-platform] :is(.feed-empty, .feed-error) {
   background: var(--panel);
   .feed-empty-copy { font: var(--body); }
   h2:not(.empty-state-title) { font: var(--title); letter-spacing: -.02em; }

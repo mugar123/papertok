@@ -77,7 +77,7 @@
   }
 }
 
-:root[data-platform='macos'] .gw {
+:root[data-platform] .gw {
   .onboarding-university .institution-link > label { font: var(--control); letter-spacing: 0; text-transform: none; }
   .onboarding-university .institution-link-input { height: 2.25rem; min-height: 2.25rem; background: var(--row); }
   .onboarding-profile-error { color: var(--tint-red-fg); font: var(--body); overflow-wrap: anywhere; }

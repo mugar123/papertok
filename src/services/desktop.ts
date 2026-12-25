@@ -49,6 +49,36 @@ export function trashName() {
   return desktopPlatform() === 'windows' ? 'Recycle Bin' : 'Trash';
 }
 
+// Structural: one of the projects that type-checks this module has no DOM types.
+interface ModifierState { metaKey: boolean; ctrlKey: boolean; getModifierState(key: string): boolean }
+
+/**
+ * True while the command modifier is held: Command on macOS and the web, Control in the
+ * Windows and Linux apps. AltGr reports Control and Alt there and types characters such as
+ * @ and €, so it never counts.
+ */
+export function primaryModifier(event: ModifierState) {
+  if (!isNonMacDesktop()) return event.metaKey && !event.ctrlKey;
+  return event.ctrlKey && !event.metaKey && !event.getModifierState('AltGraph');
+}
+
+const modifierOrder = ['Control', 'Alt', 'Shift'];
+
+/**
+ * An `aria-keyshortcuts` value for the active desktop OS. Source code writes the command
+ * modifier as `Meta`; the Windows and Linux apps announce it as `Control`, in their usual order.
+ */
+export function platformKeys(keys: string): string;
+export function platformKeys(keys: string | undefined): string | undefined;
+export function platformKeys(keys: string | undefined) {
+  if (!keys || !isNonMacDesktop()) return keys;
+  return keys.split(' ').map(chord => {
+    const parts = chord.split('+').map(part => part === 'Meta' ? 'Control' : part);
+    const key = parts.filter(part => !modifierOrder.includes(part));
+    return [...modifierOrder.filter(modifier => parts.includes(modifier)), ...key].join('+');
+  }).join(' ');
+}
+
 /** Formats a macOS shortcut hint like "⇧⌘P" or "⌘↩" for the active desktop OS. */
 export function desktopShortcut(macKeys: string) {
   if (!isNonMacDesktop()) return macKeys;

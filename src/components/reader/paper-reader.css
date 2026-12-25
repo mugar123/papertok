@@ -137,7 +137,7 @@ button.rd-tag {
 }
 
 @media (min-width: 720px) and (max-width: 767px) {
-  :root[data-platform='macos'] .rd-stage:is([data-notes-open], [data-agent-open]) .pdf-dock:not(:has(.rd-listen)) {
+  :root[data-platform] .rd-stage:is([data-notes-open], [data-agent-open]) .pdf-dock:not(:has(.rd-listen)) {
     max-width: 100%;
   }
 }
@@ -179,7 +179,7 @@ button.rd-tag {
   margin-bottom: var(--space-12);
 }
 
-:root[data-platform='macos'] .rd-doc { flex-basis: auto; width: 100%; max-width: var(--ft-measure); }
+:root[data-platform] .rd-doc { flex-basis: auto; width: 100%; max-width: var(--ft-measure); }
 
 .rd-doc-title {
   font-family: var(--font-serif);
@@ -622,13 +622,13 @@ button.rd-tag {
 
 /* Native animations in use-reader-motion.ts own ordinary entry and exit, including Base UI's
    close lifetime. Move the bounded panel or toolbar, never the long scrolling document. */
-:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded)) {
+:root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded)) {
   transform: none;
   opacity: 1;
   transition: none;
 }
-:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded)):is([data-open], [data-closed]) { animation: none; }
-:root[data-platform='macos'] :is(.pdf-overlay, .rd:not(.rd--embedded))[data-closed] { opacity: 0; }
+:root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded)):is([data-open], [data-closed]) { animation: none; }
+:root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded))[data-closed] { opacity: 0; }
 
 /* Back from a page opened over the reader: the reader was there all
    along, so it is uncovered, not opened. The page leaves to the right over it
@@ -636,20 +636,20 @@ button.rd-tag {
    revealed on the way back does (page-transition.css): a transform on the
    reader, whose text scrolls inside it, leaves the Mac app's engine without a
    frame for most of the travel when the paper is long (below). */
-:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer {
+:root[data-platform] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer {
   animation: pageUncover var(--page-enter-ms) var(--ease-out-cubic) both;
 }
 /* Parked under a page opened from it (pdf-viewer.tsx), the reader keeps its layout and paint, clipped
    by `readerCovered`'s last frame below, though the primitive marks the closed popup `hidden`. Back
    then uncovers it where it is: no starting fade or travel, as for a viewer restored by Back. */
-:root[data-platform='macos'] .pdf-overlay[data-parked][hidden] {
+:root[data-platform] .pdf-overlay[data-parked][hidden] {
   display: block;
 }
 /* The shared toolbar already clears the Mac window controls. */
-:root[data-platform='macos'] .pdf-overlay {
+:root[data-platform] .pdf-overlay {
   --inset-top: 0px;
 }
-:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'][data-starting-style] {
+:root[data-platform] .pdf-overlay[data-arrival='reveal'][data-starting-style] {
   opacity: 1;
   transform: none;
   transition: none;
@@ -658,7 +658,7 @@ button.rd-tag {
    open a commit or two after it wakes (`data-parked` lasts until then): closed for the primitive all
    that while, it keeps the open reader's place and look instead of easing towards the closed one, a
    fade and a transform over its long text that left the engine without a frame for 1.5 s. */
-:root[data-platform='macos'] .pdf-overlay[data-closed]:is([data-uncovering], [data-parked]) {
+:root[data-platform] .pdf-overlay[data-closed]:is([data-uncovering], [data-parked]) {
   opacity: 1;
   transform: none;
   transition: none;
@@ -671,7 +671,7 @@ button.rd-tag {
    painted then would cover it until it unmounts. A sheet over it takes the
    pointer meanwhile, in the strip the arriving page has not covered yet, and
    it hides by clipping to nothing, which takes painting and pointer alike. */
-:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] {
+:root[data-platform] .pdf-overlay[data-closed][data-exit='hold'] {
   opacity: 1;
   transform: none;
   transition: none;
@@ -679,16 +679,16 @@ button.rd-tag {
 }
 /* Changing the inherited pointer-events value makes WebKit restyle every formula in the paper.
    Keep it steady as the reader closes, waits under a page and reopens. The sheet takes clicks. */
-:root[data-platform='macos'] .pdf-overlay[data-closed] {
+:root[data-platform] .pdf-overlay[data-closed] {
   pointer-events: auto;
 }
-:root[data-platform='macos'] .pdf-overlay[data-closed]::after {
+:root[data-platform] .pdf-overlay[data-closed]::after {
   content: '';
   position: absolute;
   inset: 0;
   z-index: 2147483647;
 }
-:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer {
+:root[data-platform] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer {
   animation: pageDim var(--page-enter-ms) linear both;
 }
 @keyframes readerCovered {
@@ -696,19 +696,19 @@ button.rd-tag {
 }
 /* Hold the reader on its first keyframe until its first painted frame
    (start-on-first-frame.ts). */
-:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']),
-:root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']) > .pdf-viewer,
-:root[data-platform='macos'] .pdf-overlay[data-arrival='reveal']:not([data-closed], [data-live='reveal']) > .pdf-viewer,
-:root[data-platform='macos'] .pdf-overlay[data-uncovering]:not([data-live='reveal']) > .pdf-viewer {
+:root[data-platform] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']),
+:root[data-platform] .pdf-overlay[data-closed][data-exit='hold']:not([data-live='hold']) > .pdf-viewer,
+:root[data-platform] .pdf-overlay[data-arrival='reveal']:not([data-closed], [data-live='reveal']) > .pdf-viewer,
+:root[data-platform] .pdf-overlay[data-uncovering]:not([data-live='reveal']) > .pdf-viewer {
   animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-platform='macos'] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer { animation: pageUncover var(--page-reduced-ms) linear both; }
-  :root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] { animation-duration: var(--page-reduced-ms); }
-  :root[data-platform='macos'] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer { animation: pageDim var(--page-reduced-ms) linear both; }
+  :root[data-platform] .pdf-overlay[data-arrival='reveal'] > .pdf-viewer { animation: pageUncover var(--page-reduced-ms) linear both; }
+  :root[data-platform] .pdf-overlay[data-closed][data-exit='hold'] { animation-duration: var(--page-reduced-ms); }
+  :root[data-platform] .pdf-overlay[data-closed][data-exit='hold'] > .pdf-viewer { animation: pageDim var(--page-reduced-ms) linear both; }
 }
 
-:root[data-platform='macos'] .rd:is([data-open], [data-closed]) .rd-topbar { animation: none; }
+:root[data-platform] .rd:is([data-open], [data-closed]) .rd-topbar { animation: none; }
 
 .rd-section[data-reveal] .rd-section-head,
 .rd-section[data-reveal] .rd-section-title,

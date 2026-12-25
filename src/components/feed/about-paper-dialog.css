@@ -18,11 +18,11 @@
 /* Allow a copy notice to sit above the record, including when it opens
    from the reader. Reserve the space on open so copying never moves the
    title, the code, or a button under the pointer. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   --record-height: 31rem;
   --record-space: calc((100dvh - var(--record-height)) / 2);
 }
-:root[data-platform='macos']:has(.pc-record[data-open]) .toaster[data-sonner-toaster][data-x-position='right'] {
+:root[data-platform]:has(.pc-record[data-open]) .toaster[data-sonner-toaster][data-x-position='right'] {
   --dialog-notice-top: clamp(var(--space-1), var(--record-space) - 2.75rem, var(--nav-total) + var(--space-2));
   /* The sidebar toggle is behind the modal. Stop at the window controls
      so the full clipboard error and its close button fit on one line. */
@@ -215,7 +215,7 @@
 .pc-record-zotero-name { display: block; font: var(--section); }
 .pc-record-zotero-hint { display: block; font: var(--caption); color: var(--text-secondary); }
 
-:root[data-platform='macos'] .pc-record {
+:root[data-platform] .pc-record {
   border-radius: 14px;
   /* A minimum of 44px above the dialog and 8px below at 375 × 340. */
   height: min(var(--record-height), 100dvh - 3.25rem);

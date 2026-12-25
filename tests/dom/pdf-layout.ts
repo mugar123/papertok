@@ -5,13 +5,22 @@ import { act } from '@testing-library/react';
  * A browser's layout for PDF pages (pdf-pages.tsx), which jsdom does not lay out: every page
  * scroller is a 600px-tall view at the top, it and its pages (one under another, 800px tall, 10px
  * apart) at the width the test sets, and the observers fire, for the page as their entry's target,
- * when the test says. Page 1 alone crosses the view.
+ * when the test says. Page 1 alone crosses the view. As in a browser, an observer that starts on a
+ * page already near the screen is told so: React can put pages in the document before it runs the
+ * effects that observe them.
  */
 export function pdfLayout(t: TestContext) {
   const state = { width: 600, height: 600, scrollTop: 0 };
-  const intersections: { node: Element; callback: IntersectionObserverCallback; observer: object }[] = [];
+  const intersections: { node: Element; callback: IntersectionObserverCallback; observer: object; notified: boolean }[] = [];
+  const nearby = new Set<Element>();
   const resizes: ResizeObserverCallback[] = [];
   const saved = { io: globalThis.IntersectionObserver, ro: globalThis.ResizeObserver };
+  const deliver = (node: Element, isIntersecting: boolean, to = intersections.filter(item => item.node === node)) => {
+    for (const entry of to) {
+      entry.notified = true;
+      entry.callback([{ isIntersecting, target: node } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  };
   const stopObserving = (observer: object, node?: Element) => {
     for (let index = intersections.length - 1; index >= 0; index -= 1) {
       if (intersections[index].observer === observer && (!node || intersections[index].node === node)) intersections.splice(index, 1);
@@ -21,7 +30,13 @@ export function pdfLayout(t: TestContext) {
     IntersectionObserver: class {
       readonly callback: IntersectionObserverCallback;
       constructor(callback: IntersectionObserverCallback) { this.callback = callback; }
-      observe(node: Element) { intersections.push({ node, callback: this.callback, observer: this }); }
+      observe(node: Element) {
+        const entry = { node, callback: this.callback, observer: this, notified: false };
+        intersections.push(entry);
+        if (nearby.has(node)) {
+          queueMicrotask(() => { if (!entry.notified && nearby.has(node) && intersections.includes(entry)) deliver(node, true, [entry]); });
+        }
+      }
       disconnect() { stopObserving(this); }
       unobserve(node: Element) { stopObserving(this, node); }
       takeRecords() { return []; }
@@ -55,6 +70,8 @@ export function pdfLayout(t: TestContext) {
     return { top: 0, bottom: 0 } as DOMRect;
   };
   t.after(() => {
+    intersections.length = 0;
+    nearby.clear();
     Object.assign(globalThis, { IntersectionObserver: saved.io, ResizeObserver: saved.ro });
     if (clientWidth) Object.defineProperty(proto, 'clientWidth', clientWidth);
     if (offsetWidth) Object.defineProperty(proto, 'offsetWidth', offsetWidth);
@@ -64,10 +81,12 @@ export function pdfLayout(t: TestContext) {
     state,
     /** The page comes near the screen: its observers see it. */
     near: (node: Element) => act(() => {
-      for (const entry of intersections.filter(item => item.node === node)) entry.callback([{ isIntersecting: true, target: node } as IntersectionObserverEntry], {} as IntersectionObserver);
+      nearby.add(node);
+      deliver(node, true);
     }),
     away: (node: Element) => act(() => {
-      for (const entry of intersections.filter(item => item.node === node)) entry.callback([{ isIntersecting: false, target: node } as IntersectionObserverEntry], {} as IntersectionObserver);
+      nearby.delete(node);
+      deliver(node, false);
     }),
     /** Every page scroller is laid out at `width`: their observers see it. */
     resize: (width: number, height = state.height) => act(() => {

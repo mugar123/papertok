@@ -49,6 +49,17 @@ test('the Mac Share menu shows the link shortcut, copies once and records the ex
   assert.deepEqual(toast.getToasts().map(item => 'title' in item && item.title), ['Link copied']);
 });
 
+test('the Windows Share menu announces the Control chord and copies with it alone', async t => {
+  mockDesktop(() => null);
+  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
+  const { copies, copy, menu } = await share(t);
+  assert.equal(copy.getAttribute('aria-keyshortcuts'), 'Control+Shift+C');
+  fireEvent.keyDown(menu, { key: 'C', metaKey: true, shiftKey: true });
+  assert.deepEqual(copies, []);
+  fireEvent.keyDown(menu, { key: 'C', ctrlKey: true, shiftKey: true });
+  await waitFor(() => assert.deepEqual(copies, [url]));
+});
+
 test('the web Share menu leaves the Mac shortcut alone and still copies on click', async t => {
   const { copies, copy, menu } = await share(t);
   assert.equal(copy.getAttribute('aria-keyshortcuts'), null);

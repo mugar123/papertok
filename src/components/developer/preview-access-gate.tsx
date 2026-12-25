@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LockKey } from '@phosphor-icons/react';
 import { useAuth } from '../../context/auth-context.tsx';
@@ -13,7 +13,9 @@ import Petri from '../onboarding/petri.tsx';
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { Toaster } from '../ui/sonner.tsx';
+import { actionStart, afterOverlaysSince } from '../ui/toast.ts';
 import { accessOutcomeOf, previewGateView, type AccessOutcome } from './developer-releases-helpers.ts';
+import { previewUpdatePrompt } from './preview-update-prompt.ts';
 import './preview-access-gate.css';
 
 const PUBLIC_DOWNLOAD = `${(import.meta.env.VITE_PAPER_API_BASE_URL || 'https://api.papertok.app').replace(/\/+$/, '')}/desktop/stable/latest`;
@@ -75,8 +77,8 @@ function DesktopGate({ children }: PropsWithChildren) {
   const verifyAccess = useCallback(() => setAttempt(count => count + 1), []);
   const developer = answer?.developer ?? null;
   const { updaterState, updatePreview } = usePreviewUpdater(developer !== null, appInfo?.packaged === true);
-  // Beta testers do not have the Releases sidebar page, so surface Preview updates via toast.
-  usePreviewUpdateToasts(developer !== null && !developer.canPublishReleases && appInfo?.packaged === true, updaterState, updatePreview);
+  // Only a packaged build can replace itself.
+  usePreviewUpdatePrompt(developer !== null && appInfo?.packaged === true, updaterState, updatePreview);
   useStableUpdater(channel === 'stable', appInfo?.packaged === true);
   const context = useMemo<DesktopDeveloper | null>(
     () => (appInfo && developer ? { appInfo, developer, updaterState, updatePreview, verifyAccess } : null),
@@ -168,117 +170,53 @@ function usePreviewUpdater(confirmed: boolean, packaged: boolean) {
   return { updaterState, updatePreview };
 }
 
-/** Offers Download / Restart / Retry update toasts to Preview beta testers who do not see the Releases page. */
-function usePreviewUpdateToasts(
+/** Downloads Preview updates in the background and says when one is ready or failed (preview-update-prompt.ts). */
+function usePreviewUpdatePrompt(
   enabled: boolean,
   state: DesktopUpdaterState | null,
   updatePreview: (step: UpdateStep) => Promise<void>,
 ) {
-  const notifiedAvailable = useRef<string | undefined>(undefined);
-  const notifiedDownloaded = useRef<string | undefined>(undefined);
-  const pendingStep = useRef<UpdateStep | null>(null);
-  const toastShown = useRef(false);
-  const enabledRef = useRef(enabled);
+  const [prompt] = useState(() => {
+    const created = previewUpdatePrompt({ update: updatePreview, ...previewUpdateToasts(() => created.reshow()) });
+    return created;
+  });
+  useEffect(() => { prompt.receive(enabled, state); }, [prompt, enabled, state]);
+}
 
-  const runStep = useCallback((initialStep: UpdateStep) => {
-    const trigger = (step: UpdateStep) => {
-      pendingStep.current = step;
-      void updatePreview(step).catch((error: unknown) => {
-        console.warn(`Preview update step '${step}' failed`, error);
-        notifiedAvailable.current = undefined;
-        notifiedDownloaded.current = undefined;
-        pendingStep.current = null;
-        if (!enabledRef.current) return;
-        void import('sonner').then(({ toast }) => {
-          if (!enabledRef.current) return;
-          toastShown.current = true;
-          toast.error('Preview update could not be started', {
-            id: 'papertok-preview-update',
-            duration: 15_000,
-            action: {
-              label: 'Retry',
-              onClick: () => { trigger(step); },
-            },
-          });
-        }).catch(console.warn);
-      });
-    };
-    trigger(initialStep);
-  }, [updatePreview]);
-
-  useEffect(() => {
-    enabledRef.current = enabled;
-    if (!enabled) {
-      notifiedAvailable.current = undefined;
-      notifiedDownloaded.current = undefined;
-      pendingStep.current = null;
-      if (toastShown.current) {
-        toastShown.current = false;
-        void import('sonner').then(({ toast }) => { toast.dismiss('papertok-preview-update'); }).catch(console.warn);
-      }
-      return undefined;
-    }
-    if (!state || state.channel !== 'preview') return undefined;
-    if (state.status === 'not-available') {
-      pendingStep.current = null;
-      return undefined;
-    }
-    let live = true;
-    if (state.status === 'error' && pendingStep.current) {
-      const message = state.error || 'Preview update failed';
-      void import('sonner').then(({ toast }) => {
-        if (!live || !pendingStep.current) return;
-        const failedStep = pendingStep.current;
-        pendingStep.current = null;
-        notifiedAvailable.current = undefined;
-        notifiedDownloaded.current = undefined;
-        const retryStep: UpdateStep = failedStep === 'install' ? 'download' : failedStep;
-        toastShown.current = true;
-        toast.error(message, {
-          id: 'papertok-preview-update',
-          duration: 15_000,
-          action: {
-            label: 'Retry',
-            onClick: () => { runStep(retryStep); },
-          },
-        });
-      }).catch(console.warn);
-      return () => { live = false; };
-    }
-    if (!state.availableVersion) return undefined;
-    const version = state.availableVersion;
-    if (state.status === 'available' && notifiedAvailable.current !== version) {
-      void import('sonner').then(({ toast }) => {
-        if (!live || notifiedAvailable.current === version) return;
-        notifiedAvailable.current = version;
-        toastShown.current = true;
-        toast(`PaperTok Preview ${version} is available`, {
-          id: 'papertok-preview-update',
-          duration: 15_000,
-          action: {
-            label: 'Download',
-            onClick: () => { runStep('download'); },
-          },
-        });
-      }).catch(console.warn);
-    } else if (state.status === 'downloaded' && notifiedDownloaded.current !== version) {
-      pendingStep.current = null;
-      void import('sonner').then(({ toast }) => {
-        if (!live || notifiedDownloaded.current === version) return;
-        notifiedDownloaded.current = version;
-        toastShown.current = true;
-        toast(`PaperTok Preview ${version} is ready to install`, {
-          id: 'papertok-preview-update',
-          duration: Infinity,
-          action: {
-            label: 'Restart to update',
-            onClick: () => { runStep('install'); },
-          },
-        });
-      }).catch(console.warn);
-    }
-    return () => { live = false; };
-  }, [enabled, state, runStep]);
+/** `reshow` asks for the toast again once the dialogs that put it away have closed. */
+function previewUpdateToasts(reshow: () => void): Pick<Parameters<typeof previewUpdatePrompt>[0], 'show' | 'dismiss'> {
+  // One promise for every call, so toasts are shown and dismissed in the order asked.
+  let sonner: Promise<typeof import('sonner')> | undefined;
+  let count = 0;
+  const currentId = () => `papertok-preview-update-${count}`;
+  const withToast = (apply: (toast: typeof import('sonner').toast) => void) => {
+    sonner ??= import('sonner');
+    sonner.then(({ toast }) => { apply(toast); }).catch((error: unknown) => console.warn('The Preview update notice failed', error));
+  };
+  return {
+    show: ({ tone, message, duration, action }) => withToast(toast => {
+      toast.dismiss(currentId());
+      // A leaving toast owns its ID until its exit ends and would take with it a retry that fails at once.
+      count += 1;
+      const id = currentId();
+      const options = {
+        id,
+        duration,
+        closeButton: true,
+        action: { label: action.label, onClick: action.run },
+        // Opening a dialog puts away every toast that stays (toast.ts), and this one is the only way
+        // a beta tester has to install. Sonner marks `delete` on a toast dismissed by code; one closed
+        // by its button or a swipe, or with no dialog open, was closed on purpose.
+        onDismiss: (dismissed: { delete?: boolean }) => {
+          const now = actionStart();
+          if (dismissed.delete && id === currentId() && now.overlay > 0) afterOverlaysSince({ ...now, overlay: 0 }, reshow);
+        },
+      };
+      if (tone === 'failed') toast.error(message, options);
+      else toast(message, options);
+    }),
+    dismiss: () => withToast(toast => { toast.dismiss(currentId()); }),
+  };
 }
 
 /** Checks for public Stable updates on startup and offers Download / Restart actions via toast. */

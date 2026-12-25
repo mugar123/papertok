@@ -5,6 +5,7 @@ import { Menu as MenuPrimitive } from '@base-ui/react/menu';
 import { CaretRight, Check } from '@phosphor-icons/react';
 import { menuShortcut } from './handle-menu-shortcut.ts';
 import { MenuShortcut } from './menu-shortcut.tsx';
+import { platformKeys } from '../../services/desktop.ts';
 import { cn } from '../../lib/utils.ts';
 
 /**
@@ -53,7 +54,7 @@ const ITEM = 'flex min-h-9 cursor-pointer select-none items-center gap-2 rounded
 
 function DropdownMenuItem({ className, children, ...props }: StyledProps<typeof MenuPrimitive.Item>) {
   return (
-    <MenuPrimitive.Item data-slot="dropdown-menu-item" className={cn(ITEM, className)} {...props}>
+    <MenuPrimitive.Item data-slot="dropdown-menu-item" className={cn(ITEM, className)} {...props} aria-keyshortcuts={platformKeys(props['aria-keyshortcuts'])}>
       {children}
       <MenuShortcut keys={props['aria-keyshortcuts']} />
     </MenuPrimitive.Item>

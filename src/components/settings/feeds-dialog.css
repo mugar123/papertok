@@ -153,7 +153,7 @@
   }
 }
 
-:root[data-platform='macos'] :is(.fsd-modal, .settings-sheet) {
+:root[data-platform] :is(.fsd-modal, .settings-sheet) {
   :is(.settings-sheet-head, .eim-header) h2[tabindex='-1'] { width: fit-content; border-radius: var(--radius-sm); }
   .fsd-row { padding-block: var(--space-3); column-gap: var(--space-3); }
   .fsd-body { scroll-padding-block: var(--space-2); }

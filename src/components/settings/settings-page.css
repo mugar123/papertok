@@ -746,7 +746,7 @@
    The window's toolbar holds the pages as tabs (settings-pages-nav.tsx), so
    the page drops its own title and rail and is one column of panels, the
    width of a Mac settings pane. The title stays for assistive technology. */
-:root[data-platform='macos'] .settings-page {
+:root[data-platform] .settings-page {
   --settings-panel-line: var(--border-subtle);
   width: 100%;
   padding: calc(var(--nav-total) + var(--space-6)) var(--edge) var(--space-12);
@@ -874,7 +874,7 @@
   }
 }
 
-:root[data-platform='macos'] :is(.settings-pages-sheet, .eim-modal, .settings-sheet) {
+:root[data-platform] :is(.settings-pages-sheet, .eim-modal, .settings-sheet) {
   background: var(--panel);
   &.eim-modal {
     max-height: min(90dvh, calc(100dvh - 3.5rem));
@@ -951,7 +951,7 @@
   }
 }
 
-:root[data-platform='macos'] :is(.agent-settings-dialog, .delete-account-dialog, .orcid-disconnect-dialog, .following-unfollow-dialog) {
+:root[data-platform] :is(.agent-settings-dialog, .delete-account-dialog, .orcid-disconnect-dialog, .following-unfollow-dialog) {
   max-height: calc(100dvh - 2 * var(--space-4));
   overflow-y: auto;
   overscroll-behavior: contain;

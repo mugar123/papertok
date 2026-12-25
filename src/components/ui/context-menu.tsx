@@ -3,7 +3,7 @@ import { useCallback, useRef, type ComponentProps, type ReactNode } from 'react'
 import { Copy, LinkSimple } from '@phosphor-icons/react';
 import { copyText } from '../../utils/clipboard.ts';
 import { confirmCopy, toastError } from './toast.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, platformKeys } from '../../services/desktop.ts';
 
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu';
 import { menuShortcut } from './handle-menu-shortcut.ts';
@@ -109,6 +109,7 @@ function ContextMenuItem({ className, children, ...props }: StyledProps<typeof C
         className,
       )}
       {...props}
+      aria-keyshortcuts={platformKeys(props['aria-keyshortcuts'])}
     >
       {children}
       <MenuShortcut keys={props['aria-keyshortcuts']} />

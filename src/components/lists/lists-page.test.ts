@@ -413,6 +413,57 @@ test('both folder menus run the same shortcuts and skip a disabled move', async 
   assert.deepEqual(calls, ['edit', 'edit']);
 });
 
+for (const { platform, command, other } of [
+  { platform: 'macos', command: 'metaKey', other: 'ctrlKey' },
+  { platform: 'windows', command: 'ctrlKey', other: 'metaKey' },
+]) {
+  test(`the ${platform} command modifier finds, selects all and adds a folder to the selection`, async t => {
+    mockDesktop(() => null);
+    Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform });
+    Object.assign(globalThis, { DOMRect: window.DOMRect, matchMedia: window.matchMedia });
+    Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+    const { LibraryIndex, contexts, close } = await loadListsPage();
+    t.after(async () => {
+      cleanup();
+      for (const name of ['paperTokDesktop', 'DOMRect', 'matchMedia']) Reflect.deleteProperty(globalThis, name);
+      Reflect.deleteProperty(document, 'fonts');
+      await close();
+    });
+    let opened = 0;
+    render(createElement(contexts.LanguageContext, { value: { language: 'en', locale: 'en-US' } },
+      createElement(LibraryIndex, {
+        lists: [{ id: 'notes', name: 'Notes' }, { id: 'optics', name: 'Optics' }], query: '', rows: false, pending: false,
+        open: () => { opened++; }, actions: () => [{ id: 'edit', label: 'Edit list', Icon: PencilSimple, onSelect() {} }],
+      })));
+    const folder = () => screen.getByRole('button', { name: 'Notes' });
+    const search = screen.getByRole('searchbox', { name: 'Search lists' });
+    fireEvent.keyDown(document.body, { key: 'f', [other]: true });
+    assert.notEqual(document.activeElement, search);
+    fireEvent.keyDown(document.body, { key: 'f', [command]: true });
+    assert.equal(document.activeElement, search);
+    assert.ok(fireEvent.keyDown(search, { key: 'a', [command]: true }), 'the field keeps its own Select all');
+    assert.equal(screen.queryByText(/selected$/), null);
+
+    fireEvent.click(folder(), { button: 0, detail: 1, [command]: true });
+    assert.ok(screen.getByText('1 selected'));
+    assert.equal(folder().getAttribute('aria-pressed'), 'true');
+    assert.equal(screen.queryByRole('menu'), null);
+    fireEvent.keyDown(folder(), { key: 'a', [other]: true });
+    assert.ok(screen.getByText('1 selected'));
+    fireEvent.keyDown(folder(), { key: 'a', [command]: true });
+    assert.ok(screen.getByText('2 selected'));
+    fireEvent.click(folder(), { button: 0, detail: 1, [command]: true });
+    assert.ok(screen.getByText('1 selected'));
+    fireEvent.keyDown(folder(), { key: 'Escape' });
+    if (platform === 'macos') {
+      fireEvent.click(folder(), { button: 0, detail: 1, ctrlKey: true });
+      assert.ok(await screen.findByRole('menu', { name: 'Actions for Notes' }), 'Control-click is the secondary click');
+      assert.equal(screen.queryByText(/selected$/), null);
+    }
+    assert.equal(opened, 0);
+  });
+}
+
 test('Mac lists preserve a pending search, support End and wait for dates before showing history', async t => {
   Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
   const { ListsPage, contexts, close } = await loadListsPage();

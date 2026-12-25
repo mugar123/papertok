@@ -6,7 +6,7 @@ import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { Menu } from '@base-ui/react/menu';
 import { DrawerClose } from '../ui/drawer.tsx';
 import { MenuShortcut } from '../ui/menu-shortcut.tsx';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, platformKeys } from '../../services/desktop.ts';
 import { paperShareData } from '../../utils/share-link.ts';
 import { paperShortcuts } from './paper-actions.ts';
 import RailMenu from './rail-menu.tsx';
@@ -35,7 +35,7 @@ export default function SharePanel({ title, url, onShared, trigger, heading = 'S
       align={align}
       menu={(
         <>
-          <Menu.Item className="pc-share-menu-item" aria-keyshortcuts={shortcut} onClick={() => copy('clipboard', 'Link copied')}>
+          <Menu.Item className="pc-share-menu-item" aria-keyshortcuts={platformKeys(shortcut)} onClick={() => copy('clipboard', 'Link copied')}>
             <LinkSimple size={16} aria-hidden="true" />
             Copy link
             <MenuShortcut keys={shortcut} />
