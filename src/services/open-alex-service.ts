@@ -1211,13 +1211,15 @@ export async function findInstitution({ rorUrl, name, aliases = [] }: { rorUrl?:
  * there), so nothing is lost by not waiting.
  *
  * Authors and institutions only: topics are born from CATEGORIES already, and
- * a project's record is OpenAIRE's, not this cache's. Only a FRESH entry
+ * a project's record is OpenAIRE's, not this cache's. The desktop app also asks
+ * for its journals and OpenAlex topics, whose header would otherwise wait for the
+ * page to slide in, and then arrive, on every visit. Only a FRESH entry
  * qualifies — a stale one is `getEntityById`'s business, which revalidates.
  */
 export function peekEntity(type: 'author', id: string | undefined): OpenAlexAuthor | null;
 export function peekEntity(type: string | undefined, id: string | undefined): Entity | null;
 export function peekEntity(type: string | undefined, id: string | undefined) {
-  if (!id || (type !== 'author' && type !== 'institution')) return null;
+  if (!id || (type !== 'author' && type !== 'institution' && !isDesktop())) return null;
   const cleanId = String(id).includes('/') ? String(id).split('/').pop()! : String(id);
   const cached = readOpenAlexPersistent<Entity>(`entity:${type}:${cleanId}`, ENTITY_CACHE_TTL_MS);
   if (!cached || cached.stale || !cached.data) return null;

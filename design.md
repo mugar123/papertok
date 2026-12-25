@@ -1960,12 +1960,30 @@ text-search result is included only when its byline matches the requested author
 
 In the desktop app the facts beside an Explorer list (`explorer/desktop-inspector.tsx`) replace their
 skeleton once, with everything they will hold: figures, career, Wikipedia text, a journal's topics
-and the logos of the rows shown. The header and the list do not wait for them. The contents fade in
-over 200ms inside the cards the skeleton drew. Once the profile itself has answered, the panel waits
-up to 5 seconds for the rest and up to 1.5 more for logos alone, then opens with what it has. A
-card, a Wikipedia text or an impact score that arrives later opens its own room over 240ms (with
-Reduce Motion it only fades), and a logo fades in. Back to a profile whose facts were shown paints
-them at once.
+and the logos of the rows shown. The header and the list do not wait for them. Once the profile
+itself has answered, the panel waits up to 5 seconds for the rest and up to 1.5 more for logos
+alone, then opens with what it has. A card, a Wikipedia text or an impact score that arrives later
+opens its own room over 240ms (with Reduce Motion it only fades), and a logo fades in. Back to a
+profile whose facts were shown paints them at once.
+
+On Mac an Explorer page takes its skeleton's place the way Search's results do. Each placeholder
+dissolves over 160ms on a 32ms step from the top, and the words under it start 40ms later, fading in
+over 200ms and rising 8px over 320ms. The header and the toolbar are one cascade: the tile's
+contents, the name, the line under it, the actions, the tabs, the search field, the filters. The
+facts are another: the first card row by row, then the one under it, then, whole, any card the
+skeleton had not drawn. Each cascade starts when its own wait ends, so neither holds back the other
+or the list. The tile, the tabs' track, the search field and the two cards hold still, and what is
+inside the first three only fades in. A name the link already gave holds still too, unless the
+entity goes by another. In "Papers per year" the axis and the years fade in first. The bars then
+grow from the baseline over 320ms on `--ease-out`, 16ms apart from the oldest year.
+
+This happens once per wait. Back, a profile opened by its id and read in the last day, another year,
+order or search, a further page and Follow do not repeat it, and choosing a tab ends the header's.
+An author opened by name or ORCID iD and a project opened without its name wait, and so arrive, on
+every visit. A new visit that asks for the facts again shows their skeleton, and only the facts
+arrive. A page opened from the keyboard arrives as its slide and its rows do; one opened without
+motion shows its content at once. With Reduce Motion the placeholders are still and fade together
+over 120ms, and nothing rises or grows.
 
 In the desktop app the list's rows take their skeleton's place one after another, 30ms apart up to
 the ninth, each rising 6px as it fades in over 200ms (with Reduce Motion they only fade). That

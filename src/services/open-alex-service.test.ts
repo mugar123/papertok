@@ -1660,6 +1660,25 @@ test('peekEntity answers the persistent cache synchronously, fresh entries only,
   }
 });
 
+test('the desktop app also peeks at the journals and OpenAlex topics it has opened', t => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  const memory = new Map<string, string>();
+  openAlexClient.storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value) };
+  openAlexClient.persistentStore = null;
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
+  });
+  writeOpenAlexPersistent('entity:source:S5000000001', { id: 'https://openalex.org/S5000000001', display_name: 'Example Letters' });
+  writeOpenAlexPersistent('entity:topic:T5000000001', { id: 'https://openalex.org/T5000000001', display_name: 'Example Topic' });
+  const names = () => [peekEntity('source', 'S5000000001'), peekEntity('topic', 'T5000000001'), peekEntity('topic', 'T5000000002')].map(entity => entity?.display_name);
+  assert.deepEqual(names(), [undefined, undefined, undefined], 'the web waits for getEntityById');
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  assert.deepEqual(names(), ['Example Letters', 'Example Topic', undefined]);
+});
+
 
 /**
  * OpenAlex stalled, Crossref fast: the two halves of an institution page's worst

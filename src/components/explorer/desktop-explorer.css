@@ -49,7 +49,7 @@
   &:is(.explorer-container--author,.explorer-skeleton--author) { --facts-width: 20rem; }
   /* The journal chart can have eleven years and five-digit axis labels. */
   &:is(.explorer-container--source,.explorer-skeleton--source) { --facts-width: 21.5rem; }
-  &:not(.explorer-skeleton):not(:has(.explorer-inspector :is(.ehc-stat-box,.ayc,.ee-description,.ee-subjects,.orcid-profile,.project-participants,.project-participants-trigger,.ehc-timeline,.project-summary-box))) {
+  &:not(.explorer-skeleton):not(:has(.explorer-inspector .ee-facts-list:not([data-leaving]) :is(.ehc-stat-box,.ayc,.ee-description,.ee-subjects,.orcid-profile,.project-participants,.project-participants-trigger,.ehc-timeline,.project-summary-box))) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "head" "tools" "list";
     grid-template-rows: auto auto 1fr;
@@ -74,11 +74,12 @@
     justify-content: flex-end;
     margin: 0;
   }
-  .explorer-hero-content { flex: 1 1 auto; min-width: 0; }
+  .explorer-hero-content { position: relative; flex: 1 1 auto; min-width: 0; }
   .ehc-layout, .ehc-layout-main { display: block; min-width: 0; }
   .ehc-header { display: block; }
   .ehc-main { align-items: center; gap: var(--space-5); }
   .ehc-visual-slot { width: 5rem; height: 5rem; flex-basis: 5rem; }
+  &.explorer-skeleton--project .ehc-visual-slot { display: block; }
   .ehc-wiki-image, .ehc-icon {
     border: 1px solid var(--border-default);
     background: var(--row);
@@ -93,6 +94,11 @@
   }
   &.explorer-container--source .ehc-wiki-image img[data-logo] { background: var(--bg-figure-plate); }
   .ehc-info { gap: var(--space-2); }
+  /* Each bar stands in the line of the words it waits for, so nothing moves when they land. */
+  .ex-skel-name { width: 15rem; font: var(--display); height: .75em; margin-block: calc((1lh - .75em) / 2); }
+  .ex-skel-sub { width: 12rem; height: 12px; margin-block: 3.75px; }
+  &:is(.explorer-container--author,.explorer-skeleton--author) .ex-skel-sub { margin-block: 6px; }
+  .ex-skel-type { width: 3.5rem; height: 22px; }
   .ee-author-sources {
     position: absolute;
     right: 3px;
@@ -150,6 +156,9 @@
     padding: 2px 6px;
   }
   .ehc-actions { gap: var(--space-2); justify-content: flex-end; }
+  /* Which ones there are depends on the entity: until it is known, only the room they take. */
+  &.explorer-skeleton .ehc-actions { width: 17.5rem; height: 32px; }
+  &:is(.explorer-skeleton--institution,.explorer-skeleton--project) .ehc-actions { width: 9rem; }
   .ehc-actions .ehc-share { width: 32px; height: 32px; }
   .ehc-share svg { width: 17px; height: 17px; }
   .ehc-actions .follow-toggle { order: 0; }
@@ -165,6 +174,8 @@
 
   .explorer-toolbar-wrapper {
     grid-area: tools;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     transition: none;
     container: explorer-tools / inline-size;
     top: var(--top);
@@ -172,13 +183,13 @@
     background: var(--panel);
   }
   .explorer-toolbar.explorer-toolbar--list {
+    grid-area: 1 / 1;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2) var(--space-3);
     padding: var(--space-4) 0;
     min-width: 0;
   }
-  .ex-skel-seg:not(.ex-skel-seg--one) { height: 32px; }
   .ee-seg {
     order: -1;
     flex: none;
@@ -189,11 +200,13 @@
     background: transparent;
     gap: 2px;
   }
-  .ee-seg[data-slot='toggle-group'] {
+  .ee-seg:is([data-slot='toggle-group'],.ex-skel-seg) {
     height: 32px;
     padding: 2px;
     background: var(--segment-track);
   }
+  .ex-skel-seg { width: 10.75rem; }
+  .ee-seg.ex-skel-seg--one { width: 5rem; height: 12px; margin-block: 8px; background: var(--bg-secondary); }
   .ee-seg button[data-pressed] { font-weight: 550; box-shadow: none; }
   .ee-seg button {
     height: 28px;
@@ -260,8 +273,8 @@
   }
   .ee-author-order svg, .ee-filters svg { color: var(--text-secondary); }
   .ee-author-order[data-popup-open], .ee-filters[data-popup-open] { background: var(--selected); }
-  .ex-skel-filter { width: 4.5rem; background: var(--row); }
-  .ex-skel-filter + .ex-skel-filter { width: 7rem; }
+  .ex-skel-filter { width: 4.1875rem; background: var(--row); }
+  .ex-skel-filter + .ex-skel-filter { width: 7.1875rem; margin-inline-start: calc(-1 * var(--space-2)); }
   .ee-chips {
     flex-basis: 100%;
     min-width: 0;
@@ -327,6 +340,7 @@
 
   .explorer-inspector {
     grid-area: facts;
+    position: relative;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -350,6 +364,8 @@
       scrollbar-width: thin;
       scrollbar-gutter: stable;
     }
+    /* Tab would stop at a skeleton that scrolls, and there is nothing there to read. */
+    .ee-facts-wait { overflow: hidden; }
     .ee-facts-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xl); }
     & > .ee-overview, .ee-facts-list > * {
       flex-shrink: 0;
@@ -359,12 +375,14 @@
       border: 0;
       border-radius: var(--radius-xl);
     }
-    .ee-facts-toggle { display: none; }
+    .ee-facts-toggle, .ee-skel-toggle { display: none; }
     .ee-overview:not(:has(.ehc-stat-box,.ehc-timeline)) { display: none; }
     .ee-skel-heading { width: 5rem; height: 12px; margin: 4px 0 calc(var(--space-3) + 3.5px); }
-    [data-pending] .ex-skel-stat-value { width: 2.5rem; height: 12px; }
-    [data-pending] .ex-skel-stat-label { width: 6rem; height: 12px; }
-    [data-pending] .ehc-stat-box { align-items: center; }
+    .ee-facts-wait .ex-skel-stat-value { width: 2.5rem; height: 12px; }
+    .ee-facts-wait .ex-skel-stat-label { width: 6rem; height: 12px; }
+    .ee-facts-wait .ehc-stat-box { align-items: center; }
+    /* The live chart's plot, above the line of its years. */
+    .ex-skel-plot { height: 96px; margin: 26.5px 0 24px; }
     h2, .project-section-title {
       display: block;
       font: var(--section);
@@ -473,7 +491,7 @@
     }
   }
   &.explorer-skeleton .explorer-inspector { height: auto; }
-  .ee-facts-list :is(.ehc-stat-box,.ehc-timeline,.project-links-menu,.project-summary-box,.ehc-about,.project-participants) { animation: none; }
+  .ee-facts-list :is(.ehc-stat-box,.ehc-stat-value,.ehc-timeline,.project-links-menu,.project-summary-box,.ehc-about,.project-participants) { animation: none; }
   &:not([data-skip-entrance]) .ee-facts-list, :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
     animation: ee-enter 200ms var(--ease-out) backwards;
     @media (prefers-reduced-motion: reduce) { animation-name: ee-fade; }
@@ -485,12 +503,7 @@
     animation-delay: calc(min(var(--arrival-step, 0), 8) * 30ms);
     &[data-arrival-held] { animation-play-state: paused; }
   }
-  /* The facts take the skeleton's place. The two cards it drew stay put and
-     only their contents fade in; any card after them arrives whole. */
-  .ee-facts-list[data-pending], .ee-facts-list[data-revealed] { animation: none; }
-  .ee-facts-list[data-revealed]:not([data-entered]) {
-    & > :nth-child(-n + 2) > *, & > :nth-child(n + 3) { animation: ee-fade 200ms var(--ease-out) backwards; }
-  }
+  .ee-facts-list:is(.ee-facts-wait, [data-revealed]) { animation: none; }
   /* Late facts: what a provider answers after the panel stopped waiting for it
      (use-inspector-ready.ts) opens its own room, so nothing under it jumps. */
   .ee-facts-list[data-entered] > *,
@@ -515,6 +528,81 @@
   }
 }
 
+/* ─── The page arriving ───
+   As in Search and Connections (search-page.css, citation-index.css): the skeleton stays on top and
+   dissolves from the top down, and the words it stood for start 40ms later under it. The header and
+   the toolbar are one cascade and the facts another, each begun by the end of its own wait, so
+   neither holds the other back; the rows below keep theirs (entity-explorer.css, "The rows
+   arriving"). What the skeleton had already drawn holds still: the tile, the tabs' track, the
+   search field, the two cards. What it had not, the actions and any further card, arrives whole. A
+   page that never waited has no `data-arriving` (use-skeleton-handover.ts). */
+:root[data-platform='macos'] .explorer-container {
+  [data-leaving] { pointer-events: none; }
+  .ehc-main[data-leaving] {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+  /* A name the link gave is already there, unless the entity goes by another. */
+  .explorer-hero[data-arriving='named'] [data-leaving] .ehc-name { visibility: hidden; }
+  .explorer-toolbar[data-leaving] { height: 0; }
+  .explorer-inspector { isolation: isolate; }
+  .ee-facts-wait[data-leaving] {
+    grid-area: 2 / 1;
+    position: absolute;
+    inset: 0;
+    /* Its bars are on top of the facts and its two cards under them: a card is rarely as tall as
+       the one that stood for it, and this way neither edge jumps. */
+    > * {
+      position: relative;
+      background: none;
+      &::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--row); }
+    }
+  }
+
+  /* A part's turn, the same for a placeholder and for what replaces it. The shimmer takes it too:
+     it cannot hang from `.explorer-skeleton`, a class the page loses with its header while the
+     facts may still be waiting. */
+  .ehc-info > * + *, .ehc-stat-box:nth-child(1) { --step: 1; }
+  .ehc-actions, .ehc-stat-box:nth-child(2) { --step: 2; }
+  .ee-seg, .ee-facts-toggle, .ee-skel-toggle, .ehc-stat-box:nth-child(3), .ee-facts-list > :nth-child(2) { --step: 3; }
+  .explorer-search-box, .ex-skel-search, .ehc-stat-box:nth-child(4), .ee-facts-list > :nth-child(-n + 2) > * + :not(.ehc-stats-grid) { --step: 4; }
+  .ex-skel-filter, .ee-paper-tools, .ee-facts-list > :nth-child(3) { --step: 5; }
+  .ee-facts-list > :nth-child(4) { --step: 6; }
+  .ee-facts-list > :nth-child(5) { --step: 7; }
+  .ee-facts-list > :nth-child(n + 6) { --step: 8; }
+  :is(.explorer-hero, .explorer-toolbar-wrapper, .explorer-inspector) :is(.ex-skel, .ehc-wiki-skeleton span)::after { animation-delay: calc(var(--step, 0) * 30ms); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ex-skel[data-leaving], [data-leaving] :is(.ex-skel, .ehc-name, .ehc-wiki-skeleton span) {
+      animation: vanish 160ms var(--ease-out) calc(var(--step, 0) * 32ms) forwards;
+    }
+    .ee-facts-wait[data-leaving] > *::before { animation: vanish 160ms var(--ease-out) calc(240ms + var(--step, 0) * 32ms) forwards; }
+    .ee-facts-list[data-arriving] > * { animation: appear 200ms linear calc(var(--step, 0) * 32ms) backwards; }
+    .explorer-hero[data-arriving] :is(.ehc-title-row ~ *, .ehc-actions),
+    .explorer-hero[data-arriving=''] .ehc-title-row,
+    .ee-facts-toggle[data-arriving],
+    .explorer-toolbar-wrapper[data-arriving] .explorer-toolbar > :is([data-single], .ee-paper-tools),
+    .ee-facts-list[data-arriving] > :nth-child(-n + 2) > :not(.ehc-stats-grid, .ayc-chart),
+    .ee-facts-list[data-arriving] .ehc-stat-box,
+    .ee-facts-list[data-arriving] > :nth-child(n + 3) {
+      --rise-from-opacity: 1;
+      animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+      animation-delay: calc(40ms + var(--step, 0) * 32ms);
+    }
+    /* What is inside the tile, the tabs' track, the search field or the chart does not travel. */
+    .explorer-hero[data-arriving] .ehc-icon > *,
+    .explorer-toolbar-wrapper[data-arriving] :is(.explorer-search-box, .ee-seg:not([data-single])) > *,
+    .ee-facts-list[data-arriving] :is(.ayc-axis, .ayc-plot, .ayc-year, .ayc-unknown) {
+      animation: appear 200ms linear calc(40ms + var(--step, 0) * 32ms) backwards;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :is(.ehc-main, .ee-skel-toggle, .explorer-toolbar, .ee-facts-list)[data-leaving] { animation: vanish 120ms linear forwards; }
+    .explorer-hero[data-arriving] .ehc-actions, .ee-facts-list[data-arriving] > :nth-child(n + 3) { animation: appear 120ms linear; }
+  }
+}
+
 :root[data-shell='sidebar'] .explorer-container .explorer-hero-top > .eht-left { display: none; }
 
 :root[data-platform='macos']:not([data-shell]) .explorer-container {
@@ -530,15 +618,15 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto 1fr;
     .explorer-inspector {
-      position: static;
       display: grid;
       height: auto;
       grid-template-rows: auto 0fr;
       margin-top: 12px;
+      .ee-facts-toggle, .ee-skel-toggle { grid-area: 1 / 1; justify-self: start; }
+      .ee-skel-toggle { display: block; width: 6rem; height: 12px; margin-block: 8px; }
       .ee-facts-toggle {
         display: flex;
         align-items: center;
-        justify-self: start;
         gap: 6px;
         min-height: 28px;
         color: var(--text-secondary);
@@ -557,18 +645,13 @@
         .ee-facts-list { visibility: visible; interactivity: auto; opacity: 1; }
       }
     }
-    &.explorer-skeleton .explorer-inspector {
-      height: 28px;
-      overflow: hidden;
-      .ee-facts-list { visibility: visible; opacity: 1; }
-    }
   }
 }
 
 @container explorer (max-width: 43rem) {
   :root[data-platform='macos'] .explorer-container {
     .explorer-hero { flex-direction: column; align-items: stretch; gap: 12px; padding-block: 16px; }
-    .ehc-name { font-size: 1.375rem; }
+    .ehc-name, .ex-skel-name { font-size: 1.375rem; }
     .ehc-main { gap: var(--space-3); }
     .ehc-visual-slot { width: 3.25rem; height: 3.25rem; flex-basis: 3.25rem; }
     .ehc-actions { flex: 1; }
@@ -622,7 +705,7 @@
 }
 
 @container explorer (31rem <= width <= 43rem) {
-  :root[data-shell='sidebar'] .explorer-container--project .explorer-hero {
+  :root[data-shell='sidebar'] :is(.explorer-container--project, .explorer-skeleton--project) .explorer-hero {
     flex-direction: row;
     align-items: center;
   }
@@ -649,6 +732,7 @@
 @container explorer-tools (width < 36rem) {
   :root[data-platform='macos'] .explorer-container {
     .explorer-toolbar .ee-seg { width: 100%; margin-right: 0; }
+    .explorer-toolbar .ex-skel-seg--one { width: 5rem; margin-right: calc(100% - 5rem); }
     .explorer-search-box, .ex-skel-search { min-width: 7rem; flex-basis: 7rem; max-width: none; }
   }
 }

@@ -484,12 +484,15 @@ export async function loadReaderRouteOwner(kind: 'search' | 'explorer' | 'app') 
 }
 
 export async function loadEntityExplorer() {
-  const { modules: [explorer, contexts, feeds], close } = await loadModules<[
+  const { modules: [explorer, contexts, feeds, navigation, arrival], close } = await loadModules<[
     { default: Component<{ visits: import('../../src/utils/session-cache.ts').SessionCache<unknown>; publicMode: boolean }> },
     Record<'AuthContext' | 'AnalyticsContext' | 'LanguageContext' | 'FollowingContext' | 'FeedContext' | 'SimilarFeedContext', Context<unknown>>,
     { CustomFeedsContext: Context<unknown> },
-  ]>('/src/components/explorer/entity-explorer.tsx', '/src/context/contexts.ts', '/src/context/custom-feeds-context.ts');
-  return { Explorer: explorer.default, contexts, CustomFeedsContext: feeds.CustomFeedsContext, close };
+    { PageTransitionCustomProvider: Context<{ direction: number; lateral: boolean; historyDirection: number; still?: boolean }>['Provider'] },
+    { PageArrivalProvider: Context<() => boolean>['Provider'] },
+  ]>('/src/components/explorer/entity-explorer.tsx', '/src/context/contexts.ts', '/src/context/custom-feeds-context.ts',
+    '/src/hooks/use-page-transition-custom.ts', '/src/hooks/use-page-arrival.ts');
+  return { Explorer: explorer.default, contexts, CustomFeedsContext: feeds.CustomFeedsContext, ...navigation, ...arrival, close };
 }
 
 export async function loadRouteAnnouncer() {
@@ -809,10 +812,13 @@ export async function loadPaperCard() {
     caches, forgetAccountToasts: notices.forgetAccountToasts, auth: firebase.auth, close };
 }
 
-/** The foot of an Explorer list while it has more pages. */
+/** The foot of an Explorer list while it has more pages, and the rows its first page is waited for with. */
 export async function loadExplorerListFoot() {
   const { modules: [foot], close } = await loadModules<[
-    { ExplorerListFoot: Component<{ list: 'papers' | 'authors'; loading: boolean; ref: Ref<HTMLDivElement> }> },
+    {
+      ExplorerListFoot: Component<{ list: 'papers' | 'authors'; loading: boolean; ref: Ref<HTMLDivElement> }>;
+      ExplorerSkeletonRows: Component<{ opening?: boolean }>;
+    },
   ]>('/src/components/explorer/explorer-list-skeleton.tsx');
   return { ...foot, close };
 }

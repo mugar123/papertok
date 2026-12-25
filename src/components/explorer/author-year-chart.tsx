@@ -42,7 +42,8 @@ function yearAxis(peak: number) {
  *
  * Resting on a bar draws a guide at its height and writes its exact count on
  * the axis; with a year chosen the guide rests there. The guide travels from
- * bar to bar but not into view, and nothing here moves for a key press.
+ * bar to bar but not into view, and nothing here moves for a key press. The
+ * bars grow once, when the facts take their skeleton's place.
  */
 export default function AuthorYearChart({ counts, selectedYear, onSelectYear, reportedOnly = false }: {
   counts: Array<{ year: number; works_count: number }>;
@@ -156,6 +157,7 @@ export default function AuthorYearChart({ counts, selectedYear, onSelectYear, re
                 ref={(node) => { columns.current[i] = node; }}
                 type="button"
                 className={`ayc-column${running ? ' is-running' : ''}`}
+                style={{ '--i': i }}
                 data-index={i}
                 tabIndex={i === tabStop ? 0 : -1}
                 aria-pressed={i === selectedIndex}
