@@ -35,7 +35,7 @@ import { searchSections } from '../../services/entity-search-service.ts';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ProfileMark } from '../explorer/profile-mark.tsx';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop } from '../../services/desktop.ts';
 import { saveReaderPlace } from '../pdf/reader-place.ts';
 import { FollowMenuItem, OpenEntityItems } from '../explorer/entity-menu-items.tsx';
 import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
@@ -613,7 +613,7 @@ export default function SearchCommand({ open, onOpenChange, finalFocus, readerPa
         </TabsContent>
         <div className="sc-footer">
           <span aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
-          <span aria-hidden="true"><kbd>↵</kbd> {desktop && !keyboardChoice ? 'Search' : 'Open'}</span>
+          <span aria-hidden="true"><kbd>{desktopShortcut('↵')}</kbd> {desktop && !keyboardChoice ? 'Search' : 'Open'}</span>
           <span aria-hidden="true"><kbd>Tab</kbd> Types</span>
           <span aria-hidden="true"><kbd>Esc</kbd> Close</span>
           {desktop && hasQuery && (

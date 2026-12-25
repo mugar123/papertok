@@ -3,6 +3,7 @@ import { memo, useCallback, useId, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, CaretDown, Crosshair, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { authorsLine, relationInk } from './citation-index.ts';
 import { getCitationGraphDoi } from '../../services/citation-graph-service.ts';
+import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { doubleClickInterval } from '../../utils/double-click.ts';
 import { STAR_PATH } from '../../utils/star-path.ts';
 import ScientificText from '../scientific-text.ts';
@@ -58,7 +59,7 @@ export function ConnectionControls({ variant, filter, counts, count, shown, sear
   const field = (
     <div className="graph-index-search">
       <MagnifyingGlass size={16} aria-hidden="true" />
-      <Input type="search" ref={search} aria-label="Find connections" aria-keyshortcuts="Meta+F" placeholder="Find a paper or author" value={query}
+      <Input type="search" ref={search} aria-label="Find connections" aria-keyshortcuts={platformKeys('Meta+F')} placeholder="Find a paper or author" value={query}
         onChange={event => onChange({ ...filter, query: event.target.value })}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -70,7 +71,7 @@ export function ConnectionControls({ variant, filter, counts, count, shown, sear
       {query ? <Button size="icon-sm" variant="ghost" aria-label="Clear search" onClick={() => {
         onChange({ ...filter, query: '' });
         search.current?.focus();
-      }}><X size={14} /></Button> : <kbd aria-hidden="true">⌘F</kbd>}
+      }}><X size={14} /></Button> : <kbd aria-hidden="true">{desktopShortcut('⌘F')}</kbd>}
     </div>
   );
   const tabs = !unmapped && (

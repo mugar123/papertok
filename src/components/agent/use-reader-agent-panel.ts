@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, primaryModifier } from '../../services/desktop.ts';
 import { prepareReaderSlide } from '../pdf/reader-panel-motion.ts';
 import { panelsFit } from '../pdf/reader-panel-width.ts';
 
@@ -145,7 +145,7 @@ export function useReaderAgentPanel({ panelId, topbar, initiallyOpen = false, sh
   // ⌘J opens and closes the agent on the spot, wherever the focus is in the viewer. Not in a viewer
   // closing or parked under a page opened from it: the key is that page's then.
   const onAgentShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key.toLowerCase() !== 'j' || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
+    if (event.key.toLowerCase() !== 'j' || !primaryModifier(event) || event.altKey || event.shiftKey || event.repeat) return;
     if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')?.contains(stage.current) === false) return;
     event.preventDefault();
     toggleAgent('shortcut');

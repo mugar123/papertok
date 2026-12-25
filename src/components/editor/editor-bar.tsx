@@ -1,6 +1,7 @@
 import { useContext, useState, type ReactNode, type Ref } from 'react';
 import { ClockCounterClockwise, DownloadSimple, Play, SidebarSimple, UsersThree } from '@phosphor-icons/react';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
+import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { Working } from '../ui/working.tsx';
 import { AgentChatButton, type AgentToggle } from './agent-chat-button.tsx';
@@ -101,7 +102,7 @@ export function EditorBar({ agent, agentRef, title, meta, project }: {
         <Button size="sm" className="le-bar-build" onClick={() => project?.runBuild()}
           onFocus={() => setFocusedAction('build')} onBlur={() => setFocusedAction(null)}
           disabled={opening || building} focusableWhenDisabled={focusedAction === 'build'}
-          aria-busy={building || undefined} data-building={building || undefined} aria-keyshortcuts="Meta+Enter" title="Build PDF (⌘↩)">
+          aria-busy={building || undefined} data-building={building || undefined} aria-keyshortcuts={platformKeys('Meta+Enter')} title={`Build PDF (${desktopShortcut('⌘↩')})`}>
           <Play size={14} weight="fill" aria-hidden="true" />
           <span className="le-build-words">
             <span data-shown={!building || undefined} aria-hidden={building || undefined}>Build PDF</span>

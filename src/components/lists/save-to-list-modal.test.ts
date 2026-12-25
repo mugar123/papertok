@@ -754,3 +754,24 @@ test('keyboard editing in the tag menu leaves the pending tag editable until foc
   assert.equal(input.value, '');
   assert.ok(screen.getByText('plasma'));
 });
+
+for (const { platform, command, other } of [
+  { platform: 'macos', command: 'metaKey', other: 'ctrlKey' },
+  { platform: 'windows', command: 'ctrlKey', other: 'metaKey' },
+]) {
+  test(`the ${platform} command modifier with Enter saves the note`, async t => {
+    const saved: string[] = [];
+    t.after(() => { toast.dismiss(); });
+    const { note, checks } = await openOnMac(t, new Map([['p1', { note: 'Check the priors', tags: [] }]]), {
+      notesOnly: true, liveMarks: { saved: false, readLater: false, write: async () => {} },
+      writes: { saveReadingMetadata: async (_paper: unknown, next: { note: string }) => { saved.push(next.note); } },
+    });
+    Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform });
+    await act(async () => { checks[0].answer(); });
+    fireEvent.change(note(), { target: { value: 'Check the posterior' } });
+    await act(async () => { fireEvent.keyDown(note(), { key: 'Enter', [other]: true }); });
+    assert.deepEqual(saved, []);
+    fireEvent.keyDown(note(), { key: 'Enter', [command]: true });
+    await waitFor(() => assert.deepEqual(saved, ['Check the posterior']));
+  });
+}

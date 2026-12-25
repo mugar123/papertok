@@ -4,6 +4,7 @@ import {
   closeSearchPanel, findNext, findPrevious, replaceAll, replaceNext, SearchQuery, selectMatches, setSearchQuery,
 } from '@codemirror/search';
 import { runScopeHandlers, type EditorView } from '@codemirror/view';
+import { desktopShortcut, platformKeys, primaryModifier } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { Toggle } from '../ui/toggle.ts';
 import type { FindStore } from './latex-find-panel.ts';
@@ -83,7 +84,7 @@ export function FindBar({ view, store }: { view: EditorView; store: FindStore })
       else run(event.shiftKey ? findPrevious : findNext);
     } else if (event.target === replaceField.current) {
       event.preventDefault();
-      run(event.altKey && (event.metaKey || event.ctrlKey) ? replaceAll : replaceNext);
+      run(event.altKey && primaryModifier(event) ? replaceAll : replaceNext);
     }
   };
 
@@ -98,8 +99,8 @@ export function FindBar({ view, store }: { view: EditorView; store: FindStore })
           aria-label="Toggle replace"
           aria-expanded={showReplace}
           aria-controls={replaceId}
-          aria-keyshortcuts="Meta+Alt+F"
-          title="Toggle replace (⌥⌘F)"
+          aria-keyshortcuts={platformKeys('Meta+Alt+F')}
+          title={`Toggle replace (${desktopShortcut('⌥⌘F')})`}
           onClick={() => setReplaceOpen(open => !open)}
         >
           <CaretRight size={14} weight="bold" aria-hidden="true" />
@@ -125,16 +126,16 @@ export function FindBar({ view, store }: { view: EditorView; store: FindStore })
           {label}
         </span>
         <div className="le-find-nav">
-          <Button variant="ghost" size="icon-sm" className="size-7" aria-label="Previous match" title="Previous match (⇧↩)" aria-keyshortcuts="Shift+Enter"
+          <Button variant="ghost" size="icon-sm" className="size-7" aria-label="Previous match" title={`Previous match (${desktopShortcut('⇧↩')})`} aria-keyshortcuts="Shift+Enter"
             disabled={!found} focusableWhenDisabled onClick={() => run(findPrevious)}>
             <ArrowUp size={15} aria-hidden="true" />
           </Button>
-          <Button variant="ghost" size="icon-sm" className="size-7" aria-label="Next match" title="Next match (↩)" aria-keyshortcuts="Enter"
+          <Button variant="ghost" size="icon-sm" className="size-7" aria-label="Next match" title={`Next match (${desktopShortcut('↩')})`} aria-keyshortcuts="Enter"
             disabled={!found} focusableWhenDisabled onClick={() => run(findNext)}>
             <ArrowDown size={15} aria-hidden="true" />
           </Button>
           <Button variant="ghost" size="icon-sm" className="size-7" aria-label="Select all matches"
-            title={count.kind === 'matches' && count.capped ? 'Select all works up to 1000 matches' : 'Select all matches (⌥↩)'} aria-keyshortcuts="Alt+Enter"
+            title={count.kind === 'matches' && count.capped ? 'Select all works up to 1000 matches' : `Select all matches (${desktopShortcut('⌥↩')})`} aria-keyshortcuts="Alt+Enter"
             disabled={!selectable} focusableWhenDisabled onClick={selectAll}>
             <SelectionAll size={15} aria-hidden="true" />
           </Button>
@@ -167,16 +168,16 @@ export function FindBar({ view, store }: { view: EditorView; store: FindStore })
             value={query.replace}
             placeholder="Replace"
             aria-label="Replace with"
-            aria-keyshortcuts="Enter Meta+Alt+Enter"
+            aria-keyshortcuts={platformKeys('Enter Meta+Alt+Enter')}
             spellCheck={false}
             autoComplete="off"
             onChange={event => commit({ replace: event.target.value })}
           />
           <div className="le-find-replace-actions">
-            <Button variant="outline" size="sm" className="h-7" title="Replace (↩)" disabled={!found} focusableWhenDisabled onClick={() => run(replaceNext)}>
+            <Button variant="outline" size="sm" className="h-7" title={`Replace (${desktopShortcut('↩')})`} disabled={!found} focusableWhenDisabled onClick={() => run(replaceNext)}>
               Replace
             </Button>
-            <Button variant="outline" size="sm" className="h-7" title="Replace all (⌥⌘↩)" disabled={!found} focusableWhenDisabled onClick={() => run(replaceAll)}>
+            <Button variant="outline" size="sm" className="h-7" title={`Replace all (${desktopShortcut('⌥⌘↩')})`} disabled={!found} focusableWhenDisabled onClick={() => run(replaceAll)}>
               Replace all
             </Button>
           </div>
