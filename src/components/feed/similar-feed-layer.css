@@ -318,6 +318,12 @@
   --similar-strip: 0px;
 }
 
+/* Back uncovers it (page-transition.css); it does not grow again. */
+:root[data-shell='sidebar'] .similar-layer--shell[data-uncovered][data-open],
+:root[data-shell='sidebar'] .similar-layer--shell[data-uncovered][data-open] .similar-body {
+  animation: none;
+}
+
 /* The shell has already removed its toolbar and bottom inset from this
    layer. Size cards against the remaining space, including after a resize. */
 :root[data-shell='sidebar'] .similar-layer--shell .similar-body > :is(.feed-wrapper, .feed-empty, .feed-error) {

@@ -207,14 +207,33 @@ async function requestCitationGraph(doi: string, selection: number | GraphPage, 
   }
 }
 
+function cachedAnswer(cacheKey: string) {
+  const cached = CACHE.get(cacheKey);
+  return cached && Date.now() - cached.timestamp < CACHE_TTL_MS ? cached.data : null;
+}
+
+/** The pages already answered for a paper, from the first up to the first one missing. */
+export function cachedCitationGraphPages(paper: Partial<Paper>): CitationGraph[] {
+  const doi = getCitationGraphDoi(paper);
+  const pages: CitationGraph[] = [];
+  let next: GraphPage | null | undefined = doi ? { page: 1 } : null;
+  while (next?.page === pages.length + 1) {
+    const answer = cachedAnswer(JSON.stringify([doi, next]));
+    if (!answer) break;
+    pages.push(answer);
+    next = answer.nextPage;
+  }
+  return pages;
+}
+
 export async function getCitationGraph(paper: Partial<Paper>, limit: number | GraphPage = 8, dependencies: GraphDependencies = {}) {
   const doi = getCitationGraphDoi(paper);
   if (!doi) return null;
 
   const selection = typeof limit === 'number' ? Math.max(1, Math.min(10, Number(limit) || 8)) : limit;
   const cacheKey = JSON.stringify([doi, selection]);
-  const cached = CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) return cached.data;
+  const cached = cachedAnswer(cacheKey);
+  if (cached) return cached;
 
   const alreadyAsked = IN_FLIGHT.get(cacheKey);
   if (alreadyAsked) return alreadyAsked;

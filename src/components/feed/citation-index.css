@@ -92,6 +92,14 @@
   padding: 0;
 }
 
+.graph-index-results {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
 .graph-index-rows li + li { border-top: 1px solid var(--border-subtle); }
 
 .graph-index-entry {
@@ -146,6 +154,53 @@
 .graph-index-empty p { margin: 0 0 12px; }
 .graph-index-foot { border-top: 1px solid var(--border-default); padding: 9px 12px; gap: 6px; }
 .graph-index-foot button { font-size: 0.75rem; padding-inline: 8px; }
+.graph-index-notice { flex: 1 0 100%; }
+.graph-index-notice, .graph-table-more > p { margin: 0; font: var(--fs-xs)/1.5 var(--font-body); color: var(--text-secondary); }
+
+/* Both labels share one place, so the button keeps its size while it loads. */
+.graph-more {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* Room for the longest label, so a retry keeps the width too. */
+  min-width: min(11rem, 100%);
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  white-space: normal;
+  /* At 200% zoom the panel is narrower than either label. */
+  .working { white-space: normal; }
+}
+.graph-index-foot .graph-more { flex: 1 1 10rem; min-width: 0; }
+.graph-more-label {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  visibility: hidden;
+  opacity: 0;
+  filter: blur(2px);
+  transition: opacity 120ms var(--ease-out), filter 120ms var(--ease-out), visibility 0s 120ms;
+  /* The wait starts a beat late, so an answer already in the cache does not flash it. */
+  &[data-shown] {
+    visibility: visible;
+    opacity: 1;
+    filter: none;
+    transition: opacity 160ms var(--ease-out) 60ms, filter 160ms var(--ease-out) 60ms, visibility 0s;
+  }
+}
+.related-sheet--window[data-instant] :is(.graph-more, .graph-more-label) { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .graph-more-label { filter: none; }
+}
+/* The reason a page failed has its line kept, so the button does not move. */
+.graph-table > .graph-table-more {
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 0;
+  > p { min-height: 1lh; }
+}
 
 .graph-workspace .graph-node-label { font-size: 0.6875rem; }
 .graph-workspace .graph-node.is-filtered:not(.is-hovered, [data-hover], :focus-visible) .graph-node-star {
@@ -330,13 +385,17 @@
     .graph-axis-tick { transform-origin: left center; scale: calc(1 / var(--map-x)) 1; }
     .graph-rail { translate: var(--map-rail) 0; scale: calc(1 / var(--map-x)) 1; }
     .graph-scale-tick { transform-origin: center top; scale: 1 calc(1 / var(--map-y)); }
+    /* A stroke only holds its width against the scales inside its own SVG, so
+       the lines take the plot's scale there and the SVG gives it back. */
+    .graph-lines { transform-origin: 0 0; scale: calc(1 / var(--map-x)) calc(1 / var(--map-y)); }
+    .graph-lines-plot { transform-origin: 0 0; transform: scale(var(--map-x), var(--map-y)); }
     .graph-lines :is(line, path) { vector-effect: non-scaling-stroke; }
   }
   .graph-map[inert] { opacity: .45; }
   .graph-node[data-hover] { z-index: 5; }
   .graph-scroll[data-link-hovered] .graph-plot { cursor: pointer; }
   .graph-scroll[data-link-hovered] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
-  .graph-scroll[data-link-hovered] .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .12; }
+  .graph-scroll[data-link-hovered] .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .12; }
   .graph-link { opacity: .8; transition: opacity var(--transition-fast); }
   .graph-link :is(.graph-edge, .graph-arrow) {
     stroke: var(--edge-accent, var(--text-secondary));
@@ -349,12 +408,33 @@
   }
   .graph-link .graph-arrow { stroke-width: 2; }
   .graph-link.is-dimmed { opacity: .34; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-arrow { display: none; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
-  .graph-lines[data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-edge { stroke-width: 1; }
-  .graph-lines[data-dense] .graph-link.is-dimmed:not(.is-hovered, [data-hover]) { opacity: .12; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-arrow { display: none; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) { opacity: .34; }
+  .graph-lines [data-dense] .graph-link:not(.is-hovered, [data-hover]) .graph-edge { stroke-width: 1; }
+  .graph-lines [data-dense] .graph-link.is-dimmed:not(.is-hovered, [data-hover]) { opacity: .12; }
   .graph-link:is(.is-hovered, [data-hover]) { opacity: 1; }
   .graph-link:is(.is-hovered, [data-hover]) :is(.graph-edge, .graph-arrow) { stroke-width: 2.5; }
+  /* A filter leaves the other side of the graph out. The papers it takes away
+     fade where they stood, out of reach, while the view moves to the rest. A
+     label or an axis figure of the new view waits until it has room. */
+  .graph-leaving {
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms var(--ease-out);
+    @starting-style { opacity: 1; }
+  }
+  .graph-leaving .graph-edge { vector-effect: non-scaling-stroke; }
+  .graph-lines .graph-branches .graph-link.is-revealed {
+    @starting-style { opacity: calc(.8 * var(--graph-from, 0)); }
+  }
+  .graph-lines .graph-branches[data-dense] .graph-link.is-revealed {
+    @starting-style { opacity: calc(.34 * var(--graph-from, 0)); }
+  }
+  .graph-map .graph-plot .is-late, .graph-axis .is-late {
+    transition: opacity 160ms var(--ease-out) 120ms;
+    @starting-style { opacity: 0; }
+  }
+  .graph-timeline-dot[data-hidden] { opacity: 0; }
   .graph-mark, .graph-chip { transition: none; cursor: default; }
   .graph-mark { background: var(--accent-primary); box-shadow: 0 0 0 3px var(--panel), 0 0 0 4.5px var(--accent-primary); }
   /* The painted ring belongs to the centre, too. Don't select a nearby arc through it. */
@@ -513,7 +593,16 @@
   .graph-index-empty { text-align: center; padding: var(--space-4); font: var(--body); }
   .graph-index-foot { border-top: var(--seam); padding: var(--space-2) var(--space-4); }
   .graph-index-foot button { font: var(--control); }
-  .graph-index-more { margin-left: auto; }
+  .graph-index-notice, .graph-table-more > p { font: var(--caption); }
+  /* Quieter than a paper's own actions: the plate of the search field above the
+     rows, and of the rows themselves where it stands on the page. */
+  .graph-more {
+    font: var(--control);
+    background: var(--row);
+    border-color: var(--border-default);
+  }
+  .graph-index-foot .graph-more { background: var(--panel); }
+  .graph-page-actions { font: var(--body); color: var(--text-secondary); }
 
   .graph-table-controls { padding-block: 12px; border: 0; }
   .graph-table-controls > button { min-height: 32px; margin-block: 0; font: var(--control); border: var(--seam); }
@@ -533,6 +622,7 @@
     border-radius: var(--radius-xl);
     padding-block: var(--space-3);
   }
+  .graph-placeholder-row > .sk-block:first-child { height: 36px; border-radius: var(--radius-md); }
   .graph-row-title { font: 550 .9375rem/1.35 var(--font-body); }
   .graph-row-locate, .graph-row-unmapped { left: var(--space-3); width: 36px; height: 36px; }
   .graph-row-locate { background: color-mix(in srgb, var(--node-accent) 10%, var(--row)); }
@@ -547,21 +637,23 @@
   @media (hover: hover) and (pointer: fine) {
     .related-header-actions :is(.graph-views-option:not([aria-pressed='true']),.graph-export):hover { background-color: var(--bg-glass-hover); }
     .graph-index-entry:not([aria-current]):hover, .graph-row:hover .graph-row-open:not(:disabled) { background: var(--row-hover); }
+    .graph-more:hover { background: var(--row-hover); }
     .graph-picked-actions button:not(.graph-picked-open):hover { background: var(--bg-glass-hover); }
     .graph-row-locate:hover { background: color-mix(in srgb, var(--node-accent) 18%, var(--row)); }
     .graph-row-centre:hover:not(:disabled) { background: var(--inset); border-color: transparent; }
   }
+  .graph-more:active { background: color-mix(in srgb, var(--text-primary) 14%, var(--panel)); }
   /* The axes, controls and hit targets keep their final positions. The arcs
      grow as one group and the markers travel by the same fraction from the
      centre. Labels arrive in place as their markers settle. */
   @media (prefers-reduced-motion: no-preference) {
     &:not([data-instant]) {
       [data-slot='tabs-indicator'] { transition-property: translate; }
-      .graph-mark, .graph-chip, .graph-table, .graph-index-rows, .graph-node.is-revealed {
+      .graph-mark, .graph-chip, .graph-table, .graph-index-rows, .graph-index-foot, .graph-node.is-revealed {
         transition: opacity 160ms var(--ease-out);
         @starting-style { opacity: 0; }
       }
-      .graph-index-rows[aria-busy=true]:empty { opacity: 0; }
+      .graph-node.is-revealed { @starting-style { opacity: var(--graph-from, 0); } }
       .graph-mark {
         transition: opacity 160ms var(--ease-out), transform var(--motion-base) var(--ease-out);
         @starting-style { transform: scale(.95); }
@@ -587,6 +679,7 @@
           @starting-style { opacity: 0; }
         }
       }
+      .graph-timeline-dot { transition: opacity 160ms var(--ease-out); }
       .graph-index-rows:focus-within { transition: none; }
       .graph-node-dot::before {
         transition: opacity 120ms var(--ease-out), transform 160ms var(--ease-out);
@@ -653,7 +746,7 @@
     .graph-table { --graph-table-columns: 28px minmax(0, 1fr) 62px; }
     .graph-row-locate, .graph-row-unmapped { width: 28px; height: 28px; }
     .graph-row-open { grid-template-columns: 28px max-content minmax(0, 1fr) 62px; }
-    .graph-row-description { display: contents; }
+    .graph-row-open .graph-row-description { display: contents; }
     .graph-row-authors { font: var(--caption); }
   }
   @media (max-width: 360px) {
@@ -742,4 +835,83 @@
   font-weight: var(--fw-medium);
   padding: 1px 6px;
   border-radius: var(--radius-sm);
+}
+
+/* ─── The wait ───
+   The papers' own rows with bars for words, laid over the place the papers
+   take and cut off at the panel's foot. The shimmer goes down them. */
+.graph-index-skeleton,
+.graph-table-wait,
+.graph-map-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+
+  .sk-block::after { animation-delay: calc(var(--line) * 60ms); }
+  .graph-card-star { --node-accent: var(--border-default); }
+}
+
+.graph-index-skeleton {
+  .graph-index-title { display: block; }
+  /* Each bar is centred in a line as tall as the text it stands for. */
+  :is(.graph-index-title > span, .graph-index-authors) { display: flex; align-items: center; height: 1lh; }
+  .graph-index-meta { height: 1lh; }
+  .sk-block { height: 9px; }
+  .graph-index-title .sk-block { height: 11px; }
+  .graph-index-meta .sk-block { width: 2rem; }
+  .graph-index-meta .sk-block + .sk-block { width: 5rem; }
+}
+
+.graph-table-wait {
+  padding-inline: var(--graph-table-side);
+  .graph-table-head { position: static; }
+  > div + div { margin-top: var(--space-3); }
+}
+
+.graph-map-skeleton {
+  container-type: inline-size;
+  > span { position: absolute; display: flex; align-items: center; gap: var(--space-2); translate: -9px -50%; }
+  .graph-card-star { width: 18px; height: 18px; }
+  .sk-block { width: 5.5rem; height: 9px; margin-block: 5px; }
+  .sk-block + .sk-block { width: 3.25rem; height: 8px; }
+  @container (width < 34rem) { .sk-block { display: none; } }
+}
+
+/* ─── The papers arriving ───
+   As in Search (search-page.css): each row of the skeleton dissolves over the
+   row that replaces it, from the top down, and the words under it start 40ms
+   later. The rows' surfaces hold still. Rows have different heights, so a
+   surface also waits for its turn instead of showing in a gap. The map keeps
+   its own arrival, the branches growing from the centre, as its stars dissolve. */
+.graph-index-skeleton[data-leaving] > li,
+.graph-table-wait[data-leaving] > div > * {
+  animation: vanish 160ms var(--ease-out) calc(min(var(--line), 8) * 32ms) forwards;
+}
+.graph-map-skeleton[data-leaving] { animation: vanish 160ms var(--ease-out) forwards; }
+
+:is(.graph-index-rows > li, .graph-row)[data-arriving] {
+  animation: appear 1ms step-end calc(min(var(--line), 8) * 32ms) backwards;
+}
+:is(.graph-index-entry > *, .graph-row-open > *, .graph-row-locate, .graph-row-unmapped, .graph-row-centre):is([data-arriving] *) {
+  --rise-from-opacity: 1;
+  animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+  animation-delay: calc(40ms + min(var(--line), 8) * 32ms);
+}
+/* A narrow row lays out the title and authors itself (display: contents). */
+@media (max-width: 480px) {
+  .graph-row-description > *:is([data-arriving] *) {
+    --rise-from-opacity: 1;
+    animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+    animation-delay: calc(40ms + min(var(--line), 8) * 32ms);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.graph-index-skeleton, .graph-table-wait, .graph-map-skeleton)[data-leaving] { animation: vanish 120ms linear forwards; }
+  .graph-index-skeleton[data-leaving] > li,
+  .graph-table-wait[data-leaving] > div > *,
+  :is(.graph-index-rows > li, .graph-row)[data-arriving],
+  :is(.graph-index-entry > *, .graph-row-open > *, .graph-row-description > *, .graph-row-locate, .graph-row-unmapped, .graph-row-centre):is([data-arriving] *) { animation: none; }
 }

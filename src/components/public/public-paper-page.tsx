@@ -191,15 +191,14 @@ export default function PublicPaperPage({
     : (seedPainted || sharePainted ? 'ready' : (identity ? 'loading' : 'not-found'));
   const text = useCallback((entry: { en: string }) => entry.en, []);
 
-  // The card arrives in up to two beats: the copy handed over by the link,
-  // then the full paper once the providers answer. Declared as variants rather
-  // than driven by imperative controls — controls have to be bound to a
-  // mounted element before `start()` does anything, and a start that misses
-  // its binding leaves the card sitting at `initial`, which is invisible.
+  // The card enters once. The providers' answer to a copy already on screen
+  // fills in the parts that changed: fading the whole card for it blinked a
+  // paper the reader had started, even when the answer added nothing.
+  // Declared as variants rather than driven by imperative controls — controls
+  // have to be bound to a mounted element before `start()` does anything, and
+  // a start that misses its binding leaves the card sitting at `initial`,
+  // which is invisible.
   const prefersReducedMotion = useReducedMotion();
-  // Purely derived: a seed was on screen and the network has now answered, so
-  // this render is the upgrade. Without a seed the card is simply entering.
-  const cardPhase = hasCurrentResult && (seedPainted || sharePainted) ? 'dissolve' : 'shown';
 
   const cardVariants = useMemo<Variants>(() => ({
     hidden: { opacity: 0, y: prefersReducedMotion ? 0 : 10 },
@@ -207,14 +206,6 @@ export default function PublicPaperPage({
       opacity: 1,
       y: 0,
       transition: { duration: prefersReducedMotion ? 0.12 : 0.4, ease: [0.16, 1, 0.3, 1] },
-    },
-    // The seed becoming the full paper: a dissolve, so the abstract and the
-    // rest do not pop in. Opacity only — a transform here would become the
-    // containing block for the card's own fixed-position sheets.
-    dissolve: {
-      opacity: prefersReducedMotion ? 1 : [0.5, 1],
-      y: 0,
-      transition: { duration: prefersReducedMotion ? 0.12 : 0.55, ease: [0.22, 1, 0.36, 1] },
     },
   }), [prefersReducedMotion]);
 
@@ -365,7 +356,7 @@ export default function PublicPaperPage({
           aria-label={paper.title}
           variants={cardVariants}
           initial={showImmediately ? false : 'hidden'}
-          animate={cardPhase}
+          animate="shown"
           onAnimationComplete={() => setCardRevealed(true)}
         >
           <PaperCard

@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { Headphones, type Icon } from '@phosphor-icons/react';
 import { Link } from 'react-router-dom';
 import useClipTooltip from '../../hooks/use-clip-tooltip.ts';
@@ -18,8 +19,9 @@ import './desktop-paper-card.css';
 // A title this long takes the smaller size, so most of them fit two lines.
 const LONG_TITLE = 74;
 
-const LEAVE_MS = 120;
-const RETURN_MS = 200;
+// Longer than the change takes (desktop-paper-card.css), which starts with the
+// first frame painted and not with this clock.
+const CHANGE_MS = 400;
 const HOLD_MS = 400;
 
 /** An open list or menu, the focus or a selection keeps a part of the card as it is. */
@@ -36,16 +38,17 @@ function isInUse(part: HTMLElement) {
  * The figures a card is laid out for. A paper that may still have some, null,
  * has their column from the start with the authors in it, so the abstract
  * never changes its lines on screen. Figures that come take that column once
- * the reader is not using it. A card that shows no column gets a button in
- * its header instead, `boxed` false, and any other news waits until the card
- * is off screen.
+ * the reader is not using it, `changing` while they do: the authors fade where
+ * they were, and Overview stays whole and slides down from its old place. A
+ * card that shows no column gets a button in its header instead, `boxed`
+ * false, and any other news waits until the card is off screen.
  */
 function useLaidOutFigures(latest: CardFigure[] | null, side: RefObject<HTMLElement | null>, onScreen: boolean) {
   const [{ figures, boxed }, setLaidOut] = useState({ figures: latest, boxed: true });
-  const [change, setChange] = useState<'leave' | 'return'>();
-  if (!onScreen && (figures !== latest || !boxed)) {
+  const [changing, setChanging] = useState(false);
+  if (!onScreen && (changing || figures !== latest || !boxed)) {
     setLaidOut({ figures: latest, boxed: true });
-    setChange(undefined);
+    setChanging(false);
   }
   const arriving = onScreen && !figures?.length && Boolean(latest?.length);
   const layOut = useEffectEvent((inColumn: boolean) => setLaidOut({ figures: latest, boxed: inColumn }));
@@ -61,20 +64,26 @@ function useLaidOutFigures(latest: CardFigure[] | null, side: RefObject<HTMLElem
         timer = setTimeout(bring, HOLD_MS);
         return;
       }
-      setChange('leave');
-      timer = setTimeout(() => {
+      const overview = column.querySelector<HTMLElement>('.dpc-overview');
+      const authors = column.querySelector('.dpc-authors-room');
+      const top = (part: Element | null) => part?.getBoundingClientRect().top ?? 0;
+      const from = top(overview);
+      column.style.setProperty('--dpc-authors-top', `${top(authors) - top(column)}px`);
+      // Both places are known before the next paint, so nothing jumps.
+      flushSync(() => {
         layOut(true);
-        setChange('return');
-      }, LEAVE_MS);
+        setChanging(true);
+      });
+      overview?.style.setProperty('--dpc-from', `${from - top(overview)}px`);
     });
     return () => clearTimeout(timer);
   }, [arriving, side]);
   useEffect(() => {
-    if (change !== 'return') return;
-    const settle = setTimeout(() => setChange(undefined), RETURN_MS);
+    if (!changing) return;
+    const settle = setTimeout(() => setChanging(false), CHANGE_MS);
     return () => clearTimeout(settle);
-  }, [change]);
-  return { figures, boxed, change };
+  }, [changing]);
+  return { figures, boxed, changing };
 }
 
 /** Where the paper came out: its journal, or arXiv for a paper with none. */
@@ -132,7 +141,7 @@ export function DesktopPaperCard({
   tools: ReactNode;
 }) {
   const side = useRef<HTMLDivElement>(null);
-  const { figures, boxed, change } = useLaidOutFigures(usePaperFigures(paper, card, visible), side, onScreen);
+  const { figures, boxed, changing } = useLaidOutFigures(usePaperFigures(paper, card, visible), side, onScreen);
   const some = figures?.length ? figures : null;
   const inColumn = some && boxed;
   const [figureTool, setFigureTool] = useState<HTMLElement | null>(null);
@@ -176,7 +185,7 @@ export function DesktopPaperCard({
 
   return (
     <article className="dpc" data-figures={inColumn ? 'shown' : figures || !paper.authors.length ? undefined : 'expected'}
-      data-change={change} style={{ '--area-accent': areaAccentForPaper(paper) }}>
+      data-changing={changing || undefined} style={{ '--area-accent': areaAccentForPaper(paper) }}>
       <header className="dpc-head">
         <span className="dpc-mark" aria-hidden="true"><Mark size={32} /></span>
         <div className="dpc-id">
@@ -218,7 +227,7 @@ export function DesktopPaperCard({
       </header>
       <div className="dpc-body">
         <div className="dpc-main">{abstract}</div>
-        <div ref={side} className="dpc-side" inert={change === 'leave'}>
+        <div ref={side} className="dpc-side">
           {some && (
             <DesktopFigures figures={some} boxed={boxed} title={paper.title} visible={visible} onScreen={onScreen} actions={figureTool} heading={heading} />
           )}
@@ -228,8 +237,8 @@ export function DesktopPaperCard({
               <dl>{known.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
             </div>
           )}
-          {!inColumn && paper.authors.length > 0 && (
-            <DesktopAuthors {...credits} heading={heading} visible={visible} />
+          {(!inColumn || changing) && paper.authors.length > 0 && (
+            <DesktopAuthors {...credits} heading={heading} visible={visible} leaving={changing} />
           )}
         </div>
       </div>

@@ -51,7 +51,7 @@ async function card(t: TestContext, article = paper, {
   });
   mockDesktop(() => null);
   const worker = stubWorker();
-  const { PaperCard, AuthContext, FollowingContext, AnalyticsContext, SimilarFeedContext, LanguageProvider, close } = await loadPaperCard();
+  const { PaperCard, AuthContext, FollowingContext, AnalyticsContext, SimilarFeedContext, LanguageProvider, auth, close } = await loadPaperCard();
   t.after(async () => {
     t.mock.timers.reset();
     cleanup();
@@ -97,10 +97,12 @@ async function card(t: TestContext, article = paper, {
       ? within(screen.getByRole('group', { name: /^Figure/ })).getAllByText(/^Fig\. /).map(label => label.textContent) : [],
     /** The part of the card beside the abstract, or none on a card of one column. */
     column: () => document.querySelector('.dpc')!.getAttribute('data-figures'),
-    /** Whether that part is on its way out, where nothing can be pressed. */
-    leaving: () => document.querySelector('.dpc-side')!.hasAttribute('inert'),
-    /** Whether it still fades. */
-    changing: () => document.querySelector('.dpc')!.hasAttribute('data-change'),
+    /** Whether the authors are on their way out, where nothing can be pressed. */
+    leaving: () => document.querySelector('.dpc-authors-room')?.hasAttribute('inert') ?? false,
+    /** Whether the figures are still coming in. */
+    changing: () => document.querySelector('.dpc')!.hasAttribute('data-changing'),
+    worker,
+    auth,
   };
 }
 
@@ -170,17 +172,89 @@ for (const [place, on] of [['in the feed', 'feed'], ['on a page of its own', 'pa
     const wait = await stopClock();
     await answer(LAYOUT, PULSES);
     wait(1);
-    assert.ok(leaving());
+    assert.ok(leaving() && changing());
     assert.ok(screen.getByRole('heading', { name: /^Authors/ }), 'the authors fade before they go');
+    assert.deepEqual(figures(), ['Fig. 1', 'Fig. 2'], 'with the figures already in their place');
     wait(1000);
-    assert.deepEqual(figures(), ['Fig. 1', 'Fig. 2']);
     assert.ok(!screen.queryByRole('heading', { name: /^Authors/ }));
-    assert.ok(!leaving());
-    assert.ok(changing(), 'the figures fade in');
-    wait(1000);
     assert.ok(!changing());
+    assert.deepEqual(figures(), ['Fig. 1', 'Fig. 2']);
   });
 }
+
+test('late figures push the Overview down from where it was, and leave it in use', async t => {
+  const { answer, stopClock } = await card(t, { ...paper, journal: JOURNAL, venueId: 'S4210180466' });
+  const real = window.Element.prototype.getBoundingClientRect;
+  t.mock.method(window.Element.prototype, 'getBoundingClientRect', function place(this: Element) {
+    if (!this.matches('.dpc-overview')) return real.call(this);
+    return { ...real.call(this), top: this.previousElementSibling ? 540 : 120 };
+  });
+  const overview = document.querySelector<HTMLElement>('.dpc-overview')!;
+  const venue = within(overview).getByRole('link', { name: JOURNAL });
+  venue.focus();
+  const wait = await stopClock();
+  await answer(LAYOUT);
+  wait(1000);
+  assert.equal(overview.style.getPropertyValue('--dpc-from'), '', 'a reader in the column holds the figures');
+  venue.blur();
+  wait(400);
+  assert.equal(overview.style.getPropertyValue('--dpc-from'), '-420px');
+  assert.ok(overview.isConnected && !overview.closest('[inert]'), 'the same box, which can be pressed all along');
+  wait(1000);
+  assert.ok(overview.isConnected && venue.isConnected);
+});
+
+test('an abstract arrives where there was none, and takes the place of another at once', async t => {
+  const { hand } = await card(t, { ...paper, abstract: '' }, { on: 'page' });
+  const late = () => document.querySelector('.dpc-abstract')!.hasAttribute('data-late');
+  assert.ok(!late());
+  hand(paper);
+  assert.ok(screen.getByText(paper.abstract));
+  assert.ok(late());
+  hand({ ...paper, abstract: 'A series of weak pulses, whole.' });
+  assert.ok(screen.getByText('A series of weak pulses, whole.'));
+  assert.ok(!late(), 'words being read do not fade');
+});
+
+/** Opens the only paper in the card's Connections. */
+async function openConnection(t: TestContext, connection: object) {
+  Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+  const borrowed = { CSS: window.CSS, HTMLAnchorElement: window.HTMLAnchorElement, DOMRect: window.DOMRect, matchMedia: window.matchMedia };
+  Object.assign(globalThis, borrowed);
+  const { worker, auth } = await card(t, { ...paper, doi: '10.1234/a' });
+  auth.currentUser = { uid: 'reader', getIdToken: async () => 'session' };
+  t.after(() => {
+    Reflect.deleteProperty(document, 'fonts');
+    for (const key of Object.keys(borrowed)) Reflect.deleteProperty(globalThis, key);
+  });
+  worker.hold('/citation-graph').answer({ references: [connection] });
+  fireEvent.click(screen.getByRole('button', { name: 'Connections' }), { detail: 1 });
+  fireEvent.click(await screen.findByRole('button', { name: /Detector noise$/ }, { timeout: 15_000 }));
+  const open = await screen.findByRole('button', { name: 'Open paper' });
+  return { open, layer: () => within(screen.getByRole('dialog', { name: 'Related paper' })) };
+}
+const CONNECTION = { id: 'W2', title: 'Detector noise', abstract: 'A survey of its sources.', year: 2011 };
+
+test('a paper opened from Connections is whole under its skeleton, which then goes', async t => {
+  const { open, layer } = await openConnection(t, { ...CONNECTION, doi: '10.1234/b' });
+  fireEvent.click(open);
+  const wait = layer().getByRole('status');
+  await waitFor(() => assert.ok(layer().getByRole('heading', { name: CONNECTION.title })), { timeout: 15_000 });
+  assert.ok(wait.isConnected, 'the same skeleton dissolves over the paper');
+  assert.ok(!wait.hasAttribute('role') && !wait.textContent, 'and no longer says that it loads');
+  await waitFor(() => assert.ok(!wait.isConnected));
+  assert.ok(layer().getByRole('heading', { name: CONNECTION.title }));
+});
+
+test('a paper from Connections with nothing to wait for opens without a skeleton', async t => {
+  const { open, layer } = await openConnection(t, CONNECTION);
+  // Its record is here before the next frame, which the test holds back.
+  const frames: FrameRequestCallback[] = [];
+  t.mock.method(globalThis, 'requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame));
+  await act(async () => { fireEvent.click(open); await Promise.resolve(); });
+  assert.ok(layer().getByRole('heading', { name: CONNECTION.title }));
+  assert.ok(!document.querySelector('.related-card-overlay [data-leaving]'));
+});
 
 test('a card that leaves the screen while its authors fade comes back with its figures', async t => {
   const { show, answer, figures, leaving, changing, stopClock } = await card(t);

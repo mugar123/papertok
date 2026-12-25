@@ -15,6 +15,7 @@ import FeedContainer from './feed-container.tsx';
 import SkeletonCard from './skeleton-card.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useOverlayHistory } from '../../hooks/use-overlay-history.ts';
+import { useUncoveredLayer } from '../../hooks/use-shell-layer.ts';
 import { loadSimilarPapers } from '../../services/similar-feed-service.ts';
 import { withoutNotInterested } from '../../utils/following-feed.ts';
 import { isSignInRequiredError } from '../../utils/sign-in-required.ts';
@@ -92,6 +93,7 @@ export default function SimilarFeedLayer({ anchor, origin, retained, onRestore, 
   const routeLeft = routeKey !== openedOn;
   const paused = useContext(PausedRouteContext);
   const shown = open && !routeLeft && !paused;
+  const uncovered = useUncoveredLayer(open);
 
   const requestClose = useCallback(() => {
     setOriginClip(clipFrom(origin, shell));
@@ -276,6 +278,7 @@ export default function SimilarFeedLayer({ anchor, origin, retained, onRestore, 
         ref={layerRef}
         keepMounted={retained}
         data-paused={paused || undefined}
+        data-uncovered={uncovered || undefined}
         asleep={paused}
         inert={paused || undefined}
         aria-modal={!shell}

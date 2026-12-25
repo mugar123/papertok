@@ -18,6 +18,10 @@ export type ConnectionFilter = {
   group?: ReadonlySet<string>;
   order: 'Most cited' | 'Newest first' | 'Oldest first';
 };
+/** The side of the graph a scope keeps. The map leaves the other one out. */
+export function scopeRelation(scope: ConnectionFilter['scope']): ConnectionKind | undefined {
+  return scope === 'references' ? 'reference' : scope === 'citations' ? 'citation' : undefined;
+}
 export const ALL_CONNECTIONS: ConnectionFilter = { query: '', scope: 'all', order: 'Most cited' };
 
 const authorNames = (paper: Partial<Paper>) => (paper.authors ?? []).map(authorDisplayName).filter(Boolean);

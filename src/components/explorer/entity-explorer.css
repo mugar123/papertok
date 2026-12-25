@@ -677,10 +677,15 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-platform] .explorer-container:not(.is-born-resolved, .explorer-container--author) .explorer-hero-content:not(.is-skeleton),
-  :root[data-platform] .explorer-container--author:not(.is-born-resolved, .has-seed-name) .ehc-header {
+  :root[data-platform]:not([data-platform='macos']) .explorer-container:not(.is-born-resolved, .explorer-container--author) .explorer-hero-content:not(.is-skeleton),
+  :root[data-platform]:not([data-platform='macos']) .explorer-container--author:not(.is-born-resolved, .has-seed-name) .ehc-header {
     animation: settle 160ms var(--ease-out);
   }
+}
+
+/* The Mac app keeps the skeleton on top while it dissolves (desktop-explorer.css, "The page arriving"). */
+:root[data-platform='macos'] .explorer-container :is(.explorer-hero-content, .ehc-header, .ehc-header .ehc-visual-slot, .ehc-header .ehc-info > *) {
+  animation: none;
 }
 
 :is(.explorer-container--author, .explorer-skeleton--author) .ehc-header {
@@ -875,6 +880,9 @@
   flex: 1 1 340px;
   min-width: 0;
 }
+
+/* The Mac skeleton's: alone in the hero, a column, where that basis would be its height. */
+.explorer-hero-content > .ehc-main { flex: none; }
 
 .ehc-hero-aside {
   display: flex;
@@ -1852,12 +1860,13 @@
 .explorer-skeleton .ex-skel-search::after { animation-delay: 0.33s; }
 
 /* The list picks the wave up where the chrome left it, instead of restarting
-   the count at zero and reading as a second, unrelated animation. */
-.explorer-skeleton .ex-skel-row:nth-child(1) .ex-skel::after { animation-delay: 0.36s; }
-.explorer-skeleton .ex-skel-row:nth-child(2) .ex-skel::after { animation-delay: 0.39s; }
-.explorer-skeleton .ex-skel-row:nth-child(3) .ex-skel::after { animation-delay: 0.42s; }
-.explorer-skeleton .ex-skel-row:nth-child(4) .ex-skel::after { animation-delay: 0.45s; }
-.explorer-skeleton .ex-skel-row:nth-child(5) .ex-skel::after { animation-delay: 0.48s; }
+   the count at zero and reading as a second, unrelated animation. Only the
+   rows drawn with the page (`data-opening`), which keep it while they wait. */
+.ex-skel-row[data-opening]:nth-child(1) .ex-skel::after { animation-delay: 0.36s; }
+.ex-skel-row[data-opening]:nth-child(2) .ex-skel::after { animation-delay: 0.39s; }
+.ex-skel-row[data-opening]:nth-child(3) .ex-skel::after { animation-delay: 0.42s; }
+.ex-skel-row[data-opening]:nth-child(4) .ex-skel::after { animation-delay: 0.45s; }
+.ex-skel-row[data-opening]:nth-child(5) .ex-skel::after { animation-delay: 0.48s; }
 
 /* The project summary's three prose lines continue the same sweep. */
 .explorer-skeleton .ehc-wiki-skeleton span:nth-child(1)::after { animation-delay: 0.27s; }
@@ -1927,7 +1936,9 @@
    for the whole wait. Sliding into an occupied position reads as the page
    jumping, and undoes the one thing a structural skeleton is for: that nothing
    moves when the words land. What is left is the crossfade, which is the only
-   honest description of what actually happens. */
+   honest description of what actually happens.
+   In the Mac app the words do rise, 8px, but under a skeleton that stays and
+   dissolves over them (desktop-explorer.css, "The page arriving"). */
 /* It starts at 0.35, not at 0, and that is the whole trick.
    The skeleton and the content are separate branches of the component, so React
    swaps them in a single frame — and an entrance beginning at zero meant that

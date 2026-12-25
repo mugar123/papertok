@@ -34,10 +34,12 @@ import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ContextMenuItem, ContextMenuCopy } from '../ui/context-menu.tsx';
 import { PaperCopyItems } from './paper-copy-items.tsx';
 import { desktopShortcut, isDesktop, primaryModifier } from '../../services/desktop.ts';
-import { combineCitationGraphPages, storeCitationGraphPage, citationGraphExportPapers, getCitationGraph, getCitationGraphDoi } from '../../services/citation-graph-service.ts';
+import { combineCitationGraphPages, storeCitationGraphPage, cachedCitationGraphPages, citationGraphExportPapers, getCitationGraph, getCitationGraphDoi } from '../../services/citation-graph-service.ts';
 import type { ConnectionEntry, ConnectionFilter } from './citation-index.ts';
-import { ALL_CONNECTIONS, authorsLine, indexConnections, filterConnections, relationInk } from './citation-index.ts';
+import { ALL_CONNECTIONS, authorsLine, indexConnections, filterConnections, relationInk, scopeRelation } from './citation-index.ts';
 import { CitationIndexPanel, ConnectionControls } from './citation-index-panel.tsx';
+import { MapSkeleton, PlaceholderRow, TableColumns, TableSkeleton } from './connection-skeleton.tsx';
+import { LoadConnections } from './load-connections.tsx';
 import { citationArcs, citationChart, citationLabels, citationTitle, publicationYears } from './citation-chart.ts';
 import { downloadCitationFile, papersToBibTeX } from '../../utils/reading-library.ts';
 import { normalizedProviderId, paperIdentities } from '../../utils/interaction-aliases.ts';
@@ -57,6 +59,7 @@ import {
 import { MOTION_SHEET_S } from '../../utils/motion-curves.ts';
 import { shellTakesEscape, useCoveredHost } from '../../hooks/use-shell-layer.ts';
 import { useCitationMapZoom } from '../../hooks/use-citation-map-zoom.ts';
+import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
 import type { CitationTimelineHandle } from './citation-timeline.tsx';
 import { CitationTimeline } from './citation-timeline.tsx';
 import { STAR_PATH } from '../../utils/star-path.ts';
@@ -81,7 +84,6 @@ import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from '../ui/drawer.tsx';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog.tsx';
-import './skeleton-card.css';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 
 const INITIAL_GRAPH: CitationGraph = {
@@ -111,13 +113,22 @@ function withoutCentre(page: CitationGraph, center: Partial<Paper>) {
   };
 }
 
+/** A desktop graph asked for a moment ago opens with its papers instead of waiting for them again. */
+function withKnownGraph(graphs: Record<string, GraphLoad>, center: Partial<Paper>): Record<string, GraphLoad> {
+  const doi = getCitationGraphDoi(center);
+  if (graphs[doi]) return graphs;
+  const pages = cachedCitationGraphPages(center).map(page => withoutCentre(page, center));
+  return pages.length ? { ...graphs, [doi]: { status: 'done', pages } } : graphs;
+}
+
 /**
  * On the web, centring on a neighbour is a move inside one space:
  * the node travels up to the rule while everything else fades, and the new
  * neighbourhood is drawn around it. `LEAVE` is how long that trip takes;
  * `PLACEHOLDER` is how long the sheet waits, after the node lands, before it
  * admits it is waiting — with the answer in the service cache the skeleton
- * never appears at all.
+ * never appears at all. On the desktop the skeleton stands from the start and
+ * hands over to the papers.
  */
 const WALK = { SETTLE: 40, LEAVE: 40 + MOTION_SHEET_S * 1000, PLACEHOLDER: 320 };
 
@@ -191,6 +202,20 @@ const RELATION_LABEL = { reference: 'Cited by this paper', citation: 'Cites this
 
 type MapPoint = ReturnType<typeof buildCitationMapLayout>['nodes'][number];
 
+/** The map a filter has just replaced, kept while the papers it took away fade. */
+interface MapSwap {
+  /** Tells a second filter from the one it interrupts, so its papers fade from the start. */
+  id: number;
+  /** How far the papers of an interrupted filter had faded. Those that return resume from there. */
+  from: number;
+  plot: string;
+  width: number;
+  height: number;
+  layout: ReturnType<typeof buildCitationMapLayout>;
+  labels: ReturnType<typeof citationLabels>;
+  arcs: ReturnType<typeof citationArcs>;
+}
+
 // One target can hold papers in both directions. Use a neutral marker and
 // no arrow until the user expands it into its individual connections.
 function pointRelation(node: MapPoint) {
@@ -231,7 +256,7 @@ function ZoomReadout({ percent }: { percent: number }) {
 }
 
 function CitationTableSection({ relation, summary, entries, filter, placeholders, hasMore, emptyPage, children }: {
-  relation: keyof typeof RELATION_LABEL; summary?: string; entries: readonly ConnectionEntry[]; filter: ConnectionFilter;
+  relation: keyof typeof RELATION_LABEL; summary: string; entries: readonly ConnectionEntry[]; filter: ConnectionFilter;
   placeholders: number; hasMore: boolean; emptyPage?: boolean; children: ReactNode;
 }) {
   const rows = useRef<HTMLUListElement>(null);
@@ -275,12 +300,7 @@ function CitationTableSection({ relation, summary, entries, filter, placeholders
     <motion.div key={count} aria-hidden="true" className="graph-table-skeleton"
       exit={{ opacity: 0 }} transition={{ duration: 0.12, ease: 'easeOut' }}>
       {Array.from({ length: placeholders }, (_, i) => (
-        <div key={i} className="graph-placeholder-row">
-          <span className="sk-block" />
-          <span className="graph-row-description"><span className="sk-block" /><span className="sk-block" /></span>
-          <span className="sk-block graph-row-journal" />
-          <span className="sk-block graph-row-year" /><span className="sk-block" />
-        </div>
+        <PlaceholderRow key={i} />
       ))}
     </motion.div>
   );
@@ -288,11 +308,9 @@ function CitationTableSection({ relation, summary, entries, filter, placeholders
     <section data-relation={relation} aria-label={RELATION_LABEL[relation]} style={{ '--node-accent': relationInk(relation) }}>
       <div className="graph-table-head">
         <h4 className="graph-table-section">
-          {RELATION_LABEL[relation]} {summary && <span>{summary}</span>}
+          {RELATION_LABEL[relation]} <span>{summary}</span>
         </h4>
-        <span className="graph-row-journal" aria-hidden="true">Journal</span>
-        <span className="graph-row-year" aria-hidden="true">Year</span>
-        <span className="graph-row-count" aria-hidden="true">Citations</span>
+        <TableColumns />
       </div>
       <ul ref={rows}>{children}</ul>
       {emptyPage && <p className="graph-page-gap">No linked records on this page. Scroll down for the next page.</p>}
@@ -306,6 +324,8 @@ interface CitationTableProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   filter: ConnectionFilter;
   loading: boolean;
+  /** No paper to show yet, only their skeleton. */
+  waiting: boolean;
   canLoad: boolean;
   emptyPage: number;
   onNearEnd: () => void;
@@ -370,9 +390,9 @@ class CitationTable extends Component<CitationTableProps> {
   }
 
   render() {
-    const { scrollRef, emptyPage, children } = this.props;
+    const { scrollRef, waiting, emptyPage, children } = this.props;
     return (
-      <div className="related-list graph-table" ref={scrollRef} tabIndex={emptyPage ? 0 : undefined} role="region" aria-label="Citation list">
+      <div className="related-list graph-table" ref={scrollRef} tabIndex={emptyPage ? 0 : undefined} role="region" aria-label="Citation list" aria-busy={waiting}>
         {children}
       </div>
     );
@@ -460,7 +480,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const search = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const locate = useRef<{ key: string; scroll: number } | null>(null);
-  const [graphs, setGraphs] = useState<Record<string, GraphLoad>>({});
+  const [graphs, setGraphs] = useState<Record<string, GraphLoad>>(() => (windowed ? withKnownGraph({}, paper) : {}));
   const [isSelectionReady, setIsSelectionReady] = useState(false);
   const [selectedPaperKey, setSelectedPaperKey] = useState<string | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -510,6 +530,13 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // next, for as long as the fitted map they grew from is the same one.
   const [heldSlots, setHeldSlots] = useState<{ from: object; slots: ReadonlyMap<string, number> } | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
+  const [lastSwap, setSwap] = useState<MapSwap | null>(null);
+  useEffect(() => {
+    if (!lastSwap) return undefined;
+    // The last label to arrive is done 300ms after the press (citation-index.css).
+    const timer = setTimeout(() => setSwap(null), 300);
+    return () => clearTimeout(timer);
+  }, [lastSwap]);
   const [phase, setPhase] = useState('idle');
   const [travel, setTravel] = useState<{ x: number; y: number; accent: string } | null>(null);
   const [hasTravelled, setHasTravelled] = useState(false);
@@ -656,6 +683,9 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const hasRows = connectionCount > 0;
   const status = centerEntry?.status ?? 'pending';
   const canRetryPage = status === 'error' || graph.degraded;
+  const pageNotice = status === 'error' ? 'Could not load connections.'
+    : status === 'signin' ? 'Sign in to load more connections.'
+      : graph.degraded ? 'Could not load some connections.' : '';
   const reportedCitations = Math.max(graph.counts.citations, center.citationCountKnown ? center.citationCount ?? 0 : 0);
 
   // Fetch one page ahead on opening the list. A heavily cited work can have thousands of pages.
@@ -687,23 +717,20 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     if (windowed && hasRows) setIsMapReturning(true);
     let page = graph.nextPage;
     if (retry) {
-      // The Retry button disappears on success. Keep focus in the window
-      // while the request runs, without stealing it again when it settles.
-      homeRef.current?.focus({ preventScroll: true });
       const gap = pages?.findIndex(part => part.degraded) ?? -1;
       page = status === 'error' ? centerEntry.page ?? null : gap > 0 ? pages![gap - 1].nextPage : { page: 1 };
     }
     setGraphs(previous => ({ ...previous, [centerDoi]: { status: 'pending', pages, page: page ?? undefined } }));
   }
 
-  // A fast desktop response should never flash the placeholder.
+  // On the web, a fast response to a new centre should never flash the placeholder.
   useEffect(() => {
-    if (graphStatus !== 'loading') return undefined;
+    if (windowed || graphStatus !== 'loading') return undefined;
     const timer = setTimeout(() => {
       if (mountedRef.current) setPlaceholderFor(centerDoi);
     }, WALK.PLACEHOLDER);
     return () => clearTimeout(timer);
-  }, [graphStatus, centerDoi]);
+  }, [windowed, graphStatus, centerDoi]);
   // Keep the old plot inert while the heading and fetch follow the new visit.
   const previous = history.entries[history.index - 1];
   const pendingPages = windowed && view === 'map' && graphStatus === 'loading' && previous?.view === 'map'
@@ -711,7 +738,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const retaining = Boolean(pendingPages?.length);
   const plotCenter = retaining ? previous.paper : center;
   const plotGraph = useMemo(() => pendingPages ? combineCitationGraphPages(pendingPages) ?? graph : graph, [pendingPages, graph]);
-  const showPlaceholder = !retaining && graphStatus === 'loading' && ((!windowed && trail.length === 1) || placeholderFor === centerDoi);
+  const showPlaceholder = !retaining && graphStatus === 'loading' && (windowed || trail.length === 1 || placeholderFor === centerDoi);
   const measurePlot = useCallback((node: HTMLDivElement | null) => {
     resizeRef.current?.disconnect();
     resizeRef.current = null;
@@ -740,7 +767,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // Two years alone already use the full width of the continuous scale.
   const hasGaps = years.length > 2 && years[years.length - 1] - years[0] + 1 > years.length;
   const columns = spacing === 'compressed' && hasGaps ? years : null;
-  const fitted = useMemo(() => citationChart({
+  const whole = useMemo(() => citationChart({
     width: view === 'map' ? box.width : 0,
     height: box.height,
     mostCited: windowed,
@@ -749,20 +776,37 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     citations: view === 'map' ? plotGraph.citations : [],
   }, columns), [box.width, box.height, plotCenter, plotGraph, windowed, view, columns]);
 
+  // A filter stands its own side of the graph alone. A paper it hides takes no
+  // room, joins no group and answers no press. The scales are the whole map's,
+  // and a paper with a star there keeps its place, so filtering moves nothing.
+  const plotScope = (retaining ? previous.filter : current.filter)?.scope ?? 'all';
+  const only = scopeRelation(plotScope);
+  const fitted = useMemo(() => (only && whole.ready ? citationChart({
+    width: box.width,
+    height: box.height,
+    mostCited: true,
+    only,
+    slots: new Map(whole.nodes.map(node => [node.key, node.offset])),
+    center: plotCenter,
+    references: plotGraph.references,
+    citations: plotGraph.citations,
+  }, columns) : whole), [only, whole, box.width, box.height, plotCenter, plotGraph, columns]);
+
   // Where the index filters take the map: the fitted map, and the view that frames each
   // side with the centre. A side with no papers has nowhere to go.
   const jumps = useMemo(() => {
-    const centre = fitted.overview.filter(spot => spot.relation === 'center');
+    const centre = whole.overview.filter(spot => spot.relation === 'center');
     const frame = (relation: 'reference' | 'citation') => {
-      const side = fitted.overview.filter(spot => spot.relation === relation);
-      return side.length ? citationMapFrame([...side, ...centre], box, fitted.reserve) : null;
+      const side = whole.overview.filter(spot => spot.relation === relation);
+      return side.length ? citationMapFrame([...side, ...centre], box, whole.reserve) : null;
     };
     return { all: CITATION_MAP_FITTED, references: frame('reference'), citations: frame('citation') };
-  }, [fitted.overview, fitted.reserve, box]);
+  }, [whole.overview, whole.reserve, box]);
+  const frameOf = (scope: ConnectionFilter['scope']) => (scope !== 'unmapped' && jumps[scope]) || CITATION_MAP_FITTED;
   const reportView = useCallback((shown: CitationMapView) => {
-    const years = citationMapWindow(shown.left, Math.round(box.width * shown.x), box.width, fitted.reserve.x);
+    const years = citationMapWindow(shown.left, Math.round(box.width * shown.x), box.width, whole.reserve.x);
     timelineRef.current?.show(years.start, years.end);
-  }, [box.width, fitted.reserve.x]);
+  }, [box.width, whole.reserve.x]);
   const entries = useMemo(() => windowed ? indexConnections(graph.references, graph.citations) : [], [graph, windowed]);
   const { rows, counts } = useMemo(() => filterConnections(entries, filter), [entries, filter]);
   const orderedSections = useMemo(() => ({
@@ -774,13 +818,15 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const unmapped = useMemo(() => entries.filter(entry => !entry.mapped).length, [entries]);
   const noCoordinates = hasRows && entries.length === unmapped && windowed && view === 'map';
   const plotIndex = retaining ? history.index - 1 : history.index;
-  const canZoom = windowed && view === 'map' && graphStatus === 'ready' && fitted.ready && !noCoordinates;
+  const canZoom = windowed && view === 'map' && graphStatus === 'ready' && whole.ready && !noCoordinates;
+  const plotKey = `${plotIndex}:${getCitationGraphDoi(plotCenter)}:${spacing}`;
   const mapZoom = useCitationMapZoom({
     enabled: canZoom || retaining,
     box,
-    reserve: fitted.reserve,
+    reserve: whole.reserve,
     scrollRef,
-    resetKey: `${plotIndex}:${getCitationGraphDoi(plotCenter)}:${spacing}`,
+    resetKey: plotKey,
+    home: frameOf(plotScope),
     reducedMotion: prefersReducedMotion,
     onView: reportView,
   });
@@ -789,23 +835,24 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // keep the sideways places they took there, more papers join them, and each
   // of those keeps the place it takes (`heldSlots`), so no star hops back to
   // its year the moment the zoom gives it room.
-  const fittedSlots = useMemo(() => new Map(fitted.nodes.map(node => [node.key, node.offset])), [fitted.nodes]);
-  const slots = isZoomed && heldSlots?.from === fitted ? heldSlots.slots : fittedSlots;
+  const fittedSlots = useMemo(() => new Map([...whole.nodes, ...fitted.nodes].map(node => [node.key, node.offset])), [whole.nodes, fitted.nodes]);
+  const slots = isZoomed && heldSlots?.from === whole ? heldSlots.slots : fittedSlots;
   const { width: zoomedWidth, height: zoomedHeight } = mapZoom.size;
   const layout = useMemo(() => (isZoomed ? citationChart({
     width: zoomedWidth,
     height: zoomedHeight,
     mostCited: true,
+    only,
     slots,
     fittedWidth: box.width,
     center: plotCenter,
     references: plotGraph.references,
     citations: plotGraph.citations,
-  }, columns) : fitted), [isZoomed, zoomedWidth, zoomedHeight, box.width, slots, plotCenter, plotGraph, fitted, columns]);
+  }, columns) : fitted), [isZoomed, zoomedWidth, zoomedHeight, box.width, only, slots, plotCenter, plotGraph, fitted, columns]);
   if (isZoomed) {
     if (!isMapReturning && phase === 'idle') setIsMapReturning(true);
     const next = heldCitationMapSlots(slots, layout.nodes);
-    if (next !== slots) setHeldSlots({ from: fitted, slots: next });
+    if (next !== slots) setHeldSlots({ from: whole, slots: next });
   } else if (heldSlots) {
     setHeldSlots(null);
   }
@@ -815,20 +862,41 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const labels = useMemo(() => windowed ? citationLabels(layout, plotWidth, plotHeight) : null,
     [windowed, layout, plotWidth, plotHeight]);
   const arcs = useMemo(() => windowed ? citationArcs(layout) : null, [windowed, layout]);
+  // What the filter took away, moved to where the map in front of it now stands those years and counts.
+  const swap = lastSwap?.plot === plotKey ? lastSwap : null;
+  const leaving = useMemo(() => {
+    if (!swap) return null;
+    const stay = new Set(layout.nodes.map(node => node.key));
+    const move = (axis: 'x' | 'y', from: number, to: number) => {
+      const [before, after] = [from, to].map(size => citationMapSpan(size, axis, whole.reserve[axis]));
+      const scale = after.length / before.length;
+      return { scale, shift: after.start - before.start * scale };
+    };
+    const [x, y] = [move('x', swap.width, plotWidth), move('y', swap.height, plotHeight)];
+    return {
+      were: new Set(swap.layout.nodes.map(node => node.key)),
+      years: new Set(swap.layout.yearTicks.map(tick => tick.year)),
+      counts: new Set(swap.layout.ticks.map(tick => tick.value)),
+      nodes: swap.layout.nodes.filter(node => !stay.has(node.key)),
+      place: (node: MapPoint) => ({ x: x.shift + node.x * x.scale, y: y.shift + node.y * y.scale }),
+      transform: `translate(${x.shift} ${y.shift}) scale(${x.scale} ${y.scale})`,
+    };
+  }, [swap, layout, plotWidth, plotHeight, whole.reserve]);
   // The whole range under the map: every paper the scales were drawn for, where the fitted map would stand it.
   const timeline = useMemo(() => {
-    const span = citationMapSpan(box.width, 'x', fitted.reserve.x);
-    const { first, last } = fitted.years;
+    const span = citationMapSpan(box.width, 'x', whole.reserve.x);
+    const { first, last } = whole.years;
     const yearAt = (x: number) => first + ((x - span.start) / span.length) * (last - first);
     return {
-      dots: fitted.overview.map((spot, index) => ({
+      dots: whole.overview.map((spot, index) => ({
         key: `${spot.relation}:${index}`,
         x: span.start + spot.x * span.length,
         y: spot.y,
         accent: spot.relation === 'center' ? 'var(--accent-primary)' : relationInk(spot.relation),
         centre: spot.relation === 'center',
+        hidden: Boolean(only) && spot.relation !== 'center' && spot.relation !== only,
       })),
-      years: fitted.yearTicks.filter(tick => typeof tick.year === 'number'),
+      years: whole.yearTicks.filter(tick => typeof tick.year === 'number'),
       // Only years with papers: the strip also holds the scale's margin and,
       // beside a centre with no year, its own column.
       describe: (start: number, end: number) => {
@@ -840,7 +908,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
         return { text: to > from ? `${from} to ${to}` : String(now), now, min: label(min), max: label(max) };
       },
     };
-  }, [box.width, fitted, columns]);
+  }, [box.width, whole, only, columns]);
 
   const focusedNode = useMemo(
     () => layout.nodes.find(node => node.key === focusedKey) || null,
@@ -864,11 +932,14 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     const left = scrollRef.current?.scrollLeft ?? 0;
     const nextLength = windowed ? history.index + 2 : stepRelatedPaperTrail(history.entries.slice(0, history.index + 1).map(visit => visit.paper), targetPaper).length;
     track(nextLength > history.index + 1 ? 'centre' : 'back');
-    const appendToTrail = () => setHistory(previous => {
-      const parents = previous.entries.slice(0, nextLength - 1);
-      if (windowed) parents[parents.length - 1] = { ...parents[parents.length - 1], scroll, left, trigger, openedPaper: undefined };
-      return { entries: [...parents, { paper: targetPaper, view: windowed ? view : 'map', scroll: 0, left: 0 }], index: parents.length };
-    });
+    const appendToTrail = () => {
+      if (windowed) setGraphs(previous => withKnownGraph(previous, targetPaper));
+      setHistory(previous => {
+        const parents = previous.entries.slice(0, nextLength - 1);
+        if (windowed) parents[parents.length - 1] = { ...parents[parents.length - 1], scroll, left, trigger, openedPaper: undefined };
+        return { entries: [...parents, { paper: targetPaper, view: windowed ? view : 'map', scroll: 0, left: 0 }], index: parents.length };
+      });
+    };
     setIsMapReturning(false);
     walkTimersRef.current.forEach(clearTimeout);
     walkTimersRef.current = [];
@@ -951,6 +1022,12 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const chipOnLeft = layout.chipSide === 'left';
   const isMap = view === 'map';
   const isList = view === 'list';
+  const awaitingFirstPage = !pages?.length && visibleStatus === 'loading';
+  const instant = !pointerMotion || covered;
+  const arrivingRows = useSkeletonHandover(current, windowed && (isMap ? visibleStatus === 'loading' : awaitingFirstPage), instant,
+    () => (isMap ? rows : [...orderedSections.references, ...orderedSections.citations]).map(entry => entry.key));
+  // A map kept from the last centre never showed the placeholders.
+  const mapHandover = useSkeletonHandover(current, windowed && isMap && showPlaceholder, instant, () => []);
   // Only the short states shrink the sheet: a map that is still loading keeps
   // its frame, because the frame is what the loading state is made of.
   const sheetStatus = visibleStatus === 'loading' ? 'ready' : visibleStatus;
@@ -1006,7 +1083,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   useLayoutEffect(() => {
     const depth = history.index;
     if (windowed && previousVisits.current !== depth) {
-      if (!retaining) scrollRef.current?.scrollTo(current.left, current.scroll);
+      // A map its filter framed is already in place.
+      if (!retaining && !isZoomed) scrollRef.current?.scrollTo(current.left, current.scroll);
       const { trigger } = current;
       const target = trigger && (trigger.onPlot ? pointButton(trigger.row)
         : popupRef.current?.querySelector<HTMLButtonElement>(`[data-centre="${CSS.escape(trigger.row)}"]`));
@@ -1014,7 +1092,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       if (target && (trigger?.onPlot || target.closest('.graph-index'))) target.scrollIntoView({ block: 'nearest' });
     }
     previousVisits.current = depth;
-  }, [current, history.index, homeRef, pointButton, windowed, retaining]);
+  }, [current, history.index, homeRef, pointButton, windowed, retaining, isZoomed]);
 
   const matches = useMemo(() => rows.length === entries.length ? null
     : new Set(rows.map(row => pointFor.get(row.key))), [rows, entries.length, pointFor]);
@@ -1045,6 +1123,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     hover.current.elements = elements;
     if (previous && elements.has(previous)) setHoveredKey(previous);
   }, [windowed, isMap, pointFor, rows, focusedKey, setHoveredKey]);
+  // Leaving a search or a group keeps the side of the graph on view.
+  const unsearched: ConnectionFilter = { ...ALL_CONNECTIONS, order: filter.order, scope: filter.scope === 'unmapped' ? 'all' : filter.scope };
   const changeFilter = (next: ConnectionFilter, animate = false) => {
     locate.current = null;
     if (isList && scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -1052,14 +1132,21 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     setHoveredKey(null);
     setHistory(previous => ({ ...previous, entries: previous.entries.map((visit, index) =>
       index === previous.index ? { ...visit, filter: next } : visit) }));
-    if (next.scope !== filter.scope && next.scope !== 'unmapped' && !next.group && canZoom) {
-      mapZoom.flyTo(jumps[next.scope] ?? CITATION_MAP_FITTED, animate);
+    if (canZoom && scopeRelation(next.scope) !== only) {
+      const fading = scrollRef.current?.querySelector('div.graph-leaving');
+      setIsMapReturning(true);
+      setSwap(animate && !prefersReducedMotion && labels && arcs ? {
+        id: (lastSwap?.id ?? 0) + 1,
+        from: fading ? Number(getComputedStyle(fading).opacity) : 0,
+        plot: plotKey, width: plotWidth, height: plotHeight, layout, labels, arcs,
+      } : null);
+      mapZoom.showSide(frameOf(next.scope), animate);
     }
   };
   const showGroup = (point: string) => {
     const group = members.get(point);
     if (!group) return;
-    changeFilter({ ...ALL_CONNECTIONS, order: filter.order, group });
+    changeFilter({ ...unsearched, group });
     search.current?.focus();
   };
   const showDetails = (key: string, anchor: HTMLButtonElement, animate: boolean) => {
@@ -1070,7 +1157,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       return;
     }
     if (windowed && !rows.some(entry => entry.key === row)) {
-      changeFilter({ ...ALL_CONNECTIONS, order: filter.order });
+      changeFilter(unsearched);
     }
     track('select_node');
     setFocusedKey(row);
@@ -1199,13 +1286,30 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const renderOtherPapers = () => windowed && otherCount > 0 && (
     <button type="button" data-node-key="center"
       className={overlap ? `graph-node graph-center-group${litKey === 'center' ? ' is-hovered' : ''}` : 'graph-off-map'}
-      style={overlap && { left: overlap.x, top: overlap.y, width: overlap.width }}
+      style={overlap && { left: overlap.x, top: overlap.y, width: overlap.width, transformOrigin: `${layout.centerX - overlap.x}px ${layout.centerY - overlap.y}px` }}
       {...hoverProps('center')} {...mapMenu('center')}
       disabled={Boolean(selectedPaperKey) || isLeaving}
       onClick={() => showGroup('center')} aria-label={`${otherText}. ${otherLabel}`} title={otherLabel}>
       {overlap ? <span className="graph-point-count">{otherText}</span> : otherText}
     </button>
   );
+  const renderMark = (node: MapPoint, label: ReturnType<NonNullable<typeof labels>['get']>, late?: boolean) => {
+    const author = nodeAuthorLabel(node.paper, windowed);
+    return (
+      <>
+        <span className="graph-node-dot" aria-hidden="true">
+          <svg className="graph-node-star" viewBox="0 0 24 24"><path d={STAR_PATH} /></svg>
+        </span>
+        {windowed ? label && (
+          <span className={late ? 'graph-node-label is-late' : 'graph-node-label'} aria-hidden="true" data-align={label.side}
+            style={{ left: label.x - node.x + 12, top: label.y - node.y + 12, width: label.width }}>
+            {!label.compact && <strong lang={node.paper.language}>{citationTitle(node.paper.title)}</strong>}{' '}
+            <span><b>{author || (label.compact ? citationTitle(node.paper.title) : '')}</b> {node.paper.year}</span>
+          </span>
+        ) : <span className="graph-node-label" aria-hidden="true"><b>{author}</b> {node.paper.year}</span>}
+      </>
+    );
+  };
   const renderNode = (node: MapPoint) => {
     const isFocused = windowed ? pointKey(focusedKey) === node.key : focusedKey === node.key;
     const picked = windowed && focusedKey && litKey === node.key;
@@ -1221,9 +1325,9 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
     if (windowed ? !label : node.labelHidden) classes.push('is-label-hidden');
     if (travelling) classes.push(isFocused ? 'is-travelling' : 'is-fading');
     else if (descending) classes.push(node.relation === 'reference' ? 'is-arriving-up' : 'is-arriving-down');
-    // Only a star the zoom brought in is revealed; one that was already there
-    // keeps its class, or its entrance would play again at every crossing.
-    else classes.push(isZoomed && !fittedSlots.has(node.key) ? 'is-revealed' : 'is-entering');
+    // Only a star the zoom or a filter brought in is revealed; one that was already
+    // there keeps its class, or its entrance would play again at every crossing.
+    else classes.push((leaving ? !leaving.were.has(node.key) : isZoomed && !fittedSlots.has(node.key)) ? 'is-revealed' : 'is-entering');
 
     const style: CSSProperties = {
       top: `${node.y - CITATION_MAP_GEOMETRY.minGap / 2}px`,
@@ -1245,7 +1349,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       </button>
     );
 
-    const author = windowed ? nodeAuthorLabel(node.paper, true) : nodeAuthorLabel(node.paper);
+    const author = nodeAuthorLabel(node.paper, windowed);
     const citations = windowed ? citationLabel(node.paper, countFormatter) : node.paper.citationCountKnown
       ? `${formatCount(node.paper.citationCount, locale)} citations`
       : 'citations unknown';
@@ -1274,16 +1378,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           />
         )}
       >
-        <span className="graph-node-dot" aria-hidden="true">
-          <svg className="graph-node-star" viewBox="0 0 24 24"><path d={STAR_PATH} /></svg>
-        </span>
-        {windowed ? label && (
-          <span className="graph-node-label" aria-hidden="true" data-align={label.side}
-            style={{ left: label.x - node.x + 12, top: label.y - node.y + 12, width: label.width }}>
-            {!label.compact && <strong lang={node.paper.language}>{title}</strong>}{' '}
-            <span><b>{author || (label.compact ? title : '')}</b> {node.paper.year}</span>
-          </span>
-        ) : <span className="graph-node-label" aria-hidden="true"><b>{author}</b> {node.paper.year}</span>}
+        {renderMark(node, label, swap ? !swap.labels.has(node.key) : undefined)}
       </TooltipTrigger>
     );
     if (windowed) return trigger;
@@ -1415,7 +1510,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       <div
         className="graph-plot"
         key={windowed ? plotIndex : undefined}
-        style={{ width: plotWidth || '100%', height: plotHeight || `calc(100% - ${CITATION_MAP_GEOMETRY.yearRailHeight}px)` }}
+        style={{ width: plotWidth || '100%', height: plotHeight || `calc(100% - ${CITATION_MAP_GEOMETRY.yearRailHeight}px)`, '--graph-from': swap?.from }}
         data-zoomed={isZoomed ? '' : undefined}
         data-link-hovered={linkHovered ? '' : undefined}
         // The drawer's swipe takes the pointer on any press that is not a
@@ -1426,7 +1521,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
         onPointerMove={hoverLink}
         onPointerLeave={() => setHoveredKey(null)}
       >
-        {layout.ready && showPlaceholder && Array.from({ length: 12 }, (_, index) => {
+        {windowed && (showPlaceholder || mapHandover) && <MapSkeleton leaving={!showPlaceholder} />}
+        {!windowed && layout.ready && showPlaceholder && Array.from({ length: 12 }, (_, index) => {
           const before = index < 6;
           const columns = 6;
           const half = Math.max(0, box.width / 2 - 70);
@@ -1446,7 +1542,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
 
         {layout.ready && (!windowed || retaining || graphStatus === 'ready') && (
           <>
-            <svg className="graph-lines" width={plotWidth} height={plotHeight} aria-hidden="true" data-dense={windowed && layout.nodes.length > 24 || undefined}>
+            <svg className="graph-lines" width={plotWidth} height={plotHeight} aria-hidden="true">
+              <g className="graph-lines-plot">
               {layout.yearTicks.map(tick => (
                 <line key={`year-${tick.year}`} className="graph-grid" x1={tick.x} y1={layout.plot.top} x2={tick.x} y2={layout.plot.bottom} />
               ))}
@@ -1455,8 +1552,17 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
               ))}
               {/* The centre paper's year, top to bottom. */}
               <line className="graph-now" x1={layout.centerX} y1={layout.plot.top} x2={layout.centerX} y2={layout.plot.bottom} />
+              {swap && leaving && (
+                <g key={swap.id} className="graph-leaving" data-dense={swap.layout.nodes.length > 24 || undefined} transform={leaving.transform}>
+                  {leaving.nodes.map(node => (
+                    <g key={node.key} className="graph-link" style={{ '--edge-accent': relationInk(pointRelation(node)) }}>
+                      <path className="graph-edge" d={swap.arcs.paths.get(node.key)?.path} />
+                    </g>
+                  ))}
+                </g>
+              )}
               {arcs ? (
-                <g className="graph-branches" style={isMapReturning ? undefined : { transformOrigin: `${layout.centerX}px ${layout.centerY}px` }}>
+                <g className="graph-branches" data-dense={layout.nodes.length > 24 || undefined} style={isMapReturning ? undefined : { transformOrigin: `${layout.centerX}px ${layout.centerY}px` }}>
                   {layout.nodes.map(node => {
                     const arc = arcs.paths.get(node.key);
                     if (!arc) return null;
@@ -1464,10 +1570,10 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                     const lit = litKey === node.key;
                     const dim = !lit && (litKey || (matches && !matches.has(node.key)));
                     return (
-                      <g key={node.key} data-link-key={node.key} className={`graph-link ${lit ? 'is-hovered' : dim ? 'is-dimmed' : ''} ${isLeaving ? 'is-gone' : ''}`}
+                      <g key={node.key} data-link-key={node.key} className={`graph-link ${leaving && !leaving.were.has(node.key) ? 'is-revealed' : ''} ${lit ? 'is-hovered' : dim ? 'is-dimmed' : ''} ${isLeaving ? 'is-gone' : ''}`}
                         style={{ '--edge-accent': relationInk(relation) }}>
                         <path className="graph-edge" d={arc.path} />
-                        {relation && arc.arrow && <path className="graph-arrow" d="M-3.5 -4 L1 0 L-3.5 4" transform={arc.arrow} />}
+                        {relation && arc.arrow && <path className={`graph-arrow ${leaving ? 'is-late' : ''}`} d="M-3.5 -4 L1 0 L-3.5 4" transform={arc.arrow} />}
                       </g>
                     );
                   })}
@@ -1483,6 +1589,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                   />
                 );
               })}
+              </g>
             </svg>
 
             {/* In the Mac window the scale rides the view's left edge and its
@@ -1496,7 +1603,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                 would restyle every star. */}
             <div className="graph-rail" style={{ '--plot-height': `${plotHeight}px` }}>
               {layout.ticks.map(tick => (
-                <span key={`scale-${tick.value}`} className="graph-scale-tick" style={{ top: `${tick.y}px` }}>{tick.label}</span>
+                <span key={`scale-${tick.value}`} className={`graph-scale-tick ${leaving && !leaving.counts.has(tick.value) ? 'is-late' : ''}`} style={{ top: `${tick.y}px` }}>{tick.label}</span>
               ))}
             </div>
             {/* The column each of these stands in is handed over as
@@ -1518,6 +1625,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                 '--chip-x': `${centerLabel.x + chipAt.x - layout.centerX}px`,
                 '--chip-y': `${centerLabel.y + chipAt.y - layout.centerY}px`,
                 width: centerLabel.width,
+                // A zoom keeps it as far from the centre as it stands now.
+                transformOrigin: `${layout.centerX - centerLabel.x}px ${layout.centerY - centerLabel.y}px`,
               }}>
               <strong>{plotIndex ? 'Centre' : 'This paper'}</strong>
               {!centerLabel.compact && <span>{citationLabel(plotCenter, countFormatter)}</span>}
@@ -1536,6 +1645,20 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
               {[isWalking ? 'Centre' : 'This paper', plotCenter.year].filter(Boolean).join(' · ')}
             </span>}
 
+            {swap && leaving && (
+              <div key={swap.id} className="graph-leaving" aria-hidden="true">
+                {leaving.nodes.map(node => {
+                  const at = leaving.place(node);
+                  return (
+                    <span key={node.key} className="graph-node" data-relation={node.relation}
+                      style={{ left: at.x - 12, top: at.y - 12, height: 24, '--node-accent': relationInk(pointRelation(node)) }}>
+                      {node.neighbors.length ? <span className="graph-point-count">{node.neighbors.length + 1}</span>
+                        : renderMark(node, swap.labels.get(node.key))}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             {(retaining || graphStatus === 'ready') && (windowed
               ? <MapTooltips>{layout.nodes.map(renderNode)}</MapTooltips>
               : layout.nodes.map(renderNode))}
@@ -1559,7 +1682,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           of the plot (`graph-scale-tick`). */}
       <div className="graph-axis" style={{ width: plotWidth || undefined }}>
         {(!windowed || retaining || graphStatus === 'ready') && layout.yearTicks.map(tick => (
-          <span key={`year-${tick.year}`} className="graph-axis-tick" data-current={tick.year === plotCenter.year || undefined}
+          <span key={`year-${tick.year}`} className={`graph-axis-tick ${leaving && !leaving.years.has(tick.year) ? 'is-late' : ''}`} data-current={tick.year === plotCenter.year || undefined}
             style={{ left: `${tick.x}px` }}>{tick.year}</span>
         ))}
       </div>
@@ -1654,7 +1777,6 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // The Mac window's list: a table. A row already says what the strip would,
   // so pressing it opens the paper; centring the graph on it is the row's
   // second button, shown when the pointer or the keyboard is on the row.
-  const awaitingFirstPage = !pages?.length && visibleStatus === 'loading';
   const lastPage = pages?.at(-1);
   // The Worker names the sections its next page can add to. Before it did,
   // the totals were the only guess, and a total above the papers that can be
@@ -1673,37 +1795,44 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   const emptyPage = unresolved && !lastPage.degraded && graph.nextPage ? pages?.length ?? 0 : 0;
   const restricted = Boolean(filter.group || filter.query.trim() || filter.scope === 'unmapped');
   const listEmpty = !awaitingFirstPage && !rows.length && (restricted || filter.scope !== 'all');
-  const moreMatches = restricted && !filter.group && graph.nextPage && !canRetryPage && status !== 'signin';
+  const moreMatches = restricted && !filter.group && (graph.nextPage || canRetryPage) && status !== 'signin';
+  // The index and a search in List keep one button in place through a failed page.
+  const loadsInPlace = (isMap || moreMatches) && (graphStatus === 'ready' || graphStatus === 'loading');
   const table = windowed && isList && (
     <>
-      <ConnectionControls variant="list" filter={filter} counts={counts} count={entries.length} shown={rows.length}
+      <ConnectionControls variant="list" filter={filter} counts={awaitingFirstPage ? null : counts} count={entries.length} shown={rows.length}
         search={search} locale={locale} onChange={changeFilter}
         openFirst={() => scrollRef.current?.querySelector<HTMLButtonElement>('.graph-row-open')?.click()} />
-      <CitationTable key={`${history.index}:${centerDoi}`} scrollRef={scrollRef} filter={filter} loading={fetchingPage}
+      <CitationTable key={`${history.index}:${centerDoi}`} scrollRef={scrollRef} filter={filter} loading={fetchingPage} waiting={awaitingFirstPage}
         emptyPage={restricted ? 0 : emptyPage}
         canLoad={Boolean(!restricted && open && graph.nextPage && !fetchingPage && status === 'done' && !(unresolved && lastPage.degraded))}
         onNearEnd={() => loadPage(false)}>
+        {(awaitingFirstPage || arrivingRows) && <TableSkeleton leaving={!awaitingFirstPage}
+          sections={(['reference', 'citation'] as const).filter(relation => !scopeRelation(filter.scope) || scopeRelation(filter.scope) === relation)
+            .map(relation => ({ relation, label: RELATION_LABEL[relation] }))} />}
         {([
           { relation: 'reference', entries: orderedSections.references, total: graph.counts.references, more: moreReferences },
           { relation: 'citation', entries: orderedSections.citations, total: reportedCitations, more: moreCitations },
         ] as const).map(({ relation, entries, total, more }) => {
-          if (filter.scope === (relation === 'reference' ? 'citations' : 'references')) return null;
+          if (awaitingFirstPage || filter.scope === (relation === 'reference' ? 'citations' : 'references')) return null;
           const hasMore = Boolean(!restricted && graph.nextPage && (more || (!moreReferences && !moreCitations && relation === (fallbackReference ? 'reference' : 'citation'))));
-          if (!awaitingFirstPage && !entries.length && (restricted || (!total && !hasMore))) return null;
+          if (!entries.length && (restricted || (!total && !hasMore))) return null;
           const count = entries.length.toLocaleString(locale);
           const summary = restricted ? `${count} ${entries.length === 1 ? 'match' : 'matches'}`
             : total > entries.length ? `${count} of ${total.toLocaleString(locale)} reported papers loaded` : `${count} loaded`;
           return (
             <CitationTableSection key={relation} relation={relation} entries={entries} filter={filter}
-              summary={awaitingFirstPage ? undefined : summary}
+              summary={summary}
               hasMore={hasMore} emptyPage={Boolean(emptyPage && hasMore)}
-              placeholders={awaitingFirstPage ? 4 : fetchingPage && hasMore ? Math.min(4, total > entries.length ? total - entries.length : 4) : 0}>
+              placeholders={fetchingPage && hasMore ? Math.min(4, total > entries.length ? total - entries.length : 4) : 0}>
               {entries.map(({ paper: related, key, authors, mapped }) => {
                 const canCentre = Boolean(getCitationGraphDoi(related));
                 const citations = related.citationCountKnown ? related.citationCount : null;
                 const actions = connectionMenu(related, key, mapped);
+                const line = arrivingRows?.get(key);
                 return (
-                  <li key={key} className={`graph-row ${selectedPaperKey === key ? 'is-selected' : ''}`}>
+                  <li key={key} className={`graph-row ${selectedPaperKey === key ? 'is-selected' : ''}`}
+                    data-arriving={line === undefined ? undefined : ''} style={line === undefined ? undefined : { '--line': line }}>
                     <button type="button" className="graph-row-open" {...actions} data-open-key={key}
                       onClick={event => requestPaper(related, key, event.currentTarget)} disabled={Boolean(selectedPaperKey)}>
                       <span className="graph-row-description">
@@ -1754,7 +1883,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             </CitationTableSection>
           );
         })}
-        {listEmpty && !fetchingPage && <div className="graph-index-empty">
+        {listEmpty && (!fetchingPage || moreMatches) && <div className="graph-index-empty">
           <p>No matching papers in the loaded connections.</p>
           <Button variant="outline" size="sm" onClick={() => {
             changeFilter({ ...ALL_CONNECTIONS, order: filter.order });
@@ -1762,10 +1891,8 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           }}>Clear filters</Button>
         </div>}
         {moreMatches && <div className="graph-table-more">
-          <Button size="sm" variant="outline" disabled={fetchingPage} focusableWhenDisabled
-            onClick={() => { search.current?.focus({ preventScroll: true }); loadPage(false); }}>
-            {fetchingPage ? 'Loading…' : 'Load more connections'}
-          </Button>
+          <p aria-live="polite">{fetchingPage ? '' : pageNotice}</p>
+          <LoadConnections busy={fetchingPage} retry={canRetryPage} focusAfter={search} onLoad={() => loadPage(canRetryPage)} />
         </div>}
       </CitationTable>
     </>
@@ -1778,7 +1905,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
       return true;
     }
     if (!filter.query && !filter.group && filter.scope !== 'unmapped') return false;
-    changeFilter(filter.query ? { ...filter, query: '' } : { ...ALL_CONNECTIONS, order: filter.order });
+    changeFilter(filter.query ? { ...filter, query: '' } : unsearched);
     search.current?.focus();
     return true;
   };
@@ -2075,9 +2202,11 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
                 <button className="graph-off-map" type="button" onClick={showList}>View full list</button>
               </footer>
             </div>
-            <CitationIndexPanel filter={filter} rows={rows} counts={counts} count={entries.length} offMap={unmapped}
+            <CitationIndexPanel filter={filter} rows={rows} counts={graphStatus === 'loading' ? null : counts} count={entries.length} offMap={unmapped}
+              arriving={arrivingRows}
               search={search} locale={locale} busy={fetchingPage} onChange={changeFilter}
-              canLoad={Boolean(graph.nextPage && !canRetryPage && status !== 'signin')} onLoad={() => loadPage(false)}
+              canLoad={Boolean((graph.nextPage || canRetryPage) && status !== 'signin')} retry={canRetryPage} notice={fetchingPage ? '' : pageNotice}
+              onLoad={() => loadPage(canRetryPage)}
               rowProps={entry => ({
                 ...connectionMenu(entry.paper, entry.key), ...hoverProps(entry.key),
                 'data-lit': litKey && pointFor.get(entry.key) === litKey ? '' : undefined,
@@ -2092,12 +2221,10 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
         ) : renderMap())}
         {isList && (windowed && (graphStatus === 'loading' || graphStatus === 'ready') ? table : graphStatus === 'ready' && renderList())}
 
-        {windowed && centerEntry && (canRetryPage || (hasRows && status === 'signin')) && (
+        {windowed && centerEntry && !loadsInPlace && (canRetryPage || (hasRows && status === 'signin')) && (
           <div className="graph-page-actions">
-            <span role="status">{status === 'error' ? 'Could not load connections.'
-              : status === 'signin' ? 'Sign in to load more connections.'
-                : graph.degraded ? 'Could not load some connections.' : ''}</span>
-            {canRetryPage && <Button size="sm" variant="outline" disabled={fetchingPage || status === 'signin'} onClick={() => loadPage(true)}>Retry</Button>}
+            <span role="status">{pageNotice}</span>
+            {canRetryPage && status !== 'signin' && <LoadConnections busy={fetchingPage} retry focusAfter={homeRef} onLoad={() => loadPage(true)} />}
           </div>
         )}
         {visibleStatus === 'unavailable' && (
@@ -2117,7 +2244,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             art={<Petri pose="star" className="graph-empty-petri" />}
             title={'No connections found'}
             actions={windowed && graph.nextPage && !canRetryPage ? (
-              <Button variant="outline" size="sm" onClick={() => loadPage(false)}>Load more connections</Button>
+              <LoadConnections busy={fetchingPage} focusAfter={homeRef} onLoad={() => loadPage(false)} />
             ) : isWalking ? (
               <button type="button" className="graph-back-button" onClick={() => goToVisit(trail.length - 2)}>
                 <ArrowLeft size={15} aria-hidden="true" />

@@ -1,5 +1,5 @@
 import type { SessionCache } from '../../utils/session-cache.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
 import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
 import type { ComponentProps, KeyboardEvent, MouseEvent } from 'react';
 import type { Paper } from '../../models/paper.ts';
@@ -111,6 +111,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { EASE_OUT_EXPO } from '../../utils/motion-curves.ts';
 import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { useHeightSettle } from '../../hooks/use-height-settle.ts';
+import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
 import { useIsPageArriving, useAfterPageArrival, useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
 import { useOverlayHistory, useOverlayState } from '../../hooks/use-overlay-history.ts';
 import { CATEGORIES } from '../../data/categories.ts';
@@ -123,7 +124,7 @@ import { ProfileMark } from './profile-mark.tsx';
 import ProfilePhoto from '../profile/profile-photo.tsx';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import CareerTimeline from './career-timeline.tsx';
-import { DesktopInspector, InspectorSkeleton, type InspectorVisit } from './desktop-inspector.tsx';
+import { DesktopInspector, type InspectorVisit } from './desktop-inspector.tsx';
 import { INSPECTOR_MARK_SIZE, useInspectorReady } from './use-inspector-ready.ts';
 import OrcidLinks from './orcid-links.tsx';
 import { foldMotion } from './explorer-fold.ts';
@@ -172,7 +173,8 @@ import { pickEmptyVariant } from './explorer-empty-variant.ts';
 import { explorerAuthorIdentityUnverified, explorerFollowEntity, explorerJournalIngredient } from './explorer-follow-entity.ts';
 import { projectEntityFromLookup, projectLookupFunder } from './explorer-project-entity.ts';
 import { authorsSentinelMounted, papersFootReport, papersPartialNoticeShown, papersSentinelMounted } from './explorer-list-foot.ts';
-import { ExplorerAuthorSkeletonCard, ExplorerListFoot, ExplorerSkeletonRow } from './explorer-list-skeleton.tsx';
+import { ExplorerAuthorSkeletonCard, ExplorerListFoot, ExplorerSkeletonRows } from './explorer-list-skeleton.tsx';
+import { HeaderSkeleton, ToolbarSkeleton } from './explorer-header-skeleton.tsx';
 import { useRowArrival } from './use-row-arrival.ts';
 import { isOpaqueQueryTopicText, resolveQueryTopicRoute } from '../../utils/topic-navigation.ts';
 import { scoreQueryTopicPaper } from '../../utils/query-topic-search.ts';
@@ -525,6 +527,13 @@ export default function EntityExplorer({
   }, []);
 
   const [activeTab, setActiveTab] = useState(() => resumed?.activeTab ?? 'papers');
+  // On the Mac the header and the toolbar take their skeleton's place in one cascade, and the facts
+  // in another when they are ready. Only after a wait: a page already known has no skeleton to
+  // replace. Choosing a tab ends the first cascade, or the filters would play it again on the way
+  // back to Papers.
+  const mac = desktopPlatform() === 'macos';
+  const isInstant = !mac || Boolean(navigation.still);
+  const isArriving = Boolean(useSkeletonHandover(`${entityLoadKey}:${activeTab}`, isLoadingEntity, isInstant, () => []));
   // Whether the Authors tab has been opened on this entity. The list is
   // requested then and kept from then on; `activeTab` no longer drives the
   // fetch, so leaving the tab does not cancel it and coming back does not
@@ -1177,7 +1186,7 @@ export default function EntityExplorer({
 
       if (isCancelled) return;
 
-      if (isDesktop() && (initialRecord || type === 'author' || type === 'institution')) {
+      if (isDesktop()) {
         const arrival = afterPageArrival();
         if (arrival) await arrival;
         if (isCancelled) return;
@@ -2156,11 +2165,19 @@ export default function EntityExplorer({
   };
 
   const showFilterBar = activeTab === 'papers' && !publicMode && (desktop || !isPhone);
+  // On the Mac these stay mounted when the entity lands, by key and in the same parents, so their
+  // shimmer does not start again while they dissolve. The inspector and the list's rows do too.
+  const shape = explorerSkeletonShape(type);
+  const headerSkeleton = <HeaderSkeleton key="skeleton" type={type} name={seedName} leaving={isArriving} />;
+  const toolbarSkeleton = <ToolbarSkeleton key="skeleton" tabs={shape.tabs} filters={showFilterBar} leaving={isArriving} />;
+  const inspectorProps = {
+    type, visit: entityLoadKey, instant: isInstant, isPageArriving: isArriving, ready: inspectorReady && !isLoadingEntity,
+    open: factsOpen, onToggle: () => setFactsOpen(open => !open), positionRef: factsPosition,
+  };
 
   // The wait was silent to a screen reader: shapes carry nothing, so someone
   // not looking at them heard an empty page until the data landed.
   if (isLoadingEntity) {
-    const shape = explorerSkeletonShape(type);
     const skeletonStats = (
       <div className="ehc-stats-grid">
         {Array.from({ length: shape.stats }, (_, i) => {
@@ -2185,67 +2202,55 @@ export default function EntityExplorer({
       >
         {/* Keep the working Back button outside the decorative placeholders. */}
         <div className="explorer-hero">
-          <ExplorerHeroTop onBack={handleBack} privacy={explorerPrivacy} />
+          <ExplorerHeroTop onBack={handleBack} actions={mac && <div className="ehc-actions" />} privacy={explorerPrivacy} />
           <div className="explorer-hero-content is-skeleton" ref={heroBodyRef} aria-hidden={seedName ? undefined : true}>
-            <div className={`ehc-layout${shape.sheet ? ' ehc-layout--sheet' : ''}`}>
-              <div className="ehc-layout-main">
-                <div className="ehc-header">
-                  <div className="ehc-main">
-                    {(desktop || type !== 'project') && (
-                      <div className="ehc-visual-slot"><div className="ehc-icon ex-skel" /></div>
+            {mac ? headerSkeleton : (
+              <div className={`ehc-layout${shape.sheet ? ' ehc-layout--sheet' : ''}`}>
+                <div className="ehc-layout-main">
+                  <div className="ehc-header">
+                    {headerSkeleton}
+                    {!desktop && !shape.sheet && (
+                      <div className="ehc-hero-aside">
+                        {skeletonStats}
+                        {type === 'author' && (
+                          <div className="ehc-activity">
+                            <div className="ehc-activity-head"><span className="ex-skel ex-skel-stat-label" /></div>
+                            <div className="ex-skel ex-skel-plot" />
+                          </div>
+                        )}
+                      </div>
                     )}
-                    <div className="ehc-info">
-                      {seedName
-                        ? <h1 className="ehc-name" style={{ margin: 0 }}>{seedName}</h1>
-                        : <div className="ex-skel ex-skel-name" />}
-                      {type === 'author' || type === 'institution'
-                        ? <div className="ex-skel ex-skel-sub ex-skel-sub--medium" />
-                        : <div className="ex-skel ex-skel-type" />}
-                    </div>
                   </div>
-                  {!desktop && !shape.sheet && (
-                    <div className="ehc-hero-aside">
-                      {skeletonStats}
-                      {type === 'author' && (
-                        <div className="ehc-activity">
-                          <div className="ehc-activity-head"><span className="ex-skel ex-skel-stat-label" /></div>
-                          <div className="ex-skel ex-skel-plot" />
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {!desktop && shape.aside === 'summary' && <ProjectSummarySkeleton />}
                 </div>
-                {!desktop && shape.aside === 'summary' && <ProjectSummarySkeleton />}
+                {!desktop && shape.sheet && (
+                  <aside className="ehc-project-aside">
+                    <div className="ehc-project-sheet">{skeletonStats}</div>
+                  </aside>
+                )}
               </div>
-              {!desktop && shape.sheet && (
-                <aside className="ehc-project-aside">
-                  <div className="ehc-project-sheet">{skeletonStats}</div>
-                </aside>
-              )}
-            </div>
+            )}
           </div>
         </div>
 
-        {desktop && (
-          <aside className="explorer-inspector" aria-hidden="true">
-            <InspectorSkeleton type={type} />
-          </aside>
-        )}
+        {desktop && <DesktopInspector {...inspectorProps} />}
         <div className="explorer-toolbar-wrapper" aria-hidden="true">
-          <div className="explorer-toolbar explorer-toolbar--list">
-            <div className="ex-skel ex-skel-search" />
-            {desktop && showFilterBar && <><div className="ex-skel ex-skel-filter" /><div className="ex-skel ex-skel-filter" /></>}
-            {!desktop && showFilterBar && <div className="ee-filter-bar">
-              <div className="ex-skel ex-skel-filter" />
-              <div className="ex-skel ex-skel-filter" />
-              <div className="ex-skel ex-skel-filter" />
-              <span className="ee-toggle-label ex-skel ex-skel-filter-label">
-                <Switch disabled />
-                <span>Peer-reviewed only</span>
-              </span>
-            </div>}
-            <div className={`ee-seg ex-skel ex-skel-seg${shape.tabs > 1 ? '' : ' ex-skel-seg--one'}`} />
-          </div>
+          {mac ? toolbarSkeleton : (
+            <div className="explorer-toolbar explorer-toolbar--list">
+              <div className="ex-skel ex-skel-search" />
+              {desktop && showFilterBar && <><div className="ex-skel ex-skel-filter" /><div className="ex-skel ex-skel-filter" /></>}
+              {!desktop && showFilterBar && <div className="ee-filter-bar">
+                <div className="ex-skel ex-skel-filter" />
+                <div className="ex-skel ex-skel-filter" />
+                <div className="ex-skel ex-skel-filter" />
+                <span className="ee-toggle-label ex-skel ex-skel-filter-label">
+                  <Switch disabled />
+                  <span>Peer-reviewed only</span>
+                </span>
+              </div>}
+              <div className={`ee-seg ex-skel ex-skel-seg${shape.tabs > 1 ? '' : ' ex-skel-seg--one'}`} />
+            </div>
+          )}
         </div>
 
         {/* The real container, not a stand-in for it: the rows that replace
@@ -2253,7 +2258,7 @@ export default function EntityExplorer({
             when the words arrive. */}
         <div className="explorer-content" aria-hidden="true">
           <div className="explorer-grid">
-            {[1, 2, 3, 4, 5].map(i => <ExplorerSkeletonRow key={i} />)}
+            <ExplorerSkeletonRows key="skeleton" opening />
           </div>
         </div>
       </div>
@@ -2751,7 +2756,7 @@ export default function EntityExplorer({
   const publication = journalId ? journalPublication(entity) : null;
   const publicationYears = journalId ? journalYears(entity.counts_by_year, new Date().getFullYear()) : [];
   const desktopInspector = desktop && (
-    <DesktopInspector title={title} type={type} ready={inspectorReady} open={factsOpen} onToggle={() => setFactsOpen(open => !open)} positionRef={factsPosition}>
+    <DesktopInspector {...inspectorProps} title={title}>
       <section className="ee-overview">
         <h2>Overview</h2>
         {statsGrid}
@@ -2967,7 +2972,7 @@ export default function EntityExplorer({
       {/* Immersive Hero. First child, with the bar its first child: the
           skeleton's position, which keeps an open Privacy popover mounted
           across the swap. */}
-      <div className="explorer-hero">
+      <div className="explorer-hero" data-arriving={isArriving ? (seedName && seedName === entityDisplayName ? 'named' : '') : undefined}>
         
         {/* Every page keeps its actions in the bar, across from the way
             back, and leaves the header below to the entity itself. Opened
@@ -3137,7 +3142,7 @@ export default function EntityExplorer({
           {!desktop && entitySheet}
           </div>
 
-          
+          {isArriving && headerSkeleton}
 
         </div>
         
@@ -3146,7 +3151,7 @@ export default function EntityExplorer({
       {desktopInspector}
 
       {/* Sticky Toolbar Wrapper */}
-      <div className="explorer-toolbar-wrapper" ref={listToolbarRef}>
+      <div className="explorer-toolbar-wrapper" ref={listToolbarRef} data-arriving={isArriving ? '' : undefined}>
         <div className="explorer-toolbar explorer-toolbar--list">
           {desktop && listTabs}
           {/* A visitor sees the search — it is part of what an account opens —
@@ -3239,6 +3244,7 @@ export default function EntityExplorer({
           )}
           {!desktop && listTabs}
           </div>
+          {isArriving && toolbarSkeleton}
         </div>
 
       <div className="explorer-content" ref={listContent}
@@ -3277,9 +3283,7 @@ export default function EntityExplorer({
                 </ArrivingPaperRow>
               ))}
 
-              {isLoadingPapers && !isFetchingMore && [1, 2, 3, 4, 5].map((n) => (
-                  <ExplorerSkeletonRow key={`skeleton-${n}`} />
-                ))}
+              {isLoadingPapers && !isFetchingMore && <ExplorerSkeletonRows key="skeleton" />}
 
 
               {/* Infinite Scroll Sentinel — once every row of this page is in.

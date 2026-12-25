@@ -43,7 +43,8 @@
   &:has(.related-sheet--window[data-shell][data-open]) {
     overflow: hidden;
     /* The tabs under the graph leave the tab order once it covers them. */
-    .navbar--toolbar .navbar-inner { visibility: hidden; transition: visibility 0s var(--page-enter-ms); }
+    .navbar--toolbar .navbar-inner { visibility: hidden; }
+    &:has(.related-sheet--window[data-page-layer='enter']) .navbar--toolbar .navbar-inner { transition: visibility 0s var(--page-enter-ms); }
   }
   /* A page opened from the reader covers it in place. The suspended graph
      can update a frame later, so it goes with the live reader. */
@@ -69,16 +70,19 @@
     padding-inline: var(--shell-controls, 92px) var(--caption-right);
   }
   .related-card-overlay .related-card-content {
+    grid-area: -2 / 1 / -1;
     min-height: 0;
     min-width: 0;
     animation: none;
   }
   .related-card-overlay[data-instant] .related-card-content[role='status'] { animation: fadeIn 1ms linear 320ms backwards; }
-  /* The record can arrive while the page still travels. It only fades. */
-  .related-card-overlay:not([data-instant]) .related-card-content.is-ready {
-    transition: opacity 120ms linear;
-    @starting-style { opacity: .4; }
+  /* The record can arrive while the page still travels. The wait only fades. */
+  .related-card-overlay .related-card-content[data-leaving] {
+    z-index: 1;
+    pointer-events: none;
+    animation: vanish 180ms linear forwards;
   }
+  .related-card-overlay[data-instant] .related-card-content[data-leaving] { display: none; }
 
   .pc-gallery-scrim { z-index: 12114; }
   .pc-gallery[data-slot='dialog-content'] {
