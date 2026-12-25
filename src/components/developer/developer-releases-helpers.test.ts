@@ -130,7 +130,7 @@ test('the installed Preview offers the one step that comes next', () => {
   assert.equal(updateReadout({ ...state, status: 'downloaded', availableVersion: '0.4.1' }, true).step, 'install');
   assert.deepEqual(updateReadout({ ...state, status: 'error', error: 'No space left.' }, true), { text: 'No space left.', step: 'check', busy: false });
   assert.equal(updateReadout({ ...state, status: 'available' }, false).step, null, 'a development build has nothing to update');
-  assert.deepEqual((['idle', 'available', 'downloading', 'downloaded'] as const).map(status => updateWaiting({ ...state, status })), [false, true, false, true]);
+  assert.deepEqual((['idle', 'available', 'downloading', 'downloaded'] as const).map(status => updateWaiting({ ...state, status })), [false, true, true, true]);
 });
 
 test('a failure says what happened, and a release without an answer is not called failed', () => {

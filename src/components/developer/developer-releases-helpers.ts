@@ -194,7 +194,9 @@ export const STEP_LABELS: Record<UpdateStep, string> = {
   check: 'Check for updates', download: 'Download update', install: 'Restart to update',
 };
 
-export const updateWaiting = (state: DesktopUpdaterState | null) => state?.status === 'available' || state?.status === 'downloaded';
+/** Preview downloads an update it finds by itself, so one on its way is waiting too. */
+export const updateWaiting = (state: DesktopUpdaterState | null) =>
+  state?.status === 'available' || state?.status === 'downloading' || state?.status === 'downloaded';
 
 // ── Words for failures and dates ──
 
