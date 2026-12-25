@@ -164,7 +164,7 @@ test('a text layer that cannot start gives its turn back to the next page\'s dra
 
 test('a page on screen shows its first drawing at once, before its text layer is ready', async t => {
   const { pdf, view } = await setup(t);
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.texts.length, 1));
   assert.equal(canvasOf(view.page(1)).width, 600, 'the drawing does not wait for its text');
   assert.equal(canvasOf(view.page(1)).classList.contains('is-drawn'), true);
@@ -192,7 +192,7 @@ test('loading lasts until a visible page is drawn, and its first draw does not w
 
 test('hiding the editor at zero width preserves its completed drawing and text on return', async t => {
   const { pdf, view } = await setup(t);
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.texts.length, 1));
   act(() => pdf.texts[0].finish());
   await waitFor(() => assert.ok(lineOf(view.page(1))));
@@ -208,7 +208,7 @@ test('hiding the editor at zero width preserves its completed drawing and text o
 
 test('a short reverse scroll reuses the completed page instead of clearing it', async t => {
   const { pdf, view } = await setup(t);
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.texts.length, 1));
   act(() => pdf.texts[0].finish());
   await waitFor(() => assert.ok(lineOf(view.page(1))));
@@ -314,11 +314,11 @@ test('returning to a cached drawing clears loading even when both pages finished
   view.near(2);
   view.state.scrollTop = 810;
   fireEvent.scroll(root);
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.drawings.length, 2));
   view.state.scrollTop = 0;
   fireEvent.scroll(root);
-  act(() => pdf.drawings[1].finish());
+  await act(async () => { pdf.drawings[1].finish(); });
   await waitFor(() => assert.equal(pdf.texts.length, 1));
   act(() => pdf.texts[0].finish());
   await waitFor(() => assert.equal(pdf.texts.length, 2));
@@ -365,7 +365,7 @@ test('paused pages start no drawing and keep only the drawing on screen, and dra
   view.near(1);
   view.near(2);
   await waitFor(() => assert.equal(pdf.drawings.length, 1));
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.drawings.length, 2));
   act(() => pdf.drawings[1].finish());
   await waitFor(() => assert.equal(pdf.texts.length, 1));
@@ -398,7 +398,7 @@ test('a new document is drawn over the pages on view, which keep their place and
   view.resize(600);
   view.near(1);
   await waitFor(() => assert.equal(pdf.drawings.length, 1));
-  act(() => pdf.drawings[0].finish());
+  await act(async () => { pdf.drawings[0].finish(); });
   await waitFor(() => assert.equal(pdf.texts.length, 1));
   act(() => pdf.texts[0].finish());
   await waitFor(() => assert.ok(lineOf(view.page(1))));

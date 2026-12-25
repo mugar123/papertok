@@ -7,7 +7,7 @@ import { Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, u
 import { useEditorReaderAnnotations } from '../../hooks/use-editor-reader-annotations.ts';
 import { placementSummary } from '../editor/reader-placement.ts';
 import { AnimatePresence, motion } from 'framer-motion';
-import { isDesktop, listen } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop, listen, platformKeys } from '../../services/desktop.ts';
 import { useNavigate } from 'react-router-dom';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
@@ -1674,8 +1674,8 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
       </div>
       {readerToolbar && hasAgent && (
         <button type="button" className="pdf-window-chat" aria-label="Toggle agent chat"
-          aria-pressed={agent.open} aria-controls={AGENT_PANEL_ID} aria-keyshortcuts="Meta+j"
-          title={agent.open ? 'Hide chat (⌘J)' : 'Open chat (⌘J)'}
+          aria-pressed={agent.open} aria-controls={AGENT_PANEL_ID} aria-keyshortcuts={platformKeys('Meta+j')}
+          title={`${agent.open ? 'Hide' : 'Open'} chat (${desktopShortcut('⌘J')})`}
           onClick={event => toggleAgent(event.detail > 0 ? 'pointer' : 'keyboard')}>
           <SidebarSimple size={16} aria-hidden="true" />
         </button>

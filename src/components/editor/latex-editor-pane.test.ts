@@ -741,6 +741,24 @@ test('saving from the keyboard confirms the file once and keeps the editor save 
   assert.equal(screen.queryByText(/^Saved main\.tex/), null);
 });
 
+test('Control finds, saves and builds in the Windows editor, and AltGr does not', async t => {
+  const { open, type, writes, builds } = await macEditor(t, { content: 'base', revision: 'r0' }, async request => ({ content: request.content, revision: 'r1' }));
+  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
+  const { editor, view } = await open();
+  type(editor, ' local');
+  const pane = screen.getByRole('region', { name: 'Editor' });
+  const press = (key: string, init: KeyboardEventInit) => act(async () => { fireEvent.keyDown(pane, { key, ...init }); });
+  await press('s', { metaKey: true });
+  await press('s', { ctrlKey: true, altKey: true, modifierAltGraph: true });
+  assert.equal(writes.length, 0);
+  await press('s', { ctrlKey: true });
+  assert.equal(writes.length, 1);
+  await press('Enter', { ctrlKey: true });
+  await waitFor(() => assert.equal(builds.length, 1));
+  await press('f', { ctrlKey: true });
+  assert.ok(view.container.querySelector('.le-find-bar'));
+});
+
 test('edits are saved on their own a moment after typing stops', async t => {
   const { open, type, writes } = await macEditor(t, { content: 'base', revision: 'r0' }, async request => ({ content: request.content, revision: 'r1' }));
   const { editor } = await open();

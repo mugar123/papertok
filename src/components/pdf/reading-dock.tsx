@@ -1,5 +1,5 @@
 import { readerContent } from './reader-content.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop, platformKeys } from '../../services/desktop.ts';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
@@ -205,7 +205,7 @@ export function ReadingDock({ title, paper, scroll, contents, menu, spoken, docu
     {/* Hidden rather than unmounted while the podcast tab covers it, so a Zotero send in flight finishes. */}
     {/* The agent chat leads the bar. A click made with the keyboard has no detail: only the pointer plays the empty chat's arrival. */}
     <div hidden={podcast}><PaperDock scroll={scroll} menu={menu} contents={contents} leading={agent && (
-      <Button variant="ghost" size="icon" className="pdf-dock-agent" aria-pressed={agent.open} aria-controls={agent.id} aria-keyshortcuts="Meta+J" aria-label="Agent chat" title={agent.open ? 'Hide agent chat (⌘J)' : 'Agent chat (⌘J)'} onClick={event => agent.onToggle(event.detail > 0)}>
+      <Button variant="ghost" size="icon" className="pdf-dock-agent" aria-pressed={agent.open} aria-controls={agent.id} aria-keyshortcuts={platformKeys('Meta+J')} aria-label="Agent chat" title={`${agent.open ? 'Hide agent chat' : 'Agent chat'} (${desktopShortcut('⌘J')})`} onClick={event => agent.onToggle(event.detail > 0)}>
         <ChatCircle size={18} weight={agent.open ? 'fill' : 'regular'} aria-hidden="true" />
       </Button>
     )}>

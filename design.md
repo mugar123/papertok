@@ -702,7 +702,7 @@ place takes the wash, a filled icon and a short yellow rule at its left edge.
 The Editor's papers, My lists and Recent papers each fold under their heading; the
 sidebar remembers the choice per account.
 A new window starts with the sidebar collapsed unless the reader explicitly
-left it open. A toggle beside the window's buttons shows or hides it (⌃⌘S); below 760px it opens over
+left it open. A toggle beside the window's buttons shows or hides it (⌃⌘S on macOS, Ctrl+B on Windows and Linux); below 760px it opens over
 the page. A click on the toggle slides the sidebar in over 240ms on the drawer
 curve and out over 200ms, and in a wide window the page moves with it; a
 second click reverses the slide midway. With reduced motion, a click fades the
