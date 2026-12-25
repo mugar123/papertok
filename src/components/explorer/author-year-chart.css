@@ -268,7 +268,7 @@
      fade in first. Two turns later the bars grow from the baseline, the oldest year first. */
   @media (prefers-reduced-motion: no-preference) {
     .ayc-bar:is(.ee-facts-list[data-arriving] *) {
-      animation: ayc-bar-grow 320ms var(--ease-out) calc(40ms + (var(--step) + 2) * 32ms + var(--i) * 16ms) backwards;
+      animation: ayc-bar-grow 320ms var(--ease-out) calc(40ms + (var(--step, 0) + 2) * 32ms + var(--i) * 16ms) backwards;
     }
   }
   &.has-selection :where(.ayc-column[aria-pressed='false']) .ayc-bar {

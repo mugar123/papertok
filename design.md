@@ -1227,7 +1227,7 @@ in a narrow plot. A new centre chosen on the map keeps the last map on view
 instead. The counts stay out of the tabs and headings until the answer
 gives them. When it lands, the placeholder rows give way as Search's do: each
 dissolves over 160ms on a 32ms step from the top, and the words under it start
-40ms later. The last delay is shared from the eighth step. The map's
+40ms later. The last delay is shared from the ninth row. The map's
 placeholders dissolve together over 160ms while its branches grow.
 
 This happens once per wait. Changing the filter, the view or the centre ends

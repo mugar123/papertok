@@ -223,7 +223,7 @@ body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #ma
   }
   body:has(#main-content > .page-transition[data-page-motion="leave"]:not([data-live="leave"])) &::after { animation-play-state: paused; }
 }
-#main-content:has(> .page-transition[data-page-motion="leave"]):not(:has(> .page-transition[data-page-motion="enter"])) > .page-transition {
+:root[data-shell='sidebar'] #main-content:has(> .page-transition[data-page-motion="leave"]):not(:has(> .page-transition[data-page-motion="enter"])) > .page-transition {
   &[data-page-motion="leave"]:not([data-over-reader]) { z-index: 2; }
   /* Its own stacked controls stay under the layers. */
   &[data-page-motion="rest"] { isolation: isolate; }

@@ -1673,10 +1673,16 @@ test('the desktop app also peeks at the journals and OpenAlex topics it has open
   });
   writeOpenAlexPersistent('entity:source:S5000000001', { id: 'https://openalex.org/S5000000001', display_name: 'Example Letters' });
   writeOpenAlexPersistent('entity:topic:T5000000001', { id: 'https://openalex.org/T5000000001', display_name: 'Example Topic' });
-  const names = () => [peekEntity('source', 'S5000000001'), peekEntity('topic', 'T5000000001'), peekEntity('topic', 'T5000000002')].map(entity => entity?.display_name);
-  assert.deepEqual(names(), [undefined, undefined, undefined], 'the web waits for getEntityById');
+  writeOpenAlexPersistent('entity:project:P5000000001', { id: 'https://openalex.org/P5000000001', display_name: 'Example Project' });
+  const names = () => [
+    peekEntity('source', 'S5000000001'),
+    peekEntity('topic', 'T5000000001'),
+    peekEntity('topic', 'T5000000002'),
+    peekEntity('project', 'P5000000001'),
+  ].map(entity => entity?.display_name);
+  assert.deepEqual(names(), [undefined, undefined, undefined, undefined], 'the web waits for getEntityById');
   Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
-  assert.deepEqual(names(), ['Example Letters', 'Example Topic', undefined]);
+  assert.deepEqual(names(), ['Example Letters', 'Example Topic', undefined, undefined]);
 });
 
 

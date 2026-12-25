@@ -1219,7 +1219,7 @@ export async function findInstitution({ rorUrl, name, aliases = [] }: { rorUrl?:
 export function peekEntity(type: 'author', id: string | undefined): OpenAlexAuthor | null;
 export function peekEntity(type: string | undefined, id: string | undefined): Entity | null;
 export function peekEntity(type: string | undefined, id: string | undefined) {
-  if (!id || (type !== 'author' && type !== 'institution' && !isDesktop())) return null;
+  if (!id || (type !== 'author' && type !== 'institution' && !(isDesktop() && (type === 'source' || type === 'topic')))) return null;
   const cleanId = String(id).includes('/') ? String(id).split('/').pop()! : String(id);
   const cached = readOpenAlexPersistent<Entity>(`entity:${type}:${cleanId}`, ENTITY_CACHE_TTL_MS);
   if (!cached || cached.stale || !cached.data) return null;
