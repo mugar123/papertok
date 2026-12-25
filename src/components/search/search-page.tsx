@@ -8,7 +8,7 @@ import type { SearchProviders, SearchSection, SearchScope as SearchScopeId, Sear
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { useActivePage } from '../../hooks/use-active-page.ts';
 import { createPortal, flushSync } from 'react-dom';
-import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
+import { isDesktop } from '../../services/desktop.ts';
 import {
   ArrowClockwise,
   BookOpenText,
@@ -726,15 +726,13 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
       ? 'OpenAlex searches paused'
       : `${outageSourceNames} did not respond`;
   const landing = !query.trim() && !isSearching;
-  // On the Mac the skeleton hands over to the answer it stood for. Results that
+  // In the desktop app the skeleton hands over to the answer it stood for. Results that
   // were never waited for (Back, or a tab already answered) are simply there, and
   // a page out of sight forgets its arrival, or coming back would play it again.
-  // Windows and Linux keep the plain skeleton: search-page.css draws this one for macOS.
-  const handsOver = desktopPlatform() === 'macos';
   const [handover, setHandover] = useState<{ pending: boolean; scope: SearchScopeId; phase: 'dissolving' | 'done' | null }>(
     { pending: searchPending, scope: activeSearchFilter, phase: null },
   );
-  if (handsOver && (handover.pending !== searchPending || handover.scope !== activeSearchFilter || (handover.phase && !present))) {
+  if (desktop && (handover.pending !== searchPending || handover.scope !== activeSearchFilter || (handover.phase && !present))) {
     setHandover({
       pending: searchPending,
       scope: activeSearchFilter,
@@ -1146,11 +1144,11 @@ function SearchView({ onSaveToList = () => {}, onOpenPdf, returnedPaper, searchS
               </EmptyState>
             )}
 
-            {handsOver && (searchPending || handover.phase === 'dissolving') && (
+            {desktop && (searchPending || handover.phase === 'dissolving') && (
               <SearchSkeleton scope={activeSearchFilter}
                 onGone={searchPending ? undefined : () => setHandover(current => ({ ...current, phase: 'done' }))} />
             )}
-            {!handsOver && searchPending && (
+            {!desktop && searchPending && (
               // Decorative: the input's own status region above already
               // announces "Searching" for assistive technology, so this
               // skeleton does not need to repeat it as a second live region.

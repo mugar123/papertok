@@ -102,7 +102,7 @@
 .ft-article a { color: var(--text-primary); text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
 .ft-article a[href^="#"] { --ft-link: var(--accent-teal); text-decoration-line: underline; text-decoration-color: color-mix(in srgb, var(--ft-link) 45%, transparent); text-decoration-thickness: 1.5px; }
 .ft-article a[data-cites] { --ft-link: var(--accent-secondary); }
-:root[data-platform='macos'] .ft-article a[data-cites] {
+:root[data-platform] .ft-article a[data-cites] {
   text-decoration-color: color-mix(in srgb, var(--ft-link) 42%, transparent);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
@@ -152,7 +152,7 @@
    full-text-article.tsx) is a scroll box: WebKit paints each scroll box apart,
    which for every short formula of a long paper made painting the text nearly
    twice as slow. */
-:root[data-platform='macos'] :not(.ft-equation-body) > .ft-math:not([data-wide]):has(> math) { overflow: visible; }
+:root[data-platform] :not(.ft-equation-body) > .ft-math:not([data-wide]):has(> math) { overflow: visible; }
 .ft-math > math { font-size: 1.09em; }
 .ft-equation .ft-math > math { font-size: 1.13em; }
 .ft-math .tml-eqn::before { content: none; }
@@ -286,8 +286,8 @@
   animation: fadeOut 900ms var(--ease-out) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-platform='macos']) .ft-article [data-landed]::before { background: color-mix(in srgb, var(--text-primary) 6%, transparent); animation: fadeOut 900ms var(--ease-out) both; }
-  :root[data-platform='macos'] .ft-article [data-landed=""]::before { background: none; }
+  :root:not([data-platform]) .ft-article [data-landed]::before { background: color-mix(in srgb, var(--text-primary) 6%, transparent); animation: fadeOut 900ms var(--ease-out) both; }
+  :root[data-platform] .ft-article [data-landed=""]::before { background: none; }
 }
 /* A passage Undo restored (reader-document-motion.ts) wears the Ink Wash over its words, like the
    landing above: still on its first painted frame, held 200ms once that frame is painted, then

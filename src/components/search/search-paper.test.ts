@@ -142,13 +142,15 @@ test('the skeleton stays over the answer until it has dissolved, and a query typ
   assert.ok(arriving());
 });
 
-test('Windows and Linux keep the plain skeleton, as the new one is only drawn for macOS', async t => {
-  t.after(() => { mockDesktop(() => null); });
-  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
-  renderSearch('?q=nature&scope=journals');
-  assert.ok(document.querySelector('.search-loading-state'));
-  assert.ok(!document.querySelector('.search-skeleton'));
-});
+for (const platform of ['windows', 'linux'] as const) {
+  test(`${platform} hands the skeleton over to the answer, as macOS does`, async t => {
+    t.after(() => { mockDesktop(() => null); });
+    Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform });
+    renderSearch('?q=nature&scope=journals');
+    assert.ok(document.querySelector('.search-skeleton'));
+    assert.ok(!document.querySelector('.search-loading-state'));
+  });
+}
 
 test('results that were never waited for are there without an arrival', async () => {
   renderSearch();

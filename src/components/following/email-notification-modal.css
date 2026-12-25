@@ -245,7 +245,7 @@
   min-height: 44px;
 }
 
-:root[data-platform='macos'] :is(.email-notification-modal,.email-notification-sheet) {
+:root[data-platform] :is(.email-notification-modal,.email-notification-sheet) {
   --mail-edge: var(--space-5);
   overflow-wrap: anywhere;
   display: flex;

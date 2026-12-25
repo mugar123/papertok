@@ -50,7 +50,7 @@
 .pdf-dock-toggle:not([data-pressed]) { color: var(--text-tertiary); }
 
 @media (hover: hover) and (pointer: fine) {
-  :root[data-platform='macos'] .pdf-dock-notes:hover {
+  :root[data-platform] .pdf-dock-notes:hover {
     background: var(--bg-secondary);
     color: var(--text-primary);
   }

@@ -325,22 +325,22 @@
 }
 
 /* Keep a drag ending inside a formula from separating a base from its exponent. */
-:root[data-platform='macos'] .katex-html {
+:root[data-platform] .katex-html {
   -webkit-user-select: all;
   user-select: all;
 }
 
 /* Give WebKit's selection the same wash in both themes. */
-:where(:root[data-platform='macos']) {
+:where(:root[data-platform]) {
   --selection-wash: color-mix(in srgb, var(--brand-yellow) 80%, transparent);
 }
 
-:root[data-platform='macos'] .pc-selection-painted {
+:root[data-platform] .pc-selection-painted {
   position: relative;
   isolation: isolate;
 }
 
-:root[data-platform='macos'] .pc-selection-painted::before {
+:root[data-platform] .pc-selection-painted::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -350,8 +350,8 @@
   clip-path: var(--abstract-selection, inset(100%));
 }
 
-:root[data-platform='macos'] .pc-selection-painted .scientific-text::selection,
-:root[data-platform='macos'] .pc-selection-painted .scientific-text *::selection {
+:root[data-platform] .pc-selection-painted .scientific-text::selection,
+:root[data-platform] .pc-selection-painted .scientific-text *::selection {
   background: transparent;
   color: var(--text-on-brand);
 }

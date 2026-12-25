@@ -322,7 +322,7 @@ html:has(.pdf-overlay[data-shell][data-open]) {
 .pdf-stage[data-arrive]::after,
 .pdf-summary::after { content: ''; position: absolute; inset: 0; z-index: 6; background: var(--bg-primary); pointer-events: none; animation: pdf-veil-out 220ms var(--ease-out) forwards; }
 /* Desktop tab motion is bounded by the Reader hook and never covers loaded content. */
-:root[data-platform='macos'] .pdf-stage[data-arrive]::after { content: none; }
+:root[data-platform] .pdf-stage[data-arrive]::after { content: none; }
 .rd-podcast > :not(.rd-podcast-drawer) { animation: pdf-view-in 220ms var(--ease-out) backwards; }
 /* Keep the same scroll box while the viewer makes its contents inert. Nesting a
    content-visibility lock around virtualized paragraphs can crash Chromium when

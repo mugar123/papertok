@@ -160,7 +160,7 @@
   .conference-group { grid-template-columns: minmax(0, 1fr); }
 }
 
-:root[data-platform='macos'] .conference-page {
+:root[data-platform] .conference-page {
   width: min(100%, 59rem);
   min-height: 100dvh;
   padding: var(--edge);
@@ -277,6 +277,6 @@
   padding-top: calc(var(--title-height) + 4px + var(--edge));
 }
 
-:root[data-platform='macos']:not([data-shell]) .conference-page {
+:root[data-platform]:not([data-shell]) .conference-page {
   padding-top: calc(var(--inset-top) + var(--edge));
 }

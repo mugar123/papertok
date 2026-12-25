@@ -15,16 +15,16 @@
    under an animated opacity is re-resolved every frame — the worst case
    for a mobile GPU. The veil alone reads as the backdrop. */
 /* Guests can start signing in from the reader's About dialog or the page over it. */
-:root[data-platform='macos'] :is(.auth-modal-backdrop, .auth-modal) { z-index: 12113; }
+:root[data-platform] :is(.auth-modal-backdrop, .auth-modal) { z-index: 12113; }
 
-:root[data-platform='macos'] .auth-modal {
+:root[data-platform] .auth-modal {
   max-height: calc(100dvh - 2 * var(--space-4));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 @media (max-height: 26rem) {
-  :root[data-platform='macos'] .auth-modal-petri { display: none; }
+  :root[data-platform] .auth-modal-petri { display: none; }
 }
 
 .auth-modal-backdrop {
@@ -125,7 +125,7 @@
   font-weight: var(--fw-semibold);
 }
 
-:root[data-platform='macos'] .auth-modal {
+:root[data-platform] .auth-modal {
   border-radius: var(--radius-xl);
   padding: var(--space-6);
   scroll-padding-block: var(--space-3);

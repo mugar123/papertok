@@ -1,6 +1,6 @@
 /* Source, files and preview keep the grid measured by column-layout.ts.
    The controls share the Reader's height and two separated surfaces. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   .le-pane {
     --le-head: 2.5rem;
     background: var(--panel);

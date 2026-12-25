@@ -2,7 +2,7 @@
 
 /* The renderer marks desktop windows before React mounts. Portals inherit the
    same scale and palette as routes, including windows outside the main shell. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   --font-body: 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-heading: var(--font-body);
   --font-serif: var(--font-body);
@@ -44,7 +44,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-:root[data-platform='macos'][data-theme='dark'] {
+:root[data-platform][data-theme='dark'] {
   --shadow-floating: 0 25px 50px rgba(0, 0, 0, 0.2), 0 12px 24px rgba(0, 0, 0, 0.16), 0 6px 12px rgba(0, 0, 0, 0.12), 0 3px 6px rgba(0, 0, 0, 0.08), 0 1.5px 3px rgba(0, 0, 0, 0.08);
   --window: var(--bg-primary);
   --panel: var(--bg-elevated);
@@ -56,19 +56,19 @@
   --link-hover: color-mix(in srgb, var(--accent-secondary) 17%, var(--panel));
 }
 
-:root[data-platform='macos'] :is(pre, code, samp, .cm-editor, .cm-content, .cm-scroller, .cm-gutters) {
+:root[data-platform] :is(pre, code, samp, .cm-editor, .cm-content, .cm-scroller, .cm-gutters) {
   font-family: var(--font-code);
 }
 
-:root[data-platform='macos'] :is(button, input, textarea, select, kbd) {
+:root[data-platform] :is(button, input, textarea, select, kbd) {
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-platform='macos'] :is(.navbar-avatar, .account-sheet-avatar, .account-menu-avatar) {
+:root[data-platform] :is(.navbar-avatar, .account-sheet-avatar, .account-menu-avatar) {
   border-radius: var(--radius-md);
 }
 
-:root[data-platform='macos'] :is(
+:root[data-platform] :is(
   .account-menu, .pc-share-menu, .pc-popup, .ui-drawer-popup,
   [data-slot='dialog-content']:where(:not(.related-sheet--window, .paper-overlay, .similar-layer, .pdf-overlay)),
   [data-slot='alert-dialog-content'],
@@ -81,7 +81,7 @@
   border-radius: var(--radius-xl);
 }
 
-:root[data-platform='macos'] :is(
+:root[data-platform] :is(
   .account-menu-item, .pc-share-menu-item, [data-slot='dropdown-menu-item'],
   [data-slot='context-menu-item'], [data-slot='select-item'], [data-slot='dropdown-menu-radio-item']
 ) {
@@ -91,17 +91,17 @@
   border-radius: var(--radius-md);
 }
 
-:root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [role='menu'], [role='listbox']) [data-highlighted] {
+:root[data-platform] :is(.account-menu, .pc-share-menu, [role='menu'], [role='listbox']) [data-highlighted] {
   background-color: var(--bg-glass-hover);
   color: var(--text-primary);
 }
 
-:root[data-platform='macos'] :is([data-slot='dialog-title'], [data-slot='alert-dialog-title']) {
+:root[data-platform] :is([data-slot='dialog-title'], [data-slot='alert-dialog-title']) {
   font: 600 1.125rem/1.35 var(--font-body);
   letter-spacing: -.025em;
 }
 
-:root[data-platform='macos'] :is([data-slot='dialog-description'], [data-slot='alert-dialog-description']) {
+:root[data-platform] :is([data-slot='dialog-description'], [data-slot='alert-dialog-description']) {
   font: var(--body);
   color: var(--text-secondary);
 }
@@ -109,7 +109,7 @@
 /* Interruptible dialogs. Escape and a quick reopen reverse the current fade
    and scale. The full-window layers, search and instant popups retain their
    own timing, including the backdrop in the same portal. */
-:root[data-platform='macos'] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
+:root[data-platform] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
   .paper-overlay, .related-card-overlay, .related-sheet--window, .similar-layer, .rd, .pdf-overlay, .sc-sheet, [data-instant]
 ))) {
   > :is([data-slot$='dialog-content'], [data-slot$='dialog-overlay']) {
@@ -134,22 +134,22 @@
   }
 }
 
-:where(:root[data-platform='macos']) :is([data-slot='input'], [data-slot='textarea']) {
+:where(:root[data-platform]) :is([data-slot='input'], [data-slot='textarea']) {
   background: var(--bg-primary);
   border-radius: var(--radius-md);
   font-size: .8125rem;
 }
 
-:where(:root[data-platform='macos']) [data-slot='button'] {
+:where(:root[data-platform]) [data-slot='button'] {
   border-radius: var(--radius-md);
   letter-spacing: -.005em;
 }
 
-:root[data-platform='macos'] :is(.follow-toggle[aria-pressed], .follow-toggle[data-pressed]) {
+:root[data-platform] :is(.follow-toggle[aria-pressed], .follow-toggle[data-pressed]) {
   color: var(--ink-follow);
 }
 
-:root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle {
+:root[data-platform] :is(.search-section,.ehc-actions) .follow-toggle {
   order: 1;
   width: auto;
   min-width: 6.5rem;
@@ -163,24 +163,24 @@
   border-radius: var(--radius-md);
 }
 
-:root[data-platform='macos'] .follow-toggle[aria-pressed='true'] {
+:root[data-platform] .follow-toggle[aria-pressed='true'] {
   color: var(--text-secondary);
   background: var(--bg-glass);
   box-shadow: inset 0 0 0 1px var(--border-default);
 }
 
-:root[data-platform='macos'] :is(.search-section,.ehc-actions,.pc-about) .follow-toggle[aria-pressed='true'] {
+:root[data-platform] :is(.search-section,.ehc-actions,.pc-about) .follow-toggle[aria-pressed='true'] {
   color: var(--text-secondary);
   background: var(--bg-glass);
 }
 
-:root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle-icon svg {
+:root[data-platform] :is(.search-section,.ehc-actions) .follow-toggle-icon svg {
   width: 1.0625rem;
   height: 1.0625rem;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :root[data-platform='macos'] :is(.search-section,.ehc-actions) .follow-toggle[aria-pressed='false']:hover {
+  :root[data-platform] :is(.search-section,.ehc-actions) .follow-toggle[aria-pressed='false']:hover {
     background: color-mix(in srgb, var(--accent-success) 18%, var(--panel));
     color: color-mix(in srgb, var(--accent-success) 70%, var(--text-primary));
   }
@@ -188,7 +188,7 @@
 
 /* The same action in a profile, a result, a paper or Settings. Keep the
    target stationary and the semantic pressed state independent of hover. */
-:root[data-platform='macos'] :is(.follow-toggle[aria-pressed='true'],.sc-follow.is-following,.following-settings-unfollow)[data-unfollow-preview] {
+:root[data-platform] :is(.follow-toggle[aria-pressed='true'],.sc-follow.is-following,.following-settings-unfollow)[data-unfollow-preview] {
   background: var(--tint-red-bg);
   color: var(--tint-red-fg);
   border-color: transparent;
@@ -197,7 +197,7 @@
 
 /* Use the measured Base UI indicator as a neutral, sliding segment.
    Keyboard activation and roving focus stay with the original tab list. */
-:root[data-platform='macos'] [data-slot='tabs-list'][data-variant] {
+:root[data-platform] [data-slot='tabs-list'][data-variant] {
   isolation: isolate;
   max-width: 100%;
   gap: 2px;
@@ -231,7 +231,7 @@
 }
 
 /* Two equal options can slide without measuring the label widths. */
-:root[data-platform='macos'] :is(.graph-views, .ml-toggle, .pc-record-cite [data-slot='toggle-group']) {
+:root[data-platform] :is(.graph-views, .ml-toggle, .pc-record-cite [data-slot='toggle-group']) {
   position: relative;
   isolation: isolate;
   padding: 2px;
@@ -254,21 +254,21 @@
   }
 }
 
-:root[data-platform='macos'] .empty-state {
+:root[data-platform] .empty-state {
   .empty-state-art--icon { border: var(--seam); color: var(--text-secondary); background: var(--row); }
   .empty-state-art:not(.empty-state-art--icon) > svg { width: 4.5rem; height: 4.5rem; }
   .empty-state-title { font: var(--title); letter-spacing: -.02em; }
   .empty-state-body { font: var(--body); }
 }
 
-:root[data-platform='macos'] :is(.orcid-callback, .zotero-callback, .institution-verification) {
+:root[data-platform] :is(.orcid-callback, .zotero-callback, .institution-verification) {
   width: 100%;
   padding: calc(var(--inset-top) + var(--space-4)) var(--space-4) var(--space-4);
   background-color: var(--panel);
   .empty-state-actions :is(a, button) { font: var(--control); min-height: 34px; border-radius: var(--radius-md); }
 }
 
-:root[data-platform='macos'] .privacy-popover {
+:root[data-platform] .privacy-popover {
   gap: var(--space-2);
   .privacy-popover-title { font: var(--section); }
   .privacy-popover-lede, .privacy-popover-status { font: var(--caption); }
@@ -277,7 +277,7 @@
 
 /* Base UI portals live outside the triggering control's focus subtree.
    Match the input that opened or dismissed them, even after focus moves. */
-:root[data-platform='macos'][data-keyboard] :is(
+:root[data-platform][data-keyboard] :is(
   [role='menu'], [data-slot='select-content'], [data-slot='popover-content'],
   [data-slot='tooltip-content'],
   .ui-drawer-popup, .ui-drawer-backdrop, .rd-podcast-body, .rd-podcast-drawer,
@@ -293,24 +293,24 @@
   animation-delay: 0s;
 }
 
-:root[data-platform='macos'][data-keyboard] [data-slot='button']:active {
+:root[data-platform][data-keyboard] [data-slot='button']:active {
   scale: none;
   transition: none;
 }
 
-:root[data-platform='macos'][data-keyboard] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
+:root[data-platform][data-keyboard] :is([data-slot='dialog-portal'], [data-slot='alert-dialog-portal']):not(:has(> :is(
   .paper-overlay, .related-card-overlay, .related-sheet--window, .similar-layer, .rd, .pdf-overlay
 ))) > :is([data-slot$='dialog-content'], [data-slot$='dialog-overlay']) {
   transition: none;
   animation: none;
 }
 
-:root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'])[data-ending-style] {
+:root[data-platform] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'])[data-ending-style] {
   transition-duration: 100ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-platform='macos'] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='tooltip-content']) {
+  :root[data-platform] :is(.account-menu, .pc-share-menu, [data-slot='dropdown-menu-content'], [data-slot='select-content'], [data-slot='tooltip-content']) {
     transition: opacity 150ms var(--ease-out);
     &:is([data-starting-style], [data-ending-style]) { transform: none; scale: none; }
     &[data-ending-style] { transition-duration: 100ms; }
