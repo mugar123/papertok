@@ -506,7 +506,7 @@ export async function loadRouteAnnouncer() {
 export async function loadPageTransition() {
   const { modules: [page, navigation, arrival], close } = await loadModules<[
     { default: Component<{ children?: ReactNode; overReader?: boolean }> },
-    { PageTransitionCustomProvider: Context<{ direction: number; lateral: boolean; historyDirection: number; still?: boolean }>['Provider'] },
+    { PageTransitionCustomProvider: Context<{ direction: number; lateral: boolean; historyDirection: number; still?: boolean; exploration?: boolean }>['Provider'] },
     { useAfterPageArrival: () => () => Promise<void> | null },
   ]>('/src/components/layout/page-transition.tsx', '/src/hooks/use-page-transition-custom.ts', '/src/hooks/use-page-arrival.ts');
   return { PageTransition: page.default, ...navigation, ...arrival, close };

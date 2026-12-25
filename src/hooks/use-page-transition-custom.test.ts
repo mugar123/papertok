@@ -63,3 +63,33 @@ test('a chat link covers the reader in either tab direction, but clicking a feed
     assert.deepEqual(visits.at(-1), { direction: tabDirection, lateral: true, historyDirection: 1, exploration: false });
   }
 });
+
+test('every page a reader link opens moves like one opened from the feed, on the way in and on Back', t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { cleanup(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const visits: ReturnType<typeof usePageTransitionCustom>[] = [];
+  let go: ReturnType<typeof useNavigate> = unused;
+  function Visit() {
+    go = useNavigate();
+    visits.push(usePageTransitionCustom());
+    return null;
+  }
+  render(createElement(MemoryRouter, { initialEntries: ['/feed'] },
+    createElement(CustomFeedsContext.Provider, { value: feeds }, createElement(Visit))));
+  act(() => { void go('/explorer/author/A1'); });
+  const opened = visits.at(-1);
+  act(() => { void go(-1); });
+  const left = visits.at(-1);
+  assert.deepEqual([opened?.exploration, left?.exploration], [true, true]);
+  for (const [path, state] of [
+    ['/explorer/author/A1', { fromReader: true }],
+    ['/paper/cited', { fromReader: true }],
+    ['/search', { fromReader: true, focusSearch: true }],
+    ['/lists/saved', { fromReader: true }],
+  ] as const) {
+    act(() => { void go(path, { state }); });
+    assert.deepEqual(visits.at(-1), opened, `${path} opens with the feed's motion`);
+    act(() => { void go(-1); });
+    assert.deepEqual(visits.at(-1), left, `Back from ${path} has the feed's motion`);
+  }
+});

@@ -4,7 +4,6 @@ import { useLocation } from 'react-router-dom';
 import { usePresence, usePresenceData } from 'framer-motion';
 import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { PageArrivalProvider, PageLeavingProvider } from '../../hooks/use-page-arrival.ts';
-import { isDesktop } from '../../services/desktop.ts';
 import RouteFallback from './route-fallback.tsx';
 import { EXIT_SAFETY_MS, isArrivalMotion, isLeavingMotion, pageMotionFor } from './page-motion.ts';
 import { startOnFirstFrame } from '../../utils/start-on-first-frame.ts';
@@ -93,7 +92,7 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Routes retains the outgoing location during exit. A replace while this
   // page is present must use its new key when saving the scroll position.
-  const { key: locationKey, state } = useLocation();
+  const { key: locationKey } = useLocation();
   // The window scroll this page had, kept while it is present. Read at the
   // moment it leaves it would already be the value the browser restored on a
   // popstate, and a page that left at 800px would jump to its top for its
@@ -291,7 +290,7 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
       }
     };
     // Back during Mac exploration is one animation (page-transition.css).
-    if (event.animationName === 'pageLeaveOverReader' || event.animationName === 'pageReturnToReader') {
+    if (event.animationName === 'pageLeaveOverReader') {
       done();
       return;
     }
@@ -333,7 +332,6 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
       ref={rootRef}
       className="page-transition"
       data-over-reader={overReader || undefined}
-      data-reader-link={(overReader || (isDesktop() && state?.fromAgent === true)) || undefined}
       data-exploration={exploration || undefined}
       data-nav-direction={present ? direction : arrivedWith}
       data-nav-lateral={(present ? lateral : arrivedLateral) || undefined}
