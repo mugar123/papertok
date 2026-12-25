@@ -1,5 +1,6 @@
 import type { Ref } from 'react';
 import { ChatCircle } from '@phosphor-icons/react';
+import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 
 /** The reader's own agent, as the viewer hands it to a view that hides the reading dock. */
@@ -17,7 +18,7 @@ export type AgentToggle = {
  */
 export function AgentChatButton({ agent, ref }: { agent: AgentToggle; ref?: Ref<HTMLButtonElement> }) {
   return (
-    <Button ref={ref} variant="ghost" size="icon-sm" aria-pressed={agent.open} aria-controls={agent.id} aria-keyshortcuts="Meta+J" aria-label="Agent chat" title={agent.open ? 'Hide agent chat (⌘J)' : 'Agent chat (⌘J)'} onClick={event => agent.onToggle(event.detail > 0)}>
+    <Button ref={ref} variant="ghost" size="icon-sm" aria-pressed={agent.open} aria-controls={agent.id} aria-keyshortcuts={platformKeys('Meta+J')} aria-label="Agent chat" title={`${agent.open ? 'Hide agent chat' : 'Agent chat'} (${desktopShortcut('⌘J')})`} onClick={event => agent.onToggle(event.detail > 0)}>
       {/* A press made with the keyboard has no detail: only the pointer plays the chat's arrival. */}
       <ChatCircle size={18} weight={agent.open ? 'fill' : 'regular'} aria-hidden="true" />
     </Button>

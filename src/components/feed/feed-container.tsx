@@ -47,6 +47,7 @@ import { useFeed } from '../../context/feed-context.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
 import { toast } from 'sonner';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
+import { desktopShortcut, platformKeys, primaryModifier } from '../../services/desktop.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 
 import useQuickSave from '../../hooks/use-quick-save.ts';
@@ -986,7 +987,7 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
   useEffect(() => {
     if (!refreshShortcut) return undefined;
     const onKey = (event: KeyboardEvent) => {
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'r') return;
+      if (!primaryModifier(event) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'r') return;
       const feed = feedRef.current;
       if (event.defaultPrevented || !feed || modalOverFeed(feed) || document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]')) return;
       event.preventDefault();
@@ -1550,8 +1551,8 @@ export default function FeedContainer({ onOpenPdf, onSaveToList, source = null, 
       type="button"
       ref={refreshPillRef}
       className={`feed-refresh${toolbarSlot ? ' feed-refresh--toolbar navbar-toolbar-btn' : ''}${refreshPillHover || isRefreshing || refreshEnd ? ' is-visible' : ''}${isRefreshing ? ' is-refreshing' : ''}`}
-      title={toolbarSlot ? 'Refresh (⌘R)' : undefined}
-      aria-keyshortcuts={toolbarSlot ? 'Meta+R' : undefined}
+      title={toolbarSlot ? `Refresh (${desktopShortcut('⌘R')})` : undefined}
+      aria-keyshortcuts={toolbarSlot ? platformKeys('Meta+R') : undefined}
       onClick={handleRefreshPill}
       onFocus={(event) => setRefreshPillFocused(event.currentTarget.matches(':focus-visible'))}
       onBlur={() => setRefreshPillFocused(false)}

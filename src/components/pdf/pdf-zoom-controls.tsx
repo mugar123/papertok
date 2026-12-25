@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ContextMenuItem } from '../ui/context-menu.tsx';
 import { ArrowsOutLineHorizontal, Minus, Plus } from '@phosphor-icons/react';
+import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { usePdfZoomFactor, usePdfZoomSettled, type PdfZoom } from '../../hooks/use-pdf-zoom.ts';
 import { PDF_ZOOM_MAX, PDF_ZOOM_MIN } from '../../utils/reader-preferences.ts';
@@ -55,15 +56,15 @@ export function PdfZoomControls({ zoom, compact = false, focusAfter }: {
     <div ref={group} className="pdf-zoom" role="group" aria-label="PDF zoom" data-compact={compact || undefined}>
       {/* A button that disables itself under the focus keeps it. */}
       <Button variant="ghost" size={compact ? 'icon-sm' : 'icon'} onClick={() => zoom.zoomOut()}
-        disabled={factor <= PDF_ZOOM_MIN} focusableWhenDisabled aria-keyshortcuts="Meta+-" aria-label="Zoom out" title="Zoom out (⌘−)">
+        disabled={factor <= PDF_ZOOM_MIN} focusableWhenDisabled aria-keyshortcuts={platformKeys('Meta+-')} aria-label="Zoom out" title={`Zoom out (${desktopShortcut('⌘−')})`}>
         <Minus size={compact ? 15 : 18} aria-hidden="true" />
       </Button>
       <Button variant="ghost" size={compact ? 'sm' : 'default'} className="pdf-zoom-value" onClick={() => zoom.fit()}
-        aria-keyshortcuts="Meta+0" aria-label={`${percent}%, fit to width`} title="Fit to width (⌘0)">
+        aria-keyshortcuts={platformKeys('Meta+0')} aria-label={`${percent}%, fit to width`} title={`Fit to width (${desktopShortcut('⌘0')})`}>
         {percent}%
       </Button>
       <Button variant="ghost" size={compact ? 'icon-sm' : 'icon'} onClick={() => zoom.zoomIn()}
-        disabled={factor >= PDF_ZOOM_MAX} focusableWhenDisabled aria-keyshortcuts="Meta+=" aria-label="Zoom in" title="Zoom in (⌘+)">
+        disabled={factor >= PDF_ZOOM_MAX} focusableWhenDisabled aria-keyshortcuts={platformKeys('Meta+=')} aria-label="Zoom in" title={`Zoom in (${desktopShortcut('⌘+')})`}>
         <Plus size={compact ? 15 : 18} aria-hidden="true" />
       </Button>
       <span className="visually-hidden" role="status">{heard.changed ? `Zoom ${Math.round(heard.settled * 100)}%` : ''}</span>

@@ -4,7 +4,7 @@ import { FolderOpen, MagnifyingGlass, PencilSimpleLine, X } from '@phosphor-icon
 import type { Paper } from '../../models/paper.ts';
 import { editorLibrary } from '../../services/editor-library.ts';
 import { useAuth } from '../../context/auth-context.tsx';
-import { desktopShortcut, showInFileManagerLabel, thisComputer } from '../../services/desktop.ts';
+import { desktopShortcut, platformKeys, primaryModifier, showInFileManagerLabel, thisComputer } from '../../services/desktop.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { dayKey, dayLabel } from '../../utils/day-label.ts';
 import { PaperListRow } from '../lists/list-row.tsx';
@@ -78,7 +78,7 @@ export function EditorProjectsList({ state, slow, locale, onOpen, onReveal, onRe
   useEffect(() => {
     if (!present) return;
     function find(event: KeyboardEvent) {
-      if (!search.current || event.defaultPrevented || event.isComposing || !event.metaKey || event.shiftKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'f') return;
+      if (!search.current || event.defaultPrevented || event.isComposing || !primaryModifier(event) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'f') return;
       if (search.current.closest('[inert], [aria-hidden="true"]') || document.querySelector('[aria-modal="true"], .pdf-overlay[data-open], [role="menu"], [role="listbox"]')) return;
       event.preventDefault();
       search.current.focus();
@@ -130,7 +130,7 @@ export function EditorProjectsList({ state, slow, locale, onOpen, onReveal, onRe
             type="search"
             className="edp-search"
             placeholder="Search titles and authors"
-            aria-keyshortcuts="Meta+f"
+            aria-keyshortcuts={platformKeys('Meta+f')}
             autoComplete="off"
             spellCheck={false}
             value={query}

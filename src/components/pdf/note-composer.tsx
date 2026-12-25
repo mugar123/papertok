@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { Sigma } from '@phosphor-icons/react';
+import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { MAX_NOTE_LENGTH } from '../../services/user-highlight-service.ts';
 import { getKatex, loadKatex } from '../../utils/katex-loader.ts';
 import { splitLatexText } from '../../utils/latex.ts';
@@ -110,7 +111,8 @@ export function NoteComposer({ drafts, id, passage, savedNote, busy = false, too
       onClose();
       return;
     }
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    // AltGr reports Control on Windows and must not save.
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.getModifierState('AltGraph')) {
       submit(event);
       return;
     }
@@ -171,9 +173,9 @@ export function NoteComposer({ drafts, id, passage, savedNote, busy = false, too
       <div className="vn-compose-bar">
         {draft.length >= COUNT_FROM && <span className="vn-compose-count">{draft.length}/{MAX_NOTE_LENGTH}</span>}
         <Button type="button" variant="ghost" size="sm" onClick={() => { drafts.cancel(id); onClose(); }}>Cancel</Button>
-        <Button type="submit" size="sm" disabled={disabled} aria-keyshortcuts="Meta+Enter" title="Save (⌘↩)">
+        <Button type="submit" size="sm" disabled={disabled} aria-keyshortcuts={platformKeys('Meta+Enter')} title={`Save (${desktopShortcut('⌘↩')})`}>
           {removes ? 'Remove note' : marks ? 'Highlight' : savedNote ? 'Save' : 'Save note'}
-          <kbd aria-hidden="true">⌘↩</kbd>
+          <kbd aria-hidden="true">{desktopShortcut('⌘↩')}</kbd>
         </Button>
       </div>
     </form>

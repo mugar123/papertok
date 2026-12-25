@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { openSearchPanel, SearchQuery, searchPanelOpen } from '@codemirror/search';
 import { loadLatexSourceEditor } from '../../../tests/dom/component-modules.ts';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
 
 const TEXT = '\\section{Preparación}\nSee \\ref{Preparación} and preparación.\n\\label{prep} {Preparación}';
 
@@ -135,6 +136,22 @@ test('replace waits behind its toggle, then replaces one match with Enter and th
   assert.equal(count(), 'No matches');
   assert.equal(edits.at(-1), editor.state.doc.toString());
   assert.equal(button('Replace all').getAttribute('aria-disabled'), 'true');
+});
+
+test('Ctrl+Alt+Enter replaces every match in the Windows app, and AltGr+Enter only one', async t => {
+  mockDesktop(() => null);
+  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { editor, field, button, count, open, type, press } = await editorWithFind(t, { text: 'one one one one' });
+  open();
+  act(() => { fireEvent.click(button('Toggle replace')); });
+  type('Find', 'one');
+  type('Replace with', 'two');
+  press(field('Find'), 'Enter');
+  press(field('Replace with'), 'Enter', { ctrlKey: true, altKey: true, modifierAltGraph: true });
+  assert.equal(count(), '1 of 3');
+  press(field('Replace with'), 'Enter', { ctrlKey: true, altKey: true });
+  assert.equal(editor.state.doc.toString(), 'two two two two');
 });
 
 test('Mod-Alt-f opens the bar with the caret in the replace field', async t => {

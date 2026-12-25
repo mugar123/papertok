@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom';
 import { ArrowSquareOut, FolderOpen } from '@phosphor-icons/react';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { showInFileManagerLabel } from '../../services/desktop.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, platformKeys } from '../../services/desktop.ts';
 import { getAbsoluteShareUrl, getPublicPaperUrl } from '../../utils/public-navigation.ts';
 import { copyText } from '../../utils/clipboard.ts';
 import { confirmCopy, toastError } from '../ui/toast.ts';
@@ -91,7 +91,7 @@ export function ListRow({ meta, metaPlaceholder, title, titleLang, menuPaper, me
           <button
             type="button"
             className="list-row-title-btn"
-            aria-keyshortcuts={titleKeys}
+            aria-keyshortcuts={platformKeys(titleKeys)}
             onKeyDown={titlePaper ? event => {
               const title = event.currentTarget;
               runPaperShortcut(event.nativeEvent, title, { open: () => title.click(), link: copyLink, doi: doiCommand(titlePaper.doi), organize: onOrganize });

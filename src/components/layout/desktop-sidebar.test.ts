@@ -109,6 +109,35 @@ test('the sidebar shows library counts and remembers the choice to expand it acr
   assert.equal(screen.getByRole('button', { name: 'Show sidebar' }).getAttribute('aria-expanded'), 'false');
 });
 
+test('the sidebar toggles with Control+Command+S on macOS and Ctrl+B on Windows', async t => {
+  mockDesktop(() => {});
+  const app = await loadDesktopSidebar();
+  t.after(async () => {
+    cleanup();
+    localStorage.removeItem('papertok_sidebar_collapsed');
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await app.close();
+  });
+  const macKeys = { key: 's', ctrlKey: true, metaKey: true };
+  const windowsKeys = { key: 'b', ctrlKey: true };
+  for (const { platform, keys, others, announced, hint } of [
+    { platform: 'macos', keys: macKeys, others: [windowsKeys, { key: 'b', metaKey: true }], announced: 'Control+Meta+S', hint: '⌃⌘S' },
+    { platform: 'windows', keys: windowsKeys, others: [macKeys, { key: 's', ctrlKey: true }, { key: 'b', metaKey: true }], announced: 'Control+B', hint: 'Ctrl+B' },
+  ]) {
+    Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform });
+    localStorage.setItem('papertok_sidebar_collapsed', '0');
+    render(createElement(app.CustomFeedsContext, { value: { feeds: [], status: 'ready' } }, sidebar(app)));
+    const toggle = screen.getByRole('button', { name: 'Hide sidebar' });
+    assert.equal(toggle.title, `Hide sidebar (${hint})`);
+    assert.equal(toggle.getAttribute('aria-keyshortcuts'), announced);
+    for (const other of others) fireEvent.keyDown(window, other);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(fireEvent.keyDown(window, keys), false);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    cleanup();
+  }
+});
+
 test('My lists and Recent papers fold on their own, and stay folded the next time', async t => {
   mockDesktop(() => {});
   const app = await loadDesktopSidebar();

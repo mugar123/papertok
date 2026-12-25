@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import type { DesktopUpdaterState } from '../../src/types/desktop.d.ts';
 import { feedError, feedHeaders, parseManifest, releaseFile, updateFeed, type Release, type UpdateEngine } from './update-feed.ts';
@@ -6,7 +7,7 @@ import { desktopUpdater } from './updater.ts';
 
 // electron-updater loads the electron package, which downloads its binary unless it is told where to find one.
 process.env.ELECTRON_OVERRIDE_DIST_PATH ??= '.';
-const { feedProvider } = await import('./package-updater.ts');
+const { feedProvider, packageUpdater } = await import('./package-updater.ts');
 
 const sha512 = Buffer.alloc(64, 7).toString('base64');
 const files = ['PaperTok-0.2.0-mac-arm64.zip', 'PaperTok-0.2.0-mac-x64.zip', 'PaperTok-0.2.0-mac-arm64.dmg', 'PaperTok-0.2.0-linux-x86_64.AppImage'];
@@ -80,6 +81,31 @@ test('the Windows and Linux feed sends the session but no install identifier', a
   assert.equal((await provider.getLatestVersion()).version, '0.2.0');
   assert.equal(found?.version, '0.2.0');
   assert.deepEqual(requests, [{ path: '/desktop/preview/manifest/linux', headers: { Authorization: 'Bearer token' } }]);
+});
+
+test('a copy that cannot update itself names the download for its system', async t => {
+  const require = createRequire(import.meta.url);
+  require('electron');
+  const electron = require.cache[require.resolve('electron')]!;
+  const original: unknown = electron.exports;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const appImage = process.env.APPIMAGE;
+  t.after(() => {
+    electron.exports = original;
+    Object.defineProperty(process, 'platform', platform);
+    if (appImage !== undefined) process.env.APPIMAGE = appImage;
+  });
+  // electron-updater reports no result for an unpackaged app, or on Linux for one outside an AppImage.
+  electron.exports = { app: { isPackaged: false, getVersion: () => '0.1.0' } };
+  delete process.env.APPIMAGE;
+  for (const [name, message] of [
+    ['win32', 'This copy of PaperTok cannot update itself. Use the installer from papertok.app.'],
+    ['linux', 'This copy of PaperTok cannot update itself. Use the AppImage from papertok.app.'],
+  ] as const) {
+    Object.defineProperty(process, 'platform', { ...platform, value: name });
+    const engine = packageUpdater(updateFeed('stable', name, 'x64', 'https://api.example'), 'x64');
+    await assert.rejects(engine.check({}), { message });
+  }
 });
 
 function setup(engine: Partial<UpdateEngine>, channel: 'stable' | 'preview' = 'preview') {

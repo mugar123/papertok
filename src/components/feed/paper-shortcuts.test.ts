@@ -78,3 +78,19 @@ test('a portalled card stops taking commands as soon as its route starts leaving
   assert.ok(organize(document.body));
   assert.deepEqual(calls, ['organize']);
 });
+
+test('in the Windows app a paper command runs with Ctrl+Shift+S and not with Meta+Shift+S', t => {
+  const { root, calls } = papers(t);
+  Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform: 'windows' });
+  function Card() {
+    const ref = useRef<HTMLElement>(null);
+    usePaperShortcuts(ref, true, { organize: () => { calls.push('organize'); } });
+    return createElement('article', { ref });
+  }
+  const view = render(createElement(Card), { container: root });
+  t.after(() => view.unmount());
+  assert.equal(fireEvent.keyDown(document.body, { key: 'S', metaKey: true, shiftKey: true }), true);
+  assert.deepEqual(calls, []);
+  assert.equal(fireEvent.keyDown(document.body, { key: 'S', ctrlKey: true, shiftKey: true }), false);
+  assert.deepEqual(calls, ['organize']);
+});

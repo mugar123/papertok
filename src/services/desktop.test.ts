@@ -5,6 +5,8 @@ import {
   desktopPlatform,
   desktopShortcut,
   fileManagerName,
+  platformKeys,
+  primaryModifier,
   showInFileManagerLabel,
   showProjectInFileManagerLabel,
   thisComputer,
@@ -68,4 +70,44 @@ test('desktop platform copy adapts between macOS, Windows and Linux', () => {
     assert.equal(trashName(), 'Trash');
     assert.equal(desktopShortcut('⌘J'), 'Ctrl+J');
   });
+});
+
+function held(...modifiers: string[]) {
+  return {
+    metaKey: modifiers.includes('Meta'),
+    ctrlKey: modifiers.includes('Control'),
+    getModifierState: (key: string) => modifiers.includes(key),
+  };
+}
+
+test('the command modifier is Command on macOS and the web, and Control on Windows and Linux', () => {
+  const read = () => ({
+    meta: primaryModifier(held('Meta')),
+    control: primaryModifier(held('Control')),
+    both: primaryModifier(held('Meta', 'Control')),
+    none: primaryModifier(held()),
+  });
+  const command = { meta: true, control: false, both: false, none: false };
+  const control = { meta: false, control: true, both: false, none: false };
+  assert.deepEqual(read(), command);
+  withDesktopPlatform('macos', () => assert.deepEqual(read(), command));
+  for (const platform of ['windows', 'linux'] as const) {
+    withDesktopPlatform(platform, () => {
+      assert.deepEqual(read(), control, platform);
+      assert.equal(primaryModifier(held('Control', 'Alt')), true, platform);
+      assert.equal(primaryModifier(held('Control', 'Alt', 'AltGraph')), false, platform);
+    });
+  }
+});
+
+test('announced shortcuts name Control on Windows and Linux and stay as written elsewhere', () => {
+  const shortcuts = ['Meta+O', 'Shift+Meta+R', 'Alt+Meta+C', 'Enter Meta+Alt+Enter', 'Shift+F10', undefined];
+  const read = () => shortcuts.map(keys => platformKeys(keys));
+  const unchanged = ['Meta+O', 'Shift+Meta+R', 'Alt+Meta+C', 'Enter Meta+Alt+Enter', 'Shift+F10', undefined];
+  assert.deepEqual(read(), unchanged);
+  withDesktopPlatform('macos', () => assert.deepEqual(read(), unchanged));
+  for (const platform of ['windows', 'linux'] as const) {
+    withDesktopPlatform(platform, () => assert.deepEqual(read(),
+      ['Control+O', 'Control+Shift+R', 'Control+Alt+C', 'Enter Control+Alt+Enter', 'Shift+F10', undefined], platform));
+  }
 });
