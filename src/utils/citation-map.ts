@@ -56,7 +56,10 @@ export const CITATION_MAP_GEOMETRY = {
   roomyDecade: 220,
 };
 
-export const DESKTOP_CITATION_MAP = { maxZoomX: 10, maxZoomY: 8, step: 1.6 };
+/** `maxFrameZoom` is how far a filter may bring the camera in. Papers published
+    beside the centre span almost nothing, and framing them edge to edge leaves
+    the view without a second year to read them against. */
+export const DESKTOP_CITATION_MAP = { maxZoomX: 10, maxZoomY: 8, maxFrameZoom: 4, step: 1.6 };
 
 export interface CitationMapZoom { x: number; y: number }
 
@@ -163,9 +166,20 @@ export function clampCitationMapView(view: CitationMapView, viewport: { width: n
 }
 
 /**
+ * How far the centre of the view has travelled between two zooms, as a
+ * fraction, once the plot's stretch has gone from `from` to `to` pixels and is
+ * `now`. The edges of the view move evenly between their two ends, so whatever
+ * both views show never leaves the screen on the way. A centre that moves
+ * evenly instead throws the target out of view while the scale catches up.
+ */
+export function citationMapTravel(from: number, to: number, now: number, progress: number) {
+  return Math.abs(to / from - 1) < 1e-3 ? progress : (1 / from - 1 / now) / (1 / from - 1 / to);
+}
+
+/**
  * The view that frames a set of papers, given as fractions of the plot: what
  * "References" and "Citations" jump to. It keeps room at the edges for the
- * scale on the left and a label on the right.
+ * scale on the left and a label on the right, and stops at `maxFrameZoom`.
  */
 export function citationMapFrame(
   points: { x: number; y: number }[],
@@ -177,7 +191,7 @@ export function citationMapFrame(
   const ys = points.map(point => point.y);
   const fitted = (low: number, high: number, room: number, size: number, axis: 'x' | 'y') => {
     const fit = citationMapSpan(size, axis, reserve[axis]);
-    return (Math.max(room, 1) / Math.max(high - low, 1e-6) + size - fit.length) / size;
+    return Math.min(DESKTOP_CITATION_MAP.maxFrameZoom, (Math.max(room, 1) / Math.max(high - low, 1e-6) + size - fit.length) / size);
   };
   const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const { x, y } = clampCitationMapView({
@@ -268,6 +282,7 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
   mostCited = false,
   slots,
   fittedWidth,
+  only,
   geometry = CITATION_MAP_GEOMETRY,
 }: {
   width?: number; height?: number; center?: T | null; references?: T[]; citations?: T[]; geometry?: Geometry; mostCited?: boolean;
@@ -279,6 +294,9 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
       range a narrow map allows is worked out from it, so a zoom never changes
       the years the map spans. */
   fittedWidth?: number;
+  /** Stands this side of the graph alone. The scales, and so every place on
+      the map, still answer to all the papers. */
+  only?: 'reference' | 'citation';
 } = {}) {
   const ready = width > 0 && height > 0;
   // Until the neighbourhood lands there is no scale, so the centre stands at
@@ -439,7 +457,7 @@ export function buildCitationMapLayout<T extends Partial<Paper>>({
     // in rank order too, take what is left. Zooming in only moves the held
     // stars apart, so each finds its place free again, and a layout handed the
     // places it has just given out gives out the same ones.
-    const order = interleave(mappableReferences, mappableCitations);
+    const order = interleave(only === 'citation' ? [] : mappableReferences, only === 'reference' ? [] : mappableCitations);
     const queue = slots
       ? [...order.filter(entry => slots.has(keyOf(entry))), ...order.filter(entry => !slots.has(keyOf(entry)))]
       : order;

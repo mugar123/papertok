@@ -1134,7 +1134,10 @@ bar and the sidebar stay in place and usable, and Back sits in the title bar as
 it does on an author's page. The centre paper's header holds Map, List and
 BibTeX. The graph, and each paper opened from it, arrives and leaves with the
 Mac page motion; the graph's branches still grow from the centre paper once it
-has loaded. From the keyboard both open at once.
+has loaded. From the keyboard both open at once. Back from an author, a topic
+or another page opened from the graph or one of its papers slides that page off
+them: they wait under it in the order they had and brighten as it goes, without
+arriving again.
 Escape closes the sidebar if it lies over the page, then the active menu or
 details, then clears a search or leaves a group or the off-map results.
 Otherwise it returns to the card.
@@ -1151,8 +1154,12 @@ the plot, or below it in a narrow window.
 
 Map and **List** share the search, relationship filter and sort order.
 ⌘F finds a title, author, year, DOI or arXiv ID in the loaded papers. Enter
-opens the first match. References and Citations frame that side of the
-graph. The list groups the results by direction. Each section keeps its
+opens the first match. References and Citations show that side of the graph
+alone: the papers, links and groups of the other side leave the map, the
+tab order and the list. The map frames the side it shows, no closer than
+400%, on the same year and citation scales. It opens on that frame when the
+filter was chosen in List. Escape from a search or a group keeps the side.
+The list groups the results by direction. Each section keeps its
 heading in view and distinguishes loaded papers from the reported total.
 Rows compare years and citation counts on one scale across both sections.
 An unknown value reads as a dash. The row opens the paper. Its star shows
@@ -1181,6 +1188,11 @@ the fingers. The keyboard and Reduce Motion skip easing. Changing the
 window size keeps the year and citation count in the middle of the view.
 Stars keep their size. Only newly separated stars fade in during a zoom.
 
+A filter chosen with the pointer moves the view like any other pointer step.
+The side that leaves fades out over 160ms as the move begins, and new labels
+and scale figures fade in as it ends. From the keyboard or with Reduce
+Motion the filter lands at once and nothing fades.
+
 Two fingers, the arrow keys on the focused map and a mouse drag move it.
 Reduce Motion also stops the glide after a drag. Drag the window on the
 timeline to move through time or its handles to stretch time alone. On the
@@ -1190,9 +1202,40 @@ its width and Home shows every year.
 Opening List preloads the second page once the first succeeds. Scrolling
 near the end of a section loads the next one. During a search, **Load more
 connections** requests another page. If a source fails, the papers already loaded stay available
-beside Retry. Placeholder rows give way to the new papers with a short
+beside Retry.
+Placeholder rows give way to the new papers with a short
 stagger across the first few rows. With Reduce Motion the rows fade in
 without rising. Reopening a loaded list shows its rows immediately.
+
+**Load more connections** is a quiet plate, below a paper's own actions. Beside the
+map it fills the foot of the index and takes the search field's surface. In List it
+sits under the last match on the rows' surface. While a request runs the button
+keeps its place, size and focus and reads "Loading connections" with the moving
+ellipsis of work under way (`ui/working.tsx`). A page that fails beside the map
+or during a search in List leaves its reason above the button and turns that button
+into Retry, so neither the map nor the button moves. Without a search or the off-map
+filter List loads as it scrolls, and the reason and Retry stand under the table. The labels
+crossfade, 120ms out and 160ms in, and the wait starts 60ms late so a cached page
+does not flash it. From the keyboard they change at once. With Reduce Motion they
+crossfade without the blur and the ellipsis is still. When the button goes, the
+focus it held moves to the search field. From the empty state, and from Retry under
+the table, it moves to the graph's window, or to Back when the graph has its own
+header.
+
+While a paper's first connections load, the index and List show
+placeholders in the layout of their own rows, with the shimmer going down them.
+On entry the map shows grey stars with bars for their labels, or the stars alone
+in a narrow plot. A new centre chosen on the map keeps the last map on view
+instead. The counts stay out of the tabs and headings until the answer
+gives them. When it lands, the placeholder rows give way as Search's do: each
+dissolves over 160ms on a 32ms step from the top, and the words under it start
+40ms later. The last delay is shared from the ninth row. The map's
+placeholders dissolve together over 160ms while its branches grow.
+
+This happens once per wait. Changing the filter, the view or the centre ends
+it, and a graph already loaded opens on its papers. From the keyboard the
+papers replace the placeholders at once. With Reduce Motion the placeholders are
+still and fade together over 120ms, and the map's branches do not grow.
 
 The Mac **View** menu zooms the whole app. ⌃⌘= zooms in, ⌃⌘− zooms out,
 ⌃⌘0 resets the zoom and ⌃⌘2 sets it to 200%. The PDF and citation map
@@ -1377,11 +1420,20 @@ for the whole set, so the rows under it never move.
 A set comes whole, once its pictures can be painted, and the paper after the one
 on screen gets its own in advance. Until it is known whether a paper has figures,
 its authors stand in their column, so the abstract never changes its lines while
-it is read. Figures that come then fade into the place of the authors, as soon as
-the reader is not using those. A card that shows no such column gets the button
+it is read. Figures that come then take the place of the authors, as soon as the
+reader is not using those: the authors fade out where they were in 120ms,
+Overview slides down whole over `--unfold-open`, and the figures fade in above it
+in 160ms, after the first 120. With Reduce Motion the authors go at once,
+Overview changes place without the slide and the figures fade in. A card that shows no such column gets the button
 beside the actions, and has the figures in their place when it comes back. A
 paper that turns out to have none gives the column up once it is off screen. The
 skeleton is built on the card's own boxes.
+
+A paper on screen is never faded again. A page that opens with its copy enters
+once, and the providers' answer fills in what changed where it stands: a new
+abstract replaces the old one at once, and fades in only where there was none. A
+paper opened from Connections is whole under its skeleton, which dissolves over
+it in 180ms, or goes at once when it was opened from the keyboard.
 
 ### The Action Rail (signature)
 
@@ -1910,12 +1962,30 @@ text-search result is included only when its byline matches the requested author
 
 In the desktop app the facts beside an Explorer list (`explorer/desktop-inspector.tsx`) replace their
 skeleton once, with everything they will hold: figures, career, Wikipedia text, a journal's topics
-and the logos of the rows shown. The header and the list do not wait for them. The contents fade in
-over 200ms inside the cards the skeleton drew. Once the profile itself has answered, the panel waits
-up to 5 seconds for the rest and up to 1.5 more for logos alone, then opens with what it has. A
-card, a Wikipedia text or an impact score that arrives later opens its own room over 240ms (with
-Reduce Motion it only fades), and a logo fades in. Back to a profile whose facts were shown paints
-them at once.
+and the logos of the rows shown. The header and the list do not wait for them. Once the profile
+itself has answered, the panel waits up to 5 seconds for the rest and up to 1.5 more for logos
+alone, then opens with what it has. A card, a Wikipedia text or an impact score that arrives later
+opens its own room over 240ms (with Reduce Motion it only fades), and a logo fades in. Back to a
+profile whose facts were shown paints them at once.
+
+On Mac an Explorer page takes its skeleton's place the way Search's results do. Each placeholder
+dissolves over 160ms on a 32ms step from the top, and the words under it start 40ms later, fading in
+over 200ms and rising 8px over 320ms. The header and the toolbar are one cascade: the tile's
+contents, the name, the line under it, the actions, the tabs, the search field, the filters. The
+facts are another: the first card row by row, then the one under it, then, whole, any card the
+skeleton had not drawn. Each cascade starts when its own wait ends, so neither holds back the other
+or the list. The tile, the tabs' track, the search field and the two cards hold still, and what is
+inside the first three only fades in. A name the link already gave holds still too, unless the
+entity goes by another. In "Papers per year" the axis and the years fade in first. The bars then
+grow from the baseline over 320ms on `--ease-out`, 16ms apart from the oldest year.
+
+This happens once per wait. Back, a profile opened by its id and read in the last day, another year,
+order or search, a further page and Follow do not repeat it, and choosing a tab ends the header's.
+An author opened by name or ORCID iD and a project opened without its name wait, and so arrive, on
+every visit. A new visit that asks for the facts again shows their skeleton, and only the facts
+arrive. A page opened from the keyboard arrives as its slide and its rows do; one opened without
+motion shows its content at once. With Reduce Motion the placeholders are still and fade together
+over 120ms, and nothing rises or grows.
 
 In the desktop app the list's rows take their skeleton's place one after another, 30ms apart up to
 the ninth, each rising 6px as it fades in over 200ms (with Reduce Motion they only fade). That

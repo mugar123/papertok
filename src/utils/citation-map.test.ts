@@ -7,6 +7,7 @@ import {
   citationMapFrame,
   citationMapScrollFor,
   citationMapSpan,
+  citationMapTravel,
   citationMapWindow,
   citationMapZoomToWindow,
   citationTimelineZone,
@@ -645,4 +646,47 @@ test('a press on the strip takes a 24px handle, the window or the strip outside 
   // A window narrower than two handles gives each the nearer half.
   assert.equal(citationTimelineZone(498, { start: 495, end: 505 }, 1200), 'start');
   assert.equal(citationTimelineZone(503, { start: 495, end: 505 }, 1200), 'end');
+});
+
+test('one side of the graph is placed alone on the scales the whole graph has', () => {
+  const box = { width: 1200, height: 700, mostCited: true };
+  const whole = layout({ ...box, ...crowd() });
+  for (const only of ['reference', 'citation'] as const) {
+    const side = layout({ ...box, ...crowd(), only, slots: offsetsOf(whole) });
+    assert.deepEqual(represented(side), represented(whole).filter(([relation]) => relation === only));
+    assert.equal(side.nodes.some(node => node.neighbors.some(neighbor => neighbor.relation !== only)), false, 'no group counts the other side');
+    assertNoSharedTargets(side);
+    assert.deepEqual([side.years, side.ticks, side.overview], [whole.years, whole.ticks, whole.overview]);
+    assert.deepEqual([side.centerX, side.centerY], [whole.centerX, whole.centerY]);
+  }
+});
+
+test('framing a few papers beside the centre stops at 400%, not at the zoom limit', () => {
+  const viewport = { width: 1200, height: 700 };
+  const near = citationMapFrame([{ x: 0.9, y: 0.2 }, { x: 0.901, y: 0.205 }], viewport);
+  assert.deepEqual([near.x, near.y], [4, 4]);
+  assert.ok(DESKTOP_CITATION_MAP.maxZoomX > 4 && DESKTOP_CITATION_MAP.maxZoomY > 4, 'the reader can still go closer');
+  const wide = citationMapFrame([{ x: 0, y: 0 }, { x: 0.9, y: 0.9 }], viewport);
+  assert.ok(wide.x < 1.2 && wide.y < 1.2);
+});
+
+test('a move between two views never carries the papers it goes to outside them', () => {
+  const paperAt = 0.97;
+  const whole = { zoom: 1, centre: 0.5 };
+  const framed = { zoom: 4, centre: paperAt };
+  for (const [from, to] of [[whole, framed], [framed, whole]]) {
+    // Where the paper stands across the view, 0 at its left edge and 1 at its right.
+    const seen = (zoom: number, centre: number) => 0.5 + (paperAt - centre) * zoom;
+    const landing = seen(to.zoom, to.centre);
+    let prior = seen(from.zoom, from.centre);
+    for (let step = 1; step <= 20; step += 1) {
+      const zoom = from.zoom * (to.zoom / from.zoom) ** (step / 20);
+      const now = seen(zoom, from.centre + (to.centre - from.centre) * citationMapTravel(from.zoom, to.zoom, zoom, step / 20));
+      assert.ok(now >= 0 && now <= 1, `${now} at ${zoom}`);
+      assert.ok(Math.abs(now - landing) <= Math.abs(prior - landing) + 1e-9);
+      prior = now;
+    }
+    assert.ok(Math.abs(prior - landing) < 1e-9);
+  }
+  assert.equal(citationMapTravel(2, 2, 2, 0.4), 0.4, 'a pan without a zoom follows the clock');
 });

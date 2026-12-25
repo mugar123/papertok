@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import type { CitationMapView, CitationMapZoom } from '../utils/citation-map.ts';
 import { cubicBezier } from 'framer-motion';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { EASE_OUT_QUAD, MOTION_SHEET_S } from '../utils/motion-curves.ts';
 import {
   CITATION_MAP_FITTED,
@@ -10,6 +10,7 @@ import {
   citationMapFractionAt,
   citationMapScrollFor,
   citationMapSpan,
+  citationMapTravel,
   citationMapZoomToWindow,
   clampCitationMapView,
 } from '../utils/citation-map.ts';
@@ -58,25 +59,33 @@ const easeZoom = cubicBezier(...EASE_OUT_QUAD);
  * A pinch and ⌘ with the wheel follow the fingers. A double-click, the zoom
  * control and a jump ease from the visible frame. A repeated zoom step
  * counts from the last requested scale. Key presses take effect at once.
+ *
+ * A step or a double-click previews on the plot it left and lays the new one
+ * out when it stops. A filter does the reverse: its plot is laid
+ * out first and grows or shrinks into place, so nothing regroups on arrival.
  */
-export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey, reducedMotion, onView }: {
+export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey, home, reducedMotion, onView }: {
   enabled: boolean;
   box: Box;
   /** The room the layout keeps for a centre with no year or count (its `reserve`). */
   reserve: Point;
   scrollRef: RefObject<HTMLDivElement | null>;
-  /** A new map: the zoom goes back to the fitted view. */
+  /** A new map: the zoom goes back to `home`. */
   resetKey: string;
+  /** Where a map opens: the fitted view, or the side of the graph its filter shows. */
+  home: CitationMapView;
   reducedMotion: boolean;
   /** Told of every change to the view, without a render: the timeline follows it. */
   onView: (view: CitationMapView) => void;
 }) {
-  const [held, setHeld] = useState<{ key: string; zoom: CitationMapZoom }>({ key: resetKey, zoom: CITATION_MAP_FITTED });
   // A map that goes away (the list takes its place, the graph reloads) or
-  // gives way to another centre comes back fitted: the view is scrolled to
-  // the start again, and a zoom kept from before would not match it.
-  if ((!enabled || held.key !== resetKey) && held.zoom !== CITATION_MAP_FITTED) setHeld({ key: resetKey, zoom: CITATION_MAP_FITTED });
-  const zoom = enabled && held.key === resetKey ? held.zoom : CITATION_MAP_FITTED;
+  // gives way to another centre comes back at home: its scroll offset went
+  // with it, and a zoom kept from before would not match the new one.
+  const key = enabled ? resetKey : '';
+  const opening = enabled ? home : CITATION_MAP_FITTED;
+  const [held, setHeld] = useState<{ key: string; zoom: CitationMapZoom }>({ key, zoom: opening });
+  if (held.key !== key) setHeld({ key, zoom: opening });
+  const zoom = held.key === key ? held.zoom : opening;
 
   const view = useRef<CitationMapView>(CITATION_MAP_FITTED);
   const drawn = useRef<CitationMapZoom>(CITATION_MAP_FITTED);
@@ -86,6 +95,8 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
   const motionFrame = useRef(0);
   const glideFrame = useRef(0);
   const stepTarget = useRef<CitationMapView | null>(null);
+  // Where a filter lands, while the plot already laid out for it moves there.
+  const landing = useRef<CitationMapView | null>(null);
   const zoomingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latest = useRef({ box, reserve, resetKey, reducedMotion, onView });
 
@@ -96,19 +107,26 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
     for (const name of ['x', 'y', 'dx', 'dy', 'rail']) scroller.style.removeProperty('--map-' + name);
   }, [scrollRef]);
 
-  // An interrupted zoom keeps its preview on screen. The plot is still laid
-  // out at the scale it had before the zoom began, and removing the preview
-  // here would paint that scale until the next layout lands.
+  // An interrupted zoom keeps its preview on screen. The plot is laid out at
+  // another scale, and removing the preview here would paint that scale until
+  // the next layout lands.
   const stop = useCallback(() => {
     cancelAnimationFrame(motionFrame.current);
     cancelAnimationFrame(glideFrame.current);
     motionFrame.current = 0;
     glideFrame.current = 0;
     stepTarget.current = null;
+    landing.current = null;
   }, []);
 
+  const openMap = useEffectEvent(() => {
+    view.current = opening;
+    awaitsScroll.current = opening.x > 1 || opening.y > 1;
+    // Home was framed for this box. The last map's is no size to scale it from.
+    latest.current = { box, reserve, resetKey, reducedMotion, onView };
+  });
   useLayoutEffect(() => {
-    view.current = CITATION_MAP_FITTED;
+    openMap();
     return () => {
       stop();
       clearTween();
@@ -139,21 +157,47 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
     if (!active || active === document.body) scrollRef.current?.focus({ preventScroll: true });
   });
 
+  // Draws `view` with the plot as it is laid out now, about the fixed axis
+  // margins, so a zoom needs no collision detection, grouping or label
+  // placement between its two ends.
+  const preview = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const { box, reserve } = latest.current;
+    const transform = (axis: 'x' | 'y', size: number, scroll: number, offset: number) => {
+      const span = citationMapSpan(Math.round(size * drawn.current[axis]), axis, reserve[axis]);
+      const scale = citationMapSpan(Math.round(size * view.current[axis]), axis, reserve[axis]).length / span.length;
+      const shift = scroll - offset + span.start * (1 - scale);
+      scroller.style.setProperty('--map-' + axis, String(scale));
+      scroller.style.setProperty('--map-d' + axis, shift + 'px');
+      // The citation scale stays at the viewport's left edge.
+      if (axis === 'x') scroller.style.setProperty('--map-rail', ((scroll - shift) / scale - scroll) + 'px');
+    };
+    const { scrollLeft, scrollTop } = scroller;
+    scroller.setAttribute('data-tween', '');
+    transform('x', box.width, scrollLeft, view.current.left);
+    transform('y', box.height, scrollTop, view.current.top);
+  }, [scrollRef]);
+
   // The plot has its new size. Its scroll offset can now land.
   useLayoutEffect(() => {
+    const jump = motionFrame.current ? landing.current : null;
     // The plot was laid out again. A resize in the middle of a zoom keeps the
     // preview, which the next frame redraws for the new size.
-    if (drawn.current !== zoom || !motionFrame.current) clearTween();
+    if (!jump && (drawn.current !== zoom || !motionFrame.current)) clearTween();
     drawn.current = zoom;
     const scroller = scrollRef.current;
     if (!enabled || !scroller) return;
-    if (awaitsScroll.current) {
+    if (jump || awaitsScroll.current) {
       awaitsScroll.current = false;
-      scroller.scrollLeft = view.current.left;
-      scroller.scrollTop = view.current.top;
+      const { left, top } = jump ?? view.current;
+      scroller.scrollLeft = left;
+      scroller.scrollTop = top;
     }
+    // Before the first paint of the plot it lands on, the view it left.
+    if (jump) preview();
     latest.current.onView(view.current);
-  }, [zoom, box.width, box.height, reserve.x, reserve.y, enabled, scrollRef, clearTween]);
+  }, [zoom, box.width, box.height, reserve.x, reserve.y, enabled, resetKey, scrollRef, clearTween, preview]);
 
   const flush = useCallback(() => {
     flushFrame.current = 0;
@@ -192,12 +236,17 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
     if (!flushFrame.current) flushFrame.current = requestAnimationFrame(flush);
   }, [flush, write]);
 
-  const moveTo = useCallback((next: CitationMapView, animate: boolean, point?: Point) => {
+  const moveTo = useCallback((next: CitationMapView, animate: boolean, point?: Point, jump = false) => {
     stop();
     const plot = latest.current;
     const target = clampCitationMapView(next, plot.box);
     if (!animate || plot.reducedMotion) {
       show(target);
+      // A filter changes the papers with the view. Both land in one render.
+      if (jump) {
+        cancelAnimationFrame(flushFrame.current);
+        flush();
+      }
       return;
     }
     // Keep the data under a double click pinned there at every scale. A
@@ -209,46 +258,45 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
     if (!scroller) return;
     cancelAnimationFrame(flushFrame.current);
     flushFrame.current = 0;
-    const then = performance.now();
+    const flight = jump && (from.x !== target.x || from.y !== target.y);
+    if (flight) {
+      landing.current = target;
+      setHeld({ key: plot.resetKey, zoom: target });
+    }
+    const stretch = (axis: 'x' | 'y', scale: number) =>
+      citationMapSpan((axis === 'x' ? plot.box.width : plot.box.height) * scale, axis, plot.reserve[axis]).length;
+    let then = flight ? null : performance.now();
+    let spent = 0;
     const step = (now: number) => {
-      const elapsed = Math.max(0, now - then) / (MOTION_SHEET_S * 1000);
+      // Laying out the plot a jump lands on can take several frames. The jump
+      // starts from the first one painted, and a slow one never skips ahead.
+      const passed = then === null ? 0 : Math.max(0, now - then);
+      spent += flight ? Math.min(32, passed) : passed;
+      then = now;
+      const elapsed = spent / (MOTION_SHEET_S * 1000);
       if (elapsed >= 1 || latest.current.reducedMotion) {
         motionFrame.current = 0;
         stepTarget.current = null;
+        landing.current = null;
         write(resizeView(target, plot, latest.current));
         flush();
       } else {
         const progress = easeZoom(elapsed);
-        const frame = anchorAt({
+        const scale = {
           x: from.x * (target.x / from.x) ** progress,
           y: from.y * (target.y / from.y) ** progress,
-        }, {
-          x: start.x + (end.x - start.x) * progress,
-          y: start.y + (end.y - start.y) * progress,
-        }, plot, point);
-        write(resizeView(frame, plot, latest.current));
-        // Preview the current layout about the fixed axis margins. Only the
-        // final frame needs collision detection, grouping and label placement.
-        const { box, reserve } = latest.current;
-        const transform = (axis: 'x' | 'y', size: number, scroll: number, offset: number) => {
-          const span = citationMapSpan(Math.round(size * drawn.current[axis]), axis, reserve[axis]);
-          const scale = citationMapSpan(Math.round(size * view.current[axis]), axis, reserve[axis]).length / span.length;
-          const shift = scroll - offset + span.start * (1 - scale);
-          scroller.style.setProperty('--map-' + axis, String(scale));
-          scroller.style.setProperty('--map-d' + axis, shift + 'px');
-          // The citation scale stays at the viewport's left edge.
-          if (axis === 'x') scroller.style.setProperty('--map-rail', ((scroll - shift) / scale - scroll) + 'px');
         };
-        const { scrollLeft, scrollTop } = scroller;
-        scroller.setAttribute('data-tween', '');
-        transform('x', box.width, scrollLeft, view.current.left);
-        transform('y', box.height, scrollTop, view.current.top);
+        const travelled = (axis: 'x' | 'y') => start[axis] + (end[axis] - start[axis])
+          * citationMapTravel(stretch(axis, from[axis]), stretch(axis, target[axis]), stretch(axis, scale[axis]), progress);
+        const frame = anchorAt(scale, { x: travelled('x'), y: travelled('y') }, plot, point);
+        write(resizeView(frame, plot, latest.current));
+        preview();
         latest.current.onView(view.current);
         motionFrame.current = requestAnimationFrame(step);
       }
     };
     motionFrame.current = requestAnimationFrame(step);
-  }, [flush, show, stop, write, scrollRef]);
+  }, [flush, show, stop, write, preview, scrollRef]);
 
   /** Zooms both axes about a point of the view, its middle unless told otherwise. */
   const zoomAt = useCallback((factor: number, pointer: Point | null, animate: boolean) => {
@@ -433,8 +481,10 @@ export function useCitationMapZoom({ enabled, box, reserve, scrollRef, resetKey,
     size: { width: Math.round(box.width * zoom.x), height: Math.round(box.height * zoom.y) },
     /** The zoom control's steps, about the middle of the view. Eased for a pointer, at once for a key. */
     zoomBy: useCallback((factor: number, animate: boolean) => zoomAt(factor, null, animate), [zoomAt]),
-    /** A jump to a framed view: the fitted map, the references, the citations. */
+    /** Moves to a view of the papers already on the map. */
     flyTo: moveTo,
+    /** The view a filter frames, laid out in the same render as the papers it leaves on the map. */
+    showSide: useCallback((next: CitationMapView, animate: boolean) => moveTo(next, animate, undefined, true), [moveTo]),
     /** The timeline's handles: stretches time to show a window of the whole range, and leaves the citations as they are. */
     showYears: useCallback((start: number, end: number) => {
       const { zoom: x, scrollLeft: left } = citationMapZoomToWindow(start, end, latest.current.box.width, latest.current.reserve.x);

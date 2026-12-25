@@ -26,10 +26,10 @@ async function loadDesktopSheet(t: import('node:test').TestContext) {
 
 async function desktopSheet(t: import('node:test').TestContext) {
   const { Sheet, contexts: { LanguageContext, AnalyticsContext, ShellReaderContext }, DesktopPageMenu, DesktopNavigationContext } = await loadDesktopSheet(t);
-  return (name: string | Paper, onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void = () => {}) => {
+  return (name: string | Paper, onSelectPaper: (paper: Paper, origin?: HTMLElement | null) => void = () => {}, pointerOpen = false) => {
     const navigation = new DesktopNavigation(history);
     const props = (detail: boolean) => ({
-      paper: typeof name === 'string' ? paper(name) : name, onClose() {}, onSelectPaper, detail: detail ? () => null : undefined,
+      paper: typeof name === 'string' ? paper(name) : name, onClose() {}, onSelectPaper, pointerOpen, detail: detail ? () => null : undefined,
     });
     const sheet = (detail: boolean) => createElement(LanguageContext, { value: { language: 'en', locale: 'en-US' } },
       createElement(AnalyticsContext, { value: { trackEvent: async () => {} } },
@@ -361,17 +361,18 @@ test('the desktop list only arrives from loading and Back omits a forward button
   fireEvent.click(button('View full list'));
   assert.equal(document.activeElement, button('List'));
   assert.equal(mapNote.isConnected, false);
-  assert.equal(document.querySelector('.graph-placeholder-row, .graph-row-arriving'), null);
+  assert.equal(document.querySelector('.graph-placeholder-row, .graph-row[data-arriving]'), null);
+  fireEvent.pointerDown(button('Centre the graph on B'));
   fireEvent.click(button('Centre the graph on B'));
   assert.equal(screen.getByRole('status').textContent, 'Loading connections…');
   assert.ok(document.querySelector('.graph-placeholder-row'));
   await act(async () => { finishSecond(Response.json({ citations: [paper('D')] })); });
   await screen.findByRole('button', { name: 'Centre the graph on D' });
   assert.equal(screen.getByRole('status').textContent, '1 connection loaded.');
-  assert.ok(document.querySelector('.graph-row-arriving'));
+  assert.ok(document.querySelector('.graph-row[data-arriving]'));
   fireEvent.click(button('Map'));
   fireEvent.click(button('List'));
-  assert.equal(document.querySelector('.graph-row-arriving'), null);
+  assert.equal(document.querySelector('.graph-row[data-arriving], .graph-table-wait'), null);
   fireEvent.click(button('Back to A'));
   assert.equal(document.activeElement, button('Centre the graph on B'));
   assert.equal(screen.queryByRole('button', { name: /^Forward to / }), null);
@@ -380,7 +381,7 @@ test('the desktop list only arrives from loading and Back omits a forward button
   assert.equal(screen.queryByRole('button', { name: /^Forward to / }), null);
 });
 
-test('centring a cold list reveals the papers beyond the fourth skeleton in both sections', async t => {
+test('centring a cold list brings the papers in where its skeleton stood, in reading order through both sections', async t => {
   const show = await desktopSheet(t);
   let finish!: (page: Response) => void;
   const loading = new Promise<Response>(resolve => { finish = resolve; });
@@ -390,27 +391,48 @@ test('centring a cold list reveals the papers beyond the fourth skeleton in both
   show('Trail');
   await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
   fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
   fireEvent.click(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
-  const references = screen.getByRole('region', { name: 'Cited by this paper' });
-  const citations = screen.getByRole('region', { name: 'Cites this paper' });
-  assert.ok(references.querySelector('.graph-placeholder-row'));
-  assert.ok(citations.querySelector('.graph-placeholder-row'));
+  const wait = document.querySelector('.graph-table-wait')!;
+  assert.equal(wait.getAttribute('aria-hidden'), 'true');
+  assert.equal(wait.closest('.graph-table')?.getAttribute('aria-busy'), 'true');
+  assert.ok(wait.textContent?.includes('Cited by this paper') && wait.textContent.includes('Cites this paper'));
+  assert.ok(wait.querySelector('.graph-placeholder-row') && !wait.hasAttribute('data-leaving'));
   await act(async () => { finish(Response.json({
-    references: Array.from({ length: 12 }, (_, i) => paper('Reference ' + (i + 1))),
-    citations: Array.from({ length: 12 }, (_, i) => paper('Citation ' + (i + 1))),
+    references: ['R1', 'R2', 'R3'].map(paper), citations: Array.from({ length: 20 }, (_, i) => paper('C' + (i + 1))),
   })); });
-  const arrived = [within(references).getByText('Reference 12'), within(citations).getByText('Citation 12')].map(title => title.closest('li')!);
-  for (const row of arrived) {
-    assert.ok(row.classList.contains('graph-row-arriving'));
-    assert.ok(row.hasAttribute('data-arrival-held'), 'the first frame with the rows holds their arrival at its start');
-  }
-  await waitFor(() => assert.ok(arrived.every(row => !row.hasAttribute('data-arrival-held'))));
-  assert.ok(arrived.every(row => row.classList.contains('graph-row-arriving')));
+  assert.equal(wait.closest('.graph-table')?.getAttribute('aria-busy'), 'false');
+  const rows = [...document.querySelectorAll<HTMLElement>('.graph-row')];
+  assert.equal(rows.length, 23);
+  assert.deepEqual(rows.map(row => row.style.getPropertyValue('--line')), [...Array.from({ length: 16 }, (_, i) => String(i)), ...Array<string>(7).fill('')]);
+  assert.ok(wait.isConnected && wait.hasAttribute('data-leaving'), 'the same skeleton dissolves over them');
+  await waitFor(() => assert.equal(document.querySelectorAll('.graph-table-wait, [data-arriving]').length, 0), { timeout: 3000 });
   fireEvent.click(screen.getByRole('button', { name: 'Back to Trail' }));
   assert.equal(screen.queryByRole('button', { name: /^Forward to / }), null);
   fireEvent.click(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
-  assert.ok(screen.getByText('Reference 12'));
-  assert.equal(document.querySelector('.graph-placeholder-row, .graph-row-arriving'), null);
+  assert.ok(screen.getByText('R3'));
+  assert.equal(document.querySelector('.graph-placeholder-row, [data-arriving]'), null);
+});
+
+test('a second page landing during the cascade moves no paper out of its turn', async t => {
+  const show = await desktopSheet(t);
+  const pages = new Map<string, (page: Response) => void>();
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => {
+    const query = new URL(input).searchParams;
+    return query.get('doi') === '10.1234/centre' ? new Promise<Response>(resolve => { pages.set(query.get('page') ?? '1', resolve); })
+      : Promise.resolve(Response.json({ references: [paper('Centre')] }));
+  });
+  show('Turns');
+  await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
+  await waitFor(() => assert.ok(pages.has('1')));
+  await act(async () => { pages.get('1')!(Response.json({ citations: [paper('C1'), paper('C2')], nextPage: { page: 2, citations: true } })); });
+  await waitFor(() => assert.ok(pages.has('2')));
+  await act(async () => { pages.get('2')!(Response.json({ citations: [{ ...paper('Most cited'), citationCount: 900 }] })); });
+  const turns = [...document.querySelectorAll<HTMLElement>('.graph-row')].map(row => [row.querySelector('.graph-row-title')?.textContent, row.style.getPropertyValue('--line')]);
+  assert.deepEqual(turns, [['Most cited', ''], ['C1', '0'], ['C2', '1']]);
 });
 
 test('only the rows inside the list window arrive when a page lands', async t => {
@@ -423,17 +445,18 @@ test('only the rows inside the list window arrive when a page lands', async t =>
   });
   let finish!: (page: Response) => void;
   const loading = new Promise<Response>(resolve => { finish = resolve; });
-  t.mock.method(globalThis, 'fetch', (input: string | URL) =>
-    new URL(input).searchParams.get('doi') === '10.1234/centre' ? loading
-      : Promise.resolve(Response.json({ references: [paper('Centre')] })));
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => new URL(input).searchParams.get('page') === '2' ? loading
+    : Promise.resolve(Response.json({ references: [paper('Reference')], counts: { references: 1, citations: 12 }, nextPage: { page: 2, citations: true } })));
   show('Windowed');
   await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
   fireEvent.click(screen.getByRole('button', { name: 'List' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Centre the graph on Centre' }));
   await act(async () => { finish(Response.json({ citations: Array.from({ length: 12 }, (_, i) => paper('Citing ' + (i + 1))) })); });
   const group = within(screen.getByRole('region', { name: 'Cites this paper' }));
   const arriving = group.getAllByRole('listitem').map(row => row.classList.contains('graph-row-arriving'));
   assert.deepEqual(arriving, Array.from({ length: 12 }, (_, i) => i < 6));
+  const held = () => document.querySelectorAll('.graph-row-arriving[data-arrival-held]').length;
+  assert.equal(held(), 6, 'they wait at their first frame until painted');
+  await waitFor(() => assert.equal(held(), 0));
 });
 
 test('opening the list loads the remaining 22 of 72 citations without a click and preserves the first 50', async t => {
@@ -704,6 +727,126 @@ test('when no connection has coordinates the map explains the empty plot and the
   assert.equal(page, 2);
 });
 
+/** The first page answers at once. Each later request waits for `answer`. */
+function laterPages(t: import('node:test').TestContext, first: object) {
+  const pages: string[] = [];
+  const waiting: Array<(response: Response) => void> = [];
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => {
+    pages.push(new URL(input).searchParams.get('page')!);
+    return pages.length === 1 ? Promise.resolve(Response.json(first)) : new Promise<Response>(resolve => { waiting.push(resolve); });
+  });
+  return { pages, answer: async (response: Response) => {
+    await waitFor(() => assert.equal(waiting.length, 1));
+    await act(async () => { waiting.pop()!(response); });
+  } };
+}
+const button = (name: string) => screen.getByRole('button', { name });
+
+test('one button beside the map asks for a page, waits, retries a failed one and keeps the focus until none is left', async t => {
+  const show = await desktopSheet(t);
+  const { pages, answer } = laterPages(t, { references: [paper('B')], nextPage: { page: 2, references: true, citations: true } });
+  show('A');
+  const more = await screen.findByRole('button', { name: 'Load more connections' });
+  const index = screen.getByRole('complementary', { name: 'Connected papers' });
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  assert.equal(more.getAttribute('aria-busy'), 'true');
+  assert.equal(more.getAttribute('aria-disabled'), 'true');
+  fireEvent.click(more);
+  await answer(new Response(null, { status: 503 }));
+  assert.equal(await screen.findByRole('button', { name: 'Retry' }), more);
+  assert.deepEqual(pages, ['1', '2'], 'a second press during the wait asks for nothing');
+  assert.equal(document.activeElement, more);
+  assert.equal(within(index).getByText('Could not load connections.', { selector: '[aria-live]' }).getAttribute('aria-live'), 'polite');
+  assert.ok(within(index).getByText('Could not load connections.', { selector: '.graph-index-notice' }));
+
+  fireEvent.click(more);
+  assert.equal(screen.queryByText('Could not load connections.'), null);
+  await answer(Response.json({ references: [paper('C')], nextPage: { page: 3, references: true, citations: false } }));
+  assert.equal(button('Load more connections'), more);
+  assert.equal(more.getAttribute('aria-busy'), null);
+  assert.equal(document.activeElement, more);
+
+  fireEvent.click(more);
+  await answer(Response.json({ references: [paper('D')] }));
+  assert.deepEqual(pages, ['1', '2', '2', '3']);
+  assert.equal(more.isConnected, false);
+  assert.equal(document.activeElement, screen.getByRole('searchbox', { name: 'Find connections' }));
+});
+
+test('a degraded page beside the map offers Retry with the papers it did bring', async t => {
+  const show = await desktopSheet(t);
+  const { pages, answer } = laterPages(t, { references: [paper('B')], degraded: true });
+  show('A');
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  assert.ok(screen.getByText('Could not load some connections.', { selector: '.graph-index-notice' }));
+  fireEvent.click(retry);
+  assert.equal(button('Loading connections…'), retry);
+  await answer(Response.json({ references: [paper('B'), paper('C')] }));
+  assert.deepEqual(pages, ['1', '1']);
+  assert.equal(retry.isConnected, false);
+  assert.equal(screen.queryByText('Could not load some connections.'), null);
+});
+
+test('loading more during a list search holds the button, its focus and the sentence above it through a failed page', async t => {
+  const show = await desktopSheet(t);
+  observePageEnds(t, () => {});
+  const { answer } = laterPages(t, { references: [paper('B')], nextPage: { page: 2, references: true, citations: false } });
+  show('A');
+  await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
+  fireEvent.click(button('List'));
+  await answer(Response.json({ references: [paper('C')], nextPage: { page: 3, references: true, citations: false } }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'periodic' } });
+  const more = button('Load more connections');
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  assert.ok(screen.getByText('No matching papers in the loaded connections.'));
+  await answer(new Response(null, { status: 503 }));
+  assert.equal(await screen.findByRole('button', { name: 'Retry' }), more);
+  assert.ok(screen.getByText('Could not load connections.'));
+  assert.equal(document.activeElement, more);
+  fireEvent.click(more);
+  assert.equal(button('Loading connections…'), more);
+  await answer(Response.json({ references: [paper('D')], nextPage: { page: 4, references: true, citations: false } }));
+  assert.equal(button('Load more connections'), more);
+  assert.equal(document.activeElement, more);
+  fireEvent.click(more);
+  await answer(Response.json({ references: [paper('Periodic clocks')] }));
+  assert.ok(screen.getByText('Periodic clocks'));
+  assert.equal(document.activeElement, screen.getByRole('searchbox'));
+});
+
+test('a session that ends between pages leaves the reason beside the map and no button', async t => {
+  const show = await desktopSheet(t);
+  // Without a session the client refuses the request with this code before sending it.
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => new URL(input).searchParams.get('page') === '1'
+    ? Promise.resolve(Response.json({ references: [paper('B')], nextPage: { page: 2, references: true, citations: false } }))
+    : Promise.reject(Object.assign(new Error('no session'), { code: 'WORKER_AUTH_REQUIRED' })));
+  show('A');
+  const more = await screen.findByRole('button', { name: 'Load more connections' });
+  more.focus();
+  fireEvent.click(more);
+  assert.ok(await screen.findByText('Sign in to load more connections.', { selector: '.graph-index-notice' }));
+  assert.equal(more.isConnected, false);
+  assert.equal(screen.queryByRole('button', { name: 'Retry' }), null);
+  assert.equal(document.activeElement, screen.getByRole('searchbox', { name: 'Find connections' }));
+});
+
+test('loading past an empty first page keeps the focus in the graph', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = laterPages(t, { counts: { references: 3 }, nextPage: { page: 2, references: true, citations: false } });
+  show('A');
+  await screen.findByText('No connections found');
+  const more = button('Load more connections');
+  more.focus();
+  fireEvent.click(more);
+  assert.equal(document.activeElement, button('Back from Citation graph'));
+  await answer(Response.json({ references: [paper('B')] }));
+  assert.ok(screen.getByRole('button', { name: /Cited by this paper.*B$/ }));
+});
+
 test('a provider returning the centre itself never creates a connection to it, even on a later page', async t => {
   const show = await desktopSheet(t);
   let page = 0;
@@ -882,6 +1025,133 @@ test('Map and List keep one search and filter, and Enter opens the first matchin
   assert.equal(screen.getByRole('tab', { name: /Citations/ }).getAttribute('aria-selected'), 'true');
 });
 
+async function filteredGraph(t: import('node:test').TestContext, { width = 1200, motion = false, extra = [] as Paper[] } = {}) {
+  // The test browser asks for reduced motion unless a test needs to see some.
+  if (motion) t.mock.method(window, 'matchMedia', (media: string) => Object.assign(new window.EventTarget(), { media, matches: false }));
+  const resize = observePlotSize(t);
+  const show = await desktopSheet(t);
+  const at = (name: string, year: number, citationCount: number) => ({ ...paper(name), year, citationCount });
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({
+    references: [...[1990, 1995, 2000, 2005].map(year => at('Reference ' + year, year, 900)), at('Beside a citation', 2012, 40)],
+    citations: [at('Beside a reference', 2012, 40), at('Citation 2013', 2013, 10), ...extra],
+  })));
+  show({ ...paper('A'), citationCountKnown: true });
+  await screen.findByRole('button', { name: 'Download these papers as BibTeX' });
+  resize(width);
+  const map = () => screen.getByRole('group', { name: 'Citation map' });
+  return {
+    map,
+    stars: () => within(map()).getAllByRole('button').map(star => star.getAttribute('aria-label') || '').filter(label => /this paper,|at this point/.test(label)).sort(),
+    links: () => map().querySelectorAll('.graph-branches .graph-link').length,
+    zoom: () => parseFloat(map().querySelector<HTMLElement>('.graph-plot')?.style.width || '') / width,
+    /** `detail` is 1 for a pointer and 0 for a key, as in the browser. */
+    filter: (name: RegExp, detail = 0) => fireEvent.click(screen.getByRole('tab', { name }), { detail }),
+  };
+}
+
+test('a filter takes the other side off the map: its stars, links, places in a group and tab stops', async t => {
+  const { map, stars, links, zoom, filter } = await filteredGraph(t);
+  const all = stars();
+  assert.deepEqual([all.length, links(), zoom()], [7, 7, 1]);
+  filter(/Citations/);
+  assert.deepEqual(stars(), ['Beside a reference, 2012, Cites this paper, 40 citations', 'Citation 2013, 2013, Cites this paper, 10 citations']);
+  assert.equal(links(), 2);
+  assert.ok(zoom() > 1 && zoom() <= 4, `framed at ${zoom()}`);
+  assert.equal(map().querySelectorAll('.is-dimmed').length, 0);
+  filter(/References/);
+  assert.equal(stars().length, 5);
+  assert.ok(stars().every(label => label.includes('Cited by this paper')));
+  assert.equal(links(), 5);
+  filter(/All/);
+  assert.deepEqual(stars(), all);
+  assert.equal(zoom(), 1);
+});
+
+test('the side a pointer filters out fades as a picture, and a key skips it', async t => {
+  const { map, stars, filter } = await filteredGraph(t, { motion: true });
+  const leaving = () => map().querySelectorAll('div.graph-leaving > *').length;
+  filter(/Citations/, 1);
+  assert.equal(leaving(), 5);
+  assert.equal(map().querySelector('div.graph-leaving')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(map().querySelectorAll('.graph-leaving :is(button, a, [tabindex])').length, 0);
+  assert.equal(stars().length, 2, 'what is leaving is already out of reach');
+  await waitFor(() => assert.equal(map().querySelectorAll('.graph-leaving').length, 0));
+  filter(/References/);
+  assert.equal(map().querySelectorAll('.graph-leaving').length, 0);
+});
+
+test('a second filter fades what it takes away afresh, and resumes what it brings back', async t => {
+  const { map, filter } = await filteredGraph(t, { motion: true });
+  const plot = () => map().querySelector<HTMLElement>('.graph-plot')!;
+  filter(/Citations/, 1);
+  const first = map().querySelector<HTMLElement>('div.graph-leaving')!;
+  first.style.opacity = '0.4';
+  filter(/References/, 1);
+  const second = map().querySelector('div.graph-leaving');
+  assert.ok(second && second !== first);
+  assert.equal(second.children.length, 2);
+  assert.equal(plot().style.getPropertyValue('--graph-from'), '0.4');
+});
+
+test('with reduced motion a pointer filter leaves nothing fading', async t => {
+  const { map, stars, zoom, filter } = await filteredGraph(t);
+  filter(/Citations/, 1);
+  assert.equal(map().querySelectorAll('.graph-leaving').length, 0);
+  assert.equal(stars().length, 2);
+  assert.ok(zoom() > 1 && !map().hasAttribute('data-tween'));
+});
+
+test('a point both sides share counts only the side on view', async t => {
+  const { stars, filter } = await filteredGraph(t, { width: 320 });
+  assert.ok(stars().includes('Show 2 papers at this point'), 'they merge in a narrow window');
+  filter(/Citations/);
+  assert.deepEqual(stars(), ['Beside a reference, 2012, Cites this paper, 40 citations', 'Citation 2013, 2013, Cites this paper, 10 citations']);
+});
+
+test('the map frames the side on view from a group and from the papers off the map', async t => {
+  const extra = [...Array.from({ length: 60 }, (_, index) => ({ ...paper('Twin ' + index), year: 2013, citationCount: 10 })), { ...paper('Undated'), year: null }];
+  const { map, stars, zoom, filter } = await filteredGraph(t, { extra });
+  const selected = () => screen.getByRole('tab', { selected: true }).textContent;
+  const search = () => screen.getByRole('searchbox');
+  const openGroup = () => fireEvent.click(within(map()).getAllByRole('button', { name: /at this point/ })[0]);
+  filter(/References/);
+  const references = [stars(), zoom()];
+  filter(/Citations/);
+  const citations = [stars(), zoom()];
+  assert.notEqual(references[1], citations[1]);
+
+  openGroup();
+  assert.deepEqual([stars(), zoom()], citations);
+  fireEvent.keyDown(search(), { key: 'Escape' });
+  assert.ok(selected()?.startsWith('Citations'));
+  assert.deepEqual([stars(), zoom()], citations);
+
+  openGroup();
+  filter(/References/);
+  assert.deepEqual([stars(), zoom()], references);
+
+  filter(/Citations/);
+  fireEvent.click(screen.getByRole('button', { name: 'All connections' }));
+  filter(/Citations/);
+  fireEvent.click(screen.getByRole('button', { name: '1 off map' }));
+  assert.ok(stars().some(label => label.includes('Cited by this paper')));
+  assert.equal(zoom(), 1);
+});
+
+test('a filter chosen in List opens the map framed on its side', async t => {
+  const { stars, zoom, filter } = await filteredGraph(t);
+  filter(/Citations/);
+  const framed = zoom();
+  filter(/All/);
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  filter(/Citations/);
+  const list = within(screen.getByRole('region', { name: 'Citation list' }));
+  assert.equal(list.queryByText('Reference 1990'), null);
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  assert.equal(stars().length, 2);
+  assert.equal(zoom(), framed);
+});
+
 test('a citation row locates the same paper on the map and returns to the row with the filter intact', async t => {
   const show = await desktopSheet(t);
   t.mock.method(globalThis, 'fetch', () => Promise.resolve(Response.json({
@@ -952,6 +1222,111 @@ test('a citation search with no local match can load another page without fetchi
   assert.equal(search.value, 'periodic');
   fireEvent.keyDown(search, { key: 'Escape' });
   assert.ok(screen.getByText('Reference 2'));
+});
+
+/** Answers each paper's graph when the test says so. */
+function heldGraphs(t: import('node:test').TestContext) {
+  const waiting = new Map<string | null, (response: Response) => void>();
+  t.mock.method(globalThis, 'fetch', (input: string | URL) => new Promise<Response>(resolve => {
+    waiting.set(new URL(input).searchParams.get('doi'), resolve);
+  }));
+  return {
+    answer: (name: string, graph: object) => act(async () => {
+      await waitFor(() => assert.ok(waiting.has('10.1234/' + name)));
+      waiting.get('10.1234/' + name)!(Response.json(graph));
+    }),
+  };
+}
+const skeletons = () => [...document.querySelectorAll('.graph-index-skeleton, .graph-map-skeleton')];
+const arriving = () => [...document.querySelectorAll('.graph-index-rows [data-arriving]')].map(row => row.querySelector('.graph-index-title')?.textContent);
+
+test('the graph opens on a skeleton of its papers, which give way to them in reading order once', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = heldGraphs(t);
+  show('A', undefined, true);
+  await screen.findByRole('dialog');
+  const waiting = skeletons();
+  assert.equal(waiting.length, 2, 'one in the map and one in the index');
+  assert.ok(waiting.every(skeleton => skeleton.getAttribute('aria-hidden') === 'true' && !skeleton.hasAttribute('data-leaving')));
+  assert.equal(screen.getByRole('dialog').getAttribute('aria-busy'), 'true');
+  assert.ok(screen.getByText('Loading connections…'));
+  assert.ok(screen.getByRole('tab', { name: 'References' }), 'nothing has been counted yet');
+
+  await answer('a', { references: [{ ...paper('Second'), citationCount: 3 }], citations: [{ ...paper('First'), citationCount: 9 }] });
+  assert.deepEqual(arriving(), ['First', 'Second']);
+  assert.ok(waiting.every(skeleton => skeleton.isConnected && skeleton.hasAttribute('data-leaving')));
+  assert.ok(screen.getByText('2 connections shown.'));
+  assert.ok(screen.getByRole('tab', { name: /^References\s*1$/ }));
+  await waitFor(() => assert.deepEqual([skeletons().length, arriving().length], [0, 0]), { timeout: 3000 });
+
+  fireEvent.click(screen.getByRole('tab', { name: /References/ }), { detail: 1 });
+  fireEvent.click(screen.getByRole('tab', { name: /All/ }), { detail: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'List' }), { detail: 1 });
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }), { detail: 1 });
+  assert.ok(screen.getByText('2 connections shown.'));
+  assert.deepEqual([skeletons().length, arriving().length], [0, 0]);
+});
+
+test('a filter pressed while the papers arrive shows its side at once', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = heldGraphs(t);
+  show('A', undefined, true);
+  await answer('a', { references: [paper('B')], citations: [paper('C')] });
+  assert.equal(arriving().length, 2);
+  fireEvent.click(screen.getByRole('tab', { name: /Citations/ }), { detail: 1 });
+  assert.ok(screen.getByText('1 connection shown.'));
+  assert.deepEqual([skeletons().length, arriving().length], [0, 0]);
+});
+
+test('a filter chosen during the wait keeps the skeleton, and its side still arrives', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = heldGraphs(t);
+  show('A', undefined, true);
+  await screen.findByRole('dialog');
+  fireEvent.click(screen.getByRole('tab', { name: 'Citations' }), { detail: 1 });
+  assert.equal(skeletons().length, 2);
+  await answer('a', { references: [paper('B')], citations: [paper('C')] });
+  assert.deepEqual(arriving(), ['C']);
+});
+
+test('from the keyboard the papers replace the skeleton at once', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = heldGraphs(t);
+  show('A');
+  assert.equal(skeletons().length, 2);
+  await answer('a', { references: [paper('B')] });
+  assert.ok(screen.getByText('1 connection shown.'));
+  assert.deepEqual([skeletons().length, arriving().length], [0, 0]);
+});
+
+test('Back from a centre still loading brings back papers that were never waited for', async t => {
+  const show = await desktopSheet(t);
+  const { answer } = heldGraphs(t);
+  show('A', undefined, true);
+  await answer('a', { references: [paper('B')] });
+  await waitFor(() => assert.equal(skeletons().length, 0), { timeout: 3000 });
+  fireEvent.click(screen.getByRole('button', { name: /Cited by this paper.*B$/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Centre here' }));
+  assert.deepEqual(skeletons().map(skeleton => skeleton.classList[1]), ['graph-index-skeleton'], 'the map keeps the last centre on view');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to A' }));
+  assert.ok(screen.getByText('1 connection shown.'));
+  assert.deepEqual([skeletons().length, arriving().length], [0, 0]);
+});
+
+test('a graph opened again shows every page it had, without the skeleton or a request', async t => {
+  const show = await desktopSheet(t);
+  const fetch = t.mock.method(globalThis, 'fetch', (input: string | URL) => Promise.resolve(Response.json(
+    new URL(input).searchParams.get('page') === '2' ? { citations: [paper('C'), paper('A')] }
+      : { references: [paper('B')], nextPage: { page: 2, citations: true } })));
+  show('A', undefined, true);
+  fireEvent.click(await screen.findByRole('button', { name: 'List' }));
+  assert.ok(await screen.findByText('2 connections loaded.'));
+  cleanup();
+  show('A', undefined, true);
+  await screen.findByRole('dialog');
+  assert.ok(screen.getByText('2 connections shown.'));
+  assert.deepEqual([skeletons().length, arriving().length], [0, 0]);
+  assert.equal(fetch.mock.callCount(), 2);
 });
 
 /** The feed page and its title bar, with the graph and the papers opened from it over the page. */

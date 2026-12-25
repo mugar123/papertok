@@ -7,7 +7,7 @@ export interface CitationTimelineHandle {
   show: (start: number, end: number) => void;
 }
 
-interface TimelineDot { key: string; x: number; y: number; accent: string; centre: boolean }
+interface TimelineDot { key: string; x: number; y: number; accent: string; centre: boolean; hidden: boolean }
 
 const TRACK = 40;
 
@@ -145,7 +145,7 @@ export const CitationTimeline = memo(function CitationTimeline({ ref, width, dot
       <svg width={width} height={TRACK + 16} aria-hidden="true">
         {nowX !== null && <line className="graph-timeline-now" x1={nowX} x2={nowX} y1={0} y2={TRACK} />}
         {dots.map(dot => (
-          <circle key={dot.key} cx={dot.x} cy={5 + dot.y * (TRACK - 10)} r={dot.centre ? 3.5 : 2.2} fill={dot.accent} />
+          <circle key={dot.key} className="graph-timeline-dot" data-hidden={dot.hidden || undefined} cx={dot.x} cy={5 + dot.y * (TRACK - 10)} r={dot.centre ? 3.5 : 2.2} fill={dot.accent} />
         ))}
         <rect ref={before} className="graph-timeline-shade" x={0} y={0} height={TRACK} />
         <rect ref={after} className="graph-timeline-shade" y={0} height={TRACK} />

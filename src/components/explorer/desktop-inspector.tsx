@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { CaretDown } from '@phosphor-icons/react';
 import { useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
+import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
 
 export interface InspectorVisit {
   position: RefObject<number | null>;
@@ -13,13 +14,14 @@ export interface InspectorVisit {
   participants: boolean;
 }
 
-const isEntrance = (name: string | undefined) => Boolean(name?.startsWith('ee-'));
-
-function FactsList({ id, title, positionRef, revealed, children }: {
+function FactsList({ id, title, positionRef, revealed, arriving, children }: {
   id: string;
   title: string;
   positionRef: InspectorVisit['position'];
+  /** They took a skeleton's place, so they have no entrance of their own. */
   revealed: boolean;
+  /** They are taking it now. */
+  arriving: boolean;
   children: ReactNode;
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -30,64 +32,76 @@ function FactsList({ id, title, positionRef, revealed, children }: {
   }, [positionRef]);
 
   // Facts arriving from here on open their own room (desktop-explorer.css, "Late
-  // facts"). A return plays no entrance, so there is no end of one to wait for.
+  // facts"). The ones already here need a style first, or they would open theirs too.
   useEffect(() => {
-    const entering = list.current!.getAnimations?.({ subtree: true })
-      .some(animation => isEntrance((animation as Partial<CSSAnimation>).animationName));
-    if (!entering) list.current!.dataset.entered = '';
+    list.current!.getBoundingClientRect();
+    list.current!.dataset.entered = '';
   }, []);
 
   return (
-    <div ref={list} id={id} className="ee-facts-list" data-revealed={revealed || undefined} tabIndex={0} role="group" aria-label={`${title} details`}
-      onAnimationEnd={event => {
-        if (isEntrance(event.animationName)) event.currentTarget.dataset.entered = '';
-      }}
+    <div ref={list} id={id} className="ee-facts-list" data-revealed={revealed || undefined} data-arriving={arriving ? '' : undefined}
+      tabIndex={0} role="group" aria-label={`${title} details`}
       onScroll={event => { if (!leaving()) positionRef.current = event.currentTarget.scrollTop; }}>
       {children}
     </div>
   );
 }
 
-export function DesktopInspector({ title, type, ready, open, onToggle, positionRef, children }: {
-  title: string;
+/**
+ * The facts beside the list. Until they are ready a skeleton holds their place, and on the Mac it
+ * stays on top of them while it dissolves (desktop-explorer.css, "The page arriving"). The panel
+ * has no `title` until its entity is known, and nothing to say either.
+ */
+export function DesktopInspector({ title, type, visit, instant, isPageArriving, ready, open, onToggle, positionRef, children }: {
+  title?: string;
   type: string;
+  /** What the facts are being waited for, and whether they replace the skeleton at once. */
+  visit: string;
+  instant: boolean;
+  /** The header is taking its skeleton's place, and so is the button a narrow window opens the facts from. */
+  isPageArriving: boolean;
   ready: boolean;
   open: boolean;
   onToggle: () => void;
   positionRef: InspectorVisit['position'];
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const id = useId();
+  const arriving = Boolean(useSkeletonHandover(visit, !ready, instant, () => []));
   const [hadSkeleton, setHadSkeleton] = useState(!ready);
   if (!ready && !hadSkeleton) setHadSkeleton(true);
   // Said once the wait is worth a word, into a status that mounted empty: words
   // it already holds when it mounts are often not spoken.
+  const waiting = !ready && Boolean(title);
   const [waitedFor, setWaitedFor] = useState(false);
-  if (ready && waitedFor) setWaitedFor(false);
+  if (!waiting && waitedFor) setWaitedFor(false);
   useEffect(() => {
-    if (ready) return undefined;
+    if (!waiting) return undefined;
     const timer = setTimeout(() => setWaitedFor(true), 1_000);
     return () => clearTimeout(timer);
-  }, [ready]);
+  }, [waiting]);
 
   return (
-    <aside className="explorer-inspector" aria-label={`${title} facts`}>
+    <aside className="explorer-inspector" aria-hidden={title ? undefined : true} aria-label={title && `${title} facts`}>
       <p className="visually-hidden" role="status">{waitedFor ? 'Loading details' : ''}</p>
-      <button type="button" className="ee-facts-toggle" aria-controls={id} aria-expanded={open} onClick={onToggle}>
-        {title} details <CaretDown size={12} aria-hidden="true" />
-      </button>
-      {ready
-        ? <FactsList id={id} title={title} positionRef={positionRef} revealed={hadSkeleton}>{children}</FactsList>
-        : <InspectorSkeleton id={id} type={type} />}
+      {title && (
+        <button type="button" className="ee-facts-toggle" data-arriving={isPageArriving ? '' : undefined}
+          aria-controls={id} aria-expanded={open} onClick={onToggle}>
+          {title} details <CaretDown size={12} aria-hidden="true" />
+        </button>
+      )}
+      {(!title || isPageArriving) && <span className="ex-skel ee-skel-toggle" data-leaving={title ? '' : undefined} aria-hidden="true" />}
+      {title && ready && <FactsList id={id} title={title} positionRef={positionRef} revealed={hadSkeleton} arriving={arriving}>{children}</FactsList>}
+      {(!ready || arriving) && <InspectorSkeleton id={ready ? undefined : id} type={type} leaving={ready} />}
     </aside>
   );
 }
 
 /** The inspector before its facts: the overview, and the card nearly every profile has under it. */
-export function InspectorSkeleton({ id, type }: { id?: string; type: string | undefined }) {
+function InspectorSkeleton({ id, type, leaving }: { id?: string; type: string; leaving: boolean }) {
   const facts = type === 'author' || type === 'institution' ? 4 : type === 'source' ? 3 : 2;
   return (
-    <div id={id} className="ee-facts-list" data-pending="" aria-hidden="true">
+    <div id={id} className="ee-facts-list ee-facts-wait" data-pending={leaving ? undefined : ''} data-leaving={leaving ? '' : undefined} aria-hidden="true">
       <div className="ee-overview">
         <div className="ex-skel ee-skel-heading" />
         <div className="ehc-stats-grid">

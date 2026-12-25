@@ -50,7 +50,7 @@ export function matchesProfile(record: Profile, id: string) {
 export function cachedProfile(id: string): Profile | null {
   if (id.startsWith('0')) return peekRorInstitution(id) ?? null;
   if (!id.startsWith('S')) return peekEntity('institution', id);
-  // peekEntity covers institutions and authors only. Read the source
+  // On the web peekEntity covers institutions and authors only. Read the source
   // already opened in Explorer without starting a lookup for a chat link.
   const entry = readOpenAlexPersistent<Profile>(`entity:source:${id}`, 24 * 60 * 60 * 1000);
   return entry && !entry.stale ? entry.data : null;

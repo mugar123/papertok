@@ -424,7 +424,7 @@ function mergeResearchResources(...groups: PaperResearchResource[][]) {
   }).slice(0, 8);
 }
 
-function RelatedPaperCardSkeleton() {
+function RelatedPaperCardSkeleton({ leaving = false }) {
   // In the Mac app the page it stands on is arriving, and an empty one would
   // hide that it moves. The keyboard's page does not, and waits in CSS.
   const [visible, setVisible] = useState(isDesktop);
@@ -433,11 +433,31 @@ function RelatedPaperCardSkeleton() {
     return () => clearTimeout(timer);
   }, []);
   return (
-    <div className="related-card-content" role="status">
-      <span className="sr-only">Loading paper details</span>
+    <div className="related-card-content" role={leaving ? undefined : 'status'} data-leaving={leaving || undefined}>
+      {!leaving && <span className="sr-only">Loading paper details</span>}
       {visible && <SkeletonCard />}
     </div>
   );
+}
+
+// Longer than its fade (desktop-feed.css), which starts with the first frame
+// painted and not with this clock.
+const WAIT_LEAVES_MS = 300;
+
+/** The desktop app's wait for a paper opened from Connections. It dissolves
+ *  over the paper, which is whole under it from its first frame. A paper that
+ *  is ready before the wait was painted shows none. */
+function RelatedPaperWait({ over }: { over: boolean }) {
+  const [painted, setPainted] = useState(false);
+  useEffect(() => {
+    if (!over) {
+      const frame = requestAnimationFrame(() => setPainted(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    const timer = setTimeout(() => setPainted(false), WAIT_LEAVES_MS);
+    return () => clearTimeout(timer);
+  }, [over]);
+  return (!over || painted) && <RelatedPaperCardSkeleton leaving={over} />;
 }
 
 /**
@@ -1990,7 +2010,7 @@ const PaperCard = memo(function PaperCard({
         analyticsSurface="connections"
       />
     </div>
-  ) : activeRelatedPaper ? (
+  ) : activeRelatedPaper && !desktopApp ? (
     <RelatedPaperCardSkeleton />
   ) : null;
   const relatedOpen = Boolean(activeRelatedPaper) && !isClosingRelatedCard;
@@ -1998,6 +2018,7 @@ const PaperCard = memo(function PaperCard({
     <RelatedCardLayer open={relatedOpen && graphOpen} covered={covered} instant={instant} returnFocus={relatedOrigin}
       onClose={closeRelatedCard} onClosed={finishRelatedCardClose}>
       {relatedContent}
+      {activeRelatedPaper && <RelatedPaperWait over={Boolean(relatedContent)} />}
     </RelatedCardLayer>
   );
 

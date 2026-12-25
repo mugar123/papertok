@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mockDesktop } from '../../tests/dom/desktop.ts';
 import { papersToBibTeX } from '../utils/reading-library.ts';
 import {
+  cachedCitationGraphPages,
   combineCitationGraphPages,
   storeCitationGraphPage,
   citationGraphExportPapers,
@@ -217,4 +218,23 @@ test('retrying a partial page keeps later pages reached with the same cursor', (
   const changed = storeCitationGraphPage(repaired, 0, { ...recovered, nextPage: { page: 2, cursor: 'changed' } });
   assert.equal(changed.length, 1);
   assert.equal(combineCitationGraphPages(changed)?.nextPage?.cursor, 'changed');
+});
+
+test('the pages already answered are read back in order, up to the first one missing', async () => {
+  const paper = { doi: '10.1000/kept' };
+  const deps = {
+    apiBase: 'https://worker.example',
+    authenticatedWorkerFetch: async (url: string | URL) => {
+      const page = Number(new URL(url).searchParams.get('page') || 1);
+      return Response.json({ nextPage: page < 4 ? { page: page + 1, cursor: `c${page + 1}` } : null, citations: [{ title: `P${page}`, doi: `10.1000/p${page}` }] });
+    },
+  };
+  const kept = () => cachedCitationGraphPages(paper).map(graph => graph.citations[0]?.title);
+  assert.deepEqual(kept(), []);
+  await getCitationGraph(paper, { page: 1 }, deps);
+  await getCitationGraph(paper, { page: 3, cursor: 'c3' }, deps);
+  assert.deepEqual(kept(), ['P1']);
+  await getCitationGraph(paper, { page: 2, cursor: 'c2' }, deps);
+  assert.deepEqual(kept(), ['P1', 'P2', 'P3']);
+  assert.deepEqual(cachedCitationGraphPages({ doi: '10.1000/other' }), []);
 });

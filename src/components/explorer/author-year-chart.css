@@ -212,6 +212,10 @@
   }
 }
 
+@keyframes ayc-bar-grow {
+  from { transform: scaleY(0); }
+}
+
 /* The inspector's short axis leaves the full width of each year clickable.
    The plot has its own width because it can move above the publications. */
 :root[data-platform] .explorer-inspector .ayc {
@@ -260,6 +264,13 @@
     border-radius: 2px 2px 0 0;
   }
   .ayc-column[aria-disabled='true'] .ayc-bar { min-height: 0; }
+  /* When the facts arrive (desktop-explorer.css, "The page arriving") the axis and the years
+     fade in first. Two turns later the bars grow from the baseline, the oldest year first. */
+  @media (prefers-reduced-motion: no-preference) {
+    .ayc-bar:is(.ee-facts-list[data-arriving] *) {
+      animation: ayc-bar-grow 320ms var(--ease-out) calc(40ms + (var(--step, 0) + 2) * 32ms + var(--i) * 16ms) backwards;
+    }
+  }
   &.has-selection :where(.ayc-column[aria-pressed='false']) .ayc-bar {
     background-color: color-mix(in srgb, var(--accent-secondary) 82%, var(--row));
   }

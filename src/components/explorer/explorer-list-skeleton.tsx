@@ -1,15 +1,24 @@
-import type { Ref } from 'react';
+import { useState, type Ref } from 'react';
 
 /** A row of the papers list before it has any words in it (entity-explorer.css, "Skeleton loading"). */
-export function ExplorerSkeletonRow() {
+function ExplorerSkeletonRow({ opening }: { opening?: boolean }) {
   return (
-    <div className="list-row ex-skel-row" aria-hidden="true">
+    <div className="list-row ex-skel-row" data-opening={opening || undefined} aria-hidden="true">
       <div className="ex-skel ex-skel-kicker"></div>
       <div className="ex-skel ex-skel-title"></div>
       <div className="ex-skel ex-skel-title"></div>
       <div className="ex-skel ex-skel-dots"></div>
     </div>
   );
+}
+
+/**
+ * The papers list while its first page loads. Rows drawn with the page's own skeleton (`opening`)
+ * stay when the header lands, and keep their turn in its shimmer.
+ */
+export function ExplorerSkeletonRows({ opening }: { opening?: boolean }) {
+  const [drawnWithPage] = useState(opening);
+  return [1, 2, 3, 4, 5].map(n => <ExplorerSkeletonRow key={n} opening={drawnWithPage} />);
 }
 
 /** A card of the authors list before it has any words in it. */
