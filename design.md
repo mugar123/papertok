@@ -1107,11 +1107,12 @@ named in the paper opens its Explorer page the same way, from the tray, the byli
 this paper. The signed-in window keeps its toolbar and sidebar toggle throughout.
 The Back arrow below the toolbar uses the same hover transition on cards and profiles.
 The author preview closes as soon as the reader is covered.
-From the feed or the reader, each paper or Explorer page slides in from 56px
-to the right over 220ms while the page underneath dims in place. Back slides
-the opaque page all the way off to the right in 220ms. Reduce Motion uses a
-120ms fade in both directions. Meanwhile the reader waits under the page, out of reach, with its text, place,
-panels and citation tray as they were: About this paper stays open, reading aloud stops and the
+A paper or Explorer page has one motion, whether it opens from the feed or
+from the reader's Text or PDF view. It slides in from 56px to the right over
+220ms while what is underneath dims in place. Back slides the opaque page all
+the way off to the right in 220ms while what is underneath brightens. Reduce
+Motion uses a 120ms fade in both directions. Meanwhile the reader waits under
+the page, out of reach, with its text, place, panels and citation tray as they were: About this paper stays open, reading aloud stops and the
 agent's tour lets the view go. Back to it uncovers it where it is, brightening, without
 setting the paper again, and a citation tray that was open is there again, open where it was;
 the reader is in reach once the page has gone. Further pages keep that same reader while its

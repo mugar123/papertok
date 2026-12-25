@@ -5,6 +5,7 @@ import { createElement, lazy, useState } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { AnimatePresence } from 'framer-motion';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadPageTransition } from '../../../tests/dom/component-modules.ts';
 
 type Navigation = { direction: number; lateral: boolean; historyDirection: number; still?: boolean };
@@ -257,4 +258,85 @@ test('nested entity visits animate each forward and backward step, including an 
     settle();
     assert.equal(current(path).dataset.pageMotion, 'rest');
   }
+});
+
+/** The app's stylesheet in the document. jsdom applies it as with no motion preference, so Reduce Motion swaps the queries. */
+async function pageStyles(t: TestContext, reduceMotion: boolean) {
+  const app = await startAppModules();
+  t.after(() => app.close());
+  const sheets = await Promise.all(['/src/styles/variables.css?inline', '/src/components/layout/page-transition.css?inline']
+    .map(path => app.load<{ default: string }>(path)));
+  const css = sheets.map(sheet => sheet.default).join('');
+  const style = document.createElement('style');
+  style.textContent = reduceMotion
+    ? css.replaceAll('(prefers-reduced-motion: no-preference)', 'not all').replaceAll('(prefers-reduced-motion: reduce)', 'all')
+    : css;
+  document.head.append(style);
+  t.after(() => style.remove());
+}
+
+const seconds = (value: string) => value.split(', ').map(part => Number.parseFloat(part));
+
+for (const [preference, reduceMotion, expected] of [
+  ['full motion', false, {
+    enter: { names: 'pageEnterTravel, pageCover', longest: 0.22 }, hold: { names: 'pageDim', longest: 0.22 },
+    leave: { names: 'pageLeaveOverReader', longest: 0.22 }, reveal: { names: 'pageUncover', longest: 0.22 },
+  }],
+  ['Reduce Motion', true, {
+    enter: { names: 'pageCover', longest: 0.12 }, hold: { names: 'pageDim', longest: 0.12 },
+    leave: { names: 'pageFadeOut', longest: 0.12 }, reveal: { names: 'pageUncover', longest: 0.12 },
+  }],
+] as const) test(`a page opened from the reader arrives and goes Back with the motion of one opened from the feed (${preference})`, async t => {
+  const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
+  t.after(async () => { cleanup(); await close(); });
+  await pageStyles(t, reduceMotion);
+  for (const source of ['feed', 'reader'] as const) await t.test(source, () => {
+    let navigate: ReturnType<typeof useNavigate> = () => {};
+    function Visit() {
+      const location = useLocation();
+      return createElement(PageTransition, { overReader: source === 'reader' && location.pathname !== '/feed' }, createElement('h1', null, location.pathname));
+    }
+    function Navigation() {
+      navigate = useNavigate();
+      const location = useLocation();
+      const direction = useNavigationType() === 'PUSH' ? 1 : -1;
+      const custom = { direction, historyDirection: direction, lateral: false, exploration: true };
+      return createElement(PageTransitionCustomProvider, { value: custom },
+        createElement(AnimatePresence, { mode: 'sync', initial: false, custom },
+          createElement(Routes, { location, key: location.pathname }, createElement(Route, { path: '*', element: createElement(Visit) }))));
+    }
+    const view = render(createElement(MemoryRouter, { initialEntries: ['/feed'] }, createElement(Navigation)));
+    const pageAt = (motion: string) => view.container.querySelector<HTMLElement>(`.page-transition[data-page-motion="${motion}"]`);
+    const motionOf = (motion: string) => {
+      const page = pageAt(motion);
+      assert.ok(page, `a page runs ${motion}`);
+      const { animationName, animationDuration } = getComputedStyle(page);
+      return { names: animationName, longest: Math.max(...seconds(animationDuration)) };
+    };
+    act(() => { void navigate('/explorer/author/A1'); });
+    assert.deepEqual({ enter: motionOf('enter'), hold: motionOf('hold') }, { enter: expected.enter, hold: expected.hold });
+    act(() => { void navigate(-1); });
+    // One animation: the reader below wakes on the first one that ends (pdf-viewer.tsx).
+    assert.deepEqual({ leave: motionOf('leave'), reveal: motionOf('reveal') }, { leave: expected.leave, reveal: expected.reveal });
+    cleanup();
+  });
+});
+
+test('Back lets go of the page over the reader in the event that ends its slide', async t => {
+  const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
+  t.after(async () => { cleanup(); await close(); });
+  await pageStyles(t, false);
+  const tree = (open: boolean) => {
+    const custom = { direction: open ? 1 : -1, historyDirection: open ? 1 : -1, lateral: false, exploration: true };
+    return createElement(MemoryRouter, null, createElement(PageTransitionCustomProvider, { value: custom },
+      createElement(AnimatePresence, { mode: 'sync', custom }, open && createElement(PageTransition, { key: 'author', overReader: true }, createElement('h1', null, 'Ada Lovelace')))));
+  };
+  const view = render(tree(true));
+  view.rerender(tree(false));
+  const page = view.container.querySelector<HTMLElement>('.page-transition[data-page-motion="leave"]');
+  assert.ok(page);
+  t.mock.method(globalThis, 'requestAnimationFrame', () => 0);
+  // jsdom has no AnimationEvent: React listens to this name, and reads the animation's from it.
+  fireEvent(page, Object.assign(new window.Event('webkitAnimationEnd', { bubbles: true }), { animationName: getComputedStyle(page).animationName }));
+  assert.equal(page.style.clipPath, 'inset(50%)', 'the page that slid off stops painting before the reader wakes');
 });

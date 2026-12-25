@@ -167,8 +167,10 @@
     pageFadeOut calc(var(--page-leave-ms) * 0.45) linear both;
 }
 
-/* Mac exploration uses the reader's motion at every depth. The background
-   stays in place. Back slides the opaque page clear of the window. */
+/* A page of the Mac app moves the same way over the feed, the reader or
+   another page. The background stays in place. Back slides the opaque page
+   clear of the window in one animation: its end wakes the reader under it
+   (pdf-viewer.tsx), so a shorter fade beside it would wake it mid-slide. */
 body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
 .page-transition[data-exploration][data-page-motion="hold"] {
   animation: pageDim var(--page-enter-ms) linear both;
@@ -220,26 +222,6 @@ body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #ma
 @keyframes pageLeaveOverReader {
   from { transform: none; }
   to { transform: translateX(calc(100% + 1px)); }
-}
-
-/* A reader link travels the same short distance in both directions. The
-   reader, citation tray and route below all hold on the page clock. Back
-   uses one animation because the first animationend wakes the reader. */
-@media (prefers-reduced-motion: no-preference) {
-  .page-transition[data-reader-link][data-page-motion="enter"] {
-    animation:
-      pageEnterFromRight var(--page-enter-ms) var(--ease-out-cubic) both,
-      pageCover calc(var(--page-enter-ms) * 0.36) linear both;
-  }
-
-  .page-transition[data-reader-link][data-page-motion="leave"] {
-    animation: pageReturnToReader var(--page-enter-ms) var(--ease-out-cubic) both;
-  }
-}
-
-@keyframes pageReturnToReader {
-  from { transform: none; opacity: 1; }
-  to { transform: translateX(36px); opacity: 0; }
 }
 
 /* A replace, or a redirect: no step to animate, the old page dissolves. */
