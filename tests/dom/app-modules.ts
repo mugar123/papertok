@@ -23,9 +23,29 @@ const FIREBASE_STUB = fileURLToPath(new URL('./firebase-stub.ts', import.meta.ur
 const WORKER_ORIGIN = 'https://api.papertok.app';
 
 /**
+ * The URL the app's own imports give a module. Vite's runner joins loads under way by URL alone: a
+ * stub asked for by its file path or pre-alias path while a component imports it by this one would
+ * run twice, leaving the component on one copy and the test on the other.
+ */
+function moduleUrl(path: string, alias: ReadonlyArray<{ find: RegExp; replacement: string }>) {
+  let target = path;
+  for (const entry of alias) {
+    if (entry.find.test(target)) {
+      target = target.replace(entry.find, entry.replacement);
+      break;
+    }
+  }
+  const normalize = (value: string) => value.replaceAll('\\', '/').replace(/^[a-z]:\//, drive => drive.toUpperCase());
+  const file = normalize(target);
+  const base = normalize(root);
+  return file.startsWith(base) ? `/${file.slice(base.length)}` : file;
+}
+
+/**
  * `aliases`: more modules a test replaces, matched on the import as written.
  */
 export async function startAppModules({ aliases = [] }: { aliases?: Array<{ find: RegExp; replacement: string }> } = {}) {
+  const alias = [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }, ...aliases];
   const server = await createServer({
     root,
     configFile: false,
@@ -36,12 +56,12 @@ export async function startAppModules({ aliases = [] }: { aliases?: Array<{ find
     envDir: false,
     optimizeDeps: { noDiscovery: true },
     define: { 'import.meta.env.VITE_PAPER_API_BASE_URL': JSON.stringify(WORKER_ORIGIN) },
-    resolve: { alias: [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }, ...aliases] },
+    resolve: { alias },
   });
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
   return {
-    load: <T>(path: string) => runner.import<T>(path),
-    firebase: () => runner.import<FirebaseStub>(FIREBASE_STUB),
+    load: <T>(path: string) => runner.import<T>(moduleUrl(path, alias)),
+    firebase: () => runner.import<FirebaseStub>(moduleUrl(FIREBASE_STUB, alias)),
     async close() {
       await runner.close();
       await server.close();

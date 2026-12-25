@@ -2049,10 +2049,11 @@ test('Go to change from Original shows the version switch before landing on the 
     await act(async () => { landing = reader.reveal('published-edit', withPointer); });
     assert.ok(original.isConnected);
     assert.equal(chip.style.transform, onOriginal);
+    const withPassage = chipAsTextArrives(t, chip, native.text);
     await act(async () => { release(); });
     const passage = await screen.findByText(native.text);
     assert.equal(passage.getAttribute('data-revision-reveal'), withPointer ? 'fade' : null);
-    assert.equal(chip.style.transform, withPointer ? onOriginal : onEdited);
+    assert.equal(withPassage(), withPointer ? onOriginal : onEdited);
     await waitFor(() => assert.equal(chip.style.transform, onEdited));
     assert.equal(await landing, null);
     assert.equal(document.activeElement, passage);
@@ -2135,6 +2136,23 @@ function layOutVersionLabels(t: TestContext) {
   return { onOriginal: 'translateX(4px) scaleX(0.6)', onEdited: 'translateX(68px) scaleX(0.8)' };
 }
 
+/**
+ * Where the version chip is as `text` enters the page. Mutations are delivered before the next frame
+ * or timer, while a test that awaits the text can resume after the frames that slide the chip.
+ */
+function chipAsTextArrives(t: TestContext, chip: HTMLElement, text: string) {
+  assert.equal(screen.queryByText(text), null);
+  let place: string | null = null;
+  const observer = new MutationObserver(() => {
+    if (!screen.queryByText(text)) return;
+    place = chip.style.transform;
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  t.after(() => observer.disconnect());
+  return () => place;
+}
+
 test('the version chip stays on Original until a first version’s text is painted, slides after a click and moves with the text from the keyboard', async t => {
   setupMacReader(t);
   const matchMedia = window.matchMedia.bind(window);
@@ -2151,17 +2169,20 @@ test('the version chip stays on Original until a first version’s text is paint
   const chip = (await screen.findByRole('group', { name: 'Which version' })).querySelector<HTMLElement>('.pdf-version-chip');
   assert.ok(chip);
   assert.equal(chip.style.transform, onOriginal, 'the switch appears with its chip on Original, whose text is on screen');
+  const withEdited = chipAsTextArrives(t, chip, native.text);
   await act(async () => { release(); });
   await screen.findByText(native.text);
-  assert.equal(chip.style.transform, onOriginal, 'the chip waits for the new text’s first painted frame');
+  assert.equal(withEdited(), onOriginal, 'the chip waits for the new text’s first painted frame');
   await waitFor(() => assert.equal(chip.style.transform, onEdited));
+  const withOriginal = chipAsTextArrives(t, chip, 'A passage for listening and reading.');
   fireEvent.click(screen.getByRole('button', { name: 'Original' }), { detail: 1 });
   await screen.findByText('A passage for listening and reading.');
-  assert.equal(chip.style.transform, onEdited, 'a click slides it from the first painted frame');
+  assert.equal(withOriginal(), onEdited, 'a click slides it from the first painted frame');
   await waitFor(() => assert.equal(chip.style.transform, onOriginal));
+  const withKey = chipAsTextArrives(t, chip, native.text);
   fireEvent.click(screen.getByRole('button', { name: 'My version' }), { detail: 0 });
   await screen.findByText(native.text);
-  assert.equal(chip.style.transform, onEdited, 'a key places it with the text');
+  assert.equal(withKey(), onEdited, 'a key places it with the text');
 });
 
 test('a paper reopened on My version places the version chip there without sliding', async t => {
