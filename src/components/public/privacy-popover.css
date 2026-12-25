@@ -60,7 +60,7 @@
   background: var(--bg-glass);
 }
 
-:root[data-platform='macos'] .privacy-popover {
+:root[data-platform] .privacy-popover {
   overscroll-behavior: contain;
   scroll-padding-block: var(--space-2);
 

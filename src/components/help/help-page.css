@@ -111,7 +111,7 @@
   }
 }
 
-:root[data-platform='macos'] .help-page {
+:root[data-platform] .help-page {
   .help-legend {
     padding: var(--space-4);
     color: var(--text-primary);
@@ -141,7 +141,7 @@
   }
 }
 
-:root[data-platform='macos'] .settings-page.help-page--bare {
+:root[data-platform] .settings-page.help-page--bare {
   padding-top: calc(var(--inset-top) + var(--edge));
   .settings-heading { margin-bottom: var(--space-6); }
   .settings-heading h1 { font: var(--display); letter-spacing: -.035em; }

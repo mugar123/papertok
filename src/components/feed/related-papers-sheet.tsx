@@ -33,7 +33,7 @@ import useMediaQuery from '../../hooks/use-media-query.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ContextMenuItem, ContextMenuCopy } from '../ui/context-menu.tsx';
 import { PaperCopyItems } from './paper-copy-items.tsx';
-import { isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, isDesktop, primaryModifier } from '../../services/desktop.ts';
 import { combineCitationGraphPages, storeCitationGraphPage, cachedCitationGraphPages, citationGraphExportPapers, getCitationGraph, getCitationGraphDoi } from '../../services/citation-graph-service.ts';
 import type { ConnectionEntry, ConnectionFilter } from './citation-index.ts';
 import { ALL_CONNECTIONS, authorsLine, indexConnections, filterConnections, relationInk, scopeRelation } from './citation-index.ts';
@@ -1692,7 +1692,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           {/* A press with a pointer eases; Enter or Space lands at once
               (`event.detail` counts the pointer's clicks). A button that
               disables itself under the focus keeps it. */}
-          <Button variant="ghost" size="icon-sm" onClick={event => mapZoom.zoomBy(1 / DESKTOP_CITATION_MAP.step, event.detail > 0)} disabled={!isZoomed} focusableWhenDisabled aria-label="Zoom out" title="Zoom out (⌘−)">
+          <Button variant="ghost" size="icon-sm" onClick={event => mapZoom.zoomBy(1 / DESKTOP_CITATION_MAP.step, event.detail > 0)} disabled={!isZoomed} focusableWhenDisabled aria-label="Zoom out" title={`Zoom out (${desktopShortcut('⌘−')})`}>
             <Minus size={14} aria-hidden="true" />
           </Button>
           <ZoomReadout percent={zoomPercent} />
@@ -1703,11 +1703,11 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
             disabled={zoomLimit}
             focusableWhenDisabled
             aria-label="Zoom in"
-            title="Zoom in (⌘+)"
+            title={`Zoom in (${desktopShortcut('⌘+')})`}
           >
             <Plus size={14} aria-hidden="true" />
           </Button>
-          <Button variant="ghost" size="icon-sm" className="graph-zoom-fit" onClick={event => mapZoom.flyTo(CITATION_MAP_FITTED, event.detail > 0)} disabled={!isZoomed} focusableWhenDisabled aria-label="Fit the map" title="Fit the map (⌘0)">
+          <Button variant="ghost" size="icon-sm" className="graph-zoom-fit" onClick={event => mapZoom.flyTo(CITATION_MAP_FITTED, event.detail > 0)} disabled={!isZoomed} focusableWhenDisabled aria-label="Fit the map" title={`Fit the map (${desktopShortcut('⌘0')})`}>
             <CornersOut size={14} aria-hidden="true" />
           </Button>
         </div>
@@ -1912,7 +1912,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
   // The sidebar and the title bar keep their focus beside the graph, and the
   // command still means its search there. The window's own keys are handled below.
   const findFromShell = useEffectEvent((event: KeyboardEvent) => {
-    if (!event.metaKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f' || !search.current ||
+    if (!primaryModifier(event) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f' || !search.current ||
         (event.target instanceof Node && popupRef.current?.contains(event.target)) ||
         document.querySelector('[aria-modal="true"], [role="menu"]')) return;
     event.preventDefault();
@@ -2048,7 +2048,7 @@ export default function RelatedPapersSheet({ paper, inline = false, initialView 
           if (!windowed || !search.current || event.defaultPrevented || event.nativeEvent.isComposing ||
               !(event.target instanceof Element) || !event.currentTarget.contains(event.target) ||
               event.target.closest('[role="menu"], [role="dialog"]') !== event.currentTarget) return;
-          if (event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+          if (primaryModifier(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
             findConnections();
           } else if (event.key !== 'Escape' || (shell && document.documentElement.dataset.sidebar === 'overlay') || !stepBack()) return;
           event.stopPropagation();

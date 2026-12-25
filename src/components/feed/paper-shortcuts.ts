@@ -1,6 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, primaryModifier } from '../../services/desktop.ts';
 import { desktopKeys } from '../ui/handle-menu-shortcut.ts';
 import type { PaperDialogState } from './about-paper-dialog.tsx';
 import { feedHeight } from './feed-height.ts';
@@ -56,7 +56,7 @@ export function usePaperShortcuts(ref: RefObject<HTMLElement | null>, active: bo
     if (!active || !isDesktop()) return;
     const listener = (event: KeyboardEvent) => {
       // Cards opened from a route can be portalled outside its leaving DOM subtree.
-      if (event.metaKey && ref.current && !isLeaving()) runPaperShortcut(event, ref.current, commands);
+      if (primaryModifier(event) && ref.current && !isLeaving()) runPaperShortcut(event, ref.current, commands);
     };
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);

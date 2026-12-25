@@ -17,6 +17,7 @@ import { searchShortcutTarget } from './search-shortcut.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useDesktopDeveloper } from '../../context/desktop-developer-context.ts';
 import { updateWaiting } from '../developer/developer-releases-helpers.ts';
+import { desktopPlatform, primaryModifier } from '../../services/desktop.ts';
 import { prepareReaderSlide } from '../pdf/reader-panel-motion.ts';
 import './desktop-sidebar.css';
 import '../developer/releases-place.css';
@@ -197,19 +198,22 @@ export default function DesktopSidebar({ onOpenEditor, onOpenSearch, onShow }: {
     delete dataset.shellMotion;
   }, []);
 
+  const mac = desktopPlatform() === 'macos';
   const toggleRef = useRef(toggle);
   useLayoutEffect(() => { toggleRef.current = toggle; });
   useEffect(() => {
     if (loading) return;
-    // ⌃⌘S, the Show/Hide Sidebar of Mail, Finder and Notes.
+    // ⌃⌘S, the Show/Hide Sidebar of Mail, Finder and Notes. Elsewhere Ctrl+S is the editor's
+    // save and Ctrl+Shift+S organizes a paper, so the sidebar takes Ctrl+B.
     const onKey = (event: KeyboardEvent) => {
-      if (!event.metaKey || !event.ctrlKey || event.altKey || event.shiftKey || event.key.toLowerCase() !== 's') return;
+      const held = mac ? event.metaKey && event.ctrlKey : primaryModifier(event);
+      if (!held || event.altKey || event.shiftKey || event.key.toLowerCase() !== (mac ? 's' : 'b')) return;
       event.preventDefault();
       toggleRef.current(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [loading]);
+  }, [loading, mac]);
 
   useEffect(() => {
     if (!overlay) return undefined;
@@ -259,7 +263,8 @@ export default function DesktopSidebar({ onOpenEditor, onOpenSearch, onShow }: {
         aria-label={toggleLabel}
         aria-expanded={shown}
         aria-controls="desktop-sidebar"
-        title={`${toggleLabel} (⌃⌘S)`}
+        aria-keyshortcuts={mac ? 'Control+Meta+S' : 'Control+B'}
+        title={`${toggleLabel} (${mac ? '⌃⌘S' : 'Ctrl+B'})`}
       >
         <SidebarSimple size={18} aria-hidden="true" />
       </button>

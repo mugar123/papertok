@@ -3,7 +3,7 @@
 /* The window does not rubber-band. While WebKit on a Mac stretches the page,
    it keeps fixed elements on the document, so the toolbar, the sidebar and
    the window's band would ride the stretch down and open a gap above them. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   --native-window-scale: 1;
   --window-control-scale: 1;
   --title-control-height: min(28px, var(--title-height));
@@ -13,8 +13,9 @@
   overscroll-behavior-y: none;
 }
 
-/* Keep toolbar controls clickable even above a draggable title bar. */
-[data-window-drag] {
+/* Only the Mac draws the page under a hidden title bar. Elsewhere the native
+   frame moves the window, and a second drag band would swallow clicks. */
+:where(:root[data-platform='macos']) [data-window-drag] {
   app-region: drag;
 }
 
@@ -29,7 +30,7 @@
 }
 
 /* Keep the focused skip link clear of the traffic lights and sidebar toggle. */
-:root[data-platform='macos'] .skip-link:focus-visible {
+:root[data-platform] .skip-link:focus-visible {
   transform: translateY(var(--shell-toolbar-height));
 }
 
@@ -45,7 +46,7 @@
    a tool call's arguments, a paper in a small window) keeps `auto`: a new
    gesture at its end scrolls its parent, though one that began inside it still
    stretches it. Each top-level scroller added to the app belongs here. */
-:root[data-platform='macos'] :is(
+:root[data-platform] :is(
   .feed-container,
   .ds-nav-scroll,
   .search-results,
@@ -93,7 +94,7 @@
   overscroll-behavior-y: none;
 }
 
-:root[data-platform='macos']:not([data-shell]) .feed-wrapper {
+:root[data-platform]:not([data-shell]) .feed-wrapper {
   --nav-total: var(--shell-toolbar-height);
 }
 
@@ -148,8 +149,9 @@
 }
 
 /* Without the sidebar (the welcome, onboarding, public and status pages)
-   the window's buttons need a band of their own: pages that honour the top
-   inset start under it, and the band moves and zooms the window (app.tsx). */
+   the Mac's window buttons need a band of their own: pages that honour the
+   top inset start under it, and the band moves and zooms the window (app.tsx).
+   Windows and Linux draw their own frame above the page. */
 :root[data-platform='macos']:not([data-shell]) {
   --inset-top: calc(40px * var(--window-control-scale));
 }
@@ -610,7 +612,7 @@
    A Mac lets no one select a control's label by dragging. Its controls keep
    the pointing hand, as in the browser: with the arrow over them, nothing
    said which things answer a press (global.css, Whatever answers a press). */
-:root[data-platform='macos'] :is(.ds-sidebar, .ds-toggle, .navbar--toolbar, .dpc-tools) {
+:root[data-platform] :is(.ds-sidebar, .ds-toggle, .navbar--toolbar, .dpc-tools) {
   -webkit-user-select: none;
   user-select: none;
 }

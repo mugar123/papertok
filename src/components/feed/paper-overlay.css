@@ -152,7 +152,7 @@ html:has(.paper-overlay[data-shell][data-open]) { overflow: hidden; }
   border-top: var(--seam);
 }
 
-:root[data-platform='macos'] .paper-overlay[data-shell] .paper-overlay-back {
+:root[data-platform] .paper-overlay[data-shell] .paper-overlay-back {
   top: 6px;
   left: 10px;
   height: 28px;

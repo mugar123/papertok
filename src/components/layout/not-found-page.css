@@ -78,7 +78,7 @@
   }
 }
 
-:root[data-platform='macos'] .not-found-page {
+:root[data-platform] .not-found-page {
   padding: var(--space-4);
   background-color: var(--panel);
   .not-found-card { gap: var(--space-3); }

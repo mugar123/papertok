@@ -89,6 +89,25 @@ test('searching the Editor page narrows it by title or author, and an empty sear
   assert.equal((search as HTMLInputElement).value, '', 'Escape clears the search');
 });
 
+for (const { platform, command, other } of [
+  { platform: 'macos', command: 'metaKey', other: 'ctrlKey' },
+  { platform: 'windows', command: 'ctrlKey', other: 'metaKey' },
+]) {
+  test(`the ${platform} command modifier with F reaches the Editor page's search`, async t => {
+    mockDesktop(() => null);
+    Object.assign(Reflect.get(globalThis, 'paperTokDesktop'), { platform });
+    const { Page, stub, wrap, close } = await load();
+    t.after(async () => { cleanup(); stub.resetEditorLibrary(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
+    stub.setEditorLibraryState('editor-reader', { status: 'ready', error: null, projects: [entry('2611.00001', 'Sparse attention')] });
+    render(wrap(createElement(Page, { onOpenEditor() {} })));
+    const search = screen.getByRole('searchbox', { name: 'Search edited papers' });
+    fireEvent.keyDown(document.body, { key: 'f', [other]: true });
+    assert.notEqual(document.activeElement, search);
+    fireEvent.keyDown(document.body, { key: 'f', [command]: true });
+    assert.equal(document.activeElement, search);
+  });
+}
+
 /** A moment of 2026 on the reader's own clock, so its day is the same in every time zone the tests run in. */
 const local = (month: number, day: number, hour: number, minute: number) => new Date(2026, month, day, hour, minute).toISOString();
 

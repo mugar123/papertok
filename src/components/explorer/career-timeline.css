@@ -86,7 +86,7 @@
 .career-legend-mark { position: relative; width: 22px; height: 16px; flex: 0 0 auto; }
 
 
-:root[data-platform='macos'] .explorer-inspector .career--list {
+:root[data-platform] .explorer-inspector .career--list {
   .career-head { min-height: 0; margin: 0 0 var(--space-3); }
   .career-title { margin: 0; font: var(--section); color: var(--text-primary); }
   .career-toggle {

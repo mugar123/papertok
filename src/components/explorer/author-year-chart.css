@@ -218,7 +218,7 @@
 
 /* The inspector's short axis leaves the full width of each year clickable.
    The plot has its own width because it can move above the publications. */
-:root[data-platform='macos'] .explorer-inspector .ayc {
+:root[data-platform] .explorer-inspector .ayc {
   --ayc-year-height: 24px;
   container: author-activity / inline-size;
   min-width: 0;

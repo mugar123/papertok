@@ -544,6 +544,16 @@ export async function loadDesktopPageMenu() {
   return { DesktopPageMenu: menu.default, ...navigation, ...rows, useDesktopMenu: desktop.useDesktopMenu, ContextMenuItem: items.ContextMenuItem, close };
 }
 
+export async function loadMenus() {
+  type Part = Component<{ children?: ReactNode }>;
+  type Item = Component<{ 'aria-keyshortcuts'?: string; onClick: () => void; children?: ReactNode }>;
+  const { modules: [context, dropdown], close } = await loadModules<[
+    { ContextMenu: Part; ContextMenuTrigger: Part; ContextMenuContent: Part; ContextMenuItem: Item },
+    { DropdownMenu: Part; DropdownMenuTrigger: Part; DropdownMenuContent: Part; DropdownMenuItem: Item },
+  ]>('/src/components/ui/context-menu.tsx', '/src/components/ui/dropdown-menu.tsx');
+  return { ...context, ...dropdown, close };
+}
+
 export async function loadRelatedPapersSheet() {
   const { modules: [sheet, contexts, firebase, menu, navigation, card], close } = await loadModules<[
     { default: Component<{

@@ -1,4 +1,4 @@
-import { isDesktop } from '../../services/desktop.ts';
+import { isDesktop, thisComputer } from '../../services/desktop.ts';
 import { agentBridge } from '../../services/agent-bridge.ts';
 import { forgetOrcidNudge, forgetPrivacyNotice } from '../../utils/nudges.ts';
 import { forgetPmfSurveyAsked } from '../../utils/pmf-survey.ts';
@@ -48,7 +48,7 @@ export async function deleteConfirmedAccount({ reauthenticate, onSignedIn, delet
   forgetDesktopViews(confirmedUid, storage);
   const clearingJournals = forgetDesktopJournalFollows(confirmedUid, storage);
   deleteAgentFiles(confirmedUid).catch((error: unknown) => {
-    console.error('The deleted account’s agent files could not be removed from this Mac', error);
+    console.error(`The deleted account’s agent files could not be removed from ${thisComputer()}`, error);
   });
   await clearingJournals;
   await onDeleted();

@@ -380,7 +380,7 @@
 /* The player and its chapter rail share the space left by Notes and chat.
    Below the split-view threshold, keep the note and its scroll position
    mounted but out of the way until the reader returns to the paper. */
-:root[data-platform='macos'] {
+:root[data-platform] {
   @container reader-shell (width >= 720px) {
     .pdf-stage[data-notes-open] > .rd-podcast {
       right: calc(var(--notes-w) + var(--notes-edge, 0px));

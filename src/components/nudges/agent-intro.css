@@ -220,7 +220,7 @@
   }
 }
 
-:root[data-platform='macos'] .agent-intro {
+:root[data-platform] .agent-intro {
   padding: var(--space-6);
   border-radius: var(--radius-xl);
   .agent-intro-head { margin-bottom: var(--space-4); }

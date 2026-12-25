@@ -226,6 +226,8 @@ test('FollowingProvider keeps desktop journals separate from account follows', a
     await act(async () => { await result.current.toggleFollow(journal); });
     t.mock.method(window.Storage.prototype, 'removeItem', () => {});
     await assert.rejects(result.current.toggleFollow(journal), /Could not save/);
+    Object.assign(globalThis, { paperTokDesktop: { platform: 'windows' } });
+    await assert.rejects(result.current.toggleFollow(journal), { message: 'Could not save journal follows on this computer.' });
     assert.equal(result.current.isFollowing(journal), true);
     assert.equal(result.current.error, null);
     assert.deepEqual(remote.writes, []);

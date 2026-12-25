@@ -1,5 +1,5 @@
 /* Desktop paints its own bands. Matching custom highlights on every MathML node slows layout. */
-:where(:root:not([data-platform='macos'])) {
+:where(:root:not([data-platform])) {
   ::highlight(viewer-passage-yellow) { background-color: var(--brand-yellow-soft); color: inherit; }
   ::highlight(viewer-passage-teal) { background-color: var(--accent-teal-soft); color: inherit; }
   ::highlight(viewer-passage-sky) { background-color: var(--accent-sky-soft); color: inherit; }
@@ -37,7 +37,7 @@
 }
 /* The Mac app paints the marks as bands in their block's background (passage-bands.ts), in
    the colours above, and the selection too in a block with a formula. */
-:root[data-platform='macos'] .ft-scroll {
+:root[data-platform] .ft-scroll {
   --vn-band-pending: var(--brand-yellow-soft);
 }
 [data-bands] :has(> .vn-band) {
@@ -102,20 +102,20 @@
 }
 /* A highlight the reader takes away fades as its entry leaves Notes (passage-bands.ts). */
 .vn-band[data-leaving] { opacity: 0; transition: opacity var(--motion-base) var(--ease-out); }
-:root[data-platform='macos'][data-passage-color="teal"] .ft-scroll { --vn-band-pending: var(--accent-teal-soft); }
-:root[data-platform='macos'][data-passage-color="sky"] .ft-scroll { --vn-band-pending: var(--accent-sky-soft); }
-:root[data-platform='macos'][data-passage-color="violet"] .ft-scroll { --vn-band-pending: var(--accent-violet-soft); }
-:root[data-platform='macos'][data-passage-color="rose"] .ft-scroll { --vn-band-pending: var(--accent-rose-soft); }
+:root[data-platform][data-passage-color="teal"] .ft-scroll { --vn-band-pending: var(--accent-teal-soft); }
+:root[data-platform][data-passage-color="sky"] .ft-scroll { --vn-band-pending: var(--accent-sky-soft); }
+:root[data-platform][data-passage-color="violet"] .ft-scroll { --vn-band-pending: var(--accent-violet-soft); }
+:root[data-platform][data-passage-color="rose"] .ft-scroll { --vn-band-pending: var(--accent-rose-soft); }
 /* The engine paints the selection in prose. In a block with a formula it would paint one box
    per piece of the formula, so there it gives way to a band in the same wash. */
-:root[data-platform='macos'] .ft-scroll[data-bands] [data-band-selection]::selection,
-:root[data-platform='macos'] .ft-scroll[data-bands] [data-band-selection] *::selection {
+:root[data-platform] .ft-scroll[data-bands] [data-band-selection]::selection,
+:root[data-platform] .ft-scroll[data-bands] [data-band-selection] *::selection {
   background: transparent;
   color: var(--text-on-brand);
 }
 /* A formula's radicals and fraction bars are drawn in its own colour, which the
    selection's does not reach: in the dark theme they stayed light on the yellow. */
-:root[data-platform='macos'] .ft-scroll[data-bands] .ft-math[data-selected] {
+:root[data-platform] .ft-scroll[data-bands] .ft-math[data-selected] {
   color: var(--text-on-brand);
 }
 
@@ -123,54 +123,54 @@
    nib, and a selection is that ink going down, wet until it is let go. The saved mark then
    dries to its wash. A cursor is an image, which no token reaches: each nib repeats the value
    its ink has in that theme (variables.css). */
-:root[data-platform='macos'] .ft-scroll[data-highlighter] {
+:root[data-platform] .ft-scroll[data-highlighter] {
   --vn-wet: color-mix(in srgb, var(--brand-yellow) 35%, var(--brand-yellow-soft));
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23ffd21e' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text;
 }
-:root[data-platform='macos'] .ft-scroll[data-highlighter="teal"] {
+:root[data-platform] .ft-scroll[data-highlighter="teal"] {
   --vn-wet: color-mix(in srgb, var(--accent-teal) 35%, var(--accent-teal-soft));
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%230f766e' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text;
 }
-:root[data-platform='macos'][data-theme='dark'] .ft-scroll[data-highlighter="teal"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%235fb6ad' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
-:root[data-platform='macos'] .ft-scroll[data-highlighter="sky"] {
+:root[data-platform][data-theme='dark'] .ft-scroll[data-highlighter="teal"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%235fb6ad' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
+:root[data-platform] .ft-scroll[data-highlighter="sky"] {
   --vn-wet: color-mix(in srgb, var(--accent-sky) 35%, var(--accent-sky-soft));
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%230369a1' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text;
 }
-:root[data-platform='macos'][data-theme='dark'] .ft-scroll[data-highlighter="sky"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%235bade9' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
-:root[data-platform='macos'] .ft-scroll[data-highlighter="violet"] {
+:root[data-platform][data-theme='dark'] .ft-scroll[data-highlighter="sky"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%235bade9' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
+:root[data-platform] .ft-scroll[data-highlighter="violet"] {
   --vn-wet: color-mix(in srgb, var(--accent-violet) 35%, var(--accent-violet-soft));
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%236d28d9' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text;
 }
-:root[data-platform='macos'][data-theme='dark'] .ft-scroll[data-highlighter="violet"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23a98fff' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
-:root[data-platform='macos'] .ft-scroll[data-highlighter="rose"] {
+:root[data-platform][data-theme='dark'] .ft-scroll[data-highlighter="violet"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23a98fff' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
+:root[data-platform] .ft-scroll[data-highlighter="rose"] {
   --vn-wet: color-mix(in srgb, var(--accent-rose) 35%, var(--accent-rose-soft));
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23be123c' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text;
 }
-:root[data-platform='macos'][data-theme='dark'] .ft-scroll[data-highlighter="rose"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23ff6f7c' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
+:root[data-platform][data-theme='dark'] .ft-scroll[data-highlighter="rose"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg transform='rotate(45 12 12)' stroke-linejoin='round'%3E%3Cpath d='M8.5 2.5h7V12L14 16v4l-4 2v-6l-1.5-4z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M8.5 2.5h7V12h-7z' fill='%231f2328' stroke='%231f2328'/%3E%3Cpath d='M8.5 12h7L14 16h-4z' fill='%23fff' stroke='%231f2328'/%3E%3Cpath d='M10 16h4v4l-4 2z' fill='%23ff6f7c' stroke='%231f2328'/%3E%3C/g%3E%3C/svg%3E") 5 21, text; }
 /* The marker stays a marker over a highlight: the hand is for the selection tool. */
-:root[data-platform='macos'] .ft-scroll[data-bands][data-highlighter] [data-pointing] { cursor: inherit; }
+:root[data-platform] .ft-scroll[data-bands][data-highlighter] [data-pointing] { cursor: inherit; }
 /* New note: a pencil over the text, until the words it writes on are taken. */
-:root[data-platform='macos'] .ft-scroll[data-note-tool] {
+:root[data-platform] .ft-scroll[data-note-tool] {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24'%3E%3Cg stroke-linejoin='round'%3E%3Cpath d='M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19z' fill='%23fff' stroke='%23fff' stroke-width='3'/%3E%3Cpath d='M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19z' fill='%23fff' stroke='%231f2328' stroke-width='1.4'/%3E%3Cpath d='M14 6.5L17.5 10M4 20l1-4.5 3.5 3.5z' fill='%231f2328' stroke='%231f2328' stroke-width='1.4'/%3E%3C/g%3E%3C/svg%3E") 5 23, text;
 }
 /* Wet ink is darker than the wash: the words on it take the text's first colour, which holds
    4.5:1 on every ink in both themes where a caption's or a reference's own grey did not. */
-:root[data-platform='macos'] .ft-scroll[data-highlighter] ::selection {
+:root[data-platform] .ft-scroll[data-highlighter] ::selection {
   background: var(--vn-wet);
   color: var(--text-primary);
 }
-:root[data-platform='macos'] .ft-scroll[data-bands][data-highlighter] [data-band-selection]::selection,
-:root[data-platform='macos'] .ft-scroll[data-bands][data-highlighter] [data-band-selection] *::selection {
+:root[data-platform] .ft-scroll[data-bands][data-highlighter] [data-band-selection]::selection,
+:root[data-platform] .ft-scroll[data-bands][data-highlighter] [data-band-selection] *::selection {
   background: transparent;
   color: var(--text-primary);
 }
-:root[data-platform='macos'] .ft-scroll[data-highlighter] .vn-band[data-color="selection"] { --vn-base: var(--vn-wet); }
-:root[data-platform='macos'] .ft-scroll[data-bands][data-highlighter] .ft-math[data-selected] { color: var(--text-primary); }
+:root[data-platform] .ft-scroll[data-highlighter] .vn-band[data-color="selection"] { --vn-base: var(--vn-wet); }
+:root[data-platform] .ft-scroll[data-bands][data-highlighter] .ft-math[data-selected] { color: var(--text-primary); }
 /* No highlight answers the marker passing over it. */
-:root[data-platform='macos'] .ft-scroll[data-highlighter] .vn-band[data-hover]:not([data-active]) { background-color: var(--vn-base); }
+:root[data-platform] .ft-scroll[data-highlighter] .vn-band[data-hover]:not([data-active]) { background-color: var(--vn-base); }
 /* The mark the highlighter just made (`data-fresh`, passage-bands.ts) goes down wet and dries. */
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-platform='macos'] .ft-scroll .vn-band[data-fresh] {
+  :root[data-platform] .ft-scroll .vn-band[data-fresh] {
     transition: background-color 480ms var(--ease-out);
     @starting-style { background-color: color-mix(in srgb, var(--vn-ink) 35%, var(--vn-base)); }
   }
@@ -244,36 +244,36 @@
   .vn-side { padding-bottom: calc(var(--space-16) + var(--space-8)); }
 }
 
-:root[data-platform='macos'] .pdf-stage { --ft-measure: clamp(44rem, 70vw, 76rem); }
+:root[data-platform] .pdf-stage { --ft-measure: clamp(44rem, 70vw, 76rem); }
 
 /* Reserve the text column once. Rewrapping an entire paper on every frame
    stalls the drawer while the reader is looking at its movement. */
 @media (min-width: 720px) {
-  :root[data-platform='macos'] .pdf-stage,
-  :root[data-platform='macos'] .pdf-stage :is(.ft-scroll, .rd-scroll) { transition: none; }
-  :root[data-platform='macos'] .pdf-stage .pdf-dock-root { transition-property: translate, opacity; }
-  :root[data-platform='macos'] .vn-side {
+  :root[data-platform] .pdf-stage,
+  :root[data-platform] .pdf-stage :is(.ft-scroll, .rd-scroll) { transition: none; }
+  :root[data-platform] .pdf-stage .pdf-dock-root { transition-property: translate, opacity; }
+  :root[data-platform] .vn-side {
     border-inline-start: 1px solid var(--border-subtle);
     transition: opacity 170ms linear, translate 240ms var(--ease-drawer), visibility 0s;
   }
-  :root[data-platform='macos'] .vn-side[data-hidden] {
+  :root[data-platform] .vn-side[data-hidden] {
     translate: 100% 0;
     transition: opacity 130ms linear, translate 200ms var(--ease-out), visibility 0s 200ms;
   }
 }
 @media (min-width: 720px) and (prefers-reduced-motion: reduce) {
-  :root[data-platform='macos'] .vn-side { transition: opacity 110ms linear, visibility 0s; }
-  :root[data-platform='macos'] .vn-side[data-hidden] { translate: none; transition: opacity 90ms linear, visibility 0s 90ms; }
+  :root[data-platform] .vn-side { transition: opacity 110ms linear, visibility 0s; }
+  :root[data-platform] .vn-side[data-hidden] { translate: none; transition: opacity 90ms linear, visibility 0s 90ms; }
 }
 
 @media (min-width: 720px) and (max-width: 1023px) {
-  :root[data-platform='macos'] .pdf-stage { --notes-w: min(var(--notes-user-w, min(33vw, 18rem)), 40vw); }
-  :root[data-platform='macos'] .pdf-stage .pdf-dock-root { z-index: 4; }
-  :root[data-platform='macos'] .pdf-stage[data-notes-open] .pdf-dock-root {
+  :root[data-platform] .pdf-stage { --notes-w: min(var(--notes-user-w, min(33vw, 18rem)), 40vw); }
+  :root[data-platform] .pdf-stage .pdf-dock-root { z-index: 4; }
+  :root[data-platform] .pdf-stage[data-notes-open] .pdf-dock-root {
     left: calc((100% - var(--notes-w)) / 2);
     max-width: calc(100% - var(--notes-w) - 2 * var(--space-3));
   }
-  :root[data-platform='macos'] .pdf-stage[data-notes-open] .pdf-dock { flex-wrap: wrap; justify-content: center; }
+  :root[data-platform] .pdf-stage[data-notes-open] .pdf-dock { flex-wrap: wrap; justify-content: center; }
 }
 
 @media (min-width: 720px) {
@@ -286,21 +286,21 @@
    transparent border can stay put while only the visible paragraphs rewrap.
    With both panels open, --notes-edge includes the width of chat. */
 @media (min-width: 720px) {
-  :root[data-platform='macos'] .pdf-stage[data-notes-open] {
+  :root[data-platform] .pdf-stage[data-notes-open] {
     padding-right: calc(var(--notes-w) + var(--notes-edge));
   }
-  :root[data-platform='macos'] .pdf-stage[data-notes-open] > :is(.ft-scroll, .rd-scroll) {
+  :root[data-platform] .pdf-stage[data-notes-open] > :is(.ft-scroll, .rd-scroll) {
     margin-right: calc(-1 * (var(--notes-w) + var(--notes-edge)));
     border-right: calc(var(--notes-w) + var(--notes-edge)) solid transparent;
   }
-  :root[data-platform='macos'] .pdf-stage > :is(.ft-scroll, .rd-scroll, .pdf-view-layer, .vn-side, .ag-panel, .le-pane) > * {
+  :root[data-platform] .pdf-stage > :is(.ft-scroll, .rd-scroll, .pdf-view-layer, .vn-side, .ag-panel, .le-pane) > * {
     --notes-user-w: initial;
     --notes-w: initial;
   }
 }
 
 @media (min-width: 1024px) {
-  :root[data-platform='macos'] .pdf-stage {
+  :root[data-platform] .pdf-stage {
     --notes-auto-w: min(clamp(17rem, 22.22vw, 22.5rem), var(--notes-auto-limit, 40vw));
     --notes-w: min(var(--notes-user-w, var(--notes-auto-w)), 40vw);
     --stage-pad: clamp(2.5rem, 3.5vw, 4rem);
@@ -309,10 +309,10 @@
   }
   /* Reset means automatic, even while chat leaves less room than usual.
      Keep the same minimum paper width as reader-panel-width.ts. */
-  :root[data-platform='macos'] .pdf-stage[data-notes-open][data-agent-open] {
+  :root[data-platform] .pdf-stage[data-notes-open][data-agent-open] {
     --notes-auto-limit: max(256px, 100cqw - var(--agent-col) - 400px);
   }
-  :root[data-platform='macos'] .pdf-stage :is(.rd-scroll, .ft-scroll) { padding-inline: var(--stage-pad); }
+  :root[data-platform] .pdf-stage :is(.rd-scroll, .ft-scroll) { padding-inline: var(--stage-pad); }
 }
 /* The notes' leading edge, to drag (viewer-notes.tsx, NotesResizer): a strip wider than the
    rule it draws, which shows under the pointer, with the keyboard on it and while it moves.
@@ -345,8 +345,8 @@
 /* The whole target lives inside Notes. Keep the left edge of the tabs and
    cards clear without masking the scrollbar of the paper on the other side. */
 @media (min-width: 720px) {
-  :root[data-platform='macos'] .vn-resizer { --vn-resizer-w: 24px; }
-  :root[data-platform='macos'] .vn-side :is(.vn-side-head, .vn-list, .vn-empty) { padding-inline-start: 24px; }
+  :root[data-platform] .vn-resizer { --vn-resizer-w: 24px; }
+  :root[data-platform] .vn-side :is(.vn-side-head, .vn-list, .vn-empty) { padding-inline-start: 24px; }
 }
 @media (max-width: 719px) { .vn-resizer { display: none; } }
 @media (prefers-reduced-motion: reduce) { .vn-resizer::after { transition: none; } }
@@ -557,14 +557,14 @@
    and Delete only under the pointer or the keyboard. The editor wears the
    overlays' quiet frame (design.md, The Quiet Frame Rule) with its tools in a
    sunken foot, as a Mac popover keeps its buttons. */
-:root[data-platform='macos'] .vn-side {
+:root[data-platform] .vn-side {
   padding: 0 0 var(--space-8);
   background: var(--inspector);
   /* Clear of the header held at the top, which is taller with the highlighter's row (viewer-notes.tsx). */
   scroll-padding: calc(var(--vn-head-h, 3rem) + 0.25rem) 0 1rem;
 }
 
-:root[data-platform='macos'] .vn-side-head {
+:root[data-platform] .vn-side-head {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -574,14 +574,14 @@
   background: var(--inspector);
 }
 
-:root[data-platform='macos'] .vn-side-head:has(> .vn-marker) { flex-wrap: wrap; }
+:root[data-platform] .vn-side-head:has(> .vn-marker) { flex-wrap: wrap; }
 
-:root[data-platform='macos'] .vn-compose-field.vn-compose-field { font: var(--body); background: var(--panel); }
+:root[data-platform] .vn-compose-field.vn-compose-field { font: var(--body); background: var(--panel); }
 /* Lifted off the card in both themes. */
-:root[data-platform='macos'] .vn-compose-preview { background: color-mix(in srgb, var(--text-primary) 6%, var(--panel)); }
-:root[data-platform='macos'] .vn-compose-bar > button,
-:root[data-platform='macos'] .vn-compose-insert > button { height: 28px; font: var(--control); gap: var(--space-1); }
-:root[data-platform='macos'] .vn-card-actions > button { font: var(--control); }
+:root[data-platform] .vn-compose-preview { background: color-mix(in srgb, var(--text-primary) 6%, var(--panel)); }
+:root[data-platform] .vn-compose-bar > button,
+:root[data-platform] .vn-compose-insert > button { height: 28px; font: var(--control); gap: var(--space-1); }
+:root[data-platform] .vn-card-actions > button { font: var(--control); }
 
 /* The highlighter and its ink, under the views: a tool of the panel, held with its header. */
 .vn-marker {
@@ -608,14 +608,14 @@
   font: var(--caption);
 }
 
-:root[data-platform='macos'] .vn-side-title {
+:root[data-platform] .vn-side-title {
   font: var(--fw-semibold) var(--fs-sm) / 1.2 var(--font-body);
   letter-spacing: 0;
   text-transform: none;
   color: var(--text-primary);
 }
 
-:root[data-platform='macos'] .vn-view.vn-view {
+:root[data-platform] .vn-view.vn-view {
   height: 26px;
   padding-inline: var(--space-3);
   font: var(--fw-medium) 0.8125rem / 1 var(--font-body);
@@ -623,23 +623,23 @@
   text-transform: none;
 }
 
-:root[data-platform='macos'] .vn-count {
+:root[data-platform] .vn-count {
   color: var(--text-secondary);
   font: var(--caption);
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-platform='macos'] .vn-empty {
+:root[data-platform] .vn-empty {
   padding: var(--space-4) var(--space-3);
 }
 
-:root[data-platform='macos'] .vn-list {
+:root[data-platform] .vn-list {
   padding: var(--space-1) var(--space-3) 0;
 }
 
-:root[data-platform='macos'] .vn-row { contain-intrinsic-height: auto 180px; }
+:root[data-platform] .vn-row { contain-intrinsic-height: auto 180px; }
 
-:root[data-platform='macos'] .vn-item {
+:root[data-platform] .vn-item {
   margin-bottom: 10px;
   padding: var(--space-3);
   border: 1px solid var(--border-default);
@@ -648,19 +648,19 @@
   overflow-wrap: anywhere;
 }
 
-:root[data-platform='macos'] .vn-entry {
+:root[data-platform] .vn-entry {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 24px;
   align-items: center;
   row-gap: var(--space-1);
 }
 
-:root[data-platform='macos'] .vn-by {
+:root[data-platform] .vn-by {
   color: var(--text-secondary);
   font: var(--caption);
 }
 
-:root[data-platform='macos'] .vn-quote {
+:root[data-platform] .vn-quote {
   --vn-wash: var(--brand-yellow-soft);
   grid-column: 1 / -1;
   padding: var(--space-2) 10px;
@@ -671,17 +671,17 @@
   font: 400 .8125rem/1.55 var(--font-body);
 }
 
-:root[data-platform='macos'] .vn-item[data-active] .vn-quote {
+:root[data-platform] .vn-item[data-active] .vn-quote {
   box-shadow: inset 0 0 0 1px var(--vn-mark, var(--brand-yellow));
 }
 
-:root[data-platform='macos'] .vn-goto {
+:root[data-platform] .vn-goto {
   display: block;
   width: 100%;
   min-height: 24px;
 }
 
-:root[data-platform='macos'] .vn-quote-text {
+:root[data-platform] .vn-quote-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
@@ -689,12 +689,12 @@
   overflow: hidden;
 }
 
-:root[data-platform='macos'] .vn-quote[data-color='teal'] { --vn-wash: var(--accent-teal-soft); }
-:root[data-platform='macos'] .vn-quote[data-color='sky'] { --vn-wash: var(--accent-sky-soft); }
-:root[data-platform='macos'] .vn-quote[data-color='violet'] { --vn-wash: var(--accent-violet-soft); }
-:root[data-platform='macos'] .vn-quote[data-color='rose'] { --vn-wash: var(--accent-rose-soft); }
+:root[data-platform] .vn-quote[data-color='teal'] { --vn-wash: var(--accent-teal-soft); }
+:root[data-platform] .vn-quote[data-color='sky'] { --vn-wash: var(--accent-sky-soft); }
+:root[data-platform] .vn-quote[data-color='violet'] { --vn-wash: var(--accent-violet-soft); }
+:root[data-platform] .vn-quote[data-color='rose'] { --vn-wash: var(--accent-rose-soft); }
 
-:root[data-platform='macos'] .vn-delete {
+:root[data-platform] .vn-delete {
   grid-area: 1 / 2;
   margin: 0;
   color: var(--text-secondary);
@@ -703,31 +703,31 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :root[data-platform='macos'] .vn-item:has(.vn-goto:hover) .vn-quote {
+  :root[data-platform] .vn-item:has(.vn-goto:hover) .vn-quote {
     background: color-mix(in srgb, var(--vn-mark, var(--brand-yellow)) 10%, var(--vn-wash));
   }
 
-  :root[data-platform='macos'] .vn-delete {
+  :root[data-platform] .vn-delete {
     opacity: 0;
     transition: opacity 120ms linear;
   }
 
-  :root[data-platform='macos'] .vn-item:is(:hover, :focus-within, [data-active]) .vn-delete {
+  :root[data-platform] .vn-item:is(:hover, :focus-within, [data-active]) .vn-delete {
     opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-platform='macos'] .vn-delete { transition: none; }
+  :root[data-platform] .vn-delete { transition: none; }
 }
 
-:root[data-platform='macos'] :is(.vn-note, .vn-unsaved) {
+:root[data-platform] :is(.vn-note, .vn-unsaved) {
   margin-top: var(--space-2);
   padding: 0;
   font: 400 .8125rem/1.55 var(--font-body);
 }
 
-:root[data-platform='macos'] .vn-pop {
+:root[data-platform] .vn-pop {
   width: min(24rem, calc(100vw - 2 * var(--space-4)));
   padding: 0;
   overflow: hidden;
@@ -736,12 +736,12 @@
   box-shadow: var(--frame), var(--shadow-lg);
 }
 
-:root[data-platform='macos'] .vn-pop-input.vn-pop-input {
+:root[data-platform] .vn-pop-input.vn-pop-input {
   padding: var(--space-3);
   background: transparent;
   font: var(--body);
 }
-:root[data-platform='macos'] .vn-copy-row {
+:root[data-platform] .vn-copy-row {
   align-items: start;
   & > button {
     margin-top: var(--space-2);
@@ -753,16 +753,16 @@
   & > button:hover { color: var(--text-primary); }
 }
 
-:root[data-platform='macos'] .vn-pop-error {
+:root[data-platform] .vn-pop-error {
   margin: 0;
   padding: 0 var(--space-3) var(--space-2);
 }
 /* In a card the message lines up with the field over it. */
-:root[data-platform='macos'] .vn-compose .vn-pop-error { padding: 0; }
+:root[data-platform] .vn-compose .vn-pop-error { padding: 0; }
 /* With nothing to say it takes no room, the field's gap included. */
-:root[data-platform='macos'] .vn-compose .vn-pop-error:empty { margin-top: calc(-1 * var(--space-2)); }
+:root[data-platform] .vn-compose .vn-pop-error:empty { margin-top: calc(-1 * var(--space-2)); }
 
-:root[data-platform='macos'] .vn-pop-bar {
+:root[data-platform] .vn-pop-bar {
   margin-top: 0;
   padding: var(--space-2);
   gap: var(--space-1);
@@ -784,18 +784,18 @@
   & .vn-swatch::before { width: 14px; height: 14px; }
 }
 
-:root[data-platform='macos'] .vn-pop-send.vn-pop-send {
+:root[data-platform] .vn-pop-send.vn-pop-send {
   border-radius: var(--radius-md);
   &.vn-pop-save { min-width: 6rem; padding-inline: var(--space-2); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-platform='macos'] .vn-pop-positioner:has(.vn-editor[data-pointer]:not([data-starting-style])) {
+  :root[data-platform] .vn-pop-positioner:has(.vn-editor[data-pointer]:not([data-starting-style])) {
     transition: transform 160ms var(--ease-out);
   }
 }
 
-:root[data-platform='macos'] .vn-editor {
+:root[data-platform] .vn-editor {
   width: min(23.25rem, calc(100vw - 2 * var(--space-4)));
   box-shadow: var(--frame), var(--shadow-floating);
   transition: none;
@@ -840,7 +840,7 @@
   }
 }
 
-:root[data-platform='macos'] .vn-actions {
+:root[data-platform] .vn-actions {
   width: fit-content;
   max-width: calc(100vw - 2 * var(--space-3));
   display: grid;
@@ -870,6 +870,6 @@
 /* The hand over a highlight in the Mac app, on its block only (passage-bands.ts, `trackHover`):
    `cursor` is inherited, and set on the scroller it restyled the whole paper each time a highlight
    came under a resting pointer or left it, which a scroll does at every highlight it carries. */
-:root[data-platform='macos'] .ft-scroll[data-bands] [data-pointing] {
+:root[data-platform] .ft-scroll[data-bands] [data-pointing] {
   cursor: pointer;
 }

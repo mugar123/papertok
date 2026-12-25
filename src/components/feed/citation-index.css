@@ -262,7 +262,7 @@
 }
 
 /* The Mac map and list share the centre paper, relation colours and controls. */
-:root[data-platform='macos'] .related-sheet--window {
+:root[data-platform] .related-sheet--window {
   --graph-toolbar-height: var(--title-height);
   --graph-table-side: max(var(--graph-gutter), calc((100% - 86rem) / 2));
   --graph-gutter: var(--edge);
@@ -829,7 +829,7 @@
   }
 }
 
-:root[data-platform='macos'] .graph-index-year {
+:root[data-platform] .graph-index-year {
   background: var(--bg-glass-hover);
   color: var(--text-primary);
   font-weight: var(--fw-medium);

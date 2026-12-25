@@ -4,7 +4,7 @@ import type { EditorFile, EditorOverleafStatus, EditorReaderAnnotationSnapshot, 
 import type { EditorReaderAnnotationSync } from '../../hooks/use-editor-reader-annotations.ts';
 import type { HighlightReadProblem } from '../../services/user-highlight-service.ts';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
-import { desktopShortcut, thisComputer } from '../../services/desktop.ts';
+import { desktopShortcut, platformKeys, primaryModifier, thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
 import { buildReaderPreview, openReaderSource } from '../../services/reader-latex-sync.ts';
 import { warmOverleafProjects } from '../../services/overleaf-account.ts';
@@ -1058,7 +1058,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
       cancelPlacing();
       return;
     }
-    if (event.defaultPrevented || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
+    if (event.defaultPrevented || !primaryModifier(event) || event.altKey || event.shiftKey || event.repeat) return;
     const key = event.key.toLowerCase();
     if (key === 'f' && editor.current && event.target instanceof Element && event.currentTarget.contains(event.target) &&
         !event.target.closest('input, textarea, [contenteditable="true"], .le-find')) {
@@ -1271,7 +1271,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
             {openPath !== null && openPath === project.rootFile && <span className="le-file-tag">main</span>}
             {sourceOpen && (
               <Button variant="ghost" size="icon-sm" className="le-source-find" onClick={() => editor.current?.find()}
-                aria-label="Find in source" aria-keyshortcuts="Meta+f" title={`Find in source (${desktopShortcut('⌘F')})`}>
+                aria-label="Find in source" aria-keyshortcuts={platformKeys('Meta+f')} title={`Find in source (${desktopShortcut('⌘F')})`}>
                 <MagnifyingGlass size={15} aria-hidden="true" />
               </Button>
             )}

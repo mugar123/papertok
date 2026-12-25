@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { isDesktop } from '../services/desktop.ts';
+import { isDesktop, thisComputer } from '../services/desktop.ts';
 import { type FollowEntity, followsEntity, journalFollowId, planFollowToggle } from '../utils/following.ts';
 
 const journalKey = (uid: string) => `papertok_journalFollows:${encodeURIComponent(uid)}`;
@@ -74,7 +74,7 @@ export function useDesktopJournalFollows(uid: string | null) {
           : null;
         if (saved === null) localStorage.removeItem(key);
         else localStorage.setItem(key, saved);
-        if (localStorage.getItem(key) !== saved) throw new Error('Could not save journal follows on this Mac.');
+        if (localStorage.getItem(key) !== saved) throw new Error(`Could not save journal follows on ${thisComputer()}.`);
       }
       changes.dispatchEvent(new Event(key));
       return wanted;
@@ -95,6 +95,6 @@ export async function forgetDesktopJournalFollows(uid: string, storage?: Pick<St
     });
   } catch (error) {
     // The account is already gone. Clearing site data removes these too.
-    console.error('The deleted account’s journal follows could not be removed from this Mac', error);
+    console.error(`The deleted account’s journal follows could not be removed from ${thisComputer()}`, error);
   }
 }

@@ -6,6 +6,7 @@ import { CaretDown, Check, CheckSquare, Clock, DotsThree, GlobeHemisphereWest, L
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
+import { desktopShortcut, platformKeys, primaryModifier } from '../../services/desktop.ts';
 import { ToolbarSlotContext } from '../../context/contexts.ts';
 import { useLanguage } from '../../context/language-context.tsx';
 import { getIcon } from '../../utils/icons.ts';
@@ -55,7 +56,7 @@ function LibrarySearch({ label, value, change, disabled }: { disabled?: boolean;
   useEffect(() => {
     if (!present) return;
     function find(event: KeyboardEvent) {
-      if (!event.metaKey || event.key.toLowerCase() !== 'f' || document.querySelector('[aria-modal="true"], .pdf-overlay[data-open]')) return;
+      if (!primaryModifier(event) || event.key.toLowerCase() !== 'f' || document.querySelector('[aria-modal="true"], .pdf-overlay[data-open]')) return;
       event.preventDefault();
       input.current?.focus();
       input.current?.select();
@@ -66,9 +67,9 @@ function LibrarySearch({ label, value, change, disabled }: { disabled?: boolean;
   return <div className="ml-search">
     <label>
       <MagnifyingGlass size={16} aria-hidden />
-      <input type="search" disabled={disabled} ref={input} aria-label={label} aria-keyshortcuts="Meta+f" placeholder={label}
+      <input type="search" disabled={disabled} ref={input} aria-label={label} aria-keyshortcuts={platformKeys('Meta+f')} placeholder={label}
         value={value} onChange={event => change(event.target.value)} />
-      {!value && <kbd aria-hidden>⌘F</kbd>}
+      {!value && <kbd aria-hidden>{desktopShortcut('⌘F')}</kbd>}
     </label>
     {value && <Button variant="ghost" size="icon-sm" aria-label="Clear search" disabled={disabled}
       onClick={() => { change(''); input.current?.focus(); }}><X /></Button>}
@@ -178,7 +179,7 @@ export function LibraryIndex({ createdId, query, setQuery, rows, setRows, lists,
   return <div className="ml-index" ref={container} onKeyDown={event => {
     if (busy || confirm || event.target instanceof HTMLInputElement || event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     if (event.key === 'Escape') select(null);
-    if (event.metaKey && event.key.toLowerCase() === 'a') {
+    if (primaryModifier(event) && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       select(visible.map(list => list.id));
     }
@@ -218,7 +219,7 @@ export function LibraryIndex({ createdId, query, setQuery, rows, setRows, lists,
         const menu = busy || (selection && !checked) ? [] : actions(list, checked ? selected : undefined);
         const caption = <div className="ml-caption">
           <h2><button type="button" data-list-id={list.id} title={name} aria-pressed={selection ? checked : undefined}
-            aria-keyshortcuts="Shift+F10 Meta+a" disabled={busy} onKeyDown={event => {
+            aria-keyshortcuts={platformKeys('Shift+F10 Meta+a')} disabled={busy} onKeyDown={event => {
               if (event.key === ' ' && (!selection || event.shiftKey)) { event.preventDefault(); toggle(list.id, event.shiftKey); }
               if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
               const buttons = Array.from(container.current!.querySelectorAll<HTMLButtonElement>('[data-list-id]'));
@@ -233,7 +234,8 @@ export function LibraryIndex({ createdId, query, setQuery, rows, setRows, lists,
           <FolderInfo list={list} row={rows} />
         </div>;
         const folder = <div className="ml-folder" onClickCapture={event => {
-          if (event.ctrlKey || (!selection && !event.metaKey && !event.shiftKey)) return;
+          // On a Mac Control-click is the secondary click, so it belongs to the folder's menu.
+          if (!primaryModifier(event) && (event.ctrlKey || (!selection && !event.shiftKey))) return;
           event.stopPropagation();
           if (event.detail < 2) toggle(list.id, event.shiftKey);
         }}>

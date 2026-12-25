@@ -480,7 +480,7 @@
   }
 }
 
-:root[data-platform='macos'] .following-settings-page {
+:root[data-platform] .following-settings-page {
   padding: calc(var(--nav-total) + var(--space-4)) var(--edge) var(--space-8);
   background-color: var(--panel);
 
@@ -501,7 +501,7 @@
   :is(a, button) { scroll-margin-block: calc(var(--nav-total) + var(--space-2)) var(--space-3); }
 }
 
-:root[data-platform='macos'] .following-dialog[data-slot='dialog-content'] {
+:root[data-platform] .following-dialog[data-slot='dialog-content'] {
   width: 32.75rem;
   max-width: calc(100vw - 1.75rem);
   height: auto;
@@ -536,7 +536,7 @@
   }
 }
 
-:root[data-platform='macos'] :is(.following-dialog, .following-sheet) .following-dialog-panel {
+:root[data-platform] :is(.following-dialog, .following-sheet) .following-dialog-panel {
   flex: 0 1 auto;
   height: min(var(--follow-list-height, 100%), 30rem, max(8rem, 100dvh - 10.5rem));
   @media (prefers-reduced-motion: no-preference) {
@@ -544,11 +544,11 @@
   }
 }
 
-:root[data-platform='macos'] .following-sheet {
+:root[data-platform] .following-sheet {
   .following-dialog-body { padding: 0 var(--space-4) var(--space-4); }
 }
 
-:root[data-platform='macos'] :is(.following-dialog, .following-sheet, .following-settings-page) {
+:root[data-platform] :is(.following-dialog, .following-sheet, .following-settings-page) {
   .following-dialog-body {
     display: flex;
     flex-direction: column;
@@ -697,7 +697,7 @@
 /* Leave the right inset to Sonner. Where its normal position overlaps the
    sheet, keep Undo above the close button and the newly focused row. */
 @media (max-width: 88rem) and (max-height: 56rem) {
-  :root[data-platform='macos']:has(.following-dialog, .following-sheet)
+  :root[data-platform]:has(.following-dialog, .following-sheet)
     .toaster[data-sonner-toaster][data-x-position='right'] {
     --notice-top: var(--space-1);
     width: min(var(--width, 20rem), 100vw - var(--shell-controls) - var(--space-4));
@@ -726,12 +726,12 @@
       }
     }
   }
-  :root[data-platform='macos'] .following-dialog[data-slot='dialog-content'][role='dialog'] {
+  :root[data-platform] .following-dialog[data-slot='dialog-content'][role='dialog'] {
     max-height: calc(100dvh - 5.5rem);
   }
 }
 
-:root[data-platform='macos'] :is(.following-unfollow-dialog, .following-unfollow-drawer) {
+:root[data-platform] :is(.following-unfollow-dialog, .following-unfollow-drawer) {
   .following-unfollow-petri.is-journal {
     --balloon-fill: var(--tint-blue-bg);
     --balloon-ink: var(--tint-blue-fg);

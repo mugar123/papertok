@@ -24,10 +24,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-platform='macos'] .route-fallback::after {
+  :root[data-platform] .route-fallback::after {
     animation: none;
   }
-  :root:not([data-platform='macos']) .route-fallback::after {
+  :root:not([data-platform]) .route-fallback::after {
     animation-duration: 2.4s;
   }
 }

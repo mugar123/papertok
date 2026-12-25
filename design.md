@@ -702,7 +702,7 @@ place takes the wash, a filled icon and a short yellow rule at its left edge.
 The Editor's papers, My lists and Recent papers each fold under their heading; the
 sidebar remembers the choice per account.
 A new window starts with the sidebar collapsed unless the reader explicitly
-left it open. A toggle beside the window's buttons shows or hides it (⌃⌘S); below 760px it opens over
+left it open. A toggle beside the window's buttons shows or hides it (⌃⌘S on macOS, Ctrl+B on Windows and Linux); below 760px it opens over
 the page. A click on the toggle slides the sidebar in over 240ms on the drawer
 curve and out over 200ms, and in a wide window the page moves with it; a
 second click reverses the slide midway. With reduced motion, a click fades the
@@ -787,7 +787,8 @@ The single trailing ellipsis and right-click open the same paper menu. Edit
 note and tags opens the private editor. Organize paper opens the full picker. Move to another list transfers a paper between custom
 lists. Undo keeps a copy that was already in the destination.
 
-In the macOS app, a double click on a custom feed tab also opens its commands.
+In the desktop app, a double click on a custom feed tab also opens its commands;
+on macOS a Control-click does too.
 Right-clicking the bookmark on a feed card, or pressing Shift+F10 with the
 bookmark focused, opens the reader’s lists. Choosing a list saves the paper
 there. Undo removes only the entry added by that action. In the macOS app,
