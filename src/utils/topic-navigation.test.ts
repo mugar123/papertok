@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  getQueryTopicMetadata,
+  createQueryTopic,
   isScientificCategoryId,
   resolvePaperTopic,
   resolveQueryTopicRoute,
@@ -121,19 +121,21 @@ test('recognizes every supported provider label field without exposing opaque id
 });
 
 test('keeps query-topic metadata bounded to query, source, and scientific categories', () => {
-  const metadata = getQueryTopicMetadata({
+  const input = {
     displayName: 'Spatial transcriptomics',
     metadata: {
       query: 'Spatial transcriptomics',
       source: 'PubMed Provider With A Needlessly Long Internal Name That Must Be Bounded',
       categoryIds: [...Array.from({ length: 14 }, () => 'nlin.CD'), 'not a category'],
       ignored: 'never persisted',
-    } as NonNullable<Exclude<Parameters<typeof getQueryTopicMetadata>[0], string | null | undefined>["metadata"]> & Record<string, unknown>,
-  });
+    },
+  };
+  const metadata = createQueryTopic(input)?.metadata;
 
+  assert.ok(metadata);
   assert.deepEqual(Object.keys(metadata), ['query', 'source', 'categoryIds']);
   assert.equal(metadata.query, 'Spatial transcriptomics');
-  assert.ok(metadata.source.length <= 48);
+  assert.ok(metadata.source && metadata.source.length <= 48);
   assert.deepEqual(metadata.categoryIds, ['nlin.CD']);
 });
 
@@ -169,7 +171,23 @@ test('unmatched text opens a query and empty or opaque input has no destination'
   const topic = resolvePaperTopic('no-such-topic');
   assert.equal(topic?.reliable, false);
   assert.equal(topic?.query, 'no-such-topic');
-  for (const value of ['', undefined, 'C123456']) assert.equal(resolvePaperTopic(value), null);
+  for (const value of ['', undefined, null, 'C123456']) assert.equal(resolvePaperTopic(value), null);
+});
+
+test('a missing topic differs from a search for the word null', () => {
+  assert.equal(createQueryTopic(null), null);
+  const topic = resolvePaperTopic('null');
+  assert.ok(topic);
+  assert.equal(topic.query, 'null');
+  assert.deepEqual(resolveQueryTopicRoute(topic.id, 'q=null'), topic);
+});
+
+test('unlabelled OpenAlex ids cannot supply a name for a topic or concept', () => {
+  assert.equal(resolvePaperTopic({ id: 'T12345' }), null);
+  assert.equal(resolvePaperTopic({ openAlexId: 'https://openalex.org/C123' }), null);
+  assert.deepEqual(resolvePaperTopic({ id: 'T12345', categoryId: 'cs.LG' }), {
+    id: 'cs.LG', label: 'Machine Learning', type: 'topic', reliable: true,
+  });
 });
 
 test('an OpenAlex topic ID is retained when its name also matches a local category', () => {

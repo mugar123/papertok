@@ -163,11 +163,12 @@ function stableTopicHash(value: string) {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-function queryTopicSource(value: TopicInput, rawId = '') {
-  const explicitSource = value?.metadata?.source
-    || value?.topicSource
-    || value?.provider
-    || (typeof value?.source === 'string' && value.source !== 'query' ? value.source : '');
+function queryTopicSource(value: TopicInput) {
+  const rawId = value.id || value.openAlexId || '';
+  const explicitSource = value.metadata?.source
+    || value.topicSource
+    || value.provider
+    || (typeof value.source === 'string' && value.source !== 'query' ? value.source : '');
   const idSource = String(rawId).includes(':') ? String(rawId).split(':')[0] : '';
   return cleanTopicText(explicitSource || idSource || 'free-text')
     .toLowerCase()
@@ -176,12 +177,11 @@ function queryTopicSource(value: TopicInput, rawId = '') {
     .slice(0, MAX_QUERY_TOPIC_SOURCE_LENGTH) || 'free-text';
 }
 
-function queryTopicCategoryIds(value: TopicInput, query: string) {
+function queryTopicCategoryIds(value: TopicInput) {
   const candidates = [
-    ...(Array.isArray(value?.metadata?.categoryIds) ? value.metadata.categoryIds : []),
-    ...(Array.isArray(value?.categoryIds) ? value.categoryIds : []),
-    value?.categoryId,
-    typeof value === 'string' && isScientificCategoryId(query) ? query : '',
+    ...(Array.isArray(value.metadata?.categoryIds) ? value.metadata.categoryIds : []),
+    ...(Array.isArray(value.categoryIds) ? value.categoryIds : []),
+    value.categoryId,
   ];
   return [...new Set(candidates
     .map(categoryId => cleanTopicText(categoryId))
@@ -189,44 +189,30 @@ function queryTopicCategoryIds(value: TopicInput, query: string) {
     .slice(0, MAX_QUERY_TOPIC_CATEGORY_IDS);
 }
 
-export function getQueryTopicMetadata(value: TopicInput | string | null = {}) {
-  const data = typeof value === 'object' && value !== null ? value : {};
-  const displayName = cleanTopicText(
-    data.display_name || data.displayName || data.name || data.label || '',
-  );
+function topicLabel(topic: TopicInput) {
+  return cleanTopicText(topic.display_name || topic.displayName || topic.name || topic.label || '');
+}
+
+export function createQueryTopic(value: TopicInput | string | null | undefined): TopicTarget | null {
+  const data = typeof value === 'string' ? { displayName: value } : value;
+  if (!data) return null;
+  const displayName = topicLabel(data);
   const categoryQuery = data.categoryId && isScientificCategoryId(data.categoryId)
     ? data.categoryId
     : '';
   const query = cleanTopicText(data.metadata?.query || data.query || categoryQuery || displayName);
-  return {
-    query: isMeaningfulTopicText(query) ? query : '',
-    source: queryTopicSource(data, data.id || data.openAlexId || ''),
-    categoryIds: queryTopicCategoryIds(data, query),
-  };
-}
-
-export function createQueryTopic(value: TopicInput | string | null | undefined): TopicTarget | null {
-  const data = typeof value === 'object' && value !== null ? value : null;
-  const displayName = cleanTopicText(
-    data?.display_name || data?.displayName || data?.name || data?.label || (data ? '' : value),
-  );
-  const metadata = getQueryTopicMetadata(data || {
-    displayName,
-    query: value as string,
-    source: 'free-text',
-  });
-  const query = metadata.query;
   if (!isMeaningfulTopicText(query) || !isMeaningfulTopicText(displayName)) return null;
 
   const normalizedQuery = normalizeLabel(query);
+  const categoryIds = queryTopicCategoryIds(data);
   return {
     id: `${QUERY_TOPIC_PREFIX}${stableTopicHash(normalizedQuery)}`,
     display_name: displayName,
     label: displayName,
     query,
     source: 'query',
-    categoryIds: metadata.categoryIds,
-    metadata,
+    categoryIds,
+    metadata: { query, source: queryTopicSource(data), categoryIds },
     type: 'topic',
     reliable: false,
     _queryTopic: true,
@@ -255,9 +241,7 @@ export function resolveQueryTopicRoute(id: string, searchParams?: URLSearchParam
 
 export function resolvePaperTopic(value: TopicInput | string | null | undefined): TopicTarget | null {
   const concept = typeof value === 'object' && value !== null ? value : null;
-  const label = cleanTopicText(
-    concept?.display_name || concept?.displayName || concept?.name || concept?.label || value,
-  );
+  const label = concept ? topicLabel(concept) : cleanTopicText(value ?? '');
   // An OpenAlex topic ID carries more evidence than a coincidentally matching local name.
   const rawId = concept?.id || concept?.openAlexId || '';
   const externalId = String(rawId).split('/').pop()!;
