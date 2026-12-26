@@ -38,8 +38,9 @@ test('Back to a byline link at the top can restore focus before the rest of the 
   paper.institutions = [{ id: 'https://openalex.org/I99001', displayName: 'Source Institute' }];
   const { reopen } = await renderOriginalPaper(t, undefined, undefined, { paper, fullText });
   const institution = () => screen.findByRole('link', { name: 'Source Institute' });
+  const initial = await institution();
   await screen.findByText('Body paragraph 59.');
-  fireEvent.click(await institution());
+  fireEvent.click(initial);
   const firstReturn = reopen();
   const restored = await institution();
   assert.ok(document.activeElement === restored);
