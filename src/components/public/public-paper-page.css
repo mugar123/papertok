@@ -8,14 +8,8 @@
   width: 100%;
   height: 100dvh;
   min-height: 100svh;
-  /* The frame the card is set in begins where the bar ends — the same offset
-     .feed-wrapper takes from --nav-total. The page used to be laid out from
-     viewport 0 with the bar painted over it, and nothing subtracted the bar:
-     the sheet is anchored to the bottom of its frame, so a short abstract left
-     the gap at the top and hid it, and a long one filled the sheet upwards
-     until the accent rule, the kicker and the chips sat under the bar.
-     Measured at 1440×800: sheet from 24 with the bar ending at 56; from 80
-     with the bar padded off, the frame the feed gives the same card. */
+  /* Reserve the bar’s height so a long abstract cannot push the top of the
+     card behind it. */
   padding-top: var(--public-paper-bar);
   overflow: hidden;
   color: var(--text-primary);
@@ -32,14 +26,8 @@
   isolation: isolate;
 }
 
-/* The way back, signed in.
-   The app navbar owns the top of the screen on this route, so this is a
-   floating control over the page rather than a bar of its own — and it is the
-   shared icon button, the same one the Explorer's back arrow is, so it reads
-   as the same affordance rather than as a second idea of "back". It had no
-   rules at all before: a bare 20px chevron at (0, 0), `position: static`, over
-   the top-left corner of a card that starts with a watermark there. In
-   practice, no back arrow. */
+/* Signed-in readers already have the app navbar. Float the back button over
+   the card. */
 .public-paper-back-floating {
   position: absolute;
   z-index: 6;
@@ -70,12 +58,7 @@
   }
 }
 
-/* The cover, which has to actually cover.
-   This class had no rules either, so the skeleton painted as a plain block in
-   normal flow: 294px of placeholder stacked *above* the paper, pushing the card
-   that far down the page instead of standing in front of it while it arrived.
-   Absolute and opaque is the whole of what it was always described as doing —
-   "it sits on top and lifts only once the card has animated in". */
+/* Cover the card during loading without pushing it down the page. */
 .public-paper-skeleton {
   position: absolute;
   /* From the bar down, not `inset: 0`: absolute offsets are measured from the
@@ -91,13 +74,6 @@
   background: var(--bg-primary);
 }
 
-/* The same bar the guest feed puts over its own cards, not a floating capsule.
-   A shared link is most people's first sight of PaperTok, so it should look
-   like PaperTok: a flat ground with one hairline under it, the way every other
-   header in the app sits. The glass pill it replaced belonged to a different
-   design — rounded, blurred, shadowed, and centred over the page like a widget
-   dropped on top of it. Mirrors `.guest-feed-header`, deliberately: two headers
-   doing the same job should not be two designs. */
 .public-paper-nav {
   position: fixed;
   z-index: 900;
@@ -183,8 +159,6 @@
   white-space: nowrap;
 }
 
-/* The highlighter under "Tok", as everywhere else. It was a violet letter here
-   and nowhere else in the app. */
 .public-paper-wordmark span {
   box-shadow: inset 0 -0.32em 0 var(--brand-yellow);
 }

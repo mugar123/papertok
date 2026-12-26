@@ -55,7 +55,6 @@
   gap: var(--space-8);
 }
 
-/* Custom scrollbar for modal */
 .eim-body::-webkit-scrollbar {
   width: 8px;
 }
@@ -160,11 +159,8 @@
   gap: var(--space-3);
 }
 
-/* The pill is the shared Toggle (`ui/toggle.jsx`) wearing this class: its
-   utilities live in the `utilities` layer, so these unlayered rules win.
-   `height: auto` and `white-space: normal` undo the toggle's fixed row
-   height and nowrap, which the pill never had. Picked, it is filled in ink:
-   the state is the pill itself, with no mark added inside it. */
+/* Keep these rules outside the utilities layer so long labels can wrap
+   despite the shared Toggle’s default height and whitespace. */
 .eim-pill {
   height: auto;
   white-space: normal;
@@ -230,7 +226,6 @@
   color: var(--text-secondary);
 }
 
-/* Loading state for button */
 .eim-spinner {
   width: 16px;
   height: 16px;

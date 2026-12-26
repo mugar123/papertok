@@ -33,7 +33,7 @@ function Command({ className, ...props }: StyledProps<typeof CommandPrimitive>) 
  * `position: fixed` sheet, so its offset should track the visible viewport as
  * the URL bar hides and reveals, the same as every other fixed sheet in this
  * repo. Unlike a `.css` file, a Tailwind arbitrary value cannot carry a
- * large-viewport fallback the way `feed-container.css:15-16` does —
+ * large-viewport fallback like `.feed-wrapper` in `feed-container.css` —
  * `tailwind-merge` (via `cn`) drops conflicting utilities for the same
  * property down to the last one, so a second bracket value in the old unit
  * here would just be dead code, not a fallback. `dvh` already ships bare

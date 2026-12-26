@@ -368,7 +368,6 @@
 .ft-peek-card .ft-ref-title { margin: 0; font-size: 1rem; text-wrap: pretty; }
 .ft-peek-facts { margin: 0; font-size: var(--fs-xs); line-height: 1.45; color: var(--text-secondary); text-wrap: pretty; font-variant-numeric: tabular-nums; }
 .ft-peek-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-1) 0 0; font-size: var(--fs-sm); color: var(--text-tertiary); }
-/* Three dots in a wave: each rises and settles in turn, one loop a second. */
 .ft-peek-dots { display: inline-flex; align-items: flex-end; gap: 3px; height: 1em; margin-left: calc(2px - var(--space-2)); }
 .ft-peek-dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: ftPeekWave 1s ease-in-out infinite; }
 .ft-peek-dots i:nth-child(2) { animation-delay: 0.15s; }

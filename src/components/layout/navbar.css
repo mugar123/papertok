@@ -305,29 +305,14 @@
   /* The containing block of the link's own touch area (the `::before` under
      `pointer: coarse`). The rule is the row's child, not the link's. */
   position: relative;
-  /* The rule spans the label, so its inset is the link's horizontal padding
-     and has to follow it down the breakpoints. It used to be a hardcoded
-     10px on both: correct at full width and wrong everywhere below it —
-     measured, the rule fell 2px short of the word at 700px, 4px at 390 and
-     6px at 360, which is 12px of a 56px word left unmarked on a phone. */
+  /* The underline follows the label, so its inset must match the link padding
+     at every breakpoint. */
   --nav-rule-inset: 10px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 6px var(--nav-rule-inset);
-  /* Set here, not inherited: "For you" WAS a <button> and the other two are
-     <a>. A button's line-height is the UA's `normal`, an anchor's is the
-     body's 1.5, so at 14px the button stood 28px tall against the anchors'
-     33 — and the rule, anchored to each link's bottom edge, sat 2.5px higher
-     under "For you" than under Research or Following. Every trip from the
-     first tab to either of the others travelled that 2.5px diagonally, which
-     is the small glitch the reader saw in the slide. One line-height for the
-     three, and the rule runs level.
-
-     Since 2026-09-05 all three are anchors (navbar.tsx), so this reconciles
-     nothing today: --lh-normal is 1.5 and the body already applies it, which
-     is exactly what an anchor inherits. It stays as a defensive pin against
-     that drift returning. */
+  /* A common line height keeps the underline level as it moves between tabs. */
   line-height: var(--lh-normal);
   border: none;
   border-radius: var(--radius-md);
@@ -401,17 +386,9 @@
   }
 }
 
-/* The travelling rule: one element at the left of the links row, carried to
-   the active label by a transform (utils/nav-rule.ts) that this transition
-   animates on the compositor — so it keeps sliding while the main thread is
-   busy mounting the next feed, which is when a JS-driven layout animation
-   used to freeze mid-word. The base width keeps the horizontal scale near 1,
-   so the rounded ends are not visibly stretched. The row is the rule's
-   containing block and scrolls, so the rule scrolls with the tabs.
-
-   It hung at `bottom: -2px`, 2px under the links, when the row was exactly
-   as tall as they are. The row now has `--nav-links-reach` of padding below
-   the links, so the same place is that padding less 2px: inside the box. */
+/* Position the underline inside the scrolling row so it moves with the tabs.
+   Its base width keeps the scale near one and limits distortion of the rounded
+   ends. The bottom padding extends the link area below the labels. */
 .navbar-links {
   position: relative;
 }
@@ -429,15 +406,9 @@
   pointer-events: none;
 }
 
-/* The transition is armed only once the rule has been placed: the first
-   measurement lands it under the current tab without a slide from x = 0.
-
-   On the route transition's clock and curve, because this mark and the page
-   it marks are ONE gesture: on a slower ease-in curve the page landed first
-   and the yellow mark trailed after it. `--page-lateral-ms` is the number this
-   has to equal; `nav-rule.test.ts` reads both files and fails if they drift. The fade keeps its own, shorter clock — it is what happens when
-   the rule has no tab to sit under at all — and goes in a straight line, like
-   every other fade in a route change. */
+/* Wait for the first measurement so the underline starts under the active tab
+   without sliding in from the left. Keep the transform duration here and in
+   desktop-sidebar.css in sync with --page-lateral-ms. */
 .navbar-link-rule.is-measured {
   transition: transform 120ms var(--ease-out-cubic), opacity 0.12s linear;
 }

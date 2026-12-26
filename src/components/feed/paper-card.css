@@ -313,7 +313,6 @@
   .pc-figures { display: none; }
 }
 
-/* A quiet field glyph in the corner of the sheet. */
 /* The field glyph stays when the paper brings figures. Hiding it outright took
    away the one mark that says which science this is, and it is the constant of
    the card: every paper has a field, only some have clippings. Behind the
@@ -696,12 +695,7 @@ a.pc-citations {
 .pc-chips {
   display: flex;
   align-items: center;
-  /* Wrap is the safety net, not the plan. Three chips of Spanish — the longest
-     the vocabulary can produce is "Verificado · Versión abierta · DOI" — landed
-     within a pixel of the 375px content width, which is not a fit, it is a
-     coincidence: one card would show one line and the next two, and in a swipe
-     feed that moves the headline as you scroll. The metrics below buy the room
-     back; wrapping stays available for a width nobody has thought of. */
+  /* Allow the chips to wrap on narrow screens without clipping the labels. */
   flex-wrap: wrap;
   gap: 5px;
   margin-bottom: var(--space-4);
@@ -1573,9 +1567,8 @@ button.pc-topics-pop-item:focus-visible {
   will-change: transform, opacity;
 }
 
-/* Wider than a phone it is a centred dialog (related-papers-sheet.tsx): no
-   strip below the screen edge to drag, a border all round, and the dialog's
-   own arrival (ui/dialog.jsx) rather than the drawer's slide. */
+/* The dialog uses its own entrance animation. Only the drawer slides up
+   from the edge. */
 .related-sheet.related-sheet--dialog {
   /* The dialog's own centring (fixed, half-way both ways) and the sheet's
      width, not the dialog's 512px default. */
@@ -1591,10 +1584,8 @@ button.pc-topics-pop-item:focus-visible {
   transition: height 0.28s var(--ease-out-expo);
 }
 
-/* In the card, where the abstract was (paper-card.tsx): part of the page, so
-   no strip below the screen edge, no lift, and the card's column width. The
-   status heights above still apply; the cap keeps the title and the actions
-   on a short screen. */
+/* The inline panel replaces the abstract and shares the card’s remaining
+   height. */
 .related-sheet.related-sheet--inline {
   --bleed: 0px;
   width: 100%;
@@ -1727,8 +1718,6 @@ button.pc-topics-pop-item:focus-visible {
 }
 
 .related-header > div { display: flex; align-items: center; gap: 9px; }
-/* A ui/drawer.jsx title, which arrives in the serif: a sheet heading over
-   controls keeps the UI voice, as it always has. */
 .related-header h3 { margin: 0; font: inherit; font-size: 0.9375rem; font-weight: var(--fw-semibold); letter-spacing: normal; }
 .related-header svg { color: var(--text-tertiary); }
 .related-header button {
@@ -2477,8 +2466,6 @@ button.pc-topics-pop-item:focus-visible {
   background: var(--border-subtle);
 }
 
-/* Map or list: a ui/toggle-group.jsx, drawn as the two bare icon buttons it
-   has always been — no sunken track, the pressed one gets the hairline. */
 .related-header .graph-view-button {
   display: grid;
   place-items: center;
@@ -2810,8 +2797,6 @@ button.pc-topics-pop-item:focus-visible {
   margin-bottom: var(--space-4);
 }
 
-/* A ui/drawer.jsx title, which arrives in the serif: this one is a label
-   over a list of controls, not prose, so it keeps the UI voice. */
 .pc-authors-modal-header h3 {
   margin: 0;
   font: inherit;
@@ -3463,20 +3448,9 @@ button.pc-topics-pop-item:focus-visible {
   }
 }
 
-/* The button holds its place on every card, whether or not the panel turns
-   out to be hiding words. Whether it is hiding words is a measurement, and a
-   panel sized by the flex room its siblings leave has no height to measure in
-   the commit that mounts it — so the answer arrives a couple of frames later.
-   The sheet's column is bottom-anchored on a phone (`justify-content:
-   flex-end`, under 900px), and a button joining the layout then did not
-   appear under the abstract: it pushed the abstract, the authors, the title
-   and the kicker 25 px up in a single frame, while those pieces were still
-   fading in (measured at 390x844 through a tab switch: the title's top went
-   416 -> 383 between two frames, against 14-16 px of travel for the whole
-   arrival on a desktop). Reserved, the verdict only fades the label in, and
-   the panel's own room no longer depends on the answer. `visibility` rather
-   than `opacity` alone: an invisible button must be out of the tab order and
-   off the accessibility tree, not just transparent. */
+/* Reserve the button’s space before measuring overflow so the title stays put
+   on phones. Visibility keeps the hidden button out of the tab order and
+   accessibility tree. */
 .pc-abstract-toggle--reserved {
   opacity: 0;
   visibility: hidden;

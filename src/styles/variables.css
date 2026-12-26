@@ -251,12 +251,8 @@
      explorer's error — as a token, so the route transition names it instead
      of adding one more copy of the literal. */
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-  /* A readable ease-out for a movement that has to be SEEN travel: the expo
-     above does 80% of its change in the first quarter, which on a fast
-     machine reads as a cut. Quad spreads its change over the whole duration —
-     which is not the same thing as decelerating over it, see below. The route
-     transition moved off it on 2026-09-12; what still rides it is the feed's
-     own motion — PaperCard, the pull to refresh, the citation map's settle. */
+  /* The feed uses a gentler curve so the movement stays visible past the first
+     few frames. */
   --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
   /* Between the two, and what the route transition travels on. Quad above is
      nearly LINEAR through its first third — measured on the page push, five
@@ -266,8 +262,6 @@
      then 5.9, 5.2, 4.4 …) and still spends eleven of its seventeen frames
      moving more than a pixel, which is the property the expo lacks. */
   --ease-out-cubic: cubic-bezier(0.33, 1, 0.68, 1);
-  /* How far a control gives under a press — one value for every button that
-     does (2026-10-15), instead of 0.94, 0.96 and 0.97 by screen. */
   /* The strong ease-out every UI entrance and exit rides (2026-10-15): the
      dialog's exit, the palette, the save views. One token instead of the
      literal typed by hand. */
@@ -304,7 +298,6 @@
   --inset-bottom: env(safe-area-inset-bottom, 0px);
 
   /* ── Navbar height ── */
-  /* 2026-10-15: 8px taller on desktop, 4px above and 4px below the content. */
   --nav-bar-height: 64px;
   --nav-bar-height-mobile: 52px;
   /* What pages offset from: the bar's height here, the toolbar's in the Mac
@@ -551,13 +544,8 @@
   }
 }
 
-/* The dialog sheet's own arrival and leave (ui/dialog.jsx). Deliberately on
-   `opacity` and the NATIVE `scale` property, never `transform` or `translate`:
-   Tailwind v4 positions the sheet with the native `translate` property
-   (`-translate-x-1/2` et al.), and a keyframe touching either would override
-   that centering for the length of the animation — the sheet would jump to
-   the left edge, exactly the bug `.rd-panel-dock`'s comment records for
-   framer's inline transforms. */
+/* Animate scale separately so the dialog keeps the translation that centers
+   it. */
 @keyframes dialogIn {
   from { opacity: 0; scale: 0.97; }
   to { opacity: 1; scale: 1; }

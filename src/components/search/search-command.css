@@ -476,15 +476,8 @@
   animation: fadeOut 150ms var(--ease-out) both;
 }
 
-/* Picking a result is not dismissing the palette. The dismiss above gets out
-   of the way in 150ms, right for Escape and for a tap on the scrim. When a row is picked the reader is being ANSWERED:
-   the page they asked for is already on its way in from the right, and a
-   sheet still drifting up at 14% opacity beside it (measured at 200ms) is a
-   second movement arguing with the first. So the picked exit is opacity only,
-   100ms, on `var(--ease-out)` — not this file's own entrance
-   curve, `scSheetIn`'s `var(--ease-out-expo)` — for the sheet and
-   the scrim alike; the page transition is the only movement left. The class
-   is doubled on the scrim for the reason the rule above gives. */
+/* Picking a result starts a page transition. Fade the sheet and scrim in place
+   so only the new page moves. */
 @keyframes scSheetGone {
   from {
     opacity: 1;
@@ -503,13 +496,8 @@
   animation: fadeOut 100ms var(--ease-out) both;
 }
 
-/* On a phone the sheet is the screen, and a screen does not drop 24px from
-   above and shrink 3% into place — that is the motion of a window. It rises
-   from just below its resting place, the way a search screen slides up under
-   the thumb, and fades out like the window. Same curve as the window's;
-   the picked exit (`--select`, above) is opacity-only on every viewport and
-   is untouched here. The reduced-motion block below comes last and still
-   wins: it names the same selectors at the same specificity. */
+/* Keep the reduced-motion rules after the phone styles. Their selectors have
+   equal specificity. */
 @media (max-width: 640px) {
   @keyframes scSheetInPhone {
     from {

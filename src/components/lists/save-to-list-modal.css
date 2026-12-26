@@ -1,23 +1,5 @@
-/* Save and organize.
-
-   Rewritten with the confirm-on-save modal it belongs to. The previous file
-   was the stylesheet of an older component: nineteen of the classes the JSX
-   rendered — the save bar, the discard confirmation, the inline error, the tag
-   chips, the loading skeleton, the retry button — had no rule at all and
-   shipped bare, while eight rules for a deleted inline create-list form were
-   still being served.
-
-   Language: design.md. An overlay surface (ink scrim + a white sheet with a
-   hairline border and a short drop), structure from rules rather than shadows,
-   mono for machine data, serif for the paper's own words, and every control
-   from `src/components/ui/button.tsx`. */
-
-/* The window is a Base UI Dialog (ui/dialog.jsx): the primitive centres the
-   popup and portals it to <body>, and marks it `data-open` on the way in and
-   `data-closed` on the way out — it holds the node in the document until the
-   closing animation has finished, which is what `DIALOG_EXIT_MS` and the
-   `is-closing` class used to do by hand. The two rules below are the scrim;
-   `.save-modal` is the popup. */
+/* Base UI keeps the dialog mounted during the exit animation. The scrim and
+   popup close together. */
 
 .save-modal-scrim {
   /* No `backdrop-filter`: this scrim fades in with `fadeIn`, and animating
@@ -46,8 +28,6 @@
   box-shadow: var(--shadow-xl);
 }
 
-/* Arriving and leaving are the dialog's own (ui/dialog.jsx, `dialogIn` /
-   `dialogOut`), like every window in the app: no motion of its own here. */
 /* No taps land on a window that is leaving. */
 .save-modal[data-closed] {
   pointer-events: none;
@@ -189,13 +169,8 @@
 /* Selected rows keep the modal's ground; the tick says they are chosen. */
 .save-modal-row.is-selected { background: transparent; }
 
-/* The list rows' checkbox is the Base UI Checkbox (ui/checkbox.jsx): a
-   focusable `role="checkbox"` box the row labels, in the tab order — the old
-   hidden input once was `display: none`, which took the whole destinations
-   list out of keyboard reach. The box keeps the global focus ring (it is the
-   control), and the row it sits in lifts like a hovered row at the same
-   time, so the eye finds the row and the ring says which box. The Read
-   later row is itself a toggle button, so there the ring goes round the row. */
+/* Keep the focus ring on the checkbox while highlighting the whole row. Read
+   later is itself a button, so its ring surrounds the row. */
 .save-modal-row:has(.save-modal-tick:focus-visible) {
   background: var(--bg-secondary);
 }
@@ -349,9 +324,7 @@
   color: var(--text-secondary);
 }
 
-/* The note is ui/textarea.jsx and the tag editor is drawn like it. Neither
-   sets a font size: the field keeps the primitive's 16px, below which iOS
-   zooms into whatever is tapped. */
+/* Keep the input and textarea defaults of 16px to avoid zooming on iOS. */
 .save-modal-field textarea,
 .save-modal-tag-editor {
   width: 100%;
@@ -458,9 +431,7 @@
   .save-modal-tag-suggestion:active { scale: 1; }
 }
 
-/* ui/input.jsx, undressed: the editor around it is the field, so the input
-   gives up its own box, height and padding and shares the line with the
-   chips. */
+/* The editor supplies the border and padding for both the input and the chips. */
 /* It takes whatever the last row leaves, down to a couple of characters:
    at 8ch it jumped to a row of its own after a few chips, leaving an empty
    line under them. Now a new row starts only when a chip needs it. */
@@ -540,8 +511,6 @@
   gap: var(--space-2);
 }
 
-/* With no animation to wait for, the primitive unmounts the window at once
-   and the parent hears of the close in the same tick. */
 @media (prefers-reduced-motion: reduce) {
   .save-modal-tag-chip {
     animation: none;
@@ -598,9 +567,7 @@
 
 /* ── Phone: a bottom drawer ───────────────────────────────────────────── */
 
-/* ui/drawer.jsx draws the sheet (paper, top radius, the bleed below the
-   edge, the safe-area inset) and lets a thumb swipe it away. This only keeps
-   the scroll inside the view, so the save bar stays at the bottom. */
+/* Keep scrolling inside the drawer so the Save button stays in view. */
 .save-modal--sheet {
   overflow: hidden;
 }
