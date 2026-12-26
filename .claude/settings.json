@@ -11,7 +11,8 @@
       "Edit(/.claude/settings.json)",
       "Edit(/.claude/settings.local.json)",
       "Edit(/scripts/agent-hooks.ts)",
-      "Edit(/scripts/check-pr-body.ts)"
+      "Edit(/scripts/check-pr-body.ts)",
+      "Edit(/scripts/run-full-check.ts)"
     ],
     "deny": [
       "Edit(/worker-configuration.d.ts)",
