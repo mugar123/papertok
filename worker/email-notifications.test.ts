@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { dribblingFetch, settleWithin, withStubbedFetch } from '../src/test-support/deadline-harness.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { inMemorySubscriptionStores } from './test-support/email-subscriptions.ts';
+import { settleOnMockedClock } from './test-support/mocked-clock.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { readOpenAlexBudget, reserveOpenAlexBudget } from './provider-runtime.ts';
 import { encodeFields } from './firestore-admin.ts';
@@ -4184,17 +4185,20 @@ function digestScheduleHarness(subscription: Subscription = {}, dailyLimit = 290
     const followed = (url.searchParams.get('filter') || '').includes('author.id:A1');
     return jsonResponse(200, { results: followed ? [upstream.work] : [] });
   }
-  async function run(isoWindow: string) {
+  async function run(isoWindow: string, clock?: TestContext) {
     const at = Date.parse(isoWindow);
     const originalFetch = globalThis.fetch;
     const originalDateNow = Date.now;
+    clock?.mock.timers.enable({ apis: ['setTimeout'] });
     globalThis.fetch = fetchUpstream;
     Date.now = () => at;
     try {
-      return await runEmailNotificationSchedule({ ...emailEnvironment(kv), EMAIL_DAILY_SEND_LIMIT: String(dailyLimit) }, at);
+      const scheduled = runEmailNotificationSchedule({ ...emailEnvironment(kv), EMAIL_DAILY_SEND_LIMIT: String(dailyLimit) }, at);
+      return await (clock ? settleOnMockedClock(clock, scheduled) : scheduled);
     } finally {
       globalThis.fetch = originalFetch;
       Date.now = originalDateNow;
+      clock?.mock.timers.reset();
     }
   }
   return { upstream, run, state: () => storedSubscriptionWithState(kv, subscriptionKey), kv };
@@ -4720,13 +4724,14 @@ test('a preview or label sync keeps held papers, while changing followed IDs cle
 // ENG-113. A held selection is keyed by the categories a followed area has
 // now, so the ids the follow stored when the area held other leaves do not
 // decide whether it is reused.
-test('a held digest follows an area by its current leaves, not by the ids the follow stored', async () => {
+test('a held digest follows an area by its current leaves, not by the ids the follow stored', async t => {
   const area = (categoryIds: string[]): Follow => ({ type: 'topic', canonicalId: 'cs', displayName: 'Computer Science', externalIds: {}, metadata: { categoryIds } });
   const { upstream, run, kv } = digestScheduleHarness({ follows: [digestFollow(), area(['cs.AI', 'cs.LG', 'cs.RO'])] });
   upstream.sourcesUp = true;
   upstream.provider = () => jsonResponse(429, { name: 'daily_quota_exceeded' });
   const key = 'notification:subscription:schedule-reader';
-  await run('2026-07-27T07:00:00Z');
+  // Advance the arXiv waits for the area's categories while the schedule holds Date.now fixed.
+  await run('2026-07-27T07:00:00Z', t);
   assert.ok((await storedSubscriptionWithState(kv, key))!.heldDigest, 'the outage holds the selection');
 
   const save = (follows: Follow[]) => saveSubscription(

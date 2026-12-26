@@ -17,6 +17,7 @@ import { reserveRequestQuota } from './request-quota-ledger.ts';
 import { OPENALEX_TIER_PERCENT, readOpenAlexBudget } from './provider-runtime.ts';
 import { parseXmlDocument } from './xml-dom.ts';
 import { handlePubmed } from './source-api.ts';
+import { settleOnMockedClock } from './test-support/mocked-clock.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { parseXmlDocument as parseWithShim } from '../src/test-support/xml-dom-shim.ts';
@@ -2241,27 +2242,6 @@ test("a project lane whose OpenAIRE answer is not a Graph page fails its turn in
   await assert.rejects(SOURCES.openaire.fetchPage(env, { lane: 'project:NSF|2047484', page: 1, since: '', waits: { seconds: 0 } }), /Invalid OpenAIRE response/);
   assert.equal(urls.filter(url => url.hostname === 'api.openalex.org').length, 0);
 });
-
-/**
- * Lets `work` finish on the mocked clock. Real event-loop turns let work that
- * takes real time finish (the quota ledger hashes its key on a thread pool).
- * After each turn every pending mocked timer runs and the clock moves to the
- * furthest, so `work` must wait on one timer at a time. Ticking the clock
- * while turns pass counts a slow hash as waiting: a CI run measured 222 s for
- * a lane that waits 60 s.
- */
-async function settleOnMockedClock<T>(t: import('node:test').TestContext, work: Promise<T>) {
-  let settled = false;
-  work.then(() => { settled = true; }, () => { settled = true; });
-  // `performance` is not mocked: work that never settles fails here, by name.
-  const giveUp = performance.now() + 10_000;
-  while (!settled) {
-    assert.ok(performance.now() < giveUp, 'the work did not settle in 10 s of real time');
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.runAll();
-  }
-  return work;
-}
 
 test("a lane whose source's minute is full waits for the next minute instead of failing", async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-10-21T05:21:00Z') });
