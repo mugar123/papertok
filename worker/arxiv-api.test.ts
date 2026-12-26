@@ -34,17 +34,29 @@ function ledgerBinding(answerMs: number | number[] = ROUND_TRIP_MS / 2, skewMs: 
           const delay = typeof answerMs === 'number' ? answerMs : answerMs[calls] ?? ROUND_TRIP_MS / 2;
           calls += 1;
           await new Promise(resolve => setTimeout(resolve, ROUND_TRIP_MS / 2));
-          const body = JSON.parse(String(init?.body)) as { pace?: { from: number; by: number } };
-          if (body.pace) body.pace = { ...body.pace, from: body.pace.from - skew, by: body.pace.by - skew };
-          const answer = queue.then(() => binding.get(id).fetch(url, { ...init, body: JSON.stringify(body) }));
+          // The caller and ledger normally share a clock. Only the skew cases
+          // need to translate the request and response timestamps.
+          if (skew) {
+            const body = JSON.parse(String(init?.body)) as { pace?: { from: number; by: number } };
+            if (body.pace) {
+              body.pace.from -= skew;
+              body.pace.by -= skew;
+              init = { ...init, body: JSON.stringify(body) };
+            }
+          }
+          const answer = queue.then(() => binding.get(id).fetch(url, init));
           queue = answer.catch(() => undefined);
-          const reading = await (await answer).json<Record<string, unknown>>();
-          for (const key of ['sendAt', 'sendBy', 'present']) {
-            const time = reading[key];
-            if (typeof time === 'number') reading[key] = time + skew;
+          let response = await answer;
+          if (skew) {
+            const reading = await response.json<Record<string, unknown>>();
+            for (const key of ['sendAt', 'sendBy', 'present']) {
+              const time = reading[key];
+              if (typeof time === 'number') reading[key] = time + skew;
+            }
+            response = new Response(JSON.stringify(reading));
           }
           await new Promise(resolve => setTimeout(resolve, delay));
-          return new Response(JSON.stringify(reading));
+          return response;
         },
       }),
     } as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'];
