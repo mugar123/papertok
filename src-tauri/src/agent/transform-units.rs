@@ -227,12 +227,15 @@ fn environment(s: &str, at: usize) -> Option<(&str, usize)> {
     Some((name, end))
 }
 
+fn literal_environment(name: &str) -> bool {
+    frozen_environment(name) == Some(Block::Literal)
+        || matches!(name.trim_end_matches('*'), "comment" | "filecontents")
+}
+
 fn environment_end<'a>(s: &'a str, mut at: usize, name: &'a str) -> Option<usize> {
     let mut stack = vec![name];
     while let Some(&current) = stack.last() {
-        if frozen_environment(current) == Some(Block::Literal)
-            || matches!(current.trim_end_matches('*'), "comment" | "filecontents")
-        {
+        if literal_environment(current) {
             // A percent sign in literal code does not start a TeX comment.
             let close = format!("\\end{{{current}}}");
             let body = &s[at..];
@@ -1321,6 +1324,94 @@ fn nested_inputs<'a>(s: &'a str, includes: &mut Vec<Include<'a>>) -> Option<()> 
     Some(())
 }
 
+fn literal_brace_end(s: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = open;
+    while at < s.len() {
+        match s.as_bytes()[at] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            b'\n' if blank_line(s, at + 1) => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+fn inline_literal_end(s: &str, at: usize, allow_spaces_before_brace: bool) -> usize {
+    let brace = if allow_spaces_before_brace {
+        spaces(s, at)
+    } else {
+        at
+    };
+    let next = if s.as_bytes().get(brace) == Some(&b'{') {
+        literal_brace_end(s, brace)
+    } else {
+        verb_end(s, at)
+    };
+    next.unwrap_or_else(|| line_end(s, at))
+}
+
+/// Skip a literal environment, verbatim command, discarded conditional branch, URL or definition
+/// when scanning for captions or headings.
+fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
+    match name {
+        "begin" => {
+            let (env, after) = environment(s, end)?;
+            if literal_environment(env) {
+                Some(environment_end(s, after, env).unwrap_or(after))
+            } else {
+                Some(after)
+            }
+        }
+        "iffalse" | "ExplSyntaxOn" => Some(command_end(s, name, end).unwrap_or(end)),
+        "verb" | "lstinline" => Some(command_end(s, name, end).unwrap_or_else(|| line_end(s, end))),
+        "Verb" => Some(inline_literal_end(s, options(s, end), false)),
+        "SaveVerb" => {
+            let Some((_, after_name)) = argument(s, options(s, end)) else {
+                return Some(end);
+            };
+            Some(inline_literal_end(s, after_name, false))
+        }
+        "mintinline" => {
+            let Some((_, after_lang)) = argument(s, options(s, end)) else {
+                return Some(end);
+            };
+            Some(inline_literal_end(s, after_lang, true))
+        }
+        "url" | "href" | "nolinkurl" => Some(
+            url_end(s, end)
+                .or_else(|| argument(s, end).map(|(_, close)| close))
+                .unwrap_or(end),
+        ),
+        "string" => {
+            let next = spaces(s, end);
+            (paragraph_breaks(&s[end..next]) == 0 && s[next..].starts_with('\\'))
+                .then(|| command(s, next).1)
+        }
+        "detokenize" => Some(argument(s, end).map_or(end, |(_, close)| close)),
+        "let"
+        | "futurelet"
+        | "def"
+        | "gdef"
+        | "edef"
+        | "xdef"
+        | "newcommand"
+        | "renewcommand"
+        | "providecommand"
+        | "DeclareRobustCommand"
+        | "newenvironment"
+        | "renewenvironment" => Some(command_end(s, name, end).unwrap_or(end)),
+        _ => None,
+    }
+}
+
 impl Scan<'_> {
     /// The prose of `content`, this scan's text, in its order: the units, with the captions of
     /// the blocks outside them, and the paragraphs that stay as they are.
@@ -1341,6 +1432,10 @@ impl Scan<'_> {
                 }
                 let (name, mut end) = command(block, at);
                 at = end;
+                if let Some(next) = skip_non_executed(block, name, end) {
+                    at = next;
+                    continue;
+                }
                 if !caption(name) {
                     continue;
                 }
@@ -1380,6 +1475,10 @@ pub(super) fn headings(content: &str) -> Vec<&str> {
         }
         let (name, end) = command(content, at);
         at = end;
+        if let Some(next) = skip_non_executed(content, name, end) {
+            at = next;
+            continue;
+        }
         if matches!(
             name,
             "title" | "part" | "chapter" | "section" | "subsection" | "subsubsection"
@@ -2784,6 +2883,145 @@ First\textemdash second\textellipsis\ and $42\%$.
         assert_eq!(
             headings(content),
             ["The title", "First", "Inner \\emph{one}"]
+        );
+    }
+
+    #[test]
+    fn captions_ignore_literal_environments_and_non_executed_regions() {
+        for env in [
+            "verbatim",
+            "verbatim*",
+            "Verbatim",
+            "lstlisting",
+            "minted",
+            "alltt",
+            "comment",
+            "filecontents*",
+        ] {
+            let content = format!(
+                "Before.\n\\begin{{figure}}\n\\begin{{{env}}}\n\\caption{{Literal example}}\n\\end{{{env}}}\n\\caption{{Real figure caption.}}\n\\end{{figure}}\nAfter."
+            );
+            let (units, frozen) = scan(&content).expect(env).prose(&content);
+            let prose: Vec<_> = units.iter().map(|u| &content[u.start..u.end]).collect();
+            assert_eq!(
+                prose,
+                ["Before.", "Real figure caption.", "After."],
+                "{env}"
+            );
+            assert!(frozen.is_empty(), "{env}");
+        }
+
+        let multiline_listing = concat!(
+            "\\begin{algorithm}\n",
+            "\\begin{lstlisting}[language=TeX]\n",
+            "print(\"\\end{lstlisting}\")\n",
+            "\\caption{Quoted listing caption}\n",
+            "\\end{lstlisting}\n",
+            "\\caption{Real algorithm caption.}\n",
+            "\\end{algorithm}"
+        );
+        let (units, _) = scan(multiline_listing).unwrap().prose(multiline_listing);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &multiline_listing[u.start..u.end])
+            .collect();
+        assert_eq!(prose, ["Real algorithm caption."]);
+
+        let inline_and_conditionals = concat!(
+            "\\begin{table}\n",
+            "\\verb|\\caption{Verb fake}| ",
+            "\\lstinline|\\caption{Inline fake}| ",
+            "\\lstinline{\\caption{Braced fake}} ",
+            "\\Verb[fontsize=\\small]|\\caption{FancyVerb fake}| ",
+            "\\Verb{\\caption{Braced Verb fake}} ",
+            "\\Verb{50%} \\caption{After braced Verb.}\n",
+            "\\SaveVerb{saved}|\\caption{Saved bar fake}| ",
+            "\\SaveVerb{braced}{\\caption{Saved braced fake}} ",
+            "\\SaveVerb{ok}{code} \\caption{After braced SaveVerb.}\n",
+            "\\mintinline{latex}{\\caption{Minted fake}} ",
+            "\\mintinline[breaklines]{latex}|\\caption{Minted bar fake}|\n",
+            "\\parbox{5cm}{\\mintinline{c}{\"%d\"}\n",
+            "\\caption{After percent mintinline.}}\n",
+            "\\verb|50% \\begin{verbatim}| ",
+            "\\url{https://example.org/a%20b} \\caption{After URL.}\n",
+            "\\href{https://example.org/a%20b}{link} \\caption{After href.}\n",
+            "\\nolinkurl{https://example.org/a%20b} \\caption{After nolinkurl.}\n",
+            "\\iffalse \\caption{Dead branch} \\else \\caption{Live branch.} \\fi\n",
+            "\\iffalse \\caption{Discarded branch} \\fi\n",
+            "\\ExplSyntaxOn \\caption{Expl fake} \\ExplSyntaxOff\n",
+            "\\def\\template{\\caption{Macro body}}\n",
+            "\\newcommand{\\other}[1]{\\caption{#1}}\n",
+            "\\newenvironment{wrapped}{\\begin{center}}{\\caption{Env fake}\\end{center}}\n",
+            "\\let\\oldcaption\\caption \\futurelet\\next\\inspect\\caption\n",
+            "\\texttt{\\string\\caption{Stringified} \\string \\caption{Spaced} \\detokenize{\\caption{Detokenized}}}\n",
+            "\\caption{Final table caption.}\n",
+            "\\end{table}"
+        );
+        let (units, _) = scan(inline_and_conditionals)
+            .unwrap()
+            .prose(inline_and_conditionals);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &inline_and_conditionals[u.start..u.end])
+            .collect();
+        assert_eq!(
+            prose,
+            [
+                "After braced Verb.",
+                "After braced SaveVerb.",
+                "After percent mintinline.",
+                "After URL.",
+                "After href.",
+                "After nolinkurl.",
+                "Live branch.",
+                "Final table caption.",
+            ]
+        );
+
+        let subfigure_content = concat!(
+            "\\begin{figure}\n",
+            "\\begin{subfigure}{0.5\\textwidth}\n",
+            "\\begin{verbatim}\\caption{Subfigure code}\\end{verbatim}\n",
+            "\\caption{Subfigure caption.}\n",
+            "\\end{subfigure}\n",
+            "\\caption{Main caption.}\n",
+            "\\end{figure}"
+        );
+        let (units, _) = scan(subfigure_content).unwrap().prose(subfigure_content);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &subfigure_content[u.start..u.end])
+            .collect();
+        assert_eq!(prose, ["Subfigure caption.", "Main caption."]);
+    }
+
+    #[test]
+    fn headings_skip_literal_environments_conditionals_and_definitions() {
+        let content = concat!(
+            "\\makeatletter\n",
+            "\\NewDocumentEnvironment{code}{m}\n",
+            "{\\VerbatimEnvironment\\begin{minted}{#1}}\n",
+            "{\\end{minted}}\n",
+            "\\makeatother\n",
+            "\\newcommand{\\mysec}[1]{\\section{#1}}\n",
+            "\\title{Real title}\n",
+            "\\begin{document}\n",
+            "\\section{Introduction}\n",
+            "\\begin{verbatim}\n",
+            "\\section{Example in code}\n",
+            "\\end{verbatim}\n",
+            "\\iffalse\n",
+            "\\section{Cut section}\n",
+            "\\else\n",
+            "\\section{Active section}\n",
+            "\\fi\n",
+            "\\verb|\\section{Inline code}|\n",
+            "\\section{Conclusion}\n",
+            "\\end{document}"
+        );
+        assert_eq!(
+            headings(content),
+            ["Real title", "Introduction", "Active section", "Conclusion"]
         );
     }
 }
