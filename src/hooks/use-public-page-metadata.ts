@@ -1,26 +1,26 @@
-import type { ShareImage, ShareOptions } from '../utils/public-navigation.ts';
-type LocalizedText = string | Record<string, string | undefined> | null;
-interface MetadataOptions extends ShareOptions {
-  title?: LocalizedText; description?: LocalizedText; url?: string; route?: string | null; image?: ShareImage;
-  ogType?: string; type?: string; jsonLd?: unknown; structuredData?: unknown; noIndex?: boolean; robots?: string;
-}
-interface NodeRecord { node: Element; existed: boolean; content: string | null; href: string | null; textContent: string | null; }
-
 import { useEffect, useMemo } from 'react';
 import { useLanguage } from '../context/language-context.tsx';
 import {
   DEFAULT_SHARE_IMAGE,
+  type ShareImage,
   getAbsoluteShareUrl,
   getSiteRootUrl,
 } from '../utils/public-navigation.ts';
 
+interface MetadataOptions {
+  title?: string;
+  description?: string;
+  route?: string | null;
+  image?: ShareImage;
+  ogType?: string;
+  noIndex?: boolean;
+}
+
+interface NodeRecord { node: Element; existed: boolean; content: string | null; href: string | null; textContent: string | null; }
+
 const ROOT_METADATA = {
-  title: {
-    en: 'PaperTok — Discover scientific research',
-  },
-  description: {
-    en: 'PaperTok is an application for exploring and discovering scientific papers from multiple sources.',
-  },
+  title: 'PaperTok — Discover scientific research',
+  description: 'PaperTok is an application for exploring and discovering scientific papers from multiple sources.',
 };
 
 const EMPTY_OPTIONS: MetadataOptions = {};
@@ -28,13 +28,6 @@ const EMPTY_OPTIONS: MetadataOptions = {};
 function cleanText(value: unknown) {
   if (value === null || value === undefined) return '';
   return String(value).trim();
-}
-
-function resolveLocalized(value: LocalizedText | undefined, language: string, fallback: string) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return cleanText(value[language] || value.default) || fallback;
-  }
-  return cleanText(value) || fallback;
 }
 
 function isHttpUrl(value: string) {
@@ -60,42 +53,13 @@ function resolveAbsoluteHttpUrl(value: unknown, rootUrl: string) {
   }
 }
 
-function resolvePageUrl(value: unknown, navigationOptions: ShareOptions, rootUrl: string) {
+function resolvePageUrl(value: string | null | undefined, rootUrl: string) {
   const rawValue = cleanText(value);
   if (!rawValue) return rootUrl;
   if (rawValue.startsWith('#') || rawValue.startsWith('/public/')) {
-    return getAbsoluteShareUrl(rawValue, navigationOptions) || rootUrl;
+    return getAbsoluteShareUrl(rawValue) || rootUrl;
   }
   return resolveAbsoluteHttpUrl(rawValue, rootUrl) || rootUrl;
-}
-
-function buildStructuredData({
-  title,
-  description,
-  pageUrl,
-  imageUrl,
-  rootUrl,
-  customData,
-}: { title: string; description: string; pageUrl: string; imageUrl: string; rootUrl: string; customData?: unknown; language?: string }) {
-  const baseData = {
-    '@context': 'https://schema.org',
-    '@type': 'WebPage',
-    name: title,
-    description,
-    url: pageUrl,
-    image: imageUrl,
-    inLanguage: 'en-US',
-    isPartOf: {
-      '@type': 'WebSite',
-      name: 'PaperTok',
-      url: rootUrl,
-    },
-  };
-
-  if (!customData) return baseData;
-  if (Array.isArray(customData)) return customData;
-  if (typeof customData === 'object') return { ...baseData, ...customData };
-  return baseData;
 }
 
 function findMeta(attribute: string, value: string|null) {
@@ -175,39 +139,37 @@ export function usePublicPageMetadata(options = EMPTY_OPTIONS) {
   const config = options || EMPTY_OPTIONS;
 
   const metadata = useMemo(() => {
-    const navigationOptions = {
-      origin: config.origin,
-      base: config.base,
-    };
-    const rootUrl = getSiteRootUrl(navigationOptions);
-    const title = resolveLocalized(config.title, language, ROOT_METADATA.title[language as keyof typeof ROOT_METADATA.title]);
-    const description = resolveLocalized(config.description, language, ROOT_METADATA.description[language as keyof typeof ROOT_METADATA.description]);
-    const pageUrl = resolvePageUrl(config.url || config.route, navigationOptions, rootUrl);
+    const rootUrl = getSiteRootUrl();
+    const title = cleanText(config.title) || ROOT_METADATA.title;
+    const description = cleanText(config.description) || ROOT_METADATA.description;
+    const pageUrl = resolvePageUrl(config.route, rootUrl);
     const image = config.image || DEFAULT_SHARE_IMAGE;
     const imageUrl = resolveAbsoluteHttpUrl(image.path, rootUrl);
-    const ogType = cleanText(config.ogType || config.type) || 'website';
-    const jsonLd = buildStructuredData({
-      title,
-      description,
-      pageUrl,
-      imageUrl,
-      language,
-      rootUrl,
-      customData: config.jsonLd || config.structuredData,
-    });
-
     return {
       title,
       description,
       pageUrl,
       imageUrl,
       imageAlt: image.alt,
-      ogType,
-      robots: config.noIndex ? 'noindex, nofollow' : cleanText(config.robots) || 'index, follow',
+      ogType: cleanText(config.ogType) || 'website',
+      robots: config.noIndex ? 'noindex, nofollow' : 'index, follow',
       locale: 'en_US',
-      jsonLd,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'WebPage',
+        name: title,
+        description,
+        url: pageUrl,
+        image: imageUrl,
+        inLanguage: 'en-US',
+        isPartOf: {
+          '@type': 'WebSite',
+          name: 'PaperTok',
+          url: rootUrl,
+        },
+      },
     };
-  }, [config, language]);
+  }, [config]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
