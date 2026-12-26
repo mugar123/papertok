@@ -482,8 +482,11 @@ test('cached-only warming skips unknown profiles and decodes the first five know
   assert.ok([...logos].every(image => image.style.display === ''), 'both initially shown logos are decoded before the first render');
   fireEvent.click(view.getByRole('button', { name: 'Show 5 more institutions' }));
   await view.findByRole('link', { name: /Institute 4/ });
-  const revealedLogos = view.container.querySelectorAll<HTMLImageElement>('.ft-institution img');
-  assert.equal(revealedLogos.length, 7, 'expanded institutions reuse all cached profiles and decode their final images');
+  const revealedLogos = await waitFor(() => {
+    const expanded = view.container.querySelectorAll<HTMLImageElement>('.ft-institution img');
+    assert.equal(expanded.length, 7, 'expanded institutions reuse all cached profiles and decode their final images');
+    return expanded;
+  });
   assert.ok([...revealedLogos].every(image => image.style.display === ''), 'only decoded final images are mounted');
   assert.equal(decoded.length, 7, 'the remaining two logos load when their institutions are revealed');
   assert.equal(requests.length, 0, 'cached profiles need no new metadata requests');
