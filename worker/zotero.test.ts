@@ -341,7 +341,14 @@ test('with no highlights left, a lost create acknowledgement never authorizes de
 });
 
 test('a failed or malformed note lookup leaves the send pending without a second create', async () => {
-  for (const response of [new Response(null, { status: 500 }), Response.json({}), Response.json({ key: 'OTHERKEY', version: 9, data: {} })]) {
+  const data = { itemType: 'note', parentItem: 'ITEMKEY2', note: 'An edited note', tags: [], relations: {} };
+  for (const response of [
+    new Response(null, { status: 500 }),
+    Response.json({}),
+    Response.json({ key: 'NTEKEY23', version: 9, data: {} }),
+    Response.json({ key: 'OTHERKEY', version: 9, data }),
+    Response.json({ key: 'NTEKEY23', version: 9, data: { ...data, note: null } }),
+  ]) {
     const admin = pendingNote();
     await connected(admin);
     const upstream = stubFetch((_url, init) => (init.method === 'PATCH' ? new Response(null, { status: 204 }) : response));
