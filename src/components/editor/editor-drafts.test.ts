@@ -1,16 +1,7 @@
 import assert from 'node:assert/strict';
+import { memoryStorage } from '../../test-support/memory-storage.ts';
 import test from 'node:test';
 import { forgetEditorDrafts, readEditorDrafts, writeEditorDrafts } from './editor-drafts.ts';
-
-function memoryStorage() {
-  const items = new Map<string, string>();
-  return {
-    items,
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => { items.set(key, value); },
-    removeItem: (key: string) => { items.delete(key); },
-  };
-}
 
 test('unsaved edits come back for the same account, paper and project, and for no other', () => {
   const storage = memoryStorage();
@@ -30,7 +21,7 @@ test('saving every file removes that paper’s kept drafts and leaves other pape
   assert.deepEqual(readEditorDrafts('alice', 'arxiv:1', 'p1', storage), {});
   assert.deepEqual(readEditorDrafts('alice', 'arxiv:2', 'p9', storage), { 'main.tex': { revision: 'r1', text: 'y', asides: [] } });
   assert.equal(writeEditorDrafts('alice', 'arxiv:2', 'p9', {}, storage), true);
-  assert.equal(storage.items.size, 0);
+  assert.equal(storage.values.size, 0);
 });
 
 test('drafts that cannot be kept say so, and malformed records read as none', () => {
@@ -38,12 +29,12 @@ test('drafts that cannot be kept say so, and malformed records read as none', ()
   assert.equal(writeEditorDrafts('alice', 'arxiv:1', 'p1', { 'main.tex': { revision: 'r1', text: 'x'.repeat(100), asides: [] } }, storage, 50), false);
   const full = { ...memoryStorage(), setItem: () => { throw new Error('QuotaExceededError'); } };
   assert.equal(writeEditorDrafts('alice', 'arxiv:1', 'p1', { 'main.tex': { revision: 'r1', text: 'x', asides: [] } }, full), false);
-  for (const [key] of storage.items) storage.items.delete(key);
+  storage.clear();
   writeEditorDrafts('alice', 'arxiv:1', 'p1', { 'main.tex': { revision: 'r1', text: 'x', asides: [] } }, storage);
-  const [key] = [...storage.items.keys()];
-  storage.items.set(key, JSON.stringify({ 'arxiv:1': { projectId: 'p1', files: { 'main.tex': { revision: 1 }, 'ok.tex': { revision: 'r2', text: null, asides: ['y'] } } } }));
+  const [key] = [...storage.values.keys()];
+  storage.values.set(key, JSON.stringify({ 'arxiv:1': { projectId: 'p1', files: { 'main.tex': { revision: 1 }, 'ok.tex': { revision: 'r2', text: null, asides: ['y'] } } } }));
   assert.deepEqual(readEditorDrafts('alice', 'arxiv:1', 'p1', storage), { 'ok.tex': { revision: 'r2', text: null, asides: ['y'] } });
-  storage.items.set(key, '{not json');
+  storage.values.set(key, '{not json');
   assert.deepEqual(readEditorDrafts('alice', 'arxiv:1', 'p1', storage), {});
 });
 

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { CATEGORIES } from '../data/categories.ts';
 import {
@@ -15,16 +16,6 @@ import {
 } from './guest-interests.ts';
 import { getDomainSourcePlan } from '../services/domain-source-records.ts';
 
-function fakeStorage(initial: Record<string, string> = {}) {
-  const map = new Map(Object.entries(initial));
-  return {
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => map.set(key, String(value)),
-    removeItem: (key: string) => map.delete(key),
-    get size() { return map.size; },
-  };
-}
-
 test('areas are normalized to known keys, deduped, in taxonomy order', () => {
   assert.deepEqual(normalizeGuestAreas(['bio', 'cs', 'bio', 'nope', 42, 'physics']), ['physics', 'cs', 'bio']);
   assert.deepEqual(normalizeGuestAreas('cs'), []);
@@ -32,13 +23,13 @@ test('areas are normalized to known keys, deduped, in taxonomy order', () => {
 });
 
 test('a never-answered device reads as null', () => {
-  assert.equal(readGuestInterests(fakeStorage()), null);
-  assert.equal(readGuestInterests(fakeStorage({ [GUEST_INTERESTS_STORAGE_KEY]: '{not json' })), null);
-  assert.equal(readGuestInterests(fakeStorage({ [GUEST_INTERESTS_STORAGE_KEY]: '"cs"' })), null);
+  assert.equal(readGuestInterests(memoryStorage()), null);
+  assert.equal(readGuestInterests(memoryStorage({ [GUEST_INTERESTS_STORAGE_KEY]: '{not json' })), null);
+  assert.equal(readGuestInterests(memoryStorage({ [GUEST_INTERESTS_STORAGE_KEY]: '"cs"' })), null);
 });
 
 test('a saved pick comes back normalized and not dismissed', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const stored = saveGuestInterests(['bio', 'cs', 'made-up'], storage);
 
   assert.deepEqual(stored, ['cs', 'bio']);
@@ -46,26 +37,26 @@ test('a saved pick comes back normalized and not dismissed', () => {
 });
 
 test('an emptied pick reads as dismissed, with no areas', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests(['cs'], storage);
   saveGuestInterests([], storage);
   assert.deepEqual(readGuestInterests(storage), { areas: [], topics: [], dismissed: true });
 });
 
 test('a stored list of unknown keys reads as dismissed rather than as a pick', () => {
-  const storage = fakeStorage({
+  const storage = memoryStorage({
     [GUEST_INTERESTS_STORAGE_KEY]: JSON.stringify({ areas: ['zzz'], dismissedAt: null }),
   });
   assert.deepEqual(readGuestInterests(storage), { areas: [], topics: [], dismissed: true });
 });
 
 test('clearing forgets the answer entirely', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests(['math'], storage);
   clearGuestInterests(storage);
 
   assert.equal(readGuestInterests(storage), null);
-  assert.equal(storage.size, 0);
+  assert.equal(storage.length, 0);
 });
 
 test('a storage that throws never reaches the caller', () => {
@@ -110,7 +101,7 @@ test('topics survive only inside a chosen area, in taxonomy order', () => {
 });
 
 test('a pick with topics round-trips, and dropping an area drops its topics', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const stored = saveGuestInterests({ areas: ['physics', 'ai'], topics: ['cs.LG', 'quant-ph', 'bio.neuro'] }, storage);
   assert.deepEqual(stored, ['physics', 'ai']);
   assert.deepEqual(readGuestInterests(storage), { areas: ['physics', 'ai'], topics: ['quant-ph', 'cs.LG'], dismissed: false });
@@ -121,7 +112,7 @@ test('a pick with topics round-trips, and dropping an area drops its topics', ()
 });
 
 test('an answer stored before topics existed reads as whole areas', () => {
-  const storage = fakeStorage({
+  const storage = memoryStorage({
     [GUEST_INTERESTS_STORAGE_KEY]: JSON.stringify({ areas: ['math'], dismissedAt: null }),
   });
   assert.deepEqual(readGuestInterests(storage), { areas: ['math'], topics: [], dismissed: false });
@@ -144,7 +135,7 @@ test('the seed cap is the rules cap', async () => {
 });
 
 test('the guest reading choice survives the bridge and is removed with it', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests({ areas: ['ai'], topics: ['cs.LG'], readingLevel: 'beginner' }, storage);
   assert.deepEqual(readGuestInterests(storage), {
     areas: ['ai'], topics: ['cs.LG'], dismissed: false, readingLevel: 'beginner',
@@ -154,7 +145,7 @@ test('the guest reading choice survives the bridge and is removed with it', () =
 });
 
 test('invalid guest reading levels normalize safely and old answers stay compatible', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests({ areas: ['cs'], readingLevel: 'invalid' }, storage);
   assert.equal(readGuestInterests(storage)!.readingLevel, 'university');
   saveGuestInterests({ areas: ['cs'] }, storage);
@@ -162,7 +153,7 @@ test('invalid guest reading levels normalize safely and old answers stay compati
 });
 
 test('the email digest travels only as an explicit yes', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests({ areas: ['cs'], emailDigest: true }, storage);
   assert.equal(readGuestInterests(storage)!.emailDigest, true);
   saveGuestInterests({ areas: ['cs'], emailDigest: false }, storage);
@@ -174,7 +165,7 @@ test('the email digest travels only as an explicit yes', () => {
 });
 
 test('a university address travels with the answer only when it has a domain', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveGuestInterests({ areas: ['cs'], institutionEmail: ' Alice@USAL.es ' }, storage);
   assert.equal(readGuestInterests(storage)?.institutionEmail, 'alice@usal.es');
   saveGuestInterests({ areas: ['cs'], institutionEmail: 'alice@localhost' }, storage);

@@ -1,20 +1,10 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { addViewedPapers, leavesLoadedAccount, markSeenLatest, recordCardView, seenPapersForAccount, viewedPaperIds } from './feed-viewed-papers.ts';
 import { clearUserScopedStorage, readSeenPaperIds, saveSeenPaperIds } from '../utils/user-scoped-storage.ts';
 import { MAX_VIEWED_IDS, createEmptyInteractionProfile, deserializeInteractionProfile, recordInteractionEvent, serializeInteractionProfile } from '../utils/interaction-profile.ts';
 import { feedSeenFilter, feedSeenIds, hasSeenPaper, readFeedSeenFilter } from '../utils/seen-paper-filter.ts';
-
-function memoryStorage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    get length() { return values.size; },
-  };
-}
 
 test('a card viewed by the signed-in account joins its viewed list, last viewed at the end', () => {
   const storage = memoryStorage();

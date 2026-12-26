@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import type { Paper } from '../models/paper.ts';
 import { dropUnreachedPublications } from '../services/feed-publication-service.ts';
@@ -9,16 +10,6 @@ import { createFeedResumeMemory, FEED_RESUME_STORAGE_PREFIX, forYouScrollKey } f
 import { saveSeenPaperIds } from '../utils/user-scoped-storage.ts';
 import { joinFeedPage, notablePlaceAfterDismissal, reRankAfterReader } from './feed-notable-cards.ts';
 import { lastVisitCards, loadOverList, readFeedSnapshot, restoredReaderCardId, writeFeedSnapshot } from './feed-snapshot.ts';
-
-function memoryStorage() {
-  const values = new Map<string, string>();
-  return {
-    values,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
 
 // The account's For You snapshot in this browser, and `place`: the card For
 // You was left on in this tab, as FeedContainer stores it for `placeAccount`.

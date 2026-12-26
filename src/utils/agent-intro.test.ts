@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { agentIntroStatus, forgetAgentIntro, loadAgentIntroRecord, readAgentIntroShown, recordAgentIntroShown } from './agent-intro.ts';
 import {
@@ -15,20 +16,7 @@ import {
 const VERSION = '2026-11-26';
 const ON_FEED = { nudge: true, privacy: true };
 
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    failWrites: false,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem(key: string, value: string) {
-      if (this.failWrites) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      values.set(key, value);
-    },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
-
-const status = (over: Partial<Parameters<typeof agentIntroStatus>[0]> = {}) => agentIntroStatus({ uid: 'ada', eligible: true, version: VERSION, account: null, storage: createStorage(), ...over });
+const status = (over: Partial<Parameters<typeof agentIntroStatus>[0]> = {}) => agentIntroStatus({ uid: 'ada', eligible: true, version: VERSION, account: null, storage: memoryStorage(), ...over });
 
 test('the announcement is owed only to an eligible account whose record does not hold this version', () => {
   assert.equal(status({ uid: null }), 'settled', 'no account');
@@ -42,7 +30,7 @@ test('the announcement is owed only to an eligible account whose record does not
 });
 
 test('opening the dialog records it on this device and in the account, and nothing before it opens', async () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   const saved: Array<[string, string]> = [];
   const saveToAccount = async (uid: string, version: string) => { saved.push([uid, version]); };
   recordAgentIntroShown({ uid: 'ada', dialogOpen: false, version: VERSION, storage, saveToAccount });
@@ -60,7 +48,7 @@ test('opening the dialog records it on this device and in the account, and nothi
 
 test('a refused account write is reported and this device\'s copy still settles it', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
-  const storage = createStorage();
+  const storage = memoryStorage();
   recordAgentIntroShown({ uid: 'ada', dialogOpen: true, version: VERSION, storage, saveToAccount: () => Promise.reject(new Error('offline')) });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(warn.mock.callCount(), 1);
@@ -68,16 +56,17 @@ test('a refused account write is reported and this device\'s copy still settles 
 });
 
 test('when this device cannot keep it, the held record keeps the dialog from returning in the visit', () => {
-  const storage = createStorage();
-  storage.failWrites = true;
+  const storage = memoryStorage();
+  storage.full = true;
   recordAgentIntroShown({ uid: 'ada', dialogOpen: true, version: VERSION, storage, saveToAccount: async () => {} });
+  assert.equal(readAgentIntroShown('ada', storage), null);
   const held = heldAccountNotice({ dialogOpen: true, uid: 'ada', version: VERSION, account: { uid: 'ada', version: null } });
   assert.equal(agentIntroStatus({ uid: 'ada', eligible: true, version: VERSION, account: held, storage }), 'settled');
 });
 
 test('the account\'s answer is adopted, a failed read is "failed" and an aborted one is dropped', async (t) => {
   t.mock.method(console, 'warn', () => {});
-  const storage = createStorage();
+  const storage = memoryStorage();
   const live = new AbortController().signal;
   assert.deepEqual(await loadAgentIntroRecord({ uid: 'ada', read: async () => VERSION, signal: live, storage }), { uid: 'ada', version: VERSION });
   assert.equal(readAgentIntroShown('ada', storage), VERSION, 'kept on this device for the next visit');
@@ -90,7 +79,7 @@ test('the account\'s answer is adopted, a failed read is "failed" and an aborted
 });
 
 test('deleting the account forgets this device\'s copy', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   recordAgentIntroShown({ uid: 'ada', dialogOpen: true, version: VERSION, storage, saveToAccount: async () => {} });
   forgetAgentIntro('ada', storage);
   assert.equal(readAgentIntroShown('ada', storage), null);

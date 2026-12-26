@@ -1,25 +1,11 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { agentBinaryPathProblem, agentTokenScopes, forgetAgentSettings, nextAgentPanelWidth, readAgentSettings, saveAgentBinaryOverride, saveAgentSettings, subscribeAgentSettings } from './agent-settings.ts';
 import { clearUserScopedStorage, getAgentSettingsStorageKey } from './user-scoped-storage.ts';
 
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    full: false,
-    get length() { return values.size; },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem(key: string, value: string) {
-      if (this.full) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-      values.set(key, value);
-    },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
-
 test('an account with nothing stored gets every permission and the default width', () => {
-  const settings = readAgentSettings('ada', createStorage());
+  const settings = readAgentSettings('ada', memoryStorage());
   assert.deepEqual(settings, {
     panelWidth: 400,
     defaultAgent: null,
@@ -32,7 +18,7 @@ test('an account with nothing stored gets every permission and the default width
 });
 
 test('a saved change is read back and leaves the other fields alone', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveAgentSettings('ada', { permissions: { createFeeds: false, annotatePaper: false }, defaultAgent: 'codex' }, storage);
   saveAgentSettings('ada', { enabledAgents: { antigravity: false }, lastProjectId: 'thesis', models: { claude: 'opus' } }, storage);
   saveAgentSettings('ada', { models: { codex: 'gpt-6.2-sol' } }, storage);
@@ -46,14 +32,14 @@ test('a saved change is read back and leaves the other fields alone', () => {
 });
 
 test('each account has its own settings', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveAgentSettings('ada', { panelWidth: 512 }, storage);
   assert.equal(readAgentSettings('ada', storage).panelWidth, 512);
   assert.equal(readAgentSettings('grace', storage).panelWidth, 400);
 });
 
 test('source editing defaults on for older settings and keeps an explicit refusal per account', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem(getAgentSettingsStorageKey('ada')!, JSON.stringify({ permissions: { annotatePaper: false } }));
   assert.equal(readAgentSettings('ada', storage).permissions.editPaperSource, true);
   saveAgentSettings('ada', { permissions: { editPaperSource: false } }, storage);
@@ -66,14 +52,14 @@ test('source editing defaults on for older settings and keeps an explicit refusa
 });
 
 test('the width is kept between the narrowest and the widest panel', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   assert.equal(saveAgentSettings('ada', { panelWidth: 90 }, storage).panelWidth, 320);
   assert.equal(saveAgentSettings('ada', { panelWidth: 2000 }, storage).panelWidth, 640);
   assert.equal(saveAgentSettings('ada', { panelWidth: 431.6 }, storage).panelWidth, 432);
 });
 
 test('malformed stored fields take their defaults', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem(getAgentSettingsStorageKey('ada')!, JSON.stringify({
     panelWidth: 'wide',
     defaultAgent: 'hal',
@@ -97,7 +83,7 @@ test('malformed stored fields take their defaults', () => {
 });
 
 test('signing out sweeps the account settings', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveAgentSettings('ada', { panelWidth: 500 }, storage);
   saveAgentSettings('grace', { panelWidth: 600 }, storage);
   clearUserScopedStorage('ada', storage);
@@ -107,7 +93,7 @@ test('signing out sweeps the account settings', () => {
 });
 
 test('a change storage refuses still holds for the session and is heard', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.full = true;
   let heard = 0;
   const unsubscribe = subscribeAgentSettings(() => { heard += 1; });
@@ -122,19 +108,19 @@ test('a change storage refuses still holds for the session and is heard', () => 
 });
 
 test('unchanged settings read as the same object', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveAgentSettings('ada', { panelWidth: 420 }, storage);
   assert.equal(readAgentSettings('ada', storage), readAgentSettings('ada', storage));
 });
 
 test('no account reads the defaults and saves nothing', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   assert.equal(saveAgentSettings(null, { panelWidth: 600 }, storage).panelWidth, 400);
   assert.equal(storage.length, 0);
 });
 
 test('a path set by hand for one agent is kept apart from the others and can be cleared', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveAgentBinaryOverride('ada', 'codex', ' /opt/homebrew/bin/codex ', storage);
   saveAgentBinaryOverride('ada', 'claude', '/Users/ada/.local/bin/claude', storage);
   assert.deepEqual(readAgentSettings('ada', storage).binaryOverrides, { codex: '/opt/homebrew/bin/codex', claude: '/Users/ada/.local/bin/claude' });

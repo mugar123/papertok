@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import test from 'node:test';
 import { desktopPaperNotes } from './desktop-reading-cache.ts';
 import { clearUserScopedStorage } from './user-scoped-storage.ts';
 import { readOwnLists } from './own-lists.ts';
 
 test('Mac notes survive reopening, stay per account, and an oversized replacement cannot leave the old note behind', t => {
-  const entries = new Map<string, string>();
-  const storage = {
-    get length() { return entries.size; },
-    key: (index: number) => [...entries.keys()][index] ?? null,
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => { entries.set(key, value); },
-    removeItem: (key: string) => { entries.delete(key); },
-  };
+  const storage = memoryStorage();
   const globals = ['window', 'localStorage', 'paperTokDesktop'] as const;
   const old = globals.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
   t.after(() => globals.forEach((name, i) => {

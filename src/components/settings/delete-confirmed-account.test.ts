@@ -1,19 +1,11 @@
 import test from 'node:test';
+import { memoryStorage } from '../../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { deleteConfirmedAccount } from './delete-confirmed-account.ts';
 import { orcidNudgeAnswered, readPrivacyNoticeAck, rememberOrcidNudgeAnswer, rememberPrivacyNotice } from '../../utils/nudges.ts';
 import { readEditorDrafts, writeEditorDrafts } from '../editor/editor-drafts.ts';
 import { readListRows, saveListRows } from '../../utils/user-scoped-storage.ts';
 import { pmfSurveyDue, recordPmfSurveyDay, recordPmfSurveyShown } from '../../utils/pmf-survey.ts';
-
-const fakeStorage = () => {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key: string) => map.get(key) ?? null,
-    setItem: (key: string, value: string) => { map.set(key, value); },
-    removeItem: (key: string) => { map.delete(key); },
-  };
-};
 
 test('the sign-in window opens from the click, before anything is awaited or deleted', async () => {
   const calls: string[] = [];
@@ -47,7 +39,7 @@ test('account A confirms, account B takes the session during the popup: A is del
 });
 
 test('this browser forgets the privacy notice of the deleted account only, even if the session has moved on', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('uid-a', '2026-10-26', storage);
   rememberPrivacyNotice('uid-b', '2026-10-26', storage);
   await deleteConfirmedAccount({
@@ -62,7 +54,7 @@ test('this browser forgets the privacy notice of the deleted account only, even 
 });
 
 test('only the confirmed account loses its journals, after deletion succeeds', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const confirmed = 'papertok_journalFollows:alice%2F123';
   const other = 'papertok_journalFollows:bob';
   const journals = JSON.stringify({ S24807848: 'Physical Review Letters' });
@@ -83,7 +75,7 @@ test('only the confirmed account loses its journals, after deletion succeeds', a
 test('a local journal cleanup failure is reported without failing an already deleted account', async t => {
   const logged = t.mock.method(console, 'error', () => {});
   const failure = new Error('storage is unavailable');
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const remove = storage.removeItem;
   storage.removeItem = key => {
     if (key === 'papertok_journalFollows:alice%2F123') throw failure;
@@ -104,7 +96,7 @@ test('a local journal cleanup failure is reported without failing an already del
 });
 
 test('this browser forgets which survey version the deleted account was shown, and only that account', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   for (const uid of ['uid-a', 'uid-b']) {
     recordPmfSurveyShown({ uid, signedInUid: uid, surveyOpen: true, version: '0.3.0', storage, track: () => Promise.resolve(true) });
     for (const day of ['2026-11-18', '2026-11-19', '2026-11-20']) recordPmfSurveyDay(uid, new Date(`${day}T10:00:00`), '0.3.0', storage);
@@ -127,7 +119,7 @@ test('the deleted account’s agent files on this Mac are removed, and only that
     onSignedIn: () => {},
     deleteAccount: () => Promise.resolve(),
     onDeleted: () => {},
-    storage: fakeStorage(),
+    storage: memoryStorage(),
     deleteAgentFiles: (uid) => { removed.push(uid); return Promise.resolve(); },
   });
   assert.deepEqual(removed, ['uid-a']);
@@ -142,7 +134,7 @@ test('agent files that cannot be removed neither hold nor fail the deletion', as
     onSignedIn: () => {},
     deleteAccount: () => Promise.resolve(),
     onDeleted: () => { calls.push('deleted'); },
-    storage: fakeStorage(),
+    storage: memoryStorage(),
     deleteAgentFiles: () => new Promise((_resolve, reject) => { refuse = reject; }),
   });
   assert.deepEqual(calls, ['deleted'], 'the deletion finished while the bridge had not answered');
@@ -155,7 +147,7 @@ test('agent files that cannot be removed neither hold nor fail the deletion', as
 });
 
 test('this browser forgets the ORCID notice answer of the deleted account only', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberOrcidNudgeAnswer('uid-a', storage);
   rememberOrcidNudgeAnswer('uid-b', storage);
   await deleteConfirmedAccount({
@@ -171,7 +163,7 @@ test('this browser forgets the ORCID notice answer of the deleted account only',
 });
 
 test('a deletion that fails forgets nothing: the account still exists and has read this version', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const removed: string[] = [];
   rememberPrivacyNotice('uid-a', '2026-10-26', storage);
   storage.setItem('papertok_sidebarEditorOpen:uid-a', '0');
@@ -194,7 +186,7 @@ test('a deletion that fails forgets nothing: the account still exists and has re
 
 test('a sign-in that fails deletes nothing and reaches the caller', async () => {
   const calls: string[] = [];
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('uid-a', '2026-10-26', storage);
   await assert.rejects(deleteConfirmedAccount({
     reauthenticate: () => Promise.reject(new Error('popup closed')),
@@ -208,7 +200,7 @@ test('a sign-in that fails deletes nothing and reaches the caller', async () => 
 });
 
 test('this Mac forgets the deleted account’s unsaved editor drafts, and only that account’s', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const drafts = { 'main.tex': { revision: 'r1', text: 'unsaved', asides: [] } };
   assert.equal(writeEditorDrafts('draft-forget-a', 'arxiv:1', 'p1', drafts, storage), true);
   assert.equal(writeEditorDrafts('draft-forget-b', 'arxiv:1', 'p1', drafts, storage), true);
@@ -225,7 +217,7 @@ test('this Mac forgets the deleted account’s unsaved editor drafts, and only t
 });
 
 test('account deletion prevents pending editor flushes from recreating drafts while another account can still save', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const drafts = { 'main.tex': { revision: 'r1', text: 'waiting to save', asides: [] } };
   const flushDeleted = () => writeEditorDrafts('draft-delete-a', 'arxiv:1', 'p1', drafts, storage);
   const flushOther = () => writeEditorDrafts('draft-delete-b', 'arxiv:1', 'p1', drafts, storage);
@@ -249,7 +241,7 @@ test('account deletion prevents pending editor flushes from recreating drafts wh
 });
 
 test('failed account deletion leaves a pending editor flush able to preserve its draft', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const drafts = { 'main.tex': { revision: 'r1', text: 'still recoverable', asides: [] } };
   const flush = () => writeEditorDrafts('draft-delete-failed', 'arxiv:1', 'p1', drafts, storage);
   await assert.rejects(deleteConfirmedAccount({
@@ -265,7 +257,7 @@ test('failed account deletion leaves a pending editor flush able to preserve its
 });
 
 test('account deletion removes only the confirmed account’s sidebar and My lists view preferences', async () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   saveListRows('uid/a', true, storage);
   saveListRows('uid%2Fa', true, storage);
   storage.setItem('papertok_sidebarEditorOpen:uid%2Fa', '0');

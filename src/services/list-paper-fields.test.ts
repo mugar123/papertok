@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import type { Paper } from '../models/paper.ts';
 import { paperLegacyAdapter } from '../models/paper.ts';
@@ -135,12 +136,7 @@ test('an old list or favorite without a saved document recovers its field on a c
   const { copyOfRecordWithoutCopy } = await import('../utils/reading-library.ts');
   const { forgetListPapers, rememberSavedAnswers, rememberListPapers, readListPapers } = await import('../utils/profile-session-caches.ts');
   const { getPaperFieldClassification } = await import('../utils/paper-topic-tags.ts');
-  const data = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => { data.set(key, value); },
-    removeItem: (key: string) => { data.delete(key); },
-  };
+  const storage = memoryStorage();
   const uid = 'missing-saved-document';
   const id = '2608.19175';
   const old = copyOfRecordWithoutCopy(id, { paperTitle: 'State--Generator Geometry of Open Quantum Systems', paperAuthors: ['Eric R. Bittner', 'Carlos Silva-Acuna'] });
