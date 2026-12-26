@@ -1321,6 +1321,56 @@ fn an_unclosed_group_loses_no_paragraph() {
 }
 
 #[test]
+fn layout_commands_leave_the_start_of_the_document_intact() {
+    for setup in [
+        r"\restylefloat{table}",
+        r"\restylefloat*{figure}",
+        r"\setenumerate[1]{itemsep=1pt}",
+        r"\setitemize{itemsep=1pt}",
+    ] {
+        assert_eq!(article(setup, "Text.").paragraphs(), ["Text."], "{setup}");
+    }
+}
+
+#[test]
+fn starred_list_settings_stay_out_of_the_text() {
+    for setup in [
+        r"\setitemize*{leftmargin=2em}",
+        r"\setitemize[1]*{leftmargin=2em}",
+        r"\setenumerate*{leftmargin=2em}",
+        r"\setenumerate[1]*{leftmargin=2em}",
+    ] {
+        let doc = body(&format!("{setup}\nText."));
+        assert_eq!(doc.paragraphs(), ["Text."], "{setup}");
+    }
+}
+
+#[test]
+fn title_notes_leave_the_abstract_in_its_own_section() {
+    for note in [
+        r"\cortext[cor1]{Corresponding author}",
+        r"\fntext[1]{Author note}",
+        r"\tnotetext[1]{Title note}",
+        r"\printAffiliationsAndNotice{}",
+        r"\maketitlesupplementary",
+    ] {
+        let doc = body(&format!(
+            "{note}\n\\begin{{abstract}}Summary.\\end{{abstract}}\nText."
+        ));
+        assert_eq!(doc.abstract_(), ["Summary."], "{note}");
+        assert_eq!(doc.paragraphs(), ["Text."], "{note}");
+    }
+}
+
+#[test]
+fn elsevier_note_marks_leave_contact_details_out_of_the_body() {
+    for mark in [r"\cormark[1]", r"\fnmark[1,2]", r"\tnotemark[2]"] {
+        let doc = body(&format!("{mark}\n\\ead{{contact@example.org}}\nText."));
+        assert_eq!(doc.paragraphs(), ["Text."], "{mark}");
+    }
+}
+
+#[test]
 fn a_title_for_bookmarks_is_not_printed() {
     let doc =
         body(r"\section{\texorpdfstring{$\Lambda$CDM}{LCDM} fits} Text \texorpdfstring{$x$}{x}.");

@@ -491,17 +491,13 @@ pub(super) fn command(name: &str) -> Command {
         | "fnmsep"
         | "journalname"
         | "volnopage"
-        | "PACS"
-        | "maketitlesupplementary" => Skip("*om"),
-        "icmlauthor"
-        | "icmlcorrespondingauthor"
-        | "altaffiltext"
-        | "tnotetext"
-        | "fntext"
-        | "cortext" => Skip("omm"),
-        "tnoteref" | "fnref" | "corref" | "cormark" | "fnmark" | "tnotemark" => Skip("om"),
-        "printAffiliationsAndNotice" | "icmlsetsymbol" => Skip("mm"),
-        "icmlEqualContribution" => Skip(""),
+        | "PACS" => Skip("*om"),
+        "icmlauthor" | "icmlcorrespondingauthor" | "altaffiltext" => Skip("omm"),
+        "tnotetext" | "fntext" | "cortext" | "tnoteref" | "fnref" | "corref" => Skip("om"),
+        "cormark" | "fnmark" | "tnotemark" => Skip("o"),
+        "printAffiliationsAndNotice" => Skip("m"),
+        "icmlsetsymbol" => Skip("mm"),
+        "icmlEqualContribution" | "maketitlesupplementary" => Skip(""),
         "acknowledgments" | "acknowledgements" | "acknowledgment" | "acknowledgement" | "ack" => {
             C::Acknowledgments
         }
@@ -845,12 +841,11 @@ pub(super) fn command(name: &str) -> Command {
         | "markboth"
         | "DeclareSIUnit"
         | "SetMathAlphabet"
-        | "setenumerate"
-        | "setitemize"
         | "newlist"
-        | "restylefloat"
         | "DeclareFieldFormat"
         | "lstdefinelanguage" => Skip("*omm"),
+        "setenumerate" | "setitemize" => Skip("o*m"),
+        "restylefloat" => Skip("*m"),
         "patchcmd" | "titleformat" | "DeclareMathSymbol" | "DeclareFontShape"
         | "DeclareSymbolFont" | "xpatchcmd" => Skip("*mmmm"),
         "apptocmd" | "pretocmd" => Skip("mmmm"),

@@ -51,7 +51,7 @@ mod tests;
 mod tokens;
 
 /// Bumped whenever the output for the same input can change; part of the cache key.
-pub(super) const FORMAT_VERSION: u32 = 3;
+pub(super) const FORMAT_VERSION: u32 = 4;
 
 /// The most inlines, blocks and cells one document may hold, as the Reader's own bound.
 const MAX_NODES: usize = 400_000;
