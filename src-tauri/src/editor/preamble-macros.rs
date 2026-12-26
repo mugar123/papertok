@@ -3773,37 +3773,9 @@ fn bracket_end(text: &str, open: usize, cap: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "papertok-preamble-{label}-{}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos(),
-                id
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn temp_project() -> source::Staging {
+        source::Staging::new(&std::env::temp_dir()).unwrap()
     }
 
     fn macro_def(args: u8, body: &str) -> PreambleMacro {
@@ -3824,7 +3796,7 @@ mod tests {
 
     #[test]
     fn extracts_newcommand_renewcommand_providecommand_def_and_math_operator() {
-        let dir = TempDir::new("forms");
+        let dir = temp_project();
         fs::write(
             dir.path().join("main.tex"),
             r"\documentclass{article}
@@ -3874,7 +3846,7 @@ Body.
 
     #[test]
     fn inlines_local_input_and_stops_at_begin_document() {
-        let dir = TempDir::new("input");
+        let dir = temp_project();
         fs::write(
             dir.path().join("macros.tex"),
             r"% macros file
@@ -3914,7 +3886,7 @@ Body.
 
     #[test]
     fn handles_cyclic_input_and_rejects_path_traversal() {
-        let outer = TempDir::new("cycle-outer");
+        let outer = temp_project();
         fs::write(
             outer.path().join("secret.tex"),
             r"\newcommand{\leaked}{SECRET}",
@@ -3952,7 +3924,7 @@ Body.
 
     #[test]
     fn skips_optional_default_args_delimited_def_unsafe_bodies_and_reserved_names() {
-        let dir = TempDir::new("filters");
+        let dir = temp_project();
         let exact_400 = "a".repeat(400);
         let over_400 = "b".repeat(401);
         let name_64 = "n".repeat(64);
@@ -4007,7 +3979,7 @@ Body.
 
     #[test]
     fn returns_none_when_project_or_root_file_is_missing() {
-        let outer = TempDir::new("missing");
+        let outer = temp_project();
         let nonexistent = outer.path().join("does-not-exist");
         assert_eq!(extract(&nonexistent, None).unwrap(), None);
         assert!(!nonexistent.exists());
@@ -4027,7 +3999,7 @@ Body.
     #[test]
     fn enforces_depth_file_count_preamble_size_and_macro_count_limits() {
         // Depth > 8 stops early and marks the result incomplete; depth 8 is read.
-        let depth_dir = TempDir::new("depth");
+        let depth_dir = temp_project();
         for level in 0..=9 {
             let name = letter_name("depth", level);
             let next = if level < 9 {
@@ -4063,7 +4035,7 @@ Body.
         assert!(!depth_result.complete);
 
         // File count > 128 stops reading additional files and marks incomplete.
-        let files_dir = TempDir::new("file-count");
+        let files_dir = temp_project();
         let mut main_src = String::from("\\documentclass{article}\n");
         for idx in 1..=130 {
             let name = letter_name("file", idx);
@@ -4085,7 +4057,7 @@ Body.
         assert!(!file_result.complete);
 
         // Macro count > 1024 keeps at most 1024 macros and marks incomplete.
-        let count_dir = TempDir::new("macro-count");
+        let count_dir = temp_project();
         let mut many = String::from("\\documentclass{article}\n");
         for idx in 0..1050 {
             let name = letter_name("m", idx);
@@ -4100,7 +4072,7 @@ Body.
         assert!(!many_result.complete);
 
         // Preamble > 512 KiB stops early and marks incomplete.
-        let size_dir = TempDir::new("preamble-size");
+        let size_dir = temp_project();
         let mut huge = String::from("\\documentclass{article}\n\\newcommand{\\early}{1}\n");
         huge.push_str(&" ".repeat(512 * 1024));
         huge.push_str("\n\\newcommand{\\afterlimit}{2}\n\\begin{document}\n\\end{document}\n");
@@ -4113,7 +4085,7 @@ Body.
 
     #[test]
     fn handles_escaped_percent_linebreaks_non_utf8_and_subfile_includes() {
-        let dir = TempDir::new("edge");
+        let dir = temp_project();
         fs::write(dir.path().join("badutf.tex"), [0xff, 0xfe, 0xfd]).unwrap();
         fs::write(dir.path().join("inc.tex"), "\\newcommand{\\frominc}{I}\n").unwrap();
         fs::write(dir.path().join("sub.tex"), "\\newcommand{\\fromsub}{S}\n").unwrap();
@@ -4143,7 +4115,7 @@ Body.
 
     #[test]
     fn handles_pathological_unclosed_inputs_at_preamble_bound() {
-        let def_unclosed_dir = TempDir::new("linear-def-unclosed");
+        let def_unclosed_dir = temp_project();
         let mut def_unclosed = String::from("\\newcommand{\\early}{1}\n");
         while def_unclosed.len() < MAX_PREAMBLE_BYTES {
             def_unclosed.push_str("\\def\\a{");
@@ -4157,7 +4129,7 @@ Body.
         assert_eq!(result.opaque, vec!["a"]);
         assert!(result.complete);
 
-        let def_no_brace_dir = TempDir::new("linear-def-no-brace");
+        let def_no_brace_dir = temp_project();
         let mut def_no_brace = String::from("\\newcommand{\\before}{ok}\n");
         while def_no_brace.len() < MAX_PREAMBLE_BYTES {
             def_no_brace.push_str("\\def\\a ");
@@ -4171,7 +4143,7 @@ Body.
         assert_eq!(result.opaque, vec!["a"]);
         assert!(!result.complete);
 
-        let begin_unclosed_dir = TempDir::new("linear-begin-unclosed");
+        let begin_unclosed_dir = temp_project();
         let mut begin_unclosed = String::new();
         while begin_unclosed.len() < MAX_PREAMBLE_BYTES + 64 * 1024 {
             begin_unclosed.push_str("\\begin{");
@@ -4188,7 +4160,7 @@ Body.
 
     #[test]
     fn drops_earlier_definition_when_redefinition_is_rejected() {
-        let dir = TempDir::new("rejected-redef");
+        let dir = temp_project();
         let over_400 = "x".repeat(401);
         let source = format!(
             "\\documentclass{{article}}\n\
@@ -4231,7 +4203,7 @@ Body.
 
     #[test]
     fn providecommand_keeps_existing_definition_when_new_form_is_rejected() {
-        let dir = TempDir::new("providecommand-keep");
+        let dir = temp_project();
         let over_400 = "x".repeat(401);
         let source = format!(
             "\\documentclass{{article}}\n\
@@ -4254,7 +4226,7 @@ Body.
 
     #[test]
     fn strips_tex_comments_newlines_and_indent_while_preserving_control_word_boundary() {
-        let dir = TempDir::new("tex-comments");
+        let dir = temp_project();
         fs::write(
             dir.path().join("main.tex"),
             "\\documentclass{article}\n\
@@ -4324,7 +4296,7 @@ b}\n\
 
     #[test]
     fn reports_names_defined_in_forms_it_cannot_expand_as_opaque() {
-        let dir = TempDir::new("opaque-forms");
+        let dir = temp_project();
         fs::write(
             dir.path().join("main.tex"),
             r"\documentclass{article}
@@ -4356,7 +4328,7 @@ Body.
 
     #[test]
     fn a_later_accepted_definition_clears_an_opaque_name_and_a_rejected_one_sets_it() {
-        let dir = TempDir::new("order-wins");
+        let dir = temp_project();
         fs::write(
             dir.path().join("main.tex"),
             r"\documentclass{article}
@@ -4380,7 +4352,7 @@ Body.
 
     #[test]
     fn names_defined_in_the_document_body_are_opaque_even_when_the_preamble_defined_them() {
-        let dir = TempDir::new("body-opaque");
+        let dir = temp_project();
         fs::write(
             dir.path().join("section.tex"),
             r"\renewcommand{\x}{Z}
@@ -4409,7 +4381,7 @@ Body.
 
     #[test]
     fn reads_local_packages_and_classes_and_ignores_missing_ones() {
-        let dir = TempDir::new("local-pkg-cls");
+        let dir = temp_project();
         fs::write(dir.path().join("local.cls"), "\\newcommand{\\cls}{C}\n").unwrap();
         fs::write(
             dir.path().join("mine.sty"),
@@ -4435,7 +4407,7 @@ Body.
         assert!(result.complete);
 
         // Also follow \LoadClass and \RequirePackage recursively from local classes/packages.
-        let nested_dir = TempDir::new("local-loadclass-require");
+        let nested_dir = temp_project();
         fs::write(
             nested_dir.path().join("base.cls"),
             "\\newcommand{\\frombase}{B}\n",
@@ -4468,7 +4440,7 @@ Body.
     #[test]
     fn is_incomplete_when_a_bound_is_reached_or_an_existing_file_cannot_be_read() {
         // File count > 128 -> incomplete.
-        let files_dir = TempDir::new("incomplete-files");
+        let files_dir = temp_project();
         let mut main_src = String::from("\\documentclass{article}\n\\begin{document}\n");
         for idx in 1..=128 {
             fs::write(files_dir.path().join(format!("s{idx}.tex")), "hello\n").unwrap();
@@ -4484,7 +4456,7 @@ Body.
         );
 
         // Preamble bytes > 512 KiB -> incomplete.
-        let pre_dir = TempDir::new("incomplete-preamble");
+        let pre_dir = temp_project();
         let mut pre_src = String::from("\\documentclass{article}\n");
         pre_src.push_str(&" ".repeat(512 * 1024 + 1));
         pre_src.push_str("\n\\begin{document}\n\\end{document}\n");
@@ -4497,7 +4469,7 @@ Body.
         );
 
         // Total bytes > 8 MiB -> incomplete.
-        let total_dir = TempDir::new("incomplete-total");
+        let total_dir = temp_project();
         let half = "a".repeat(4 * 1024 * 1024 + 1024);
         fs::write(total_dir.path().join("part1.tex"), &half).unwrap();
         fs::write(total_dir.path().join("part2.tex"), &half).unwrap();
@@ -4514,7 +4486,7 @@ Body.
         );
 
         // Macro count > 1024 -> incomplete.
-        let macro_dir = TempDir::new("incomplete-macros");
+        let macro_dir = temp_project();
         let mut macro_src = String::new();
         for idx in 0..1025 {
             let name = letter_name("m", idx);
@@ -4530,7 +4502,7 @@ Body.
         );
 
         // Opaque count > 4096 -> incomplete.
-        let opaque_dir = TempDir::new("incomplete-opaque");
+        let opaque_dir = temp_project();
         let mut opaque_src = String::new();
         for idx in 0..4097 {
             let name = letter_name("o", idx);
@@ -4545,7 +4517,7 @@ Body.
         assert!(!opaque_result.complete);
 
         // Include depth > 8 -> incomplete.
-        let depth_dir = TempDir::new("incomplete-depth");
+        let depth_dir = temp_project();
         for level in 0..=9 {
             let next = if level < 9 {
                 format!("\\input{{d{}}}\n", level + 1)
@@ -4562,7 +4534,7 @@ Body.
         );
 
         // Symbolic link to a file inside the project -> incomplete.
-        let sym_dir = TempDir::new("incomplete-symlink");
+        let sym_dir = temp_project();
         fs::write(sym_dir.path().join("real.tex"), "\\newcommand{\\r}{R}\n").unwrap();
         platform::symlink(
             sym_dir.path().join("real.tex"),
@@ -4582,7 +4554,7 @@ Body.
         );
 
         // Non-UTF-8 file -> incomplete.
-        let utf_dir = TempDir::new("incomplete-utf8");
+        let utf_dir = temp_project();
         fs::write(utf_dir.path().join("bad.tex"), [0xff, 0xfe]).unwrap();
         fs::write(
             utf_dir.path().join("main.tex"),
@@ -4597,7 +4569,7 @@ Body.
         );
 
         // Missing file -> still complete.
-        let missing_dir = TempDir::new("complete-missing");
+        let missing_dir = temp_project();
         fs::write(
             missing_dir.path().join("main.tex"),
             "\\input{nope}\n\\begin{document}\n\\input{also_nope}\n\\end{document}\n",
@@ -4612,7 +4584,7 @@ Body.
     }
 
     fn project(files: &[(&str, &str)]) -> Preamble {
-        let dir = TempDir::new("round3");
+        let dir = temp_project();
         for (name, content) in files {
             let path = dir.path().join(name);
             if let Some(parent) = path.parent() {
@@ -5425,7 +5397,7 @@ Body.
     #[test]
     fn exhausting_the_path_check_budget_makes_the_result_incomplete() {
         let deep = "d/".repeat(40);
-        let dir = TempDir::new("budget");
+        let dir = temp_project();
         fs::create_dir_all(dir.path().join(&deep)).unwrap();
         let run = |count: usize| {
             let inputs: String = (0..count)
