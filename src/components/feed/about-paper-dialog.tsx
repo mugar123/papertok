@@ -3,7 +3,13 @@ import type { Paper } from '../../models/paper.ts';
 import type { PaperMenuAction } from './paper-menu.tsx';
 
 import { useId, useRef, useState } from 'react';
-import { Books, CalendarBlank, Clock, Copy, DownloadSimple, Info, Quotes } from '@phosphor-icons/react';
+import { Books } from '@phosphor-icons/react/dist/csr/Books';
+import { CalendarBlank } from '@phosphor-icons/react/dist/csr/CalendarBlank';
+import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { Quotes } from '@phosphor-icons/react/dist/csr/Quotes';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { Button } from '../ui/button.tsx';
 import { ContextMenuItem } from '../ui/context-menu.tsx';

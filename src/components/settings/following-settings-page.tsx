@@ -4,16 +4,14 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { isDesktop } from '../../services/desktop.ts';
 import { EASE_OUT, MOTION_FAST_S } from '../../utils/motion-curves.ts';
-import {
-  ArrowLeft,
-  BookOpenText,
-  Briefcase,
-  CircleNotch,
-  Tag,
-  User,
-  UserCirclePlus,
-  UserMinus,
-} from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { Tag } from '@phosphor-icons/react/dist/csr/Tag';
+import { User } from '@phosphor-icons/react/dist/csr/User';
+import { UserCirclePlus } from '@phosphor-icons/react/dist/csr/UserCirclePlus';
+import { UserMinus } from '@phosphor-icons/react/dist/csr/UserMinus';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ProfileMark } from '../explorer/profile-mark.tsx';

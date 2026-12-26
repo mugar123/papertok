@@ -104,8 +104,6 @@
   --nav-height: var(--shell-toolbar-height);
   --nav-height-mobile: var(--shell-toolbar-height);
   --nav-total: var(--nav-height);
-  /* The traffic lights (18px in, three 14px lights 23px apart) and the
-     sidebar toggle beside them: what a toolbar without the sidebar leaves free. */
   --shell-toolbar-inset: 10px;
   --shell-toggle-left: calc(env(titlebar-area-x, 0px) + var(--space-3));
   --shell-toggle-size: calc(var(--title-control-height) * var(--window-control-scale));
@@ -546,8 +544,6 @@
   display: none;
 }
 
-/* Settings' pages as toolbar tabs (settings-pages-nav.tsx): the feed tabs'
-   type, with their sliding yellow rule. */
 :root[data-shell='sidebar'] .navbar-links--pages {
   min-width: 0;
 }
@@ -684,15 +680,8 @@
   visibility: hidden;
 }
 
-/* ── The Similar feed as a tab of the toolbar (navbar.tsx, similar-feed-layer.css) ──
-   Similar papers opens its feed in a violet tab, after the reader's own
-   feeds. It arrives the way the line is read, cut open from its left edge,
-   as the feed grows out of the card's button below it; the yellow rule
-   leaves For you at the same time and the tab draws its own rule in the
-   action's ink. Return to feed comes in from the toolbar's end, where it
-   stays. Leaving is quicker than arriving, and goes back the way each came.
-   Opacity runs linear and the travel on the curve (an expo on opacity
-   flashes). */
+/* The Similar tab and the return button travel in opposite directions. Fade
+   them linearly to avoid a flash at the start of the movement. */
 :root[data-shell='sidebar'] .navbar-links[data-similar] .navbar-link.active {
   color: var(--text-secondary);
   font-weight: var(--fw-medium);

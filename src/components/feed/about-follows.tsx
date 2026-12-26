@@ -3,7 +3,7 @@ import type { FollowInput } from '../../utils/following.ts';
 import type { MouseEvent } from 'react';
 import { useMemo, useState } from 'react';
 import { ProfileMark } from '../explorer/profile-mark.tsx';
-import { ArrowRight } from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useFollowing } from '../../context/following-context.tsx';

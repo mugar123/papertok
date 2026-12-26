@@ -1,4 +1,4 @@
-import { CaretUp } from '@phosphor-icons/react';
+import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import type { AgentSessionValue } from '../../context/agent-session-context.ts';
 import { AGENT_NAMES } from '../../context/agent-session-context.ts';
 import type { AgentId, AgentModel, AgentStatus } from '../../models/agent-bridge.ts';

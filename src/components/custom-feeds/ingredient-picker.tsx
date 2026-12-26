@@ -1,6 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Check, Hash, Lightbulb, MagnifyingGlass, Plus, SquaresFour, Tag, User, X } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Hash } from '@phosphor-icons/react/dist/csr/Hash';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour';
+import { Tag } from '@phosphor-icons/react/dist/csr/Tag';
+import { User } from '@phosphor-icons/react/dist/csr/User';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ProfileMark } from '../explorer/profile-mark.tsx';
 import { isDesktop } from '../../services/desktop.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';

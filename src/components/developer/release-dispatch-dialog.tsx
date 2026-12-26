@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from 'react';
-import { CheckCircle, Warning } from '@phosphor-icons/react';
+import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { dispatchPublicRelease, type ReleasesOverview } from '../../services/developer-releases-service.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';

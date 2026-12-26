@@ -23,46 +23,9 @@
    notch, which the bar already covers. Border-box, so `min-height: 100dvh`
    and the error's `min-height: 100dvh` keep meaning the whole screen with the
    padding inside them. Without the bar nothing here applies. */
-/* And the band OPENS; it does not appear.
-
-   `appChrome` does not arrive with the page. `/explorer/:type/:id` is
-   deliberately not behind ProtectedRoute (app.tsx) so a signed-out reader gets
-   it too, which makes this the one page that paints real content while the auth
-   gate is still open — and the class lands mid-flight. Measured 2026-09-07 over
-   CDP, production build, real signed-in session, cold, 1280×900: the class
-   arrived at t=909 and this padding-top went 0 → 56px in ONE frame, 217ms into
-   the hero body's own `useHeightSettle` (360ms then) — two vertical movements of the
-   same rows on the same frames, one eased and one cut. On a phone the same
-   frame also dropped `.explorer-hero`'s padding to --space-4, a second cut in
-   the opposite direction.
-
-   The settle cannot absorb it: it animates `height` on `.explorer-hero-content`
-   (use-height-settle.ts), which owns a BOTTOM edge, and this is a top edge on an
-   ancestor — above even the hero's Back button. Moving it into the settle means
-   moving the settle to the outer box, which entity-explorer.tsx measured and
-   rejected (the tab strip snapped 515 → 451 in one frame). So the offset is not
-   moved; it is given a clock.
-
-   The clock is the bar's own `fadeIn` (navbar.css), copied byte for byte,
-   because this is the same event: the bar fades in over exactly these 240ms, so
-   the page clears the band on the frames the bar is filling it.
-
-   Declared HERE and not on the base rules, which matters three ways. A
-   transition is read from the after-change style, so it runs when the class
-   lands and not when it leaves — the reverse flip (a profile error after a
-   cached hydration drops `showNavbar`) keeps today's single frame instead of
-   holding an empty band open, which is the artefact app.tsx:124-130 records
-   having measured. A signed-out page never matches these selectors, so its own
-   top edge stays instant through rotations and the mobile URL bar. And
-   `.explorer--app` is on the skeleton and error roots too
-   (entity-explorer.tsx), so all three are covered by one declaration.
-
-   Every other path pays nothing by construction: a transition never runs
-   against an element's first computed style, so a tap from the feed — which
-   mounts the container already carrying the class — and an explorer-to-explorer
-   hop — which remounts the route on `key={location.pathname}` — animate
-   nothing. Only a flip on a container already on screen does, which is the
-   defect and nothing else. */
+/* The public page can render before sign-in resolves. Transition the padding
+   when the navbar appears so the page moves with it. Keeping the transition on
+   .explorer--app makes the gap close immediately if the navbar disappears. */
 .explorer--app {
   padding-top: var(--nav-total);
   transition: padding-top 0.24s var(--ease-out);
@@ -1031,8 +994,6 @@
 
 .ehc-title-row .follow-toggle { flex: 0 0 auto; }
 
-/* The follow control is the shared ui/follow-toggle (its own stylesheet). */
-
 /* In the follow control's place when an author was found by name only: the
    page may mix people who share it, so there is nothing to follow. */
 .ehc-identity-note {
@@ -1259,13 +1220,6 @@
   right: 8px;
 }
 
-/* The rows are the paragraph's own line box, not a spacing guess.
-   `.ehc-wiki p` is clamped to `max-height: 4.8em` at `line-height: 1.6` — three
-   lines, 24px each, 72px exactly — so three 24px rows reserve the prose to the
-   pixel and the bars ride centred inside them. Before this the shapes measured
-   45px and the block leaned on a `min-height: 92px` to look about right, while
-   what actually arrived was 155px: the description landing pushed the whole
-   list down by the difference, on a fetch that finishes after the entity's. */
 .ehc-wiki-skeleton {
   width: 100%;
   display: grid;
@@ -1736,30 +1690,8 @@
 }
 
 /* ─── Skeleton loading ───
-
-   The shapes matter as much as the motion. The list used to be three
-   featureless 160px blocks sitting in `.explorer-list`, a container the real
-   rows never occupy: when the data landed, the page rebuilt itself under the
-   reader. These trace the row that is actually arriving — the field label and
-   the metrics on one line, the title beneath it, the authors under that — in
-   the real `.explorer-grid`, so the shimmer is replaced by text of the same
-   shape in the same place.
-
-   The sweep is a solid block plus a translating gradient on `::after`, the way
-   the feed's `SkeletonCard` and the Wikipedia paragraph above already wait —
-   not the `shimmer` keyframes from `variables.css`, which animate
-   `background-position`. That is a paint property: every one of the fifty-odd
-   shapes an author's skeleton is made of was repainted on every frame, on the
-   main thread, for as long as the profile took to answer — including the
-   0.3 s in which the page transition was sliding the whole sheet in. A
-   transform on a pseudo-element is the same light for free: the block never
-   repaints, only the highlight layer moves, and it moves on the compositor.
-
-   None of the shapes owns a `::before`/`::after` of its own. The one that is
-   already positioned — `.ehc-icon` inside its visual slot — stays absolute,
-   that rule being the more specific, and the highlight positions against it
-   either way. `overflow: hidden` clips the sweep to each shape's own radius,
-   the avatar's circle included. */
+   Lay out the placeholders in the same grid as the results. Moving a gradient
+   on ::after avoids repainting every row on each frame. */
 .ex-skel {
   position: relative;
   overflow: hidden;
@@ -1920,7 +1852,6 @@
   font-size: var(--fs-sm);
 }
 
-/* ─── Overlay ─── */
 /* ─── Animations ─── */
 /* No vertical travel, on purpose.
    The hero used to rise 20px into place — right when content arrives out of
@@ -2733,8 +2664,7 @@
   transition: transform 150ms var(--ease-out);
 }
 
-/* The rows: the same value their own hover uses (`:888`, `:1511`, `:1825`),
-   out from behind the pointer gate so a thumb gets it too. */
+/* Keep press feedback outside the hover query for touchscreens. */
 .explorer-grid > .list-row:not(.ex-skel-row):active,
 .ee-author-card:active,
 .project-participant-card:active:not(:disabled) {

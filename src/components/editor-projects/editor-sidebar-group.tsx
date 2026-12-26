@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { CaretRight, PencilSimpleLine } from '@phosphor-icons/react';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { PencilSimpleLine } from '@phosphor-icons/react/dist/csr/PencilSimpleLine';
 import type { Paper } from '../../models/paper.ts';
 import { useSidebarFold } from '../layout/use-sidebar-fold.ts';
 import { editorPaperTitle, SIDEBAR_RECENT_LIMIT } from './editor-project-label.ts';

@@ -335,13 +335,7 @@
   .public-list-brand-label { display: none; }
   .public-list-brand .public-list-auth-cta { max-width: 210px; text-align: center; }
   .public-list-content { width: calc(100% - 32px); padding-top: 40px; }
-  /* Kept (not redundant): the app-mode top offset also shrinks --space-10 to
-     --space-6 here, not just the nav token. */
   .public-list-page--app .public-list-content { padding-top: calc(var(--nav-total) + var(--space-6)); }
-  /* No .public-list-page--app .public-list-status override here: --nav-total
-     already resolves to --nav-height-mobile + --inset-top below 768px, well
-     above this page's own 600px breakpoint, and this rule changed no other
-     spacing token — it only ever restated the height. */
   .public-list-paper { grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-2); }
   .public-list-paper h2 { font-size: var(--fs-lg); }
 }

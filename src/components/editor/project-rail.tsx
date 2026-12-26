@@ -1,5 +1,15 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CaretDown, CaretRight, ChatCircle, File, FilePdf, FileText, Folder, FolderOpen, Folders, NotePencil, Plus } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { File } from '@phosphor-icons/react/dist/csr/File';
+import { FilePdf } from '@phosphor-icons/react/dist/csr/FilePdf';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
+import { Folders } from '@phosphor-icons/react/dist/csr/Folders';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { AGENT_NAMES, AgentSessionContext, type AgentSessionValue } from '../../context/agent-session-context.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useLanguage } from '../../context/language-context.tsx';

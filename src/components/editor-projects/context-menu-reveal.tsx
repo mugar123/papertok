@@ -1,4 +1,4 @@
-import { FolderOpen } from '@phosphor-icons/react';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import type { EditorScope } from '../../models/latex-editor.ts';
 import { showInFileManagerLabel } from '../../services/desktop.ts';
 import { ContextMenuItem } from '../ui/context-menu.tsx';

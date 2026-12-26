@@ -8,7 +8,7 @@ import type { MetadataRequest } from '../../utils/list-paper-metadata-plan.ts';
 import type { SyncState } from '../../services/public-list-sync.ts';
 import type { PublicPaperInput } from '../../services/public-list-payload.ts';
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactElement } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import type { SessionCache } from '../../utils/session-cache.ts';
 import { startTransition, useEffectEvent, useImperativeHandle, useState, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
@@ -60,7 +60,10 @@ import { FolderArt, FolderInfo, LibraryIndex, LibraryToolbar, ListGlyph, PaperAn
 import { FolderMenuItems } from './list-folder-menu.tsx';
 import { dropItems, filterPapers, initialFilter, initialListRowBatch, inSavedOrder, LIST_ROW_BATCH, moveItems, PRIVATE_LIST_IDS, type DropPosition } from './mac-library-model.ts';
 import { useLibraryDrag } from './use-library-drag.ts';
-import { ArrowSquareOut, BookmarkSimple, NotePencil, ClockCounterClockwise } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
 import ListAbstract from './list-abstract.tsx';
 import ListNote from './list-note.tsx';
 import { ListRowAuthors, PaperListRow } from './list-row.tsx';
@@ -91,26 +94,24 @@ import ScientificText from '../scientific-text.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
 import { isPlaceholderPaperTitle } from '../../utils/paper-display-title.ts';
 import { copyHoldsField, listPaper, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies, paperFromMetadataDoc } from '../../utils/list-paper-copies.ts';
-import {
-  ArrowUp,
-  ArrowDown,
-  Folder,
-  ArrowLeft,
-  ArrowRight,
-  CircleNotch,
-  DotsThree,
-  CaretDown,
-  Check,
-  DownloadSimple,
-  GlobeHemisphereWest,
-  LinkBreak,
-  Lock,
-  PencilSimple,
-  Plus,
-  ShareNetwork,
-  Trash,
-  Warning,
-} from '@phosphor-icons/react';
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { DotsThree } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { GlobeHemisphereWest } from '@phosphor-icons/react/dist/csr/GlobeHemisphereWest';
+import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
+import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { useListSharing } from './use-list-sharing.ts';
 import { timeAgo } from '../../utils/time-ago.ts';
 import { downloadCitationFile } from '../../utils/reading-library.ts';
@@ -257,15 +258,6 @@ function PaperRowSkeletonBars({ compact }: { compact: boolean }) {
   );
 }
 
-/**
- * The Public badge doubles as the sync indicator, and that is the whole
- * replacement for the Update button.
- *
- * The button answered one question — is the public link current? — by making
- * the owner press it and find out. The badge answers the same question without
- * ever asking for a click: it says what the background sync is doing, and goes
- * quiet again when there is nothing to say.
- */
 function publicBadgeState(status: string | undefined) {
   if (status === 'pending' || status === 'syncing') return 'syncing';
   if (status === 'synced') return 'synced';
@@ -513,19 +505,6 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
     timer = window.setTimeout(checkProgress, DEFAULT_STALL_MS);
     return () => clearTimeout(timer);
   }, [lastLibraryBatch, libraryWait, waitingForLibrary, readingLater]);
-  /**
-   * Seeded from the session cache, not from nothing.
-   *
-   * This screen wrote `rememberOwnLists` on every visit and never read it back,
-   * which made it the one screen the cache was built for that did not use it.
-   * The cost was visible: Favorites, Read later and Reading history are
-   * synthesised from contexts already in memory, so three cards painted in the
-   * first frame and the owner's own lists appeared seconds later when the read
-   * resolved — the grid growing under someone already reading it.
-   *
-   * The save modal next door has seeded from this cache since it was written
-   * (`useState(() => seededLists ?? [])`). Same cache, same key, same rule here.
-   */
   /**
    * Two seeds, in order of freshness: the session cache first, then what this
    * device stored last time. The cache covers re-entry within a tab; storage
@@ -1009,18 +988,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
           // First visit on this device: nothing cached yet.
         }
 
-        // This screen used to bound the read itself: one 2.5-second deadline,
-        // and a `throw` when it expired. That deadline was the banner. A read
-        // that has not answered yet says nothing about whether it will, and
-        // 2.5 seconds is well inside normal — the auth gate alone measures up
-        // to 470 ms, and the first read after Firestore closes its idle
-        // stream at sixty seconds pays a whole handshake. So the banner fired
-        // on healthy accounts, then cleared itself when the answer landed a
-        // moment later: a false alarm that argued with itself.
-        //
-        // `patientRead` replaces it. A timeout keeps the read alive and
-        // re-asks; only a real refusal is an error, and the ceiling says
-        // "still trying" rather than "could not be updated".
+        // A slow connection can still return a valid list. Keep the read
+        // alive after a timeout and reserve the error banner for a refusal.
         const answered = await patientRead<ListSnapshot>(() => readAccountLists(user.uid), {
           attempts: 3,
           label: 'custom lists',
@@ -1326,34 +1295,10 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
           where(documentId(), 'in', requestDefinition.paperIds.map(encodeFirestoreDocId)),
         );
 
-        /**
-         * No local-cache leg here, and it took two reversals to be sure.
-         *
-         * It was justified while the mount fetched paper documents and threw
-         * most of them away: this read then found them still sitting in
-         * Firestore's memory cache, which — measured against the emulator, not
-         * assumed — does retain them, across other query traffic, for a
-         * DIFFERENT `in` filter over a subset. That was a real hit rate.
-         *
-         * `ensurePersonalLibrary` now keeps what it fetches, so those documents
-         * arrive as `libraryPapers` and never reach `missingIds` at all. What is
-         * left for a cache leg to find is a document this session has never
-         * fetched — which is exactly what a cache cannot have. It would only
-         * buy a second `mergeSnapshot` racing the first.
-         */
-        /**
-         * One `patientRead` per batch. It used to be a bare `getDocs` under a
-         * four-second deadline, and against a listen stream that had died
-         * under the client the read never answered: every row sat under its
-         * skeleton until the total budget said "some metadata could not be
-         * loaded", for papers the server would have returned in 130 ms on a
-         * fresh stream. `patientRead` kicks the stream at DEFAULT_STALL_MS
-         * and asks again; `isAnswer` refuses the empty cache answer the kick
-         * flushes — an ABSENCE only counts when the server reports it, and
-         * settling on a local one would put the raw arXiv id under every row.
-         * A batch past its deadline is still running: `onLateResult` merges
-         * and settles it when it lands, exactly as before.
-         */
+        // The library already supplies the cached papers. Only a server
+        // answer can establish that a missing paper has no record. Ignore
+        // empty cache results when patientRead restarts a stalled stream.
+        // A late answer still merges and settles its batch.
         const settleLate = (lateSnapshot: QuerySnapshot) => {
           mergeSnapshot(requestDefinition, lateSnapshot);
           settleRequest(requestDefinition);
@@ -1418,23 +1363,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
         }
         return [];
       });
-      /**
-       * The safety net under the per-id accounting.
-       *
-       * `outstanding` is a counter, and a counter that misses a decrement is a
-       * row that shimmers forever — the failure mode with no natural end, and
-       * the one worth being paranoid about. So after the burst the question is
-       * asked the other way round: which ids could STILL be answered?
-       *
-       *   timed out      — the read is genuinely still running, and its late
-       *                    handler will merge and settle when it lands.
-       *
-       * An empty answer off the local cache never reaches here any more:
-       * `patientRead` refuses it (`isAnswer`) and asks again. Anything else
-       * has had its answer, whatever the answer was. If the
-       * counter says otherwise, the counter is wrong and this frees the row.
-       * The total budget is what bounds the two cases above.
-       */
+      // A timed-out read can still settle its rows. Clear all other
+      // pending rows even if a batch missed a decrement.
       const stillAnswerable = new Set(
         requestResults.flatMap((result, index) => {
           const status = result.status === 'fulfilled' ? result.value?.status : 'rejected';
@@ -2231,24 +2161,6 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
   };
 
   /**
-   * The only thing that starts a sync, and the reason the Update button could
-   * go away without leaving a hole.
-   *
-   * Every edit does one thing: stamp `updatedAt`. This asks the list itself
-   * whether the last edit is newer than the last sync the Worker committed,
-   * and rebuilds the public copy when it is. That indirection is what makes
-   * recovery free — a sync lost to a closed tab, a dead connection or a spent
-   * daily quota leaves the list dirty in Firestore, and simply opening it
-   * later reconciles it, which is exactly the job the button used to do by
-   * hand.
-   *
-   * It waits for the papers and refuses to run on a metadata failure. The
-   * Worker's merge preserves an already-published paper for every id the
-   * payload does not hydrate — but only an already-published one, so syncing a
-   * half-loaded list would quietly drop whatever was added while the load was
-   * broken.
-   */
-  /**
    * What the public copy actually holds, read once when a published list is
    * opened. Best-effort: a failed read leaves the check to the dirty stamp.
    */
@@ -2677,11 +2589,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
                       {`Publishing would include ${publicPapers.length} of ${listTotal} papers: the rest have no details saved yet.`}
                     </p>
                   ))}
-                {/* No spinner here. The skeleton rows below ARE the loading
-                    state — they say the same thing in the shape of the content
-                    that is coming, and they do not move the layout when it
-                    lands. The announcement they used to borrow from this line
-                    now lives on the papers container itself. */}
+                {/* The papers container announces loading while the rows reserve their space. */}
                 {readingLater && readLaterStatus === 'failed' && (
                   <div className="lists-metadata-status is-error" role="alert">
                     <span>Read later could not be updated.</span>

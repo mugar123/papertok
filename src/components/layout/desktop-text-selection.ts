@@ -90,27 +90,6 @@ export function isInsideRange(event: MouseEvent, range: Range) {
   return false;
 }
 
-const abstractSelector = '.pc-abstract, .abstract-sheet-text, .lists-paper-abstract-text, .public-list-paper-abstract, .ft-abstract, .ft-peek-abstract';
-
-export function isAbstractSelection(range: Range) {
-  const node = range.commonAncestorContainer;
-  const element = node instanceof Element ? node : node.parentElement;
-  if (element?.closest(abstractSelector)) return true;
-  if (!(node instanceof Element)) return false;
-
-  // WebKit can end a paragraph selection at offset zero of the following control.
-  for (const abstract of node.querySelectorAll(abstractSelector)) {
-    if (!range.intersectsNode(abstract)) continue;
-    const before = range.cloneRange();
-    before.setEndBefore(abstract);
-    if (before.toString().trim()) return false;
-    const after = range.cloneRange();
-    after.setStartAfter(abstract);
-    if (!after.toString().trim()) return true;
-  }
-  return false;
-}
-
 /** The selection the Mac app paints itself, in the reader and over a card's formulas. */
 export function desktopPaintRange() {
   const selection = window.getSelection();

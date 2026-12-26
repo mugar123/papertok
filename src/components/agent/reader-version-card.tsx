@@ -1,6 +1,9 @@
 import type { FocusEvent, ReactNode } from 'react';
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
-import { BookOpenText, Check, Translate, WarningCircle } from '@phosphor-icons/react';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Translate } from '@phosphor-icons/react/dist/csr/Translate';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import type { AgentPart } from '../../models/agent-thread.ts';
 import { AGENT_READER_TRANSLATION_STATUS_TOOL } from '../../models/agent-bridge.ts';
 import { bareToolName, toolAnswer } from '../../utils/agent-tools.ts';

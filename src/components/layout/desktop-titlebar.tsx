@@ -1,7 +1,13 @@
 import { lazy, Suspense, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { desktopZoomFactor } from '../../services/desktop.ts';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { CaretDown, ChatCircle, GearSix, House, MagnifyingGlass, Question, User } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
+import { House } from '@phosphor-icons/react/dist/csr/House';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { Question } from '@phosphor-icons/react/dist/csr/Question';
+import { User } from '@phosphor-icons/react/dist/csr/User';
 import { useAuth } from '../../context/auth-context.tsx';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
 import { LanguageContext, ShellReaderContext } from '../../context/contexts.ts';

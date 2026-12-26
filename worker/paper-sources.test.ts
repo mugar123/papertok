@@ -1354,6 +1354,15 @@ async function workingPaperRowWith(t: import('node:test').TestContext, paper: Pa
     .map(row => ({ ...JSON.parse(row.paper) as Paper, storedPublished: row.published }));
 }
 
+type StoredWorkingPaper = Awaited<ReturnType<typeof workingPaperRowWith>>[number];
+
+function shownWorkingPaper(paper: StoredWorkingPaper) {
+  return [
+    paper.id, paper.sources.primary, paper.doi, paper.landingPageUrl, paper.storedPublished,
+    paper.journal, paper.peerReviewed, paper.workingPaper, paper.title, paper.abstract,
+  ];
+}
+
 // An arXiv eprint reads reviewed on a publisher's DOI it lists, or on a
 // comment saying it was published, and a preprint under arXiv's own DOI. Only OpenAlex's journal article makes
 // OpenAlex's working-paper row the journal's; an eprint naming its journal and
@@ -1361,7 +1370,6 @@ async function workingPaperRowWith(t: import('node:test').TestContext, paper: Pa
 // paper's `false`.
 test("an arXiv eprint leaves a working paper row as it was, whatever DOI, comment or journal reference it lists, stored or on the same page", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-23T03:00:00Z') });
-  const shown = (paper: Awaited<ReturnType<typeof workingPaperRowWith>>[number]) => [paper.id, paper.sources.primary, paper.doi, paper.landingPageUrl, paper.storedPublished, paper.journal, paper.peerReviewed, paper.workingPaper, paper.title, paper.abstract];
   for (const record of [
     { doi: '10.3386/w35104' },
     { doi: '10.1080/07350015.2026.2743244' },
@@ -1377,7 +1385,7 @@ test("an arXiv eprint leaves a working paper row as it was, whatever DOI, commen
       const [before] = await workingPaperRowWith(t, null, samePage);
       const after = await workingPaperRowWith(t, gmmEprint(record), samePage);
       assert.equal(after.length, 1, name);
-      assert.deepEqual(shown(after[0]), shown(before), name);
+      assert.deepEqual(shownWorkingPaper(after[0]), shownWorkingPaper(before), name);
     }
   }
 });
@@ -1390,7 +1398,6 @@ test("an arXiv eprint leaves a working paper row as it was, whatever DOI, commen
 // records of the article do not either (ENG-145).
 test("a record from a source other than OpenAlex leaves a working paper's row as it was, stored or on the same page, even one naming the journal and its DOI", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-23T03:00:00Z') });
-  const shown = (paper: Awaited<ReturnType<typeof workingPaperRowWith>>[number]) => [paper.id, paper.sources.primary, paper.doi, paper.landingPageUrl, paper.storedPublished, paper.journal, paper.peerReviewed, paper.workingPaper, paper.title, paper.abstract];
   const deposit = (doi: string, journal?: string) => mapCoreWork({
     id: 99887766, title: gmmArticle.title, doi, publishedDate: '2026-10-10', authors: [{ name: 'Ana Economist' }], documentType: 'research',
     abstract: 'A copy of this paper that its author deposited in her university repository, with the same results.',
@@ -1432,7 +1439,7 @@ test("a record from a source other than OpenAlex leaves a working paper's row as
       const [before] = await workingPaperRowWith(t, null, samePage);
       const after = await workingPaperRowWith(t, record, samePage);
       assert.equal(after.length, 1, label);
-      assert.deepEqual(shown(after[0]), shown(before), label);
+      assert.deepEqual(shownWorkingPaper(after[0]), shownWorkingPaper(before), label);
     }
   }
 });
@@ -1442,7 +1449,7 @@ test("a record from a source other than OpenAlex leaves a working paper's row as
 // version. Such a record leaves the row the working paper's.
 test("a journal record without a DOI leaves a working paper's row as it was, stored or on the same page", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-23T03:00:00Z') });
-  const shown = (paper: Awaited<ReturnType<typeof workingPaperRowWith>>[number]) => [paper.id, paper.sources.primary, paper.doi, paper.landingPageUrl, paper.storedPublished, paper.journal, paper.peerReviewed, paper.workingPaper, paper.title, paper.abstract, paper.openAlexId];
+  const shown = (paper: StoredWorkingPaper) => [...shownWorkingPaper(paper), paper.openAlexId];
   const landingPage = 'https://www.tandfonline.com/doi/abs/07350015.2026.2743244';
   for (const [name, record] of [
     ['OpenAlex', mapOpenAlexWork({ ...gmmArticle, doi: null, primary_location: { ...gmmArticle.primary_location, landing_page_url: landingPage } })!],
@@ -1457,6 +1464,12 @@ test("a journal record without a DOI leaves a working paper's row as it was, sto
     }
   }
 });
+
+function huggingFaceEprint() {
+  return mapHuggingFacePaper({
+    paper: { id: '2610.01234', title: gmmArticle.title, summary: 'The arXiv version of this paper compares the efficiency and the pricing accuracy of GMM estimators.', publishedAt: '2026-10-20T12:00:00.000Z', upvotes: 3, authors: [{ name: 'Ana Economist' }] },
+  }, ['econ.EM'])!;
+}
 
 // A working paper can join the row of an eprint that lists no DOI, which arXiv
 // or Hugging Face started. Only OpenAlex's own working-paper row becomes its
@@ -1473,11 +1486,8 @@ test("an eprint's row that a working paper joined stays the working paper's when
     abstract: 'The second version of this paper adds a test of the trade-off between the efficiency and the pricing accuracy of GMM estimators.',
     updated: '2026-10-24T12:00:00.000Z',
   });
-  const huggingFace = mapHuggingFacePaper({
-    paper: { id: '2610.01234', title: gmmArticle.title, summary: 'The arXiv version of this paper compares the efficiency and the pricing accuracy of GMM estimators.', publishedAt: '2026-10-20T12:00:00.000Z', upvotes: 3, authors: [{ name: 'Ana Economist' }] },
-  }, ['econ.EM'])!;
   const shown = (paper: Paper) => [paper.id, paper.sources.primary, paper.title, paper.abstract, paper.doi, paper.peerReviewed, paper.workingPaper];
-  for (const eprint of [gmmEprint({}), huggingFace]) {
+  for (const eprint of [gmmEprint({}), huggingFaceEprint()]) {
     const name = eprint.sources.primary;
     const rows: Paper[] = [];
     for (const nights of [[eprint, workingPaper, article, revision], [eprint, workingPaper, revision]]) {
@@ -1574,10 +1584,7 @@ test("an eprint row that a working paper joins stays the working paper's when it
   }
   const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
   const article = mapOpenAlexWork(gmmArticle)!;
-  const huggingFace = mapHuggingFacePaper({
-    paper: { id: '2610.01234', title: gmmArticle.title, summary: 'The arXiv version of this paper compares the efficiency and the pricing accuracy of GMM estimators.', publishedAt: '2026-10-20T12:00:00.000Z', upvotes: 3, authors: [{ name: 'Ana Economist' }] },
-  }, ['econ.EM'])!;
-  for (const eprint of [gmmEprint({}), huggingFace]) {
+  for (const eprint of [gmmEprint({}), huggingFaceEprint()]) {
     const name = eprint.sources.primary;
     const separate = await rowAfter([[eprint], [workingPaper], [article]]);
     assert.deepEqual([separate.sources.primary, separate.doi, separate.peerReviewed, separate.workingPaper], [name, '10.3386/w35104', false, true], name);
@@ -1652,6 +1659,11 @@ test('a journal article and its OpenAlex working paper give the same journal row
   }
 });
 
+function categories(json: string) {
+  const paper = JSON.parse(json) as Paper;
+  return [paper.primaryCategory, paper.categories, paper.allCategories];
+}
+
 // arXiv's categories are the paper's own classification, and `merge` takes
 // them only from an arXiv record. An eprint can join OpenAlex's working-paper
 // row before the journal article upgrades it (ENG-205).
@@ -1661,10 +1673,6 @@ test("a working-paper row keeps its arXiv eprint's categories through the journa
   const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
   const article = mapOpenAlexWork(gmmArticle)!;
   const names = new Map([[eprint, 'eprint'], [workingPaper, 'working paper'], [article, 'article']]);
-  const categories = (json: string) => {
-    const paper = JSON.parse(json) as Paper;
-    return [paper.primaryCategory, paper.categories, paper.allCategories];
-  };
   const expected = ['econ.EM', ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']];
   for (const order of [
     [eprint, workingPaper, article], [eprint, article, workingPaper],
@@ -1714,10 +1722,6 @@ test("a stored working-paper row takes its arXiv eprint's categories in either o
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
   const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
   const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
-  const categories = (json: string) => {
-    const paper = JSON.parse(json) as Paper;
-    return [paper.primaryCategory, paper.categories, paper.allCategories];
-  };
   const expected = ['econ.EM', ['econ.EM', 'q-fin.ST'], ['econ.EM', 'q-fin.ST']];
   for (const [name, later] of [
     ['working paper, then eprint, one batch', [[workingPaper, eprint]]],
@@ -1740,10 +1744,6 @@ test("a stored working-paper row whose categories lost or mixed its eprint's cod
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-21T03:00:00Z') });
   const eprint = gmmEprint({ categories: ['econ.EM', 'q-fin.ST'] });
   const workingPaper = mapOpenAlexWork(gmmWorkingPaperWork)!;
-  const categories = (json: string) => {
-    const paper = JSON.parse(json) as Paper;
-    return [paper.primaryCategory, paper.categories, paper.allCategories];
-  };
   for (const [name, stored] of [['lost', workingPaper.categories], ['mixed', ['econ.EM', 'q-fin.ST', 'Models, Economic']]] as const) {
     const storeList = (night: number, db: ReturnType<typeof testD1>['db']) => {
       if (night !== 1) return;
@@ -1769,10 +1769,6 @@ test("an ADS record listed alone keeps the categories of a row the eprint or ADS
     bibcode: '2026arXiv261001234E', title: [gmmArticle.title], author: ['Economist, Ana'], abstract: 'The ADS copy of the arXiv version of this paper.',
     identifier: ['arXiv:2610.01234'], arxiv_class: ['econ.EM'], keyword: ['Econometrics'], doctype: 'eprint', pubdate: '2026-10-00', year: '2026',
   })!;
-  const categories = (json: string) => {
-    const paper = JSON.parse(json) as Paper;
-    return [paper.primaryCategory, paper.categories, paper.allCategories];
-  };
   for (const [first, list] of [[eprint, ['econ.EM', 'q-fin.ST']], [ads, ['econ.EM', 'Econometrics']]] as const) {
     const name = first.sources.primary;
     assert.deepEqual(categories((await journalRowAfter(t, [[first]])).json), ['econ.EM', list, list], `${name} alone`);
@@ -2050,10 +2046,7 @@ function pubmedListing(t: import('node:test').TestContext, { endless = false } =
     return 0;
   });
   const terms: string[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = new URL(String(input instanceof Request ? input.url : input));
+  const { env } = relay(t, url => {
     if (url.pathname.endsWith('/efetch.fcgi')) return new Response('<PubmedArticleSet></PubmedArticleSet>', { headers: { 'content-type': 'text/xml' } });
     if (url.pathname.endsWith('/esearch.fcgi')) {
       terms.push(url.searchParams.get('term')!);
@@ -2070,13 +2063,7 @@ function pubmedListing(t: import('node:test').TestContext, { endless = false } =
       articleids: [{ idtype: 'pubmed', value: uid }],
     }])) });
   });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
-  });
-  return { terms, env: { REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding } as unknown as WorkerEnv };
+  return { terms, env: { REQUEST_QUOTA_LEDGER: env.REQUEST_QUOTA_LEDGER } as WorkerEnv };
 }
 
 test("a PubMed lane's backfill reads back from where the last run stopped, in a listing that ends at the day it began", async t => {
@@ -2844,6 +2831,11 @@ test("a notable lane's weekly listing renews its papers' counts, so the enrichme
   assert.deepEqual(typed.sort(), ['doi:10.5555/joined-the-hundred', 'doi:10.5555/left-the-hundred']);
 });
 
+function enrichedAt(db: ReturnType<typeof testD1>['db']) {
+  const works = db.prepare("SELECT paper ->> '$.id' AS id, enriched_at FROM works").all();
+  return Object.fromEntries(works.map(row => [String(row.id), row.enriched_at]));
+}
+
 test("a notable lane's listing renews only the papers it returned, though the corpus keeps one it dropped for longer", async t => {
   const DAY = 86_400_000;
   // In January, so that last year's articles are both listed and recent.
@@ -2858,8 +2850,6 @@ test("a notable lane's listing renews only the papers it returned, though the co
   const { env } = relay(t, url => (url.searchParams.get('sort') === 'cited_by_count:desc' ? { results: listing.filter(work => work.publication_year === listedYear(url)) } : { results: [] }));
   const { binding, db } = testD1();
   const store = { ...env, PAPER_STORE: binding } as never;
-  const enrichedAt = () => Object.fromEntries((db.prepare("SELECT paper ->> '$.id' AS id, enriched_at FROM works").all() as Array<{ id: string; enriched_at: string | null }>)
-    .map(row => [row.id, row.enriched_at]));
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, first);
   // That night's enrichment.
   const enriched = new Date(first).toISOString();
@@ -2870,7 +2860,7 @@ test("a notable lane's listing renews only the papers it returned, though the co
   t.mock.timers.setTime(next);
   listing = [plsiWork, newcomer];
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, next);
-  assert.deepEqual(enrichedAt(), {
+  assert.deepEqual(enrichedAt(db), {
     'openalex:W2107743791': new Date(next).toISOString(),
     'openalex:W1000000003': enriched,
     'openalex:W1000000002': null,
@@ -2880,7 +2870,7 @@ test("a notable lane's listing renews only the papers it returned, though the co
   t.mock.timers.setTime(next + 7 * DAY);
   listing = [];
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, next + 7 * DAY);
-  assert.deepEqual(enrichedAt(), {
+  assert.deepEqual(enrichedAt(db), {
     'openalex:W2107743791': new Date(next).toISOString(),
     'openalex:W1000000003': enriched,
     'openalex:W1000000002': null,
@@ -2896,8 +2886,6 @@ test("a notable lane's listing does not renew a paper without an abstract, so th
   const { env } = relay(t, url => (url.searchParams.get('sort') === 'cited_by_count:desc' ? { results: [plsiWork, withoutAbstract] } : { results: [] }));
   const { binding, db } = testD1();
   const store = { ...env, PAPER_STORE: binding } as never;
-  const enrichedAt = () => Object.fromEntries((db.prepare("SELECT paper ->> '$.id' AS id, enriched_at FROM works").all() as Array<{ id: string; enriched_at: string | null }>)
-    .map(row => [row.id, row.enriched_at]));
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, first);
   // That night's enrichment, which found no abstract.
   const enriched = new Date(first).toISOString();
@@ -2906,7 +2894,7 @@ test("a notable lane's listing does not renew a paper without an abstract, so th
   const next = first + 7 * DAY;
   t.mock.timers.setTime(next);
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, next);
-  assert.deepEqual(enrichedAt(), {
+  assert.deepEqual(enrichedAt(db), {
     'openalex:W2107743791': new Date(next).toISOString(),
     'openalex:W1000000004': enriched,
   });
@@ -2980,8 +2968,7 @@ test("a notable lane's listing does not renew a paper with a PubMed id, so the r
   const next = first + 7 * DAY;
   t.mock.timers.setTime(next);
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, next);
-  const enrichedAt = Object.fromEntries((db.prepare("SELECT paper ->> '$.id' AS id, enriched_at FROM works").all() as Array<{ id: string; enriched_at: string }>).map(row => [row.id, row.enriched_at]));
-  assert.deepEqual(enrichedAt, { 'openalex:W2107743791': new Date(next).toISOString(), 'openalex:W1000000005': enriched });
+  assert.deepEqual(enrichedAt(db), { 'openalex:W2107743791': new Date(next).toISOString(), 'openalex:W1000000005': enriched });
 
   // PubMed types it retracted; OpenAlex has not caught up and still lists it.
   pubType = ['Journal Article', 'Retracted Publication'];
@@ -3010,8 +2997,6 @@ test("a notable lane's listing renews the row a record merged into, and not one 
   const { env } = relay(t, url => (url.searchParams.get('sort') === 'cited_by_count:desc' ? { results: listing } : { results: [] }));
   const { binding, db } = testD1();
   const store = { ...env, PAPER_STORE: binding } as never;
-  const enrichedAt = () => Object.fromEntries((db.prepare("SELECT paper ->> '$.id' AS id, enriched_at FROM works").all() as Array<{ id: string; enriched_at: string | null }>)
-    .map(row => [row.id, row.enriched_at]));
   await ingestPapers(store, [{ paper: arxiv, lanes: [] }], { keepUntil: daysFromNow(KEEP_LIKED_DAYS, first), now: first });
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, first);
   const enriched = new Date(first).toISOString();
@@ -3022,7 +3007,7 @@ test("a notable lane's listing renews the row a record merged into, and not one 
   listing = [plsiWork, { ...untitledLater, title: 'Untitled', cited_by_count: 9999 }];
   await harvestLane(store, { source: 'openalex-notable', lane: 'notable:cs.CV' }, next);
   // The stored record keeps last week's count, so the refresh still comes for it.
-  assert.deepEqual(enrichedAt(), { '1301.6705': new Date(next).toISOString(), 'openalex:W1000000004': enriched });
+  assert.deepEqual(enrichedAt(db), { '1301.6705': new Date(next).toISOString(), 'openalex:W1000000004': enriched });
 });
 
 test('a notable lane drops a paper 14 days after the listing that last returned it, though a like or its date keeps it in the corpus', async t => {

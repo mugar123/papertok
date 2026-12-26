@@ -502,7 +502,8 @@ test('the Similar papers shortcut uses its button, and Connections offers both v
 test('the Connections shortcuts open the chosen view and closing returns to its button', async t => {
   const { worker, auth } = await card(t, { article: { ...paper, doi: '10.1234/optics' } });
   auth.currentUser = { uid: 'reader', getIdToken: async () => 'session' };
-  worker.hold('/citation-graph').answer({
+  const citationGraph = worker.hold('/citation-graph');
+  citationGraph.answer({
     references: [{ id: 'W43', title: 'Laser cavities', year: 2020, citationCount: 6, doi: '10.1234/laser' }],
   });
   const button = screen.getByRole('button', { name: 'Connections' });
@@ -511,6 +512,8 @@ test('the Connections shortcuts open the chosen view and closing returns to its 
     if (fromMenu) fireEvent.keyDown(button, { key: 'F10', shiftKey: true });
     const target = fromMenu ? await screen.findByRole('menu', { name: 'Connections' }) : button;
     fireEvent.keyDown(target, { key, metaKey: true });
+    // The sheet loads on demand. The first request tells us it has mounted.
+    await citationGraph.requested();
     const graph = await screen.findByRole('group', { name: 'Graph view' });
     assert.equal(within(graph).getByRole('button', { name }).getAttribute('aria-pressed'), 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Back from Citation graph' }));

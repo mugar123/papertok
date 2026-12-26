@@ -1,4 +1,5 @@
-import { ArrowRight, LockSimple } from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { LockSimple } from '@phosphor-icons/react/dist/csr/LockSimple';
 import { useLanguage } from '../../context/language-context.tsx';
 import { Button } from '../ui/button.tsx';
 import { GUEST_PREVIEW_LIMIT } from '../../utils/entity-explorer.ts';

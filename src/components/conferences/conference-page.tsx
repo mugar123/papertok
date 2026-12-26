@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeft, CalendarBlank, MapPin } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { CalendarBlank } from '@phosphor-icons/react/dist/csr/CalendarBlank';
+import { MapPin } from '@phosphor-icons/react/dist/csr/MapPin';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { Link, useParams } from 'react-router-dom';
 import { buttonVariants } from '../ui/button-variants.ts';

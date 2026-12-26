@@ -1,5 +1,8 @@
 import { useLayoutEffect } from 'react';
-import { ChatCircleDots, Highlighter, NotePencil, Sparkle } from '@phosphor-icons/react';
+import { ChatCircleDots } from '@phosphor-icons/react/dist/csr/ChatCircleDots';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import type { PassageSelection } from '../../hooks/use-passage-annotations.ts';
 import { exceedsQuoteLimit } from '../../services/user-highlight-service.ts';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';

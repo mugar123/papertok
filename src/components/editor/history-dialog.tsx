@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ClockCounterClockwise } from '@phosphor-icons/react';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
 import type { EditorHistory } from '../../models/latex-editor.ts';
 import { thisComputer } from '../../services/desktop.ts';
 import { dayKey, dayLabel } from '../../utils/day-label.ts';

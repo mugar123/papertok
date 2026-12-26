@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from '@phosphor-icons/react';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { useAuth } from '../../context/auth-context.tsx';
 import { authPromptCopy, authPromptViewParams } from './auth-prompt-copy.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';

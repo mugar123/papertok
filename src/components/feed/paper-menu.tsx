@@ -28,7 +28,10 @@ export interface PaperMenuPanel { id: string; title: string; subtitle?: ReactNod
 
 import { cloneElement, useEffect, useRef, useState } from 'react';
 import { isDesktop } from '../../services/desktop.ts';
-import { ArrowLeft, Copy, LinkSimple, Quotes } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
+import { Quotes } from '@phosphor-icons/react/dist/csr/Quotes';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuTrigger } from '../ui/dropdown-menu.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';

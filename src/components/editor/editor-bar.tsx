@@ -1,5 +1,9 @@
 import { useContext, useState, type ReactNode, type Ref } from 'react';
-import { ClockCounterClockwise, DownloadSimple, Play, SidebarSimple, UsersThree } from '@phosphor-icons/react';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { Play } from '@phosphor-icons/react/dist/csr/Play';
+import { SidebarSimple } from '@phosphor-icons/react/dist/csr/SidebarSimple';
+import { UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
 import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';

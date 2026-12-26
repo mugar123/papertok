@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Sparkle } from '@phosphor-icons/react';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import type { EditorReconstruction, EditorScope } from '../../models/latex-editor.ts';
 import type { FullText } from '../../utils/full-text.ts';

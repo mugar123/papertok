@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LockKey } from '@phosphor-icons/react';
+import { LockKey } from '@phosphor-icons/react/dist/csr/LockKey';
 import { useAuth } from '../../context/auth-context.tsx';
 import { DesktopDeveloperContext, type DesktopDeveloper } from '../../context/desktop-developer-context.ts';
 import { openDesktopLink } from '../../services/desktop-links.ts';

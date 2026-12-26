@@ -537,29 +537,6 @@ button.rd-tag {
   display: none;
 }
 
-/* ── Skeleton to text: the line writes itself ──
-   A soft-edged mask slides across the paragraph from the left and the text
-   appears behind it. Paragraphs start 70ms apart, which is slow enough to read
-   as writing and fast enough not to be a wait.
-
-   An earlier draft ran a band of the brand yellow along the mask's edge, the
-   same pen the marks are drawn with. It was one idea too many: the reveal is
-   already the whole effect, and the colour turned a piece of pacing into a
-   thing to look at. The wipe stays; the pen is gone. */
-
-/* ── The reader's arrival and leave ──
-   Base UI marks the popup `data-open` while it is up and `data-closed` for
-   the length of the leave, and holds the node until the animation on it has
-   played — so these are animations, not transitions. The shell grows on the
-   native `scale`, never
-   `transform`: the dialog's centring utilities own `translate`, and a
-   keyframe touching them would drag the sheet to a corner mid-animation.
-
-   The floating chrome arrives a beat behind the sheet, top to bottom, and is
-   the first thing gone on the way out: chrome that outlives the page it
-   floats over reads as the page falling over. Its keyframes sit on the
-   wrappers; `[data-receded]` (below) still moves only their children, so
-   the two never write the same property. */
 .rd-scrim {
   /* The sheet is opaque and covers the viewport: there is nothing for a
      scrim to dim, and dimming the card behind it for a beat before the
@@ -567,6 +544,7 @@ button.rd-tag {
   display: none;
 }
 
+/* Base UI keeps the dialog mounted until its exit animation ends. */
 .rd[data-open] {
   animation: rdShellIn 280ms var(--ease-out) both;
 }

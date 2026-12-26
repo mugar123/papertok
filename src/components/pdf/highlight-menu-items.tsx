@@ -1,4 +1,10 @@
-import { ArrowSquareOut, ChatCircleDots, Copy, Highlighter, Note, NotePencil, Trash } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { ChatCircleDots } from '@phosphor-icons/react/dist/csr/ChatCircleDots';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { Note } from '@phosphor-icons/react/dist/csr/Note';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import type { PassageAnnotation } from '../../hooks/use-passage-annotations.ts';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { noteActionLabel } from './use-viewer-notes.ts';

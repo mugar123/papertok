@@ -18,7 +18,6 @@
   white-space: nowrap;
 }
 
-/* The link form: one field and its button on a line that wraps on a phone. */
 .institution-link {
   display: flex;
   flex-direction: column;
@@ -158,10 +157,6 @@
   .institution-link-spinner { animation-duration: 2.4s; }
 }
 
-/* The library's platforms, under the linked row: a mono kicker, then a grid of
-   tiles that falls to one column on a phone. A column is at least 220px so the
-   88px logo plate leaves the name about 110px; the 460px Settings dialog
-   therefore shows one column. */
 .institution-link.is-linked > .institution-services {
   flex-basis: 100%;
 }

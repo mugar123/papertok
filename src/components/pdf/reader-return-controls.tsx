@@ -1,4 +1,4 @@
-import { X } from '@phosphor-icons/react';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { DesktopCitationControls } from '../ui/desktop-citation-controls.tsx';
 import './reader-return-controls.css';
 

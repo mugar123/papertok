@@ -1,5 +1,11 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowsClockwise, BookOpenText, CircleNotch, FilePdf, Highlighter, X, XCircle } from '@phosphor-icons/react';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { FilePdf } from '@phosphor-icons/react/dist/csr/FilePdf';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { X } from '@phosphor-icons/react/dist/csr/X';
+import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
 import { toast } from 'sonner';
 import { Button } from '../ui/button.tsx';
 import { actionStart, sameAccount, toastForAccount } from '../ui/toast.ts';

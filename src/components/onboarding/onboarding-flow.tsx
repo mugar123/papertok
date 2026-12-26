@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { SignOut } from '@phosphor-icons/react';
+import { SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';

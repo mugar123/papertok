@@ -1,5 +1,5 @@
 import type { ComponentProps, RefObject } from 'react';
-import { X } from '@phosphor-icons/react';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { isDesktop } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { DrawerClose, DrawerContent, DrawerHandle } from '../ui/drawer.tsx';

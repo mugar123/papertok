@@ -1,5 +1,14 @@
 import { useContext, useId, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowCounterClockwise, ArrowSquareOut, CaretDown, FileText, Folder, Highlighter, NotePencil, PencilSimple, Stack } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import type { AgentToolPart } from '../../models/agent-thread.ts';

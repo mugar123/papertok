@@ -11,9 +11,17 @@ import { useFeed } from '../../context/feed-context.tsx';
 import { useFollowingUpdates } from '../../context/following-updates-context.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import { useFeedTabs } from '../../hooks/use-feed-tabs.ts';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import type { FeedTabEntry, FeedTabKey } from '../../utils/feed-tabs.ts';
-import { ArrowUUpLeft, CaretDown, Check, ClockCounterClockwise, Intersect, MagnifyingGlass, Plus, Stack, UserCheck } from '@phosphor-icons/react';
+import { ArrowUUpLeft } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { Intersect } from '@phosphor-icons/react/dist/csr/Intersect';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
+import { UserCheck } from '@phosphor-icons/react/dist/csr/UserCheck';
 import { customFeedIdFromPath, FEED_TABS } from '../../utils/feed-tabs.ts';
 import DesktopTitlebar from './desktop-titlebar.tsx';
 import { PRIVATE_LIST_IDS } from '../lists/mac-library-model.ts';
@@ -35,16 +43,10 @@ import './navbar.css';
 /**
  * The yellow rule under the tab you are on.
  *
- * It was a `::after` on the active link, which could only blink from one
- * link to the next; then a framer `layoutId` element, which travelled — but
- * in JavaScript, on the main thread, which is exactly the thread a tab switch
- * keeps busy mounting the next feed. Measured: the rule slid, froze short of
- * the word for ~200 ms while the cards mounted, and slid the rest.
- *
- * Now it is one element positioned with a transform the CSS transition
- * animates on the compositor, so it keeps moving whatever the main thread is
- * doing. This hook measures the active link — when the active tab or the
- * list of tabs changes, and again when the row or any link resizes (the
+ * The compositor animates the transform so the rule keeps moving
+ * while the main thread mounts the next feed. The hook measures the
+ * active link when the active tab or the list of tabs changes,
+ * and again when the row or any link resizes (the
  * active link is semibold, so activating one changes its width and shifts its
  * neighbours) — and returns the transform. The first
  * measurement is applied without a transition, so the rule does not slide in
@@ -386,43 +388,16 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
     return () => window.removeEventListener('keydown', handleShortcut);
   }, [desktopNavigation, loading, onOpenSearch, onSearchPage, shell]);
 
-  // Which tab is current is the pathname, and nothing else. This used to also
-  // require `feedMode === 'top'`, from a time when this feed had more than one
-  // mode; `feedMode` has had exactly one reachable value since — FeedContext
-  // initialises it to 'top', and `handleSetFeedMode`, whose only caller in the
-  // app is the For you tab below (always with 'top'), returns early when the
-  // mode is unchanged. The gate started to matter the moment that tab became a
-  // NavLink (2026-09-05): React Router appends its own `active` class and sets
-  // `aria-current="page"` from `isActive`, which is the pathname alone, so a
-  // narrower hand-written condition could not have won — the tab would have
-  // been marked current while this file claimed it was not. If a second feed
-  // mode is ever added, this line and that `aria-current` have to be revisited
-  // together: a `className` callback suppresses the appended class, but nothing
-  // in NavLink's plain API gates `aria-current`. The reader's own feeds are
-  // tabs in the same list, and the same holds for them: a feed's tab is
-  // current when the pathname is its `/feeds/<id>`.
+  // Keep the visual marker in sync with NavLink. It sets aria-current
+  // from the pathname even when the feed mode changes.
   const activeTab = tabs.find(tab => tab.path === pathname)?.key ?? '';
   const linksRef = useRef<HTMLElement | null>(null);
   const attachLinks = useCallback((node: HTMLElement | null) => { linksRef.current = node; }, []);
   const pagesRef = useRef<HTMLElement | null>(null);
   const attachPages = useCallback((node: HTMLElement | null) => { pagesRef.current = node; }, []);
-  /**
-   * The press is remembered only to decide, on `pointerup`, whether the finger
-   * lifted on the tab it pressed.
-   *
-   * It used to ALSO carry the mark to the pressed tab a frame after touchdown,
-   * because the mark otherwise waited ~200ms for the click handler to mount
-   * the next page (measured 2026-09-18 at CPU ×6). Navigating on `pointerup`
-   * removed that wait — the route commits within milliseconds of the finger
-   * lifting — and the optimistic move then cost more than it bought: it aimed
-   * the mark at the tab as it was, in normal weight, and the router re-aimed
-   * it a moment later at the semibold word, which is wider. Measured the same
-   * day: two targets per tap (`scaleX(0.6709)` then `scaleX(0.6789)`), the
-   * second arriving 108ms in, with the mark already travelling. A CSS
-   * transition re-aimed mid-flight restarts its 240ms clock from wherever it
-   * is, so the mark slowed, sped up and eased again — the glitch the reader
-   * saw. One measurement, one curve.
-   */
+  // Use the press to check where the finger lifts. Moving the marker on
+  // press would aim it at the narrower, inactive label and restart the
+  // transition when the selected label turns semibold.
   const touchRef = useRef<{ tab: string; x: number; y: number; at: number; scrollLeft: number } | null>(null);
   const handledRef = useRef<{ tab: string; at: number } | null>(null);
   const { lastScrollAtRef: lastLineScrollAtRef, revealToRef } = useLineScrollClock(linksRef);
@@ -634,23 +609,7 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
             aria-hidden="true"
             style={{ transform: rule.transform || undefined, opacity: rule.transform ? 1 : 0 }}
           />
-          {/* A NavLink like Following, not a <button> that calls
-              navigate('/feed'). On the phone (2026-09-05) the tap from Following
-              to here needed several tries while the other way took one, and
-              the element was the only asymmetry in the bar: an anchor still
-              navigates when React's click never runs — the browser follows the
-              href — and a button does nothing at all. What that fallback COSTS
-              changed with the router: under the old HashRouter it was a
-              same-document hop that fired `popstate` (the one event
-              react-router's history listens to), and now `/feed` is a real
-              path, so the browser leaves the document and the app boots cold.
-              The reader still lands on the feed, which is the whole point of
-              the fallback, and it is still strictly better than a button that
-              swallows the tap — but it is a reload, so the primary path stays
-              the pointerup below and this is only the belt to it. `end` so
-              nothing nested under /feed could ever mark this tab. React Router
-              runs this onClick before its own and navigates unless it was
-              defaultPrevented, so the mode reset rides along unchanged. */}
+          {/* Keep real links so a tap can still navigate if React misses the click. */}
           {tabs.map(tab => (
             <FeedTabLink
               key={tab.key}

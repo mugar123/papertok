@@ -1,6 +1,8 @@
 import type { MouseEvent } from 'react';
 import type { FollowInput } from '../../utils/following.ts';
-import { ArrowSquareOut, UserMinus, UserPlus } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { UserMinus } from '@phosphor-icons/react/dist/csr/UserMinus';
+import { UserPlus } from '@phosphor-icons/react/dist/csr/UserPlus';
 import { useFollowing } from '../../context/following-context.tsx';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 

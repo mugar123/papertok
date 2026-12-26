@@ -1,6 +1,10 @@
 import type { RefObject, MouseEvent as ReactMouseEvent, HTMLAttributes } from 'react';
 import { memo, useId, useLayoutEffect, useRef } from 'react';
-import { ArrowLeft, CaretDown, Crosshair, MagnifyingGlass, X } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Crosshair } from '@phosphor-icons/react/dist/csr/Crosshair';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { authorsLine, relationInk } from './citation-index.ts';
 import { IndexSkeleton } from './connection-skeleton.tsx';
 import { LoadConnections } from './load-connections.tsx';

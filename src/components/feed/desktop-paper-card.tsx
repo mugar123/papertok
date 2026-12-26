@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { Headphones, type Icon } from '@phosphor-icons/react';
+import { Headphones } from '@phosphor-icons/react/dist/csr/Headphones';
+import type { Icon } from '@phosphor-icons/react/lib';
 import { Link } from 'react-router-dom';
 import useClipTooltip from '../../hooks/use-clip-tooltip.ts';
 import { trialRegistrationUrl } from '../../models/paper-evidence.ts';

@@ -1,18 +1,6 @@
-/* ============================================
-   ui/drawer — the bottom sheet a thumb dismisses (Base UI Drawer)
-
-   The only stylesheet in ui/. The swipe is a calc() over Base UI's
-   --drawer-swipe-* variables and belongs in CSS, not in a class name; every
-   colour, rule and radius here is still a token. `--bleed` is the extra
-   sheet pulled below the viewport edge so an overshoot never shows the page
-   behind it.
-
-   `--drawer-enter-ms` and `--drawer-enter-ease` are the arrival (and the
-   spring back from a swipe that does not dismiss). The default curve speeds
-   up for four frames and then brakes hard, which a short sheet hides and a
-   tall one does not; a tall sheet sets its own on the popup and on the
-   backdrop (`overlayClassName`), as abstract-sheet.css does.
-   ============================================ */
+/* The extra sheet beyond the viewport (--bleed) covers the gap when a swipe
+   overshoots. A custom entrance curve or duration also affects the return
+   after a cancelled swipe. Set both the popup and backdrop to the same timing. */
 
 .ui-drawer-backdrop {
   --backdrop-opacity: 0.4;

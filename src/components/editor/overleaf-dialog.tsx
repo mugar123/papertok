@@ -1,5 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowsClockwise, Broadcast, SignIn, SignOut } from '@phosphor-icons/react';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { Broadcast } from '@phosphor-icons/react/dist/csr/Broadcast';
+import { SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
+import { SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
 import type { EditorOverleafAccount, EditorOverleafProject, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../../models/latex-editor.ts';
 import { useOverleafAccount, type OverleafAccountState } from '../../hooks/use-overleaf-account.ts';
 import { thisComputer } from '../../services/desktop.ts';

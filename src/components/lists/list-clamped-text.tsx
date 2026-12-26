@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { CaretDown } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { useReducedMotion } from 'framer-motion';
 import { EASE_OUT, animateSize } from '../../utils/motion-curves.ts';
 

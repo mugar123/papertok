@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from 'react';
-import { CaretLeft } from '@phosphor-icons/react';
+import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
 
 /** A single pointer and keyboard target for full-window navigation. */
 export function DesktopBack({ children, ...props }: ComponentPropsWithRef<'button'>) {

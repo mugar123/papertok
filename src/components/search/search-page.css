@@ -1,13 +1,3 @@
-/* The full search page.
- *
- * This file missed the light redesign entirely: it was still painting a dark
- * glass header, white-on-white result titles (`rgba(255,255,255,0.95)` over
- * `--bg-primary`, which is `#fff`) and skeleton rows at 1.8% white that nobody
- * could see. It now speaks the language in `design.md`, and the reference files
- * it copies are `entity-explorer.css` for the ruled rows and `navbar.css` for
- * the flat chrome and the yellow active tab.
- */
-
 .search-page-container {
   display: flex;
   flex-direction: column;
@@ -190,10 +180,8 @@
   padding-bottom: var(--space-8);
 }
 
-/* ─── Skeleton ───
-   These rows were `rgba(255,255,255,0.018)` on a white page with a white
-   shimmer: a loading state nobody could see, which is the same as none. They
-   are the height of a real row, so nothing shifts when the answer lands. */
+/* Match the height of a result row to avoid shifting the list when results
+   arrive. */
 .search-loading-state {
   display: flex;
   flex-direction: column;
@@ -246,6 +234,7 @@
   gap: var(--space-3);
 }
 
+/* Other providers can still return results when one is unavailable. */
 .search-service-state {
   display: flex;
   align-items: center;
@@ -255,10 +244,6 @@
   background: var(--tint-amber-bg);
   color: var(--tint-amber-fg);
 }
-
-/* The red `.is-error` variant is gone with the sentence it carried ("the search
-   is temporarily unavailable"). One provider being down is news, not a failure
-   of the page, so the notice keeps the amber informative tone. */
 
 .search-service-state > svg {
   flex-shrink: 0;
@@ -349,11 +334,6 @@
   to { background-position: -100% 0; }
 }
 
-/* `fadeIn` used to be redefined here, shadowing the one in `variables.css`
-   with an identical body. It is gone; the global one is the one that runs. */
-
-/* ─── Overlay ─── */
-/* Hide scrollbar completely to make it look cleaner */
 .search-results::-webkit-scrollbar {
   display: none;
 }

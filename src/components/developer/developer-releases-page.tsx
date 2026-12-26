@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowsClockwise, Check, Minus, Warning } from '@phosphor-icons/react';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Minus } from '@phosphor-icons/react/dist/csr/Minus';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { useDesktopDeveloper, type DesktopDeveloper } from '../../context/desktop-developer-context.ts';
 import {
   DeveloperReleasesError, fetchReleasesOverview, type DesktopRelease, type PendingChange, type ReleasePlatform,

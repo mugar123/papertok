@@ -2,7 +2,7 @@ import type { LinkedInstitution } from '../../services/institution-service.ts';
 type ServicesAnswer = Awaited<ReturnType<typeof findInstitutionServices>>;
 type InstitutionPlatform = NonNullable<ServicesAnswer>['services'][number];
 import { Collapsible } from '@base-ui/react/collapsible';
-import { CaretDownIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { groupInstitutionServices } from './institution-service-groups.ts';
 import { useEffect, useId, useRef, useState } from 'react';

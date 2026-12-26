@@ -76,8 +76,8 @@ function simulatedClock(t: TestContext) {
   const schedule = (run: () => void, ms: number, arrival = false) => {
     timers.push({ due: now + Math.max(0, ms), sequence: sequence += 1, run, arrival });
   };
-  t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'setTimeout', ((run: () => void, ms = 0) => {
+  const dateNow = t.mock.method(Date, 'now', () => now);
+  const timeout = t.mock.method(globalThis, 'setTimeout', ((run: () => void, ms = 0) => {
     schedule(run, ms);
     return 0;
   }) as unknown as typeof setTimeout);
@@ -89,7 +89,13 @@ function simulatedClock(t: TestContext) {
         work().finally(() => { busy -= 1; }).then(resolve, reject);
       }, at, true));
     },
-    restart() { now = START; },
+    restart() {
+      // Each traffic simulation is independent. Release the timer callbacks
+      // from the last run before scheduling the next set of arrivals.
+      dateNow.mock.resetCalls();
+      timeout.mock.resetCalls();
+      now = START;
+    },
     async run() {
       for (;;) {
         while (timers.filter(timer => !timer.arrival).length < busy) {

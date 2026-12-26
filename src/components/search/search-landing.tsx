@@ -1,6 +1,7 @@
 import type { SearchScope } from '../../services/entity-search-service.ts';
 import { useState } from 'react';
-import { ClockCounterClockwise, X } from '@phosphor-icons/react';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { Button } from '../ui/button.tsx';
 import { QueryMenuItems } from './query-menu-items.tsx';

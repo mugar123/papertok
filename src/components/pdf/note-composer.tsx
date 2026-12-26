@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type SyntheticEvent } from 'react';
-import { Sigma } from '@phosphor-icons/react';
+import { Sigma } from '@phosphor-icons/react/dist/csr/Sigma';
 import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { MAX_NOTE_LENGTH } from '../../services/user-highlight-service.ts';
 import { getKatex, loadKatex } from '../../utils/katex-loader.ts';

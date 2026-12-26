@@ -1,5 +1,11 @@
-import type { Icon } from '@phosphor-icons/react';
-import { Bell, Compass, Question, ShieldCheck, Sparkle, TerminalWindow, UserCircle } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
+import { Bell } from '@phosphor-icons/react/dist/csr/Bell';
+import { Compass } from '@phosphor-icons/react/dist/csr/Compass';
+import { Question } from '@phosphor-icons/react/dist/csr/Question';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
+import { UserCircle } from '@phosphor-icons/react/dist/csr/UserCircle';
 import { isDesktop } from '../../services/desktop.ts';
 
 export interface SettingsPageEntry { slug: string; label: string; summary: string; Icon: Icon; to?: string }

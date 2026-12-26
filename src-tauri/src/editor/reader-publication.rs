@@ -1339,16 +1339,7 @@ mod tests {
         )
         .unwrap();
         let revision = reader::source_revision(project.path(), "main.tex").unwrap();
-        let saved = reader::persist(
-            project.path(),
-            "main.tex",
-            &revision,
-            &kind,
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let saved = persist_converted(project.path(), "main.tex", &revision, &kind);
         reader::select(project.path(), Some(&saved.build_id)).unwrap();
         project
     }
@@ -1386,6 +1377,19 @@ mod tests {
     /// Whether the Reader text the page receives has `words` in its body.
     fn body_has(text: &serde_json::Value, words: &str) -> bool {
         text["fullText"]["body"].to_string().contains(words)
+    }
+
+    fn persist_converted(root: &Path, document: &str, revision: &str, source: &str) -> ReaderBuild {
+        reader::persist(
+            root,
+            document,
+            revision,
+            source,
+            None,
+            &build(),
+            reader::Text::Converted(converted()),
+        )
+        .unwrap()
     }
 
     fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -1524,16 +1528,7 @@ mod tests {
         let project = fixture();
         let root = project.path();
         let prior = reader::selected(root).unwrap().unwrap();
-        let unselected = reader::persist(
-            root,
-            "main.tex",
-            &prior.source_revision,
-            "import",
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let unselected = persist_converted(root, "main.tex", &prior.source_revision, "import");
         let edits = edit(root);
         let prepared = prepare(root, "main.tex", &edits).unwrap();
         let hash = request_hash("cold-comparison", "main.tex", &edits).unwrap();
@@ -1782,16 +1777,7 @@ mod tests {
             history::capture(root, "Explicit source checkpoint").unwrap();
         }
         let revision = source_state(root).unwrap().unwrap().revision;
-        let built = reader::persist(
-            root,
-            "main.tex",
-            &revision,
-            "import",
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let built = persist_converted(root, "main.tex", &revision, "import");
         assert!(
             built.publication.is_none(),
             "compiling alone is not Reader publication"
@@ -1821,16 +1807,7 @@ mod tests {
         let prior = reader::selected(root).unwrap().unwrap().build_id;
         let save_build = || {
             let state = source_state(root).unwrap().unwrap();
-            reader::persist(
-                root,
-                &state.root_file,
-                &state.revision,
-                "import",
-                None,
-                &build(),
-                reader::Text::Converted(converted()),
-            )
-            .unwrap()
+            persist_converted(root, &state.root_file, &state.revision, "import")
         };
         reader_change::begin(root, reader_change::Kind::Source).unwrap();
         fs::write(root.join("results.tex"), "First edit.").unwrap();
@@ -1881,16 +1858,7 @@ mod tests {
         assert!(comparison.publication.is_none());
         assert!(reader_change::has_pending(root).unwrap());
         let revision = source_state(root).unwrap().unwrap().revision;
-        let built = reader::persist(
-            root,
-            "main.tex",
-            &revision,
-            "import",
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let built = persist_converted(root, "main.tex", &revision, "import");
         let published = select_with_change(root, &lease, Some(&built.build_id), None).unwrap();
         let undone = undo_project(
             root,
@@ -1923,16 +1891,7 @@ mod tests {
         reader_change::begin(root, reader_change::Kind::Source).unwrap();
         fs::write(root.join("results.tex"), "Second published change.").unwrap();
         let revision = source_state(root).unwrap().unwrap().revision;
-        let built = reader::persist(
-            root,
-            "main.tex",
-            &revision,
-            "import",
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let built = persist_converted(root, "main.tex", &revision, "import");
         let second = select_with_change(root, &lease, Some(&built.build_id), None).unwrap();
         let before = tree(root);
         assert!(reader::document(root, Some(superseded)).is_err());
@@ -2093,16 +2052,7 @@ mod tests {
             let file = files::read(root, "results.tex").unwrap();
             files::write(root, "results.tex", "Annotated source.", &file.revision).unwrap();
             let revision = source_state(root).unwrap().unwrap().revision;
-            let built = reader::persist(
-                root,
-                "main.tex",
-                &revision,
-                "import",
-                None,
-                &build(),
-                reader::Text::Converted(converted()),
-            )
-            .unwrap();
+            let built = persist_converted(root, "main.tex", &revision, "import");
             let published = select_with_change(root, &lease, Some(&built.build_id), None).unwrap();
             let change = published.publication.unwrap();
             assert!(!change.can_undo);
@@ -2523,22 +2473,8 @@ mod tests {
         let root = project.path();
         let edits = edit(root);
         let stages = std::cell::RefCell::new(Vec::new());
-        let publish = || {
-            publish_project(
-                &lease,
-                || Ok(root.to_path_buf()),
-                |_| None,
-                Proposal {
-                    request_id: "reply-stages",
-                    document: "main.tex",
-                    edits: &edits,
-                },
-                None,
-                &|| false,
-                &|stage| stages.borrow_mut().push(stage),
-            )
-            .unwrap()
-        };
+        let publish =
+            || publish_composed(&lease, root, "reply-stages", &edits, None, &stages).unwrap();
         assert!(!publish().replayed);
         assert_eq!(*stages.borrow(), ["compiling", "converting", "saving"]);
         // A request answered from its receipt does no work to report.
@@ -2868,22 +2804,8 @@ mod tests {
         let root = project.path();
         let edits = edit(root);
         let stages = std::cell::RefCell::new(Vec::new());
-        let publish = || {
-            publish_project(
-                &lease,
-                || Ok(root.to_path_buf()),
-                |_| None,
-                Proposal {
-                    request_id: "reply-pdf-only",
-                    document: "main.tex",
-                    edits: &edits,
-                },
-                None,
-                &|| false,
-                &|stage| stages.borrow_mut().push(stage),
-            )
-            .unwrap()
-        };
+        let publish =
+            || publish_composed(&lease, root, "reply-pdf-only", &edits, None, &stages).unwrap();
         let first = publish();
         assert!(!first.replayed);
         assert_pdf_only(root, &first.metadata, "reply-pdf-only");
@@ -2996,21 +2918,9 @@ mod tests {
         let root = project.path();
         let mut edits = edit(root);
         edits[0].expected_revision = "0".repeat(64);
-        let error = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id: "reply-conflict",
-                document: "main.tex",
-                edits: &edits,
-            },
-            None,
-            &|| false,
-            &|_| {},
-        )
-        .err()
-        .unwrap();
+        let error = publish_edits(&lease, root, "reply-conflict", &edits)
+            .err()
+            .unwrap();
         assert_eq!(error.code, "conflict", "{error:?}");
         assert_eq!(error.message, CONFLICT);
         set_account(None).unwrap();
@@ -3040,21 +2950,7 @@ mod tests {
         let project = fixture();
         let root = project.path();
         let edits = edit(root);
-        let publish = || {
-            publish_project(
-                &lease,
-                || Ok(root.to_path_buf()),
-                |_| None,
-                Proposal {
-                    request_id: "reply-repeat",
-                    document: "main.tex",
-                    edits: &edits,
-                },
-                None,
-                &|| false,
-                &|_| {},
-            )
-        };
+        let publish = || publish_edits(&lease, root, "reply-repeat", &edits);
         publish().unwrap();
         let changed = files::read(root, "main.tex")
             .unwrap()
@@ -3430,16 +3326,7 @@ mod tests {
         edit_by_hand(root);
         edit_by_hand(root);
         let revision = source_state(root).unwrap().unwrap().revision;
-        let built = reader::persist(
-            root,
-            "main.tex",
-            &revision,
-            "import",
-            None,
-            &build(),
-            reader::Text::Converted(converted()),
-        )
-        .unwrap();
+        let built = persist_converted(root, "main.tex", &revision, "import");
         let published = select_with_change(root, &lease, Some(&built.build_id), None).unwrap();
         assert!(
             !published.publication.unwrap().includes_earlier_edits,
@@ -4995,16 +4882,7 @@ mod tests {
                 &|stage| {
                     if stage == stage_to_change && !built.replace(true) {
                         let revision = reader::source_revision(root, "main.tex").unwrap();
-                        let other = reader::persist(
-                            root,
-                            "main.tex",
-                            &revision,
-                            "arxiv",
-                            None,
-                            &build(),
-                            reader::Text::Converted(converted()),
-                        )
-                        .unwrap();
+                        let other = persist_converted(root, "main.tex", &revision, "arxiv");
                         reader::select(root, Some(&other.build_id)).unwrap();
                     }
                 },
@@ -5223,18 +5101,7 @@ mod tests {
         let project = fixture();
         let root = project.path();
         let source = source_state(root).unwrap().unwrap();
-        let preview = || {
-            reader::persist(
-                root,
-                &source.root_file,
-                &source.revision,
-                "import",
-                None,
-                &build(),
-                reader::Text::Converted(converted()),
-            )
-            .unwrap()
-        };
+        let preview = || persist_converted(root, &source.root_file, &source.revision, "import");
         let doc = serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Edit."}]}]});
         let a = "a".repeat(64);
         let b = "b".repeat(64);
