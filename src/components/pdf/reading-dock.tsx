@@ -16,6 +16,7 @@ import { Toggle } from '../ui/toggle.ts';
 import { DockOptions, PaperDock } from './paper-info.tsx';
 import type { ReadAloudChapter, ReadAloudDocument, SpokenPassage } from './read-aloud.ts';
 import { readAloudStart } from './read-aloud.ts';
+import { boxNear } from './article-groups.ts';
 import { useReadAloud } from './use-read-aloud.ts';
 import { useZoteroAction, type ZoteroAction } from './use-zotero-action.ts';
 import { ZoteroMark } from './zotero-mark.tsx';
@@ -94,7 +95,7 @@ export function ReadingDock({ title, paper, scroll, contents, menu, spoken, docu
       const { top, bottom } = scroll.getBoundingClientRect();
       const onScreen = new Set([...readerContent(scroll).querySelectorAll<HTMLElement>('[data-passage]')]
         .filter((block) => {
-          const rect = block.getBoundingClientRect();
+          const rect = boxNear(block, top, bottom);
           return rect.bottom > top && rect.top < bottom;
         })
         .map(block => block.dataset.passage));

@@ -23,6 +23,13 @@ test('public paper and help links open in the browser without exposing local fil
   }
 });
 
+test('the served figure files of a converted build never become a public link, nor a page the development window opens', () => {
+  const figure = `tauri://localhost/reader-assets/${'0'.repeat(32)}/${'a'.repeat(64)}/${'b'.repeat(64)}.pdf`;
+  assert.equal(browserLink(figure), null, 'its address holds the token of this run of the app');
+  assert.equal(browserLink(figure.replace('/reader-assets/', '/help/../reader-assets/')), null);
+  assert.equal(localPage(figure, true), false, 'the development window cannot navigate to it');
+});
+
 test('Overleaf sign-in accepts the regional Google redirect and rejects lookalikes', () => {
   for (const url of [
     'https://www.overleaf.com/login', 'https://overleaf.com/project', 'https://accounts.google.com/', 'https://accounts.google.es/',

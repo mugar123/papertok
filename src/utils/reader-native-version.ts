@@ -2,6 +2,7 @@ import { safeCatalogUrl, safeExternalUrl } from './external-url.ts';
 import type { Block, Cell, FigureImage, FigureInset, FullText, Inline, Note, Reference } from './full-text.ts';
 import { abstractPassage, bodyPassage, insetSource, MAX_FIGURE_INSETS, PICTURE_SIDE, plainText, sanitizeMathMl, sanitizeSvgDataUrl } from './full-text.ts';
 import { HIGHLIGHT_COLORS, type HighlightColor } from '../services/user-highlight-service.ts';
+import { readerAssetUrl } from './reader-assets.ts';
 import type { ReaderVersion } from './reader-version.ts';
 import { versionAttribution } from './reader-version-latex.ts';
 
@@ -944,7 +945,7 @@ const isStringArray = (value: unknown): value is string[] => Array.isArray(value
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 const SAFE_DATA_PDF_RE = /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/;
 const SVG_DATA_PREFIX = 'data:image/svg+xml;charset=utf-8,';
-function sanitizeImageSrc(src: string, insetCount = 0): string | null {
+function sanitizeImageSrc(src: string, assetBase: string | undefined, insetCount = 0): string | null {
   if (src.startsWith(SVG_DATA_PREFIX)) {
     try {
       return sanitizeSvgDataUrl(decodeURIComponent(src.slice(SVG_DATA_PREFIX.length)), insetCount);
@@ -953,13 +954,14 @@ function sanitizeImageSrc(src: string, insetCount = 0): string | null {
     }
   }
   if (SAFE_DATA_IMAGE_RE.test(src)) return src;
-  return safeCatalogUrl(src) || null;
+  return readerAssetUrl(src, assetBase, 'raster') || safeCatalogUrl(src) || null;
 }
 const isHighlightColor = (value: unknown): value is HighlightColor => typeof value === 'string'
   && HIGHLIGHT_COLORS.some(color => color === value);
 
-function sanitizeInline(value: unknown, depth = 0): Inline | null {
+function sanitizeInline(value: unknown, assetBase: string | undefined, depth = 0): Inline | null {
   if (depth > 32 || !isObject(value) || !isString(value.t)) return null;
+  const sanitizeChildren = () => sanitizeInlines(value.children, assetBase, depth + 1);
   switch (value.t) {
     case 'text': return isString(value.text) ? { t: 'text', text: value.text } : null;
     case 'break': return { t: 'break' };
@@ -968,27 +970,27 @@ function sanitizeInline(value: unknown, depth = 0): Inline | null {
     case 'sup':
     case 'sub':
     case 'code': {
-      const children = sanitizeInlines(value.children, depth + 1);
+      const children = sanitizeChildren();
       return children ? { t: value.t, children } : null;
     }
     case 'link': {
       if (!isString(value.href) || !safeExternalUrl(value.href)) return null;
-      const children = sanitizeInlines(value.children, depth + 1);
+      const children = sanitizeChildren();
       return children ? { t: 'link', href: value.href, children } : null;
     }
     case 'ref': {
       if (!isString(value.target) || (value.cites !== undefined && value.cites !== true)) return null;
-      const children = sanitizeInlines(value.children, depth + 1);
+      const children = sanitizeChildren();
       return children ? { t: 'ref', target: value.target, ...(value.cites ? { cites: true as const } : {}), children } : null;
     }
     case 'highlight': {
       if (!isString(value.token) || !isHighlightColor(value.color)) return null;
-      const children = sanitizeInlines(value.children, depth + 1);
+      const children = sanitizeChildren();
       return children ? { t: 'highlight', token: value.token, color: value.color, children } : null;
     }
     case 'language': {
       if (!isString(value.lang)) return null;
-      const children = sanitizeInlines(value.children, depth + 1);
+      const children = sanitizeChildren();
       return children ? { t: 'language', lang: value.lang, children } : null;
     }
     case 'math': {
@@ -1002,7 +1004,7 @@ function sanitizeInline(value: unknown, depth = 0): Inline | null {
     }
     case 'formula-image': {
       if (!isString(value.src)) return null;
-      const src = sanitizeImageSrc(value.src);
+      const src = sanitizeImageSrc(value.src, assetBase);
       return src ? { t: 'formula-image', src } : null;
     }
     default:
@@ -1010,18 +1012,18 @@ function sanitizeInline(value: unknown, depth = 0): Inline | null {
   }
 }
 
-function sanitizeInlines(value: unknown, depth = 0): Inline[] | null {
+function sanitizeInlines(value: unknown, assetBase: string | undefined, depth = 0): Inline[] | null {
   if (!Array.isArray(value)) return null;
   const out: Inline[] = [];
   for (const item of value) {
-    const clean = sanitizeInline(item, depth);
+    const clean = sanitizeInline(item, assetBase, depth);
     if (!clean) return null;
     out.push(clean);
   }
   return out;
 }
 
-function sanitizeFigureImage(value: unknown): FigureImage | null {
+function sanitizeFigureImage(value: unknown, assetBase: string | undefined): FigureImage | null {
   const validDim = (dim: unknown) => dim === undefined || dim === null || (typeof dim === 'number' && Number.isFinite(dim));
   if (!isObject(value) || !isString(value.src)
     || (value.panelIndex !== undefined && (typeof value.panelIndex !== 'number' || !Number.isSafeInteger(value.panelIndex) || value.panelIndex < 0))
@@ -1045,12 +1047,12 @@ function sanitizeFigureImage(value: unknown): FigureImage | null {
   if (value.fallback !== undefined && (!fallback || fallback === value.src || !safeExternalUrl(value.src) || new URL(fallback).origin !== new URL(value.src).origin)) return null;
   const missingPanel = value.src === '' && value.panelIndex !== undefined && !value.mimeType;
   const cleanSrc = missingPanel ? '' : value.mimeType === 'application/pdf'
-    ? (SAFE_DATA_PDF_RE.test(value.src) ? value.src : null)
-    : sanitizeImageSrc(value.src, insets.length);
+    ? (SAFE_DATA_PDF_RE.test(value.src) ? value.src : readerAssetUrl(value.src, assetBase, 'pdf'))
+    : sanitizeImageSrc(value.src, assetBase, insets.length);
   if (cleanSrc === null) return null;
   let caption: Inline[] | undefined;
   if (value.caption !== undefined) {
-    const clean = sanitizeInlines(value.caption);
+    const clean = sanitizeInlines(value.caption, assetBase);
     if (!clean) return null;
     caption = clean;
   }
@@ -1070,21 +1072,21 @@ function sanitizeFigureImage(value: unknown): FigureImage | null {
   };
 }
 
-function sanitizeCell(value: unknown): Cell | null {
+function sanitizeCell(value: unknown, assetBase: string | undefined): Cell | null {
   if (!isObject(value) || typeof value.header !== 'boolean'
     || typeof value.colSpan !== 'number' || typeof value.rowSpan !== 'number') return null;
-  const content = sanitizeInlines(value.content);
+  const content = sanitizeInlines(value.content, assetBase);
   if (!content) return null;
   return { header: value.header, colSpan: value.colSpan, rowSpan: value.rowSpan, content };
 }
 
-function sanitizeBlock(value: unknown, depth = 0): Block | null {
+function sanitizeBlock(value: unknown, assetBase: string | undefined, depth = 0): Block | null {
   if (depth > 16 || !isObject(value) || !isString(value.t) || !isOptionalString(value.lang)) return null;
   const lang = value.lang !== undefined ? { lang: value.lang } : {};
   switch (value.t) {
     case 'heading': {
       if (typeof value.level !== 'number' || !isOptionalString(value.id) || !isOptionalString(value.label)) return null;
-      const children = sanitizeInlines(value.children);
+      const children = sanitizeInlines(value.children, assetBase);
       if (!children) return null;
       return {
         t: 'heading',
@@ -1096,7 +1098,7 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
       };
     }
     case 'p': {
-      const children = sanitizeInlines(value.children);
+      const children = sanitizeInlines(value.children, assetBase);
       return children ? { t: 'p', children, ...lang } : null;
     }
     case 'equation': {
@@ -1105,7 +1107,7 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
       let cleanImage: string | undefined;
       if (value.image !== undefined) {
         if (!isString(value.image)) return null;
-        const sanitized = sanitizeImageSrc(value.image);
+        const sanitized = sanitizeImageSrc(value.image, assetBase);
         if (!sanitized) return null;
         cleanImage = sanitized;
       }
@@ -1132,7 +1134,7 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
       if (typeof value.ordered !== 'boolean' || !Array.isArray(value.items)) return null;
       const items: Inline[][] = [];
       for (const item of value.items) {
-        const clean = sanitizeInlines(item);
+        const clean = sanitizeInlines(item, assetBase);
         if (!clean) return null;
         items.push(clean);
       }
@@ -1144,7 +1146,7 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
           if (!Array.isArray(group)) return null;
           const cleanGroup: Block[] = [];
           for (const child of group) {
-            const cleanChild = sanitizeBlock(child, depth + 1);
+            const cleanChild = sanitizeBlock(child, assetBase, depth + 1);
             if (!cleanChild) return null;
             cleanGroup.push(cleanChild);
           }
@@ -1158,11 +1160,11 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
         || !Array.isArray(value.images)) return null;
       const images: FigureImage[] = [];
       for (const img of value.images) {
-        const clean = sanitizeFigureImage(img);
+        const clean = sanitizeFigureImage(img, assetBase);
         if (!clean) return null;
         images.push(clean);
       }
-      const caption = sanitizeInlines(value.caption);
+      const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
       return {
         t: 'figure',
@@ -1176,14 +1178,14 @@ function sanitizeBlock(value: unknown, depth = 0): Block | null {
     }
     case 'table': {
       if (!isOptionalString(value.id) || !isOptionalString(value.label) || !Array.isArray(value.rows)) return null;
-      const caption = sanitizeInlines(value.caption);
+      const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
       const rows: Cell[][] = [];
       for (const row of value.rows) {
         if (!Array.isArray(row)) return null;
         const cleanRow: Cell[] = [];
         for (const cell of row) {
-          const cleanCell = sanitizeCell(cell);
+          const cleanCell = sanitizeCell(cell, assetBase);
           if (!cleanCell) return null;
           cleanRow.push(cleanCell);
         }
@@ -1230,9 +1232,9 @@ function sanitizeReference(value: unknown): Reference | null {
   };
 }
 
-function sanitizeNote(value: unknown): Note | null {
+function sanitizeNote(value: unknown, assetBase: string | undefined): Note | null {
   if (!isObject(value) || !isString(value.id) || !isString(value.label)) return null;
-  const content = sanitizeInlines(value.content);
+  const content = sanitizeInlines(value.content, assetBase);
   return content ? { id: value.id, label: value.label, content } : null;
 }
 
@@ -1258,8 +1260,12 @@ function reflowSavedParagraphs(blocks: Block[], names: string[]) {
   });
 }
 
-/** Validates and sanitizes a stored Reader-native `FullText` payload from disk and binds it to `buildId`. */
-export function parseNativeFullText(value: unknown, buildId: string): FullText | null {
+/**
+ * Validates and sanitizes a stored `FullText` payload from disk and binds it to `buildId`. Only a
+ * converted build has an `assetBase`, where its `papertok-asset:` figures are served; without one
+ * such a reference is as unsafe as any other unknown URL.
+ */
+export function parseNativeFullText(value: unknown, buildId: string, assetBase?: string): FullText | null {
   if (!isObject(value)) return null;
   if (!Array.isArray(value.abstract) || !Array.isArray(value.body) || value.body.length === 0) return null;
   if (!Array.isArray(value.references) || !Array.isArray(value.notes)) return null;
@@ -1272,25 +1278,25 @@ export function parseNativeFullText(value: unknown, buildId: string): FullText |
   }
   const abstract: Block[] = [];
   for (const block of value.abstract) {
-    const clean = sanitizeBlock(block);
+    const clean = sanitizeBlock(block, assetBase);
     if (!clean) return null;
     abstract.push(clean);
   }
   const body: Block[] = [];
   for (const block of value.body) {
-    const clean = sanitizeBlock(block);
+    const clean = sanitizeBlock(block, assetBase);
     if (!clean) return null;
     body.push(clean);
   }
   const notes: Note[] = [];
   for (const note of value.notes) {
-    const clean = sanitizeNote(note);
+    const clean = sanitizeNote(note, assetBase);
     if (!clean) return null;
     notes.push(clean);
   }
   let title: Extract<Block, { t: 'heading' }> | undefined;
   if (value.title !== undefined) {
-    const cleanTitle = sanitizeBlock(value.title);
+    const cleanTitle = sanitizeBlock(value.title, assetBase);
     if (!cleanTitle || cleanTitle.t !== 'heading') return null;
     title = cleanTitle;
   }

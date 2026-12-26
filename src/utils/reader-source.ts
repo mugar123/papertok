@@ -2,8 +2,8 @@ import type { Block, Cell, Formula, FullText, Inline, Reference } from './full-t
 import { safeExternalUrl } from './external-url.ts';
 import { escapeText, headingCommand, MAX_LIST_DEPTH } from './reader-version-latex.ts';
 
-// graphicx picks page one by default. In DVI mode TeX4ht passes the complete
-// asset to the Reader, which checks the page count when it draws the figure.
+// graphicx picks page one by default, so pdfTeX counts the pages first. In DVI mode nothing can
+// count them and the figure is included as it is. The Reader reads \ReaderPDF by name.
 const PDF_FIGURE = String.raw`\newcommand{\ReaderPDF}[2][]{%
   \ifdefined\pdfximage
     \ifnum\pdfoutput>0
@@ -353,7 +353,7 @@ export function readerSource(doc: FullText, title: string) {
     return paragraphs(items.map(block => {
       switch (block.t) {
         case 'heading':
-          // TeX4ht expands section titles when it builds links. Keep the target outside the title.
+          // A section title is expanded again wherever it is repeated. Keep the target outside it.
           return anchor(block.id) + `\\${headingCommand(Math.floor(block.level) - 2)}*{${block.label ? text(block.label) + ' ' : ''}${inline(block.children)}}`;
         case 'p': return inline(block.children);
         case 'equation': return anchor(block.id) + formula(block, true, block.label);

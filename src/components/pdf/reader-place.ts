@@ -1,5 +1,6 @@
 import { isVerifiedFollowId } from '../../utils/following.ts';
 import { readerContent } from './reader-content.ts';
+import { ANCHOR_INSET, blocksIn, firstBelow, layOutAround } from './article-groups.ts';
 /**
  * The agent's chat as it was when a link in it took the window elsewhere: the chat shown and its
  * project, how far its log was scrolled and which of the log's controls was pressed. The control
@@ -14,9 +15,11 @@ export type ReaderBylineGroup = 'authors' | 'institutions' | 'affiliations';
  * On Back, find an institution by its ID, since more links can appear above it.
  * Other links are counted within the header or body. Older entries without
  * `headerLink` count from the start of the article. A link outside the article has
- * index -1. When it came from the agent's chat, reopen that panel too.
+ * index -1. When it came from the agent's chat, reopen that panel too. `read` is the passage at the
+ * top of the view and where it stood: a text mounted again has only estimated heights above it, so
+ * `top` alone lands on another passage of a long paper.
  */
-export interface ReaderPlace { paper: string; top: number; link: number; chat?: ChatPlace; byline?: ReaderBylineGroup[]; headerLink?: boolean; institution?: string }
+export interface ReaderPlace { paper: string; top: number; read?: { passage: string; offset: number }; link: number; chat?: ChatPlace; byline?: ReaderBylineGroup[]; headerLink?: boolean; institution?: string }
 
 const position = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const bylineGroup = (value: unknown): value is ReaderBylineGroup => value === 'authors' || value === 'institutions' || value === 'affiliations';
@@ -78,8 +81,10 @@ export function saveReaderPlace(scroll: Element | null, paperId: string, link: n
   const links = header ? readerLinks(header) : [];
   const count = links.length;
   const institution = institutionId(links[link]);
+  const read = scroll instanceof HTMLElement ? passageRead(scroll) : null;
   const place = {
     entry, paper: paperId, top: scroll?.scrollTop ?? 0,
+    ...(read ? { read } : {}),
     link: link < count ? link : link - count,
     ...(header ? { headerLink: link < count } : {}),
     ...(institution ? { institution } : {}),
@@ -100,13 +105,15 @@ export function readerPlace(state: unknown, paperId: string): ReaderPlace | null
   if (!state || typeof state !== 'object') return null;
   const { idx, readerPlace: place } = state as { idx?: unknown; readerPlace?: unknown };
   if (!place || typeof place !== 'object') return null;
-  const { entry, paper, top, link, chat, byline, headerLink, institution } = place as Record<string, unknown>;
+  const { entry, paper, top, read, link, chat, byline, headerLink, institution } = place as Record<string, unknown>;
   if (entry !== idx || paper !== paperId || !position(top) || !position(link)) return null;
+  const { passage, offset } = read && typeof read === 'object' ? read as Record<string, unknown> : {};
   const { id, project, top: chatTop, control } = chat && typeof chat === 'object' ? chat as Record<string, unknown> : {};
   const { name, nth } = control && typeof control === 'object' ? control as Record<string, unknown> : {};
   return {
     paper: paperId,
     top,
+    ...(typeof passage === 'string' && position(offset) ? { read: { passage, offset } } : {}),
     link,
     ...(typeof headerLink === 'boolean' && link >= 0 ? { headerLink } : {}),
     ...(headerLink === true && link >= 0 && typeof institution === 'string' && isVerifiedFollowId('institution', institution)
@@ -115,6 +122,29 @@ export function readerPlace(state: unknown, paperId: string): ReaderPlace | null
     ...(typeof id === 'string' && typeof project === 'string' && position(chatTop)
       ? { chat: { id, project, top: chatTop, control: typeof name === 'string' && position(nth) ? { name, nth } : null } } : {}),
   };
+}
+
+// What a place is kept by: the passages, and the notes and references after them, which are none.
+const PLACES = '[data-passage], :is(.ft-notes, .ft-references) li[id]';
+const placeName = (element: HTMLElement) => element.dataset.passage ?? element.id;
+
+/** The passage, note or reference at the top of `root`, and how far below that top it starts; null at the start of the text. */
+function passageRead(root: HTMLElement) {
+  if (root.scrollTop <= 0) return null;
+  const all = blocksIn(readerContent(root), PLACES);
+  const { top } = root.getBoundingClientRect();
+  const read = all[firstBelow(all, top + ANCHOR_INSET)];
+  return read ? { passage: placeName(read), offset: read.getBoundingClientRect().top - top } : null;
+}
+
+/** Puts a text mounted again back at `place`: its distance from the top, then the passage read there, if it is still in the text. */
+export function scrollToPlace(scroll: Element, { top, read }: ReaderPlace) {
+  scroll.scrollTop = top;
+  if (!read) return;
+  const element = blocksIn(readerContent(scroll), PLACES).find(each => placeName(each) === read.passage);
+  if (!element) return;
+  layOutAround(element, scroll.clientHeight);
+  scroll.scrollTop += element.getBoundingClientRect().top - scroll.getBoundingClientRect().top - read.offset;
 }
 
 // What can be pressed in the chat's log, and what each one says: its accessible name, else its text.

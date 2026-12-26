@@ -1,0 +1,38 @@
+% Synthetic fixture: a Spanish article in UTF-8. Its content is invented.
+\documentclass[a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english,spanish]{babel}
+\usepackage{graphicx}
+\begin{document}
+\title{Año nuevo en la península: medición de señales}
+\author{Íñigo Ejemplo}
+\maketitle
+\begin{abstract}
+Se midió la señal en tres ciudades: Málaga, A Coruña y Lleida.
+\end{abstract}
+\section{Introducción}
+El pingüino comió piñas; ``as\'i de simple'' ---dijo \'el--- en la pág.~3.
+¿Funciona? <<Sí>>, aunque el coraz\'on y el \~nand\'u no lo sab\'{\i}an.
+
+Véase la Figura~\ref{fig:mapa} y el Cuadro~\ref{tab:datos}.
+
+\begin{figure}
+  \centering
+  \includegraphics{mapa.png}
+  \caption{Mapa de estaciones.}
+  \label{fig:mapa}
+\end{figure}
+
+\begin{table}
+  \caption{Datos.}\label{tab:datos}
+  \begin{tabular}{lc}
+    Ciudad & Señal \\ \hline
+    Málaga & 1,5 \\
+  \end{tabular}
+\end{table}
+
+\begin{proof}
+Trivial.
+\end{proof}
+\end{document}

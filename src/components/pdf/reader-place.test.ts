@@ -1,7 +1,7 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { readerEntry, readerLinks, readerPlace, saveReaderPlace } from './reader-place.ts';
+import { readerEntry, readerLinks, readerPlace, saveReaderPlace, scrollToPlace } from './reader-place.ts';
 
 const scroller = (top: number) => Object.assign(document.createElement('div'), { scrollTop: top });
 
@@ -44,6 +44,48 @@ test('history state the app did not write is no place, and a malformed chat is l
     readerPlace({ idx: 4, readerPlace: { entry: 4, paper: 'W1', top: 12, link: 0, chat: { id: 'thread-2', top: 0, control: null } } }, 'W1'),
     { paper: 'W1', top: 12, link: 0 },
   );
+});
+
+/** A text of 100 px rows under an estimate of `above` px, as one mounted again has before its rows are laid out. */
+function longText(above: number) {
+  const scroll = document.createElement('div');
+  scroll.getBoundingClientRect = () => new window.DOMRect(0, 50, 600, 500);
+  const rows = Array.from({ length: 20 }, (_, index) => index < 15 ? `<p data-passage="b${index}"></p>` : `<li id="cite-${index}"></li>`);
+  scroll.innerHTML = `${rows.slice(0, 15).join('')}<ol class="ft-references">${rows.slice(15).join('')}</ol>`;
+  scroll.querySelectorAll('p, li').forEach((row, index) => {
+    row.getBoundingClientRect = () => new window.DOMRect(0, 50 + above + index * 100 - scroll.scrollTop, 600, 100);
+  });
+  return scroll;
+}
+
+test('a text mounted again with other heights above goes back to the passage or reference read, where it stood', () => {
+  for (const [top, name] of [[1030, 'b5'], [1870, 'cite-13']] as const) {
+    const left = longText(500);
+    left.scrollTop = top;
+    saveReaderPlace(left, 'W1', -1);
+    const place = readerPlace(window.history.state, 'W1');
+    assert.ok(place?.read, name);
+    const stood = (scroll: Element) => [...scroll.querySelectorAll<HTMLElement>('p, li')].find(row => row.getBoundingClientRect().bottom > 58)!;
+    const back = longText(2200);
+    scrollToPlace(back, place);
+    const named = (row: HTMLElement) => row.dataset.passage ?? row.id;
+    assert.equal(named(stood(back)), named(stood(left)));
+    assert.equal(stood(back).getBoundingClientRect().top, stood(left).getBoundingClientRect().top);
+  }
+});
+
+test('a place whose passage is gone, or that has none, keeps its distance from the top', () => {
+  const scroll = longText(500);
+  scrollToPlace(scroll, { paper: 'W1', top: 700, link: -1, read: { passage: 'gone', offset: -20 } });
+  assert.equal(scroll.scrollTop, 700);
+  scrollToPlace(scroll, { paper: 'W1', top: 300, link: -1 });
+  assert.equal(scroll.scrollTop, 300);
+  scroll.scrollTop = 0;
+  saveReaderPlace(scroll, 'W1', -1);
+  assert.equal(readerPlace(window.history.state, 'W1')?.read, undefined, 'the start of the text needs no passage');
+  for (const read of ['b1', { passage: 3, offset: 2 }, { passage: 'b1', offset: null }]) {
+    assert.deepEqual(readerPlace({ idx: 4, readerPlace: { entry: 4, paper: 'W1', top: 12, link: 0, read } }, 'W1'), { paper: 'W1', top: 12, link: 0 });
+  }
 });
 
 test('a page knows the reader’s history entry only from a link that noted the reader’s place', () => {

@@ -347,7 +347,8 @@
   @media (min-width: 1024px) {
     .pdf-stage:has(> .ft-rail) :is(.ft-scroll, .reader-wait) { padding-inline: clamp(38px, 3vw, 42px); }
   }
-  .ft-article [data-outline-near] { content-visibility: visible; }
+  /* Laid out for a jump (article-groups.ts), a skipped block keeps the containment its margins are set with. */
+  .ft-article [data-near]:is(.ft-group, .ft-p, .ft-list, .ft-equation, li) { content-visibility: visible; contain: content; }
   .ft-rail { left: clamp(2px, 3vw - 33px, 9px); }
   .ft-rail-ticks { gap: 0; max-height: 80%; width: 32px; padding: 7px 4px; }
   /* Each tick owns its share of the space between lines, even in a long outline. */

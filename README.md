@@ -379,7 +379,7 @@ in Settings.
 
 Editor saves your LaTeX edits automatically. To put changes to
 `my-version.tex` in Reader, choose **Build PDF**, then **Open in Reader**.
-This needs MacTeX with TeX4ht. Both the PDF and the text conversion must
+This needs MacTeX or BasicTeX for the PDF. Both the PDF and the text conversion must
 succeed. Until you open the preview, Reader keeps showing your saved copy.
 If you edit the source after a build, build it again before opening it.
 If a new agent edit would replace unpublished LaTeX changes, PaperTok
@@ -465,17 +465,16 @@ you choose **Open in Reader**. This opens the compiled version as text when avai
 with mathematics, figures, highlights and the paper's scientific footnotes.
 **Original / My version** switches between the published paper and your copy.
 My version opens in **Text** whenever Reader text is available.
-The text conversion uses local `latex` and `tex4ht` from MacTeX, plus `dvips`
-and Ghostscript for generated figures such as TikZ diagrams. Generated drawings
-without dimensions use the painted PDF bounds, truncated to whole TeX points,
-when the dimensions fit the saved document. With the `cite` package's standard
-superscript mode, ordinary citations link to the bibliography; a custom
-`\citeform` in scope keeps its existing rendering. Missing tools,
-unresolved references or unsupported source can leave the PDF usable even
-when conversion fails.
-Single-column tables used inside a cell for alternative formulas keep their line
-breaks in Reader. Nested grids, merged cells and unsupported structures still
-report conversion issues and retain the compiled PDF as a reference.
+PaperTok converts the LaTeX source to Reader text itself, without running TeX,
+and a source it has already converted is not converted again. Diagrams drawn in
+code, such as TikZ and pgfplots, are compiled with your local `pdflatex` when it
+is installed. Without it, or when a drawing does not compile, the figure keeps its
+caption and is marked as incomplete. EPS and PostScript figures are converted with
+Ghostscript when it is installed. A reference to a label the source does not define
+shows `??`. If the source has no text PaperTok can read, the PDF stays usable
+and the version opens as PDF.
+Tables keep merged cells. A table inside a cell keeps its line breaks, not its
+grid.
 
 While you read, PaperTok builds the agent's saved edits to the original LaTeX
 project when its turn ends. If Reader is hidden, queued edits wait until you

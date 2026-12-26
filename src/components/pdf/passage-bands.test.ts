@@ -80,6 +80,22 @@ test('after a reflow the highlights in sight are painted at once, and the ones f
   assert.deepEqual(painted(), ['b1', 'b3', 'b4']);
 });
 
+test('a highlight in a group of blocks out of sight waits without its paragraph being measured', async (t) => {
+  const { root, painter, band, measured, frame } = article(t);
+  const group = document.createElement('div');
+  group.className = 'ft-group';
+  group.getBoundingClientRect = () => new window.DOMRect(0, 9000, 600, 400);
+  const paragraphs = root.querySelectorAll('p');
+  paragraphs[2].before(group);
+  group.append(paragraphs[2], paragraphs[3]);
+  painter.show(() => [band('h1', 1), band('h3', 3)]);
+  await frame();
+  assert.deepEqual([...measured.keys()], ['b1']);
+  await frame();
+  await frame();
+  assert.ok(root.querySelector('[data-passage="b3"] .vn-band'), 'it is painted on a later frame');
+});
+
 test('a far highlight a stroke is about to draw is painted at once', async (t) => {
   const { root, painter, band, frame, tops } = article(t);
   tops.b4 = 12000;

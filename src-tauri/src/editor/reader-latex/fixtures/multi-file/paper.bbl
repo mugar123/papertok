@@ -1,0 +1,13 @@
+\begin{thebibliography}{1}
+
+\bibitem{knuth84}
+Donald~E. Knuth.
+\newblock Literate programming.
+\newblock {\em The Computer Journal}, 27(2):97--111, 1984.
+
+\bibitem{lamport94}
+Leslie Lamport.
+\newblock {\em {\LaTeX}: a document preparation system}.
+\newblock Addison-Wesley, 1994.
+
+\end{thebibliography}

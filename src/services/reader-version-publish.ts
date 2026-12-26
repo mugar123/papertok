@@ -5,7 +5,7 @@ import type { EditorConversionRefusal, EditorScope } from '../models/latex-edito
 import { isEditorConversionRefusal, isPdfOnlyBuild, isUnreadableBuild } from '../models/latex-editor.ts';
 import { composedDocument, countPdfPassages, parseReaderBuild } from '../components/editor/editor-reader-document.ts';
 import type { Block, FigureImage, FullText, Inline } from '../utils/full-text.ts';
-import { sanitizeSvgDataUrl } from '../utils/full-text.ts';
+import { isBuildAsset, sanitizeSvgDataUrl } from '../utils/full-text.ts';
 import type { ReaderPassages } from '../utils/reader-passages.ts';
 import type { ReaderVersion } from '../utils/reader-version.ts';
 import { createSessionCache } from '../utils/session-cache.ts';
@@ -45,9 +45,9 @@ const paperTitleKey = (uid: string, paperKey: string) => `${uid}\n${paperKey}`;
 export function rememberReaderNativeBase(uid: string, paperKey: string, revision: string, doc: FullText, title: string, characters: number): void {
   if (!uid || !paperKey || !revision) return;
   latestPaperTitles.set(paperTitleKey(uid, paperKey), title);
-  // A build with embedded figures already lives on disk. A blob URL expires with
-  // its viewer, and retaining the image data here would bypass the text budget.
-  if (doc.source === 'editor' && hasAsset(doc, src => src.startsWith('blob:') || src.startsWith('data:'))) return;
+  // A build with its own figures already lives on disk. A blob URL expires with its viewer and a
+  // served one with the account, and retaining the image data here would bypass the text budget.
+  if (doc.source === 'editor' && hasAsset(doc, src => isBuildAsset(src) || src.startsWith('data:'))) return;
   const key = nativeBaseKey(uid, paperKey, revision);
   const existing = nativeBases.get(key)?.base;
   const diskRevision = existing?.doc.sourceUrl === doc.sourceUrl ? existing.diskRevision : undefined;
@@ -61,18 +61,18 @@ export function clearReaderNativeBases(): void {
 }
 
 // Match the converter's per-asset limit in reader-document.rs.
-const MAX_INLINE_BLOB_BYTES = 16 * 1024 * 1024;
+const MAX_INLINE_ASSET_BYTES = 16 * 1024 * 1024;
 const INLINE_RASTER_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-async function inlineBlobUrl(src: string, allowPdf = false): Promise<string> {
-  if (!src.startsWith('blob:')) return src;
+async function inlineBuildAsset(src: string, allowPdf = false): Promise<string> {
+  if (!isBuildAsset(src)) return src;
   const unavailable = new ReaderPublicationError({
     code: 'other', message: 'A figure or formula could not be saved. Reopen the paper and try again.',
   });
   const response = await fetch(src).catch(() => null);
   if (!response?.ok) throw unavailable;
   const blob = await response.blob();
-  if (blob.size === 0 || blob.size > MAX_INLINE_BLOB_BYTES) throw unavailable;
+  if (blob.size === 0 || blob.size > MAX_INLINE_ASSET_BYTES) throw unavailable;
   const mime = blob.type.split(';')[0].trim().toLowerCase();
   if (mime === 'image/svg+xml') {
     const safe = sanitizeSvgDataUrl(await blob.text());
@@ -93,8 +93,8 @@ async function inlineBlobUrl(src: string, allowPdf = false): Promise<string> {
 async function sanitizeInlinesForStorage(items: Inline[]): Promise<Inline[]> {
   const out: Inline[] = [];
   for (const item of items) {
-    if (item.t === 'formula-image' && item.src.startsWith('blob:')) {
-      out.push({ ...item, src: await inlineBlobUrl(item.src) });
+    if (item.t === 'formula-image' && isBuildAsset(item.src)) {
+      out.push({ ...item, src: await inlineBuildAsset(item.src) });
       continue;
     }
     if ('children' in item) {
@@ -112,8 +112,8 @@ async function sanitizeBlockForStorage(block: Block): Promise<Block> {
     case 'heading':
       return { ...block, children: await sanitizeInlinesForStorage(block.children) };
     case 'equation':
-      if (block.image?.startsWith('blob:')) {
-        return { ...block, image: await inlineBlobUrl(block.image) };
+      if (block.image && isBuildAsset(block.image)) {
+        return { ...block, image: await inlineBuildAsset(block.image) };
       }
       return block;
     case 'list': {
@@ -126,7 +126,7 @@ async function sanitizeBlockForStorage(block: Block): Promise<Block> {
     case 'figure': {
       const images: FigureImage[] = [];
       for (const image of block.images) {
-        const src = await inlineBlobUrl(image.src, image.mimeType === 'application/pdf');
+        const src = await inlineBuildAsset(image.src, image.mimeType === 'application/pdf');
         const caption = image.caption ? await sanitizeInlinesForStorage(image.caption) : undefined;
         images.push({ ...image, src, ...(caption ? { caption } : {}) });
       }
@@ -171,9 +171,9 @@ function hasAsset(doc: FullText, matches: (src: string) => boolean): boolean {
     || doc.notes.some(note => inlines(note.content));
 }
 
-/** Inlines transient `blob:` figure/formula assets into persistable data URLs while the blobs are alive. */
+/** Inlines a build's transient figure/formula URLs into persistable data URLs while they still load. */
 async function sanitizeDocumentForStorage(doc: FullText): Promise<FullText> {
-  if (!hasAsset(doc, src => src.startsWith('blob:'))) return doc;
+  if (!hasAsset(doc, isBuildAsset)) return doc;
   const title = doc.title ? await sanitizeBlockForStorage(doc.title) : undefined;
   return {
     ...doc,

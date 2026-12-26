@@ -151,6 +151,28 @@ test('the Mac outline keeps the chosen short section at the bottom until the rea
   await waitFor(() => assert.equal(view.result.current.current, 3));
 });
 
+test('an instant outline jump lays out the heading and the groups of blocks beside it, and only those, before it lands', async t => {
+  Object.assign(globalThis, { paperTokDesktop: {}, CSS: { escape: (id: string) => id } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); Reflect.deleteProperty(globalThis, 'CSS'); });
+  const scroll = document.body.appendChild(document.createElement('div'));
+  // A low window, which two groups of eight blocks reach past on each side.
+  Object.defineProperties(scroll, { clientHeight: { value: 256 }, scrollHeight: { value: 9000 } });
+  scroll.getBoundingClientRect = () => new window.DOMRect(0, 0, 720, 256);
+  const group = `<div class="ft-group">${'<p class="ft-p"></p>'.repeat(8)}</div>`;
+  scroll.innerHTML = `${group.repeat(5)}<h2 id="later" tabindex="-1"></h2>${group.repeat(5)}`;
+  const heading = scroll.querySelector<HTMLElement>('h2')!;
+  const near = () => [...scroll.children].flatMap((child, index) => child.hasAttribute('data-near') ? [index] : []);
+  let laidOut: number[] = [];
+  heading.getBoundingClientRect = () => new window.DOMRect(0, 4000 - scroll.scrollTop, 400, 40);
+  scroll.scrollTo = options => { laidOut = near(); if (typeof options === 'object') scroll.scrollTop = options.top ?? 0; };
+  const items = [{ title: 'Later', target: 'later', depth: 0 }];
+  const view = renderHook(() => useOutlineActive(items, scroll));
+  act(() => view.result.current.goTo('later'));
+  assert.deepEqual(laidOut, [3, 4, 5, 6, 7]);
+  assert.equal(scroll.scrollTop, 4000);
+  await waitFor(() => assert.deepEqual(near(), [], 'they are skipped again once out of view'));
+});
+
 test('a long desktop outline jump keeps focus on visible text and lands only after an uninterrupted trip', t => {
   const match = window.matchMedia;
   Object.assign(globalThis, { paperTokDesktop: {}, CSS: { escape: (id: string) => id } });

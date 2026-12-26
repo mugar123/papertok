@@ -15,12 +15,20 @@ mod preamble_macros;
 mod reader;
 #[path = "editor/reader-annotations.rs"]
 mod reader_annotations;
+#[path = "editor/reader-assets.rs"]
+pub(crate) mod reader_assets;
 #[path = "editor/reader-change.rs"]
 mod reader_change;
+#[path = "editor/reader-conversions.rs"]
+mod reader_conversions;
 #[path = "editor/reader-document.rs"]
 mod reader_document;
+#[path = "editor/reader-drawings.rs"]
+mod reader_drawings;
 #[path = "editor/reader-language.rs"]
 mod reader_language;
+#[path = "editor/reader-latex.rs"]
+mod reader_latex;
 #[path = "editor/reader-passages.rs"]
 mod reader_passages;
 #[path = "editor/reader-preflight.rs"]
@@ -251,6 +259,7 @@ fn change_account(uid: Option<String>, expected: Option<&str>) -> Result<()> {
         library::invalidate();
         reader_annotations::invalidate();
         reader_preflight::invalidate();
+        reader_assets::clear();
         previous
     };
     // An outgoing tool may still need ACTIVE while it gives up its editor lease.
@@ -914,7 +923,10 @@ pub(crate) fn build_project_with_session(
     let input = reader_input(&root, staged.path(), carried);
     let mut result = compile::build(staged.path(), &document, &|| false)?;
     lease.check()?;
-    let text = result.success.then(|| reader_text(input, &document));
+    let account = root.parent().ok_or("Missing account folder")?;
+    let text = result
+        .success
+        .then(|| reader_text(account, input, &document, &revision));
     let _guard = lease.lock()?;
     lease.commit(|| {
         if result.success {
@@ -984,15 +996,16 @@ fn reader_snapshot(root: &Path, staged: &Path) -> Result<source::Staging> {
     source::copy_folder(staged, snapshot.path())?;
     Ok(snapshot)
 }
-/// The Reader text of a successful build of `document`.
-fn reader_text(input: ReaderInput, document: &str) -> reader::Text {
+/// The Reader text of a successful build of `document`, whose captured source has `revision`.
+fn reader_text(account: &Path, input: ReaderInput, document: &str, revision: &str) -> reader::Text {
     match input {
         ReaderInput::Carried(passages) => reader::Text::Passages(passages),
         ReaderInput::Snapshot(snapshot) => reader::Text::Converted(
             snapshot
                 .map_err(reader_document::ConversionFailure::from)
                 .and_then(|snapshot| {
-                    reader_document::convert_detailed(snapshot.path(), document, &|| false)
+                    let snapshot = snapshot.path();
+                    reader_conversions::convert(account, snapshot, document, revision, &|| false)
                 }),
         ),
     }
@@ -1156,6 +1169,32 @@ mod session_tests {
     };
     pub(super) static ACCOUNTS: Mutex<()> = Mutex::new(());
 
+    /// A project folder, in an account folder that a test shares with no other: the account
+    /// keeps the conversions of its projects.
+    pub(super) struct Project {
+        folder: source::Staging,
+        _account: Option<source::Staging>,
+    }
+    impl Project {
+        pub(super) fn new() -> Self {
+            let account = source::Staging::new(&std::env::temp_dir()).unwrap();
+            Self {
+                folder: source::Staging::new(account.path()).unwrap(),
+                _account: Some(account),
+            }
+        }
+        /// The project in `account`, which stays when the project goes.
+        pub(super) fn within(account: &Path) -> Self {
+            Self {
+                folder: source::Staging::new(account).unwrap(),
+                _account: None,
+            }
+        }
+        pub(super) fn path(&self) -> &Path {
+            self.folder.path()
+        }
+    }
+
     #[test]
     fn a_saved_build_without_reader_text_answers_why() {
         let saved = |reader_error: Option<&str>| {
@@ -1188,7 +1227,7 @@ mod session_tests {
             );
             result
         };
-        let without_text = saved(Some("TeX4ht stopped at its time limit."));
+        let without_text = saved(Some(reader_document::LIMIT));
         assert_eq!(without_text.build_id, Some("a".repeat(64)));
         assert_eq!(
             without_text.built_at.as_deref(),
@@ -1197,7 +1236,7 @@ mod session_tests {
         assert_eq!(without_text.source_revision, Some("b".repeat(64)));
         assert_eq!(
             without_text.reader_error.as_deref(),
-            Some("TeX4ht stopped at its time limit.")
+            Some(reader_document::LIMIT)
         );
         assert!(saved(None).reader_error.is_none());
     }

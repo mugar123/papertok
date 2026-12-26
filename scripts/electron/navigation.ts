@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron';
+import { READER_ASSETS_URL } from '../../src/utils/reader-assets.ts';
 
 // Keep the existing desktop origin. The Worker already checks it on every request.
 export const origin = 'tauri://localhost';
@@ -20,6 +21,8 @@ export function replacedNavigation(error: unknown, page: Pick<WebContents, 'isLo
 export function browserLink(value: string): string | null {
   const url = URL.parse(value);
   if (!url || url.username || url.password) return null;
+  // A figure file of a converted build exists only on this computer.
+  if (url.href.startsWith(READER_ASSETS_URL)) return null;
   if (localPage(value, false)) {
     const publicUrl = new URL('https://papertok.app');
     publicUrl.pathname = url.pathname;

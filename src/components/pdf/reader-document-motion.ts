@@ -1,3 +1,4 @@
+import { ANCHOR_INSET, besideBlock, blocksIn, firstBelow } from './article-groups.ts';
 import { readerContent } from './reader-content.ts';
 import { EASE_OUT, MOTION_BASE_S, MOTION_FAST_S } from '../../utils/motion-curves.ts';
 import { afterFirstPaint } from '../../utils/start-on-first-frame.ts';
@@ -5,13 +6,6 @@ import type { FullText } from '../../utils/full-text.ts';
 
 const textOf = (element: HTMLElement) => (element.textContent ?? '').replace(/\s+/g, ' ').trim();
 const contentOf = (text: string, marks?: string[]) => marks ? [text, ...marks].join('\u0000') : text;
-const ANCHOR_INSET = 8;
-
-function blocks(root: HTMLElement) {
-  const all = [...root.querySelectorAll<HTMLElement>('[data-passage]')];
-  // In document order a parent's first nested passage is its immediate successor.
-  return all.filter((element, index) => !all[index + 1] || !element.contains(all[index + 1]));
-}
 
 function passageHeadings(all: HTMLElement[]) {
   const headings: { index: number; tag: string }[] = [];
@@ -19,17 +13,6 @@ function passageHeadings(all: HTMLElement[]) {
     if (/^h[1-6]$/.test(element.localName)) headings.push({ index, tag: element.localName });
   });
   return headings;
-}
-
-function firstBelow(all: HTMLElement[], top: number) {
-  let low = 0;
-  let high = all.length;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (all[middle].getBoundingClientRect().bottom <= top) low = middle + 1;
-    else high = middle;
-  }
-  return low;
 }
 
 export type ReaderDocumentSnapshot = {
@@ -89,7 +72,7 @@ export function captureReaderDocument(root: HTMLElement, measure = true): Reader
  */
 export function captureReaderPlace(root: HTMLElement, measure = true): () => ReaderDocumentSnapshot {
   const content = readerContent(root);
-  const all = blocks(content);
+  const all = blocksIn(content);
   const scrollTop = root.scrollTop;
   const top = measure && scrollTop > 0 ? root.getBoundingClientRect().top : 0;
   const index = measure && scrollTop > 0 ? firstBelow(all, top + ANCHOR_INSET) : -1;
@@ -182,20 +165,19 @@ type Seam = { host: HTMLElement; top: number };
 /** A passage that clips what overflows it (an equation) cannot draw a seam outside its own box. */
 const clips = (element: HTMLElement) => !['', 'visible'].includes(getComputedStyle(element).overflowY);
 
-/** The outermost boxes of two passages that do not hold each other: a caption's figure, an item's list. */
-function outerBoxes(upper: HTMLElement, lower: HTMLElement): [HTMLElement, HTMLElement] {
-  let above = upper;
-  while (above.parentElement && !above.parentElement.contains(lower)) above = above.parentElement;
-  let below = lower;
-  while (below.parentElement && !below.parentElement.contains(upper)) below = below.parentElement;
-  return [above, below];
+/** The outermost box of a passage that does not hold `other`: a caption's figure, an item's list. */
+function outerBox(passage: HTMLElement, other: HTMLElement) {
+  let box = passage;
+  while (box.parentElement && !box.parentElement.contains(other) && !box.parentElement.matches('.ft-group')) box = box.parentElement;
+  return box;
 }
 
 /** The boxes the article draws from one passage's outermost box to the next one's, both included. */
 function boxesFrom(upper: HTMLElement, lower: HTMLElement) {
-  const [above, below] = outerBoxes(upper, lower);
+  const above = outerBox(upper, lower);
+  const below = outerBox(lower, upper);
   const boxes = [above];
-  for (let box = above.nextElementSibling; box && box !== below; box = box.nextElementSibling) {
+  for (let box = besideBlock(above, 'nextElementSibling'); box && box !== below; box = besideBlock(box, 'nextElementSibling')) {
     if (box instanceof HTMLElement) boxes.push(box);
   }
   boxes.push(below);
@@ -213,7 +195,7 @@ function closedGap(content: HTMLElement, previous: HTMLElement | undefined, next
     return skip + 1 < boxes.length ? { above: boxes[skip], below: boxes[skip + 1] } : null;
   }
   for (let box: HTMLElement | null = next ?? previous ?? null; box && box !== content; box = box.parentElement) {
-    const beyond = next ? box.previousElementSibling : box.nextElementSibling;
+    const beyond = besideBlock(box, next ? 'previousElementSibling' : 'nextElementSibling');
     if (beyond instanceof HTMLElement) return next ? { above: beyond, below: box } : { above: box, below: beyond };
   }
   return null;
@@ -271,7 +253,7 @@ export function replaceReaderDocument(root: HTMLElement, before: ReaderDocumentS
     root.scrollTop = 0;
     if (transition === 'instant') return () => {};
   }
-  const all = blocks(readerContent(root));
+  const all = blocksIn(readerContent(root));
   if (before.top > 0 && before.index >= 0) restoreAnchor(root, all, before, comparison);
   if (transition === 'instant') return () => {};
   const { top, bottom } = root.getBoundingClientRect();

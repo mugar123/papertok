@@ -153,10 +153,12 @@ export interface EditorSourceState { rootFile: string; revision: string }
  */
 export interface EditorReaderPreflight { sourceRevision: string; convertible: boolean; reason?: EditorConversionRefusal | 'template_unsupported'; detail?: string }
 /**
- * A build's Reader text: its source converted to HTML, the published paper's source document with
- * accepted passages, or a complete Reader-native FullText document.
+ * A build's Reader text: its source converted to a FullText document whose figure files are served
+ * under `assetBase` (or to HTML with its files inside, in an older build), the published paper's
+ * source document with accepted passages, or a complete Reader-native FullText document.
  */
 export type EditorReaderDocument = EditorReaderBuild & (
+  | { fullText: unknown; assetBase: string }
   | { html: string; assets: { path: string; mimeType: string; base64: string }[] }
   | { passages: ReaderPassages }
   | { native: unknown }

@@ -1,0 +1,67 @@
+% Synthetic fixture: the table shapes papers use. Every number is invented.
+\documentclass{article}
+\usepackage{booktabs,multirow,tabularx,longtable,threeparttable,array}
+\newcommand{\best}[1]{\textbf{#1}}
+\newcolumntype{Y}{>{\centering\arraybackslash}X}
+\begin{document}
+\title{Tables}
+\maketitle
+
+\begin{table}[t]
+  \centering
+  \caption{Scores by model.}
+  \label{tab:scores}
+  \begin{tabular}{@{}l*{2}{cc}@{}}
+    \toprule
+    \multirow{2}{*}{Model} & \multicolumn{2}{c}{Small} & \multicolumn{2}{c}{Large} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+     & F1 & EM & F1 & EM \\
+    \midrule
+    Toy A & 61.0 & 52.3 & 70.1 & \best{60.2} \\
+    Toy B & \best{63.5} & 54.0 & 71.9 & 59.8 \\[2pt]
+    \multicolumn{5}{l}{\emph{Ablations}} \\
+    \addlinespace
+    Toy A \& B & 60 & 51 & 69 & 58 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table*}
+  \begin{threeparttable}
+  \caption{A wide table}
+  \begin{tabularx}{\textwidth}{|l|Y|}
+    \hline
+    Key & Value\tnote{1} \\
+    \hline
+    one & first line \newline second line \\
+    \hline
+  \end{tabularx}
+  \begin{tablenotes}
+    \item[1] An invented value.
+  \end{tablenotes}
+  \end{threeparttable}
+\end{table*}
+
+\begin{longtable}{lr}
+\caption{A long table.\label{tab:long}}\\
+\hline
+Name & Count \\
+\hline
+\endfirsthead
+\hline
+Name & Count (continued) \\
+\hline
+\endhead
+\hline
+\endfoot
+alpha & 1 \\
+beta & 2 \\
+\end{longtable}
+
+Tables~\ref{tab:scores} and~\ref{tab:long} are invented. A grid without a caption:
+
+\begin{tabular}{cc}
+1 & 2 \\
+3 & 4
+\end{tabular}
+\end{document}

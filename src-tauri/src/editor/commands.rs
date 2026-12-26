@@ -299,9 +299,13 @@ pub(crate) async fn editor_reader_document(
     run(move || {
         let _guard = lock()?;
         lease.check()?;
-        let result = reader::document(&root(&app, &uid, &paper_key)?, build_id.as_deref())?;
-        lease.check()?;
-        Ok(result)
+        let found = reader::document(&root(&app, &uid, &paper_key)?, build_id.as_deref())?;
+        // An account change empties the served folder, so none can come between.
+        lease.commit(|| {
+            found
+                .map(|document| document.serve(&app.data_dir))
+                .transpose()
+        })
     })
     .await
 }

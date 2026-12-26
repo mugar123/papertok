@@ -22,7 +22,7 @@ import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { useCopyNotice } from '../ui/use-copy-notice.ts';
 import { Button } from '../ui/button.tsx';
 import { ReaderLink } from './reader-link.tsx';
-import { holdPreviews, readerLinkAt, readerLinks, readerPlace, saveReaderPlace } from './reader-place.ts';
+import { holdPreviews, readerLinkAt, readerLinks, readerPlace, saveReaderPlace, scrollToPlace } from './reader-place.ts';
 import { authorDisplayName, authorExplorerPath } from '../../utils/explorer-paths.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { PaperEntityMenu } from '../feed/paper-entity-menu.tsx';
@@ -34,6 +34,7 @@ import { isPlaceholderAuthorName } from '../../services/paper-builder.ts';
 import { isPlaceholderPaperTitle } from '../../utils/paper-display-title.ts';
 import { hasUsableAIAbstract } from '../../utils/ai-explanation-access.ts';
 import { PaperByline } from './paper-byline.tsx';
+import { blockRuns, type BlockRun } from './article-groups.ts';
 import { anchor, ArticleSourceContext, landOn } from './article-places.ts';
 import { useScrollFrame } from './use-scroll-frame.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
@@ -835,30 +836,32 @@ function BlockView({ block, figureWidth, passage, passageHint, sourceUrl, readin
   }
 }
 
-/** How many of a paper's blocks, notes or references render as one unit. */
+/** How many of a paper's notes or references render as one unit, and of its blocks on the web. */
 const RUN = 32;
+const listRuns = (count: number): BlockRun[] =>
+  Array.from({ length: Math.ceil(count / RUN) }, (_, index) => ({ start: index * RUN, end: Math.min(count, (index + 1) * RUN) }));
 
 /** A run of a paper's blocks, rendered again only when the blocks it is given change. */
-const Run = memo(function Run({ items }: { items: ReactNode[] }) {
-  return items;
+const Run = memo(function Run({ items, height }: { items: ReactNode[]; height?: number }) {
+  return height ? <div className="ft-group" style={{ containIntrinsicBlockSize: `auto ${height}em` }}>{items}</div> : items;
 });
 
 /**
- * `items` in runs of `RUN`, made once per document, and `first(limit)`, the runs that hold its first
+ * `items` in `runs`, made once per document, and `first(limit)`, the runs that hold its first
  * `limit` items. A text mounted in parts (`renderLimit`, reader-document.tsx) renders at each part only
  * the runs that part reaches (the one it started in, which was cut, and those it fills): the runs
  * before them are the same elements, which React does not render again. Rendered as one list cut at
  * `limit`, every part went over every block mounted before it.
  */
-function runs(items: ReactNode[]) {
-  const whole: ReactNode[] = [];
-  for (let start = 0; start < items.length; start += RUN) whole.push(<Run key={start} items={items.slice(start, start + RUN)} />);
+function inRuns(items: ReactNode[], runs = listRuns(items.length)) {
+  const run = ({ start, end, height }: BlockRun, limit = end) => <Run key={start} items={items.slice(start, limit)} height={height} />;
+  const whole = runs.map(each => run(each));
   return {
     first(limit: number) {
-      if (limit >= items.length) return whole;
-      const full = Math.floor(limit / RUN);
-      const start = full * RUN;
-      return limit > start ? [...whole.slice(0, full), <Run key={start} items={items.slice(start, limit)} />] : whole.slice(0, full);
+      const full = runs.findIndex(({ end }) => end > limit);
+      if (full < 0) return whole;
+      const cut = runs[full];
+      return limit > cut.start ? [...whole.slice(0, full), run(cut, limit)] : whole.slice(0, full);
     },
   };
 }
@@ -925,7 +928,7 @@ export default memo(function FullTextArticle({ doc, paper, showAbstract = true, 
     const root = article.current;
     const scroll = root?.closest('.ft-scroll');
     if (!root || !scroll || !place || root.closest('[data-reader-staged]')) return undefined;
-    scroll.scrollTop = place.top;
+    scrollToPlace(scroll, place);
     readerLinkAt(root, place)?.focus({ preventScroll: true });
     return holdPreviews(root);
   }, [desktop, paper.id]);
@@ -1093,14 +1096,15 @@ export default memo(function FullTextArticle({ doc, paper, showAbstract = true, 
       <div lang={doc.lang}>{doc.abstract.map((block, index) => <BlockView key={index} block={block} figureWidth={figureWidth} passage={abstractPassage(doc, index)} passageHint={passageHint} sourceUrl={doc.sourceUrl} readingIssues={doc.readingIssues} onViewPdf={onViewPdf} />)}</div>
     </section>
   ), [doc, showAbstract, figureWidth, passageHint, onViewPdf]);
-  const bodyBlocks = useMemo(() => runs(doc.body.map((block, index) => <BlockView key={index} block={block} figureWidth={figureWidth} passage={bodyPassage(doc, index)} passageHint={passageHint} sourceUrl={doc.sourceUrl} readingIssues={doc.readingIssues} onViewPdf={onViewPdf} />)), [doc, figureWidth, passageHint, onViewPdf]);
-  const notes = useMemo(() => runs(doc.notes.map(note => (
+  const bodyRuns = useMemo(() => desktop ? blockRuns(doc.body) : undefined, [desktop, doc]);
+  const bodyBlocks = useMemo(() => inRuns(doc.body.map((block, index) => <BlockView key={index} block={block} figureWidth={figureWidth} passage={bodyPassage(doc, index)} passageHint={passageHint} sourceUrl={doc.sourceUrl} readingIssues={doc.readingIssues} onViewPdf={onViewPdf} />), bodyRuns), [doc, bodyRuns, figureWidth, passageHint, onViewPdf]);
+  const notes = useMemo(() => inRuns(doc.notes.map(note => (
     <li key={note.id} id={anchor(note.id, doc)} tabIndex={-1}>
       <span className="ft-ref-meta">{note.label}</span>
       <span><Inlines content={note.content} /></span>
     </li>
   ))), [doc]);
-  const referenceItems = useMemo(() => runs(doc.references.map(reference => (
+  const referenceItems = useMemo(() => inRuns(doc.references.map(reference => (
     <li key={reference.id} id={anchor(reference.id, doc)} tabIndex={-1}>
       <ReferenceEntry reference={reference} />
     </li>

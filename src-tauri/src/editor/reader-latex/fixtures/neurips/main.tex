@@ -1,0 +1,112 @@
+% Synthetic fixture: a NeurIPS-style article. Its method and numbers are invented.
+\documentclass{article}
+\usepackage[final]{neurips_2024}
+\usepackage[utf8]{inputenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{subcaption}
+\usepackage[capitalize]{cleveref}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{enumitem}
+
+\newcommand{\ours}{\textsc{ToyNet}\xspace}
+\newcommand{\R}{\mathbb{R}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\title{ToyNet: An Invented Network\\ for Placeholder Tasks}
+
+\author{%
+  Eva Example\thanks{Equal contribution.} \\
+  Example University\\
+  \texttt{eva@example.org} \\
+  \And
+  Felix Sample \\
+  Sample Institute \\
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+  We present \ours, which is \textbf{2$\times$} faster than an invented baseline.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Networks are large~\citep{vaswani2017}; \citet{he2016} made them deep.
+Our contributions are:
+\begin{itemize}[leftmargin=*]
+  \item A method, \ours, described in \cref{sec:method}.
+  \item An experiment with two parts:
+  \begin{enumerate}
+    \item speed;
+    \item accuracy.
+  \end{enumerate}
+\end{itemize}
+
+\section{Method}
+\label{sec:method}
+Given $x \in \R^d$, we solve
+\begin{equation}
+  \label{eq:loss}
+  \hat{\theta} = \argmin_{\theta} \; \mathcal{L}(\theta; x) .
+\end{equation}
+\Cref{eq:loss} is minimised by \cref{alg:train}, and \cref{fig:results,tab:results} show the results.
+
+\paragraph{Cost.} Each step costs \$0.10 and 5\% of the budget.
+
+\begin{algorithm}
+  \caption{Training}
+  \label{alg:train}
+  \begin{algorithmic}
+    \STATE Initialise $\theta$
+    \FOR{$t = 1$ to $T$}
+      \STATE $\theta \leftarrow \theta - \eta \nabla \mathcal{L}$
+    \ENDFOR
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[b]{0.45\textwidth}
+    \includegraphics[width=\textwidth]{plots/speed.pdf}
+    \caption{Speed.}
+    \label{fig:speed}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.45\textwidth}
+    \includegraphics[width=\textwidth]{plots/accuracy.png}
+    \caption{Accuracy.}
+    \label{fig:accuracy}
+  \end{subfigure}
+  \caption{Results of \ours.}
+  \label{fig:results}
+\end{figure}
+
+\begin{table}
+  \caption{Accuracy by task.}
+  \label{tab:results}
+  \centering
+  \begin{tabular}{@{}lr@{}}
+    \toprule
+    Method & Accuracy \\
+    \midrule
+    Baseline & 71.2 \\
+    \ours & \textbf{74.9} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+As \cref{fig:accuracy} shows, accuracy improves.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\appendix
+\section{Proofs}
+\label{app:proofs}
+\Cref{app:proofs} holds the proofs.
+\end{document}

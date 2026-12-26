@@ -1,0 +1,35 @@
+% Synthetic fixture: figures drawn in code. Their data is invented.
+\documentclass{article}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{brand}{RGB}{10,20,30}
+\tikzset{box/.style={draw, fill=brand}}
+\newcommand{\nodename}{Start}
+\begin{document}
+\title{Drawings}
+\maketitle
+\begin{figure}
+  \centering
+  \begin{tikzpicture}[node distance=2cm]
+    \node[box] (a) {\nodename}; % the first node
+    \node[box, right=of a] (b) {End};
+    \draw[-{Stealth}] (a) -- (b);
+  \end{tikzpicture}
+  \caption{A flow chart.}
+  \label{fig:flow}
+\end{figure}
+
+\begin{figure}
+  \begin{tikzpicture}
+    \begin{axis}[xlabel=$x$, ylabel=$y$]
+      \addplot coordinates {(0,0) (1,1) (2,4)};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{A parabola.}
+  \label{fig:axis}
+\end{figure}
+
+Figure~\ref{fig:axis} follows Figure~\ref{fig:flow}.
+\end{document}

@@ -1,21 +1,13 @@
 //! Finds the TeX programs and starts them on source that nobody reviewed.
 use super::*;
-use std::process::Command;
+use std::{
+    process::{Command, Stdio},
+    time::Instant,
+};
 
-/// What to install, in the messages that ask for it.
-#[cfg(target_os = "macos")]
-macro_rules! tex_distribution {
-    () => {
-        "MacTeX"
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! tex_distribution {
-    () => {
-        "TeX Live"
-    };
-}
-pub(super) use tex_distribution;
+/// What `run` lets a program leave in its staging folder, and write to its output.
+const OUTPUT_LIMIT: u64 = 192 * 1024 * 1024;
+const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
 const TEXBIN: &str = "/Library/TeX/texbin";
@@ -60,27 +52,34 @@ pub(super) fn locate(name: &str) -> PathBuf {
         .unwrap_or_else(|| name.into())
 }
 
-/// The profile compares real paths. TeX4ht uses raw filesystem writes for DVI specials, so
-/// TeX's openout_any alone does not confine it.
+/// The profile compares real paths. It confines every program, whatever each one's own
+/// settings, such as TeX's openout_any, let it write.
 #[cfg(target_os = "macos")]
 const SANDBOX: &str = r#"(version 1)
 (deny default)
 (allow process* sysctl-read mach-lookup)
 (allow file-read-metadata)
-(allow file-read* (literal "/") (subpath "/System") (subpath "/Library/TeX") (subpath "/usr") (subpath "/bin") (subpath "/private/etc") (subpath "/dev") (subpath (param "STAGING")))
+(allow file-read* (literal "/") (subpath "/System") (subpath "/Library/TeX") (subpath "/usr") (subpath "/bin") (subpath "/private/etc") (subpath "/dev") (subpath (param "STAGING")) (subpath (param "SOURCE")))
 (allow file-write* (subpath (param "STAGING")) (literal "/dev/null"))
 "#;
 
-/// `program` under the `SANDBOX` profile, which confines writes to `staging`, so `staging`
-/// must be canonical. Its environment holds only a search path; the caller adds the
-/// arguments, working directory, variables and stdio.
-#[cfg(target_os = "macos")]
+/// `program` confined to `staging`. Its environment holds only a search path; the caller adds
+/// the arguments, working directory, variables and stdio.
 pub(super) fn command(staging: &Path, program: &Path) -> Command {
+    command_reading(staging, staging, program)
+}
+
+/// `command` that also lets the program read `source`. The `SANDBOX` profile confines writes
+/// to `staging`. Both must be canonical.
+#[cfg(target_os = "macos")]
+fn command_reading(staging: &Path, source: &Path, program: &Path) -> Command {
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
         .args([
             "-D",
             &format!("STAGING={}", staging.display()),
+            "-D",
+            &format!("SOURCE={}", source.display()),
             "-p",
             SANDBOX,
         ])
@@ -92,10 +91,9 @@ pub(super) fn command(staging: &Path, program: &Path) -> Command {
 
 /// `program` with an environment that holds only a search path and what Windows programs
 /// need to start. Nothing but the program itself confines its writes: TeX does with
-/// openout_any, dvips with -R2 and Ghostscript with -dSAFER. TeX4ht does not, so what it
-/// reads goes through `check_specials` first.
+/// openout_any and Ghostscript with -dSAFER.
 #[cfg(not(target_os = "macos"))]
-pub(super) fn command(_staging: &Path, program: &Path) -> Command {
+fn command_reading(_staging: &Path, _source: &Path, program: &Path) -> Command {
     let mut folders: Vec<PathBuf> = program.parent().map(Into::into).into_iter().collect();
     if cfg!(windows) {
         if let Some(system) = std::env::var_os("SystemRoot").map(PathBuf::from) {
@@ -135,155 +133,155 @@ pub(super) fn tex_search(folder: &Path) -> Result<String> {
     Ok(format!("{}{separator}", tex_path(folder)?))
 }
 
-const UNSAFE_SPECIAL: &str = "The source asks TeX4ht for a file outside this conversion or for another program, so it was not converted to reader text.";
-
-/// Refuses a DVI file whose specials make TeX4ht open a file outside its working folder, run
-/// a program, or read a name longer than the 255 bytes it reserves. TeX4ht obeys all three
-/// and a paper's source can write any special.
-pub(super) fn check_specials(dvi: &[u8]) -> Result<()> {
-    let damaged = "The converted document could not be checked before its last step.";
-    let mut at = 0;
-    while let Some(&operation) = dvi.get(at) {
-        let number = |from: usize, bytes: usize| -> Option<usize> {
-            let digits = dvi.get(from..from + bytes)?;
-            Some(
-                digits
-                    .iter()
-                    .fold(0, |total, digit| total << 8 | usize::from(*digit)),
-            )
-        };
-        let next = at + 1;
-        // The operations of a DVI file and the bytes of their operands.
-        let operands = match operation {
-            0..=127 | 138 | 140..=142 | 147 | 152 | 161 | 166 | 171..=234 => 0,
-            128..=131 => usize::from(operation - 127),
-            132 | 137 => 8,
-            133..=136 => usize::from(operation - 132),
-            139 => 44,
-            143..=146 => usize::from(operation - 142),
-            148..=151 => usize::from(operation - 147),
-            153..=156 => usize::from(operation - 152),
-            157..=160 => usize::from(operation - 156),
-            162..=165 => usize::from(operation - 161),
-            167..=170 => usize::from(operation - 166),
-            235..=238 => usize::from(operation - 234),
-            239..=242 => {
-                let bytes = usize::from(operation - 238);
-                let length = number(next, bytes).ok_or(damaged)?;
-                let from = next + bytes;
-                let special = from
-                    .checked_add(length)
-                    .and_then(|to| dvi.get(from..to))
-                    .ok_or(damaged)?;
-                if !allowed(special) {
-                    return Err(UNSAFE_SPECIAL.into());
-                }
-                bytes + length
-            }
-            243..=246 => {
-                let bytes = usize::from(operation - 242) + 12;
-                let area = number(next + bytes, 1).ok_or(damaged)?;
-                let name = number(next + bytes + 1, 1).ok_or(damaged)?;
-                bytes + 2 + area + name
-            }
-            247 => 14 + number(next + 13, 1).ok_or(damaged)?,
-            // Only the page index follows the postamble.
-            248 => return Ok(()),
-            249..=255 => return Err(damaged.into()),
-        };
-        at = next + operands;
-    }
-    Err(damaged.into())
+/// Why a program that `run` started did not finish.
+pub(super) enum RunFailure {
+    Start,
+    Limit,
+    Exit,
+    Cancelled,
 }
 
-fn allowed(special: &[u8]) -> bool {
-    let Some((head, rest)) = special.split_at_checked(4) else {
-        return true;
-    };
-    if !head.eq_ignore_ascii_case(b"t4ht") {
-        return true;
-    }
-    // A name in the working folder; an empty one goes back to the previous file.
-    let local = |name: &[u8]| {
-        name.len() < 256
-            && !name.starts_with(b".")
-            && name
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
-    };
-    match rest {
-        [b'>', name @ ..] | [b'*', b'<' | b'>', name @ ..] => local(name),
-        [b'*', b'!', ..] => false,
-        _ => true,
+/// Runs a TeX program by its name, as `locate` finds and `command_reading` confines it.
+/// `stop` is consulted while it runs; when it returns true the program is killed.
+pub(super) fn run(
+    staging: &Path,
+    work: &Path,
+    source: &Path,
+    name: &str,
+    arguments: &[String],
+    started: Instant,
+    stop: &dyn Fn() -> bool,
+) -> std::result::Result<(), RunFailure> {
+    let logfile = staging.join("conversion-output.txt");
+    let log = fs::File::create(&logfile).map_err(|_| RunFailure::Start)?;
+    let search = tex_search(source).map_err(|_| RunFailure::Start)?;
+    let output = tex_path(work).map_err(|_| RunFailure::Start)?;
+    let mut command = command_reading(staging, source, &locate(name));
+    temporary_files(&mut command, staging);
+    let mut child = command
+        .args(arguments)
+        .current_dir(work)
+        .env("HOME", staging.join("home"))
+        .env("openin_any", "p")
+        .env("openout_any", "p")
+        .env("TEXMFOUTPUT", output)
+        .env("TEXMFVAR", staging.join("home/texmf-var"))
+        .env("TEXINPUTS", &search)
+        .env("BIBINPUTS", &search)
+        .env("BSTINPUTS", &search)
+        .env("MKTEXPK", "0")
+        .env("MKTEXTFM", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log.try_clone().map_err(|_| RunFailure::Start)?))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(|_| RunFailure::Start)?;
+    loop {
+        let status = child.try_wait().map_err(|_| RunFailure::Start)?;
+        let mut size = 0u64;
+        let mut count = 0usize;
+        // The program deletes files of its own meanwhile: one that is gone weighs nothing.
+        let gone = |error: &walkdir::Error| {
+            let error = error.io_error();
+            error.is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        let bounded = walkdir::WalkDir::new(staging).into_iter().all(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return gone(&error),
+            };
+            count += 1;
+            size = size.saturating_add(match entry.metadata() {
+                Ok(file) => file.len(),
+                Err(error) if gone(&error) => 0,
+                Err(_) => OUTPUT_LIMIT,
+            });
+            !entry.file_type().is_symlink() && count <= 2 * FILE_LIMIT && size <= OUTPUT_LIMIT
+        });
+        if !bounded
+            || started.elapsed() > Duration::from_secs(90)
+            || fs::metadata(&logfile).is_ok_and(|m| m.len() > LOG_LIMIT)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunFailure::Limit);
+        }
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunFailure::Cancelled);
+        }
+        if let Some(status) = status {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(RunFailure::Exit);
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
-    fn dvi(special: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![247, 2];
-        bytes.extend([0; 12]);
-        bytes.extend([3, b'T', b'e', b'X']);
-        bytes.push(139);
-        bytes.extend([0; 44]);
-        // A font definition and a letter, whose operands must not read as operations.
-        bytes.extend([243, 239, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
-        bytes.extend(b"cmr1");
-        bytes.extend([171, b'A']);
-        if let Ok(length) = u8::try_from(special.len()) {
-            bytes.extend([239, length]);
-        } else {
-            bytes.push(242);
-            bytes.extend(u32::try_from(special.len()).unwrap().to_be_bytes());
-        }
-        bytes.extend(special);
-        bytes.extend([140, 248, 0, 0]);
-        bytes
+    #[test]
+    fn a_program_may_delete_its_own_files_while_they_are_measured() {
+        let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let staging = platform::canonicalize(staged.path()).unwrap();
+        let shell = |script: &str| {
+            let arguments = ["/bin/sh", "-c", script].map(String::from);
+            let started = Instant::now();
+            run(
+                &staging,
+                &staging,
+                &staging,
+                "env",
+                &arguments,
+                started,
+                &|| false,
+            )
+        };
+        let churn = "for i in $(seq 40); do seq -f 'file-%g' 300 | xargs touch; rm file-*; done";
+        assert!(shell(churn).is_ok());
+        let endless = "yes this fills the output";
+        assert!(matches!(shell(endless), Err(RunFailure::Limit)));
     }
 
     #[test]
-    fn tex4ht_only_opens_files_of_the_conversion() {
-        for special in [
-            "t4ht>papertok-1f2e.html",
-            "t4ht>",
-            "t4ht<papertok-1f2e.html",
-            "t4ht*>papertok-1f2e.html",
-            "t4ht=<a href=\"https://example.org/x\">",
-            "t4ht",
-            "ps: /anything",
-        ] {
-            assert_eq!(
-                check_specials(&dvi(special.as_bytes())),
-                Ok(()),
-                "{special}"
-            );
-        }
-        for special in [
-            "t4ht>/home/ada/.bashrc",
-            "T4HT>../escaped.html",
-            "t4ht>.hidden",
-            r"t4ht>C:\Users\Ada\startup.bat",
-            "t4ht>C:startup.bat",
-            "t4ht*</etc/passwd",
-            "t4ht*!touch ran",
-            &format!("t4ht*<{}", "a".repeat(256)),
-        ] {
-            assert_eq!(
-                check_specials(&dvi(special.as_bytes())),
-                Err(UNSAFE_SPECIAL.into()),
-                "{special}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_document_that_ends_early_is_not_trusted() {
-        let whole = dvi(b"t4ht>papertok.html");
-        let end = whole.len() - 3;
-        for cut in [0, 20, end - 5, end] {
-            assert!(check_specials(&whole[..cut]).is_err(), "{cut}");
-        }
+    fn sandbox_confines_writes_to_staging() {
+        let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let outside = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let staging = platform::canonicalize(staged.path()).unwrap();
+        let write = |target: &Path| {
+            command(&staging, Path::new("/bin/sh"))
+                .args(["-c", "echo x > \"$1\"", "sh"])
+                .arg(target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+        };
+        let escaped = outside.path().join("out.txt");
+        assert!(!write(&escaped).success());
+        assert!(!escaped.exists());
+        let inside = staging.join("in.txt");
+        assert!(write(&inside).success());
+        assert_eq!(fs::read_to_string(&inside).unwrap(), "x\n");
+        // A source to read is not one to write.
+        let source = platform::canonicalize(outside.path()).unwrap();
+        let read_only = source.join("source.txt");
+        fs::write(&read_only, "source\n").unwrap();
+        let run = |command: &mut Command| {
+            let command = command.args(["-c", "cat \"$1\" && echo x > \"$1\"", "sh"]);
+            command.arg(&read_only).output().unwrap()
+        };
+        let shell = Path::new("/bin/sh");
+        assert_eq!(run(&mut command(&staging, shell)).stdout, b"");
+        let output = run(&mut command_reading(&staging, &source, shell));
+        assert_eq!(output.stdout, b"source\n");
+        assert!(!output.status.success());
+        assert_eq!(fs::read_to_string(&read_only).unwrap(), "source\n");
     }
 }
