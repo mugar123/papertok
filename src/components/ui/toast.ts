@@ -236,8 +236,8 @@ let copyNoticeId: ReturnType<typeof toast.success> | undefined;
 export function confirmCopy(title = 'Text copied') {
   const front = toast.getToasts().at(-1);
   if (copyNoticeId !== undefined && (front?.id !== copyNoticeId || !('title' in front) || front.title !== title)) {
-    // Sonner updates an existing notice in place, even when another notice covers it.
-    toast.dismiss(copyNoticeId);
+    // Keep earlier copy notices in the stack so hover expands previous
+    // notifications; only renew in place when the same copy is already front.
     copyNoticeId = undefined;
   }
   const id = toast.success(title, {

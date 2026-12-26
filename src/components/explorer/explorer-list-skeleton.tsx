@@ -1,9 +1,15 @@
 import { useState, type Ref } from 'react';
 
 /** A row of the papers list before it has any words in it (entity-explorer.css, "Skeleton loading"). */
-function ExplorerSkeletonRow({ opening }: { opening?: boolean }) {
+function ExplorerSkeletonRow({ opening, leaving, step }: { opening?: boolean; leaving?: boolean; step?: number }) {
   return (
-    <div className="list-row ex-skel-row" data-opening={opening || undefined} aria-hidden="true">
+    <div
+      className="list-row ex-skel-row"
+      data-opening={opening || undefined}
+      data-leaving={leaving ? '' : undefined}
+      style={step !== undefined ? { '--step': step } : undefined}
+      aria-hidden="true"
+    >
       <div className="ex-skel ex-skel-kicker"></div>
       <div className="ex-skel ex-skel-title"></div>
       <div className="ex-skel ex-skel-title"></div>
@@ -14,11 +20,14 @@ function ExplorerSkeletonRow({ opening }: { opening?: boolean }) {
 
 /**
  * The papers list while its first page loads. Rows drawn with the page's own skeleton (`opening`)
- * stay when the header lands, and keep their turn in its shimmer.
+ * stay when the header lands, and keep their turn in its shimmer. On macOS, the same rows stay
+ * mounted with `leaving` while they dissolve over the papers that replace them.
  */
-export function ExplorerSkeletonRows({ opening }: { opening?: boolean }) {
+export function ExplorerSkeletonRows({ opening, leaving = false, count = 5 }: { opening?: boolean; leaving?: boolean; count?: number }) {
   const [drawnWithPage] = useState(opening);
-  return [1, 2, 3, 4, 5].map(n => <ExplorerSkeletonRow key={n} opening={drawnWithPage} />);
+  return [0, 1, 2, 3, 4].slice(0, count).map(step => (
+    <ExplorerSkeletonRow key={step} opening={drawnWithPage} leaving={leaving} step={step} />
+  ));
 }
 
 /** A card of the authors list before it has any words in it. */

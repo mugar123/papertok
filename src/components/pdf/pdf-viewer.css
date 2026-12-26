@@ -60,17 +60,17 @@ html:has(.pdf-overlay[data-shell][data-open]) {
    document until the closing animation has finished, and only then tells
    app.tsx to unmount the viewer. The paper arrives and leaves as a detail
    page does, on the same keyframes and clocks as `enter` and `leave` in
-   page-transition.css (280ms in, 240ms out). */
+   page-transition.css (220ms in, 180ms out). */
 .pdf-overlay[data-open] {
   animation:
-    pageEnterTravel 280ms var(--ease-out-cubic) both,
-    pageCover calc(280ms * 0.36) linear both;
+    pageEnterTravel var(--page-enter-ms) var(--ease-out-cubic) both,
+    pageCover calc(var(--page-enter-ms) * 0.36) linear both;
 }
 
 .pdf-overlay[data-closed] {
   animation:
-    pageLeaveTravel 240ms var(--ease-out-cubic) both,
-    pageFadeOut calc(240ms * 0.45) linear both;
+    pageLeaveTravel var(--page-leave-ms) var(--ease-out-cubic) both,
+    pageFadeOut calc(var(--page-leave-ms) * 0.45) linear both;
   pointer-events: none;
 }
 

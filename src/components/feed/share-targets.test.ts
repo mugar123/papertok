@@ -3,9 +3,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { toast } from 'sonner';
 import { forgetAccountToasts } from '../ui/toast.ts';
-import { copyLink } from './share-targets.ts';
+import { copyLink, INSTAGRAM_NOTE } from './share-targets.ts';
 
 const link = { url: 'https://papertok.app/paper/2611.00024', method: 'clipboard', message: 'Link copied' };
+
+test('distinct share copies stay stacked so hover can expand earlier copy notices', async t => {
+  t.after(() => {
+    toast.dismiss();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
+
+  await copyLink(link);
+  await copyLink({ ...link, method: 'instagram', message: INSTAGRAM_NOTE });
+  assert.deepEqual(
+    toast.getToasts().map(item => 'title' in item && item.title),
+    ['Link copied', INSTAGRAM_NOTE],
+  );
+});
 
 test('a failed share stays dismissible until a new copy replaces it', async t => {
   t.after(() => {

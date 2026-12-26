@@ -4,13 +4,16 @@ import { after, afterEach, before, test } from 'node:test';
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadNotificationDialog } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
+import { forgetFollowAttempts, toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
+import { confirmCopy, forgetAccountToasts } from './toast.ts';
 
 let app: Awaited<ReturnType<typeof loadNotificationDialog>>;
 before(async () => { app = await loadNotificationDialog(); });
 after(async () => app.close());
-afterEach(() => { cleanup(); toast.dismiss(); });
+afterEach(() => { cleanup(); toast.dismiss(); forgetFollowAttempts(); });
 
 async function notifyInDialog() {
   const { Dialog, DialogContent, DialogTitle, ThemeContext, Toaster, toastError } = app;
@@ -106,4 +109,134 @@ test('a desktop notification returns focus as its action starts leaving, before 
   } finally {
     t.mock.timers.reset();
   }
+});
+
+test('desktop Toaster keeps one fixed top-right offset across Explorer, Feed, Reader and dialog states', async t => {
+  const { ThemeContext, Toaster } = app;
+  mockDesktop(() => {});
+  document.documentElement.dataset.platform = 'macos';
+  document.documentElement.dataset.shell = 'sidebar';
+  t.after(() => {
+    delete document.documentElement.dataset.platform;
+    delete document.documentElement.dataset.shell;
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+  });
+  const modules = await startAppModules();
+  t.after(() => modules.close());
+  const sheets = await Promise.all([
+    '/src/styles/variables.css?inline',
+    '/src/components/layout/desktop-sidebar.css?inline',
+    '/src/components/ui/sonner.css?inline',
+    '/src/components/feed/about-paper-dialog.css?inline',
+    '/src/components/settings/following-settings-page.css?inline',
+  ].map(path => modules.load<{ default: string }>(path)));
+  const style = document.createElement('style');
+  style.textContent = sheets.map(sheet => sheet.default).join('\n');
+  document.head.append(style);
+  t.after(() => style.remove());
+  const views = [
+    createElement('div', { className: 'explorer-container' }, createElement('div', { className: 'ehc-actions' })),
+    createElement('div', { className: 'dpc' }),
+    createElement('div', { className: 'public-paper-page--app' }, createElement('div', { className: 'dpc' })),
+    createElement('div', { className: 'navbar-reader-slot' }, createElement('div', { className: 'pdf-topbar' })),
+    createElement('div', { className: 'pdf-stage', 'data-covered': 'source' }),
+    createElement('div', { className: 'pc-record', 'data-open': '' }),
+    createElement('div', { className: 'following-dialog' }),
+  ];
+  const tree = (view: ReturnType<typeof createElement>) => createElement(
+    ThemeContext.Provider, { value: { theme: 'dark' } },
+    createElement(Toaster),
+    view,
+  );
+  const rendered = render(tree(views[0]));
+  act(() => { toast.success('Unfollowed Gang Li'); });
+  const notices = within(screen.getByRole('region', { name: /Notifications/ }));
+  await notices.findByText('Unfollowed Gang Li');
+  const expectedTop = 'calc(max(var(--title-height), var(--inset-top)) + var(--space-2))';
+  for (const view of views) {
+    rendered.rerender(tree(view));
+    const stack = notices.getByRole('list');
+    const computed = window.getComputedStyle(stack);
+    assert.equal(stack.getAttribute('data-x-position'), 'right');
+    assert.equal(stack.getAttribute('data-y-position'), 'top');
+    assert.equal(stack.style.getPropertyValue('--offset-top'), expectedTop);
+    assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), expectedTop);
+    assert.equal(stack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
+    assert.equal(computed.top, '48px');
+  }
+});
+
+test('web Toaster keeps the navbar top-right offset', async () => {
+  const { ThemeContext, Toaster } = app;
+  render(createElement(ThemeContext.Provider, { value: { theme: 'light' } }, createElement(Toaster)));
+  act(() => { toast.success('Saved to Read later'); });
+  const notices = within(screen.getByRole('region', { name: /Notifications/ }));
+  await notices.findByText('Saved to Read later');
+  const stack = notices.getByRole('list');
+  assert.equal(stack.style.getPropertyValue('--offset-top'), 'calc(var(--nav-total) + var(--space-2))');
+  assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), 'calc(var(--nav-total) + var(--space-2))');
+  assert.equal(stack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
+});
+
+test('hovering a desktop follow/unfollow stack expands previous notifications and computes stack height', async t => {
+  const { ThemeContext, Toaster } = app;
+  mockDesktop(() => {});
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  forgetAccountToasts('reader');
+  t.mock.method(HTMLElement.prototype, 'offsetHeight', function (this: HTMLElement) {
+    return this.matches('[data-sonner-toast]') ? 36 : 0;
+  }, { getter: true });
+  render(createElement(ThemeContext.Provider, { value: { theme: 'dark' } }, createElement(Toaster)));
+  const author = { type: 'author', id: 'A202', name: 'Gang Li' } as const;
+  await act(async () => {
+    await toggleFollowWithNotice({
+      isFollowing: () => false, isFollowPending: () => false, toggleFollow: async () => true,
+    }, author);
+    await toggleFollowWithNotice({
+      isFollowing: () => true, isFollowPending: () => false, toggleFollow: async () => false,
+    }, author);
+  });
+  const notices = within(screen.getByRole('region', { name: /Notifications/ }));
+  const newest = (await notices.findByText('Unfollowed Gang Li')).closest('li')!;
+  const previous = (await notices.findByText('Following Gang Li')).closest('li')!;
+  const stack = notices.getByRole('list');
+  assert.equal(newest.dataset.front, 'true');
+  assert.equal(previous.dataset.front, 'false');
+  assert.equal(newest.dataset.expanded, 'false');
+  assert.equal(previous.dataset.expanded, 'false');
+
+  fireEvent.mouseEnter(stack);
+  await waitFor(() => {
+    assert.equal(newest.dataset.expanded, 'true');
+    assert.equal(previous.dataset.expanded, 'true');
+  });
+  await waitFor(() => {
+    assert.ok(Number.parseFloat(stack.style.getPropertyValue('--stack-height')) >= 36);
+  });
+
+  fireEvent.mouseLeave(stack);
+  await waitFor(() => {
+    assert.equal(newest.dataset.expanded, 'false');
+    assert.equal(previous.dataset.expanded, 'false');
+  });
+});
+
+test('hovering stacked copy confirmations expands earlier distinct copies', async t => {
+  const { ThemeContext, Toaster } = app;
+  mockDesktop(() => {});
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  render(createElement(ThemeContext.Provider, { value: { theme: 'light' } }, createElement(Toaster)));
+  act(() => {
+    confirmCopy('DOI copied');
+    confirmCopy('Link copied');
+  });
+  const notices = within(screen.getByRole('region', { name: /Notifications/ }));
+  const latest = (await notices.findByText('Link copied')).closest('li')!;
+  const earlier = (await notices.findByText('DOI copied')).closest('li')!;
+  const stack = notices.getByRole('list');
+  fireEvent.mouseEnter(stack);
+  await waitFor(() => {
+    assert.equal(latest.dataset.expanded, 'true');
+    assert.equal(earlier.dataset.expanded, 'true');
+  });
 });

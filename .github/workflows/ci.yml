@@ -113,24 +113,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      # Nothing here launches Electron, so its binary stays out of the job.
-      - name: Install dependencies
-        run: npm ci
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-
-      - name: Desktop tests
-        run: node --test "scripts/electron/*.test.ts" "worker/desktop-releases.test.ts"
-
-      - name: Desktop script types
-        run: npx tsc --noEmit -p tsconfig.node.json
-
+      # The check job runs the desktop tests and checks tsconfig.node.json.
+      # The native module needs only Rust and the system libraries below.
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 

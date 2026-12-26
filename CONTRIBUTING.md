@@ -214,8 +214,10 @@ synthetic protocol and OT tests cannot establish live service compatibility.
 Application code in `src/`, `worker/`, `proxy/` and `tests/` uses TypeScript.
 Every configuration enables `strict: true`, `allowJs: false` and
 `erasableSyntaxOnly`. `npm run typecheck` generates Worker declarations from
-`wrangler.toml`, then runs `tsc --noEmit` for each environment. Vite and Wrangler
-still compile the application; TypeScript does not emit a second build.
+`wrangler.toml`, then runs `tsc --noEmit` for each environment. Each project
+keeps an ignored `.tsbuildinfo` file beside its configuration so repeat checks
+can reuse previous results. Deleting these files forces a fresh check. Vite and
+Wrangler still build the application.
 
 | Configuration | Files and runtime types |
 | --- | --- |

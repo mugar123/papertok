@@ -23,7 +23,7 @@ export async function renderApp(address: string, routeState?: Record<string, unk
   try {
     window.history.replaceState(routeState ? { usr: routeState } : null, '', address);
     const { default: App } = await app.load<{ default: () => ReactNode }>('/src/app.tsx');
-    render(createElement(BrowserRouter, null, createElement(App)));
+    render(createElement(BrowserRouter, { useTransitions: false }, createElement(App)));
     return { stop, worker };
   } catch (error) {
     await stop();

@@ -16,17 +16,14 @@ function isNonMacDesktop() {
   return platform === 'windows' || platform === 'linux';
 }
 
-/** How UI copy names the local machine ("this Mac" on macOS, "this computer" on Windows/Linux). */
 export function thisComputer() {
   return isNonMacDesktop() ? 'this computer' : 'this Mac';
 }
 
-/** How UI copy names the reader's machine ("your Mac" on macOS, "your computer" on Windows/Linux). */
 export function yourComputer() {
   return isNonMacDesktop() ? 'your computer' : 'your Mac';
 }
 
-/** How UI copy names the system file manager ("Finder" on macOS, "File Explorer" on Windows, "file manager" on Linux). */
 export function fileManagerName() {
   const platform = desktopPlatform();
   if (platform === 'windows') return 'File Explorer';
@@ -34,17 +31,14 @@ export function fileManagerName() {
   return 'Finder';
 }
 
-/** "Show in Finder" / "Show in File Explorer" / "Show in file manager". */
 export function showInFileManagerLabel() {
   return `Show in ${fileManagerName()}`;
 }
 
-/** "Show project in Finder" / "Show project in File Explorer" / "Show project in file manager". */
 export function showProjectInFileManagerLabel() {
   return `Show project in ${fileManagerName()}`;
 }
 
-/** "Trash" on macOS/Linux, "Recycle Bin" on Windows. */
 export function trashName() {
   return desktopPlatform() === 'windows' ? 'Recycle Bin' : 'Trash';
 }

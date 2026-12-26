@@ -235,9 +235,6 @@ export function arxivUnreachableError(cause: unknown) {
   return error;
 }
 
-/**
- * Fetch papers from arXiv by categories or raw query.
- */
 export async function fetchPapers(categoriesOrQuery: string | string[], start = 0, maxResults = 20, mode = 'recent', sortByOverride = 'submittedDate', options: { forceRefresh?: boolean } = {}) {
   if (!categoriesOrQuery || categoriesOrQuery.length === 0) return [];
 
@@ -305,17 +302,11 @@ export function buildSearchQuery(queryStr: unknown) {
   return `all:"${arxivPhrase(queryStr)}"`;
 }
 
-/**
- * Fetch papers by a specific author
- */
 export async function getAuthorPapers(authorName: string, maxResults = 10) {
   // We use quotes for exact match. URLSearchParams will safely encode spaces.
   return fetchPapers(buildAuthorQuery(authorName), 0, maxResults, 'submittedDate');
 }
 
-/**
- * Fetch papers by a list of arXiv IDs.
- */
 export async function fetchPapersByIds(arxivIds: string[] | null | undefined) {
   if (!arxivIds || arxivIds.length === 0) return [];
   const idList = arxivIds.join(',');
@@ -341,9 +332,6 @@ export async function fetchPapersByIds(arxivIds: string[] | null | undefined) {
   }
 }
 
-/**
- * Search papers by any string (all:query)
- */
 export async function searchPapers(queryStr: string, start = 0, maxResults = 20) {
   if (!queryStr || queryStr.trim() === '') return [];
   return fetchPapers(buildSearchQuery(queryStr), start, maxResults, 'recent', 'relevance');

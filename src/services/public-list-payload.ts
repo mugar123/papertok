@@ -141,11 +141,6 @@ function sourcePaperId(paper: PublicPaperInput, id: string) {
   return raw && raw !== id ? raw : '';
 }
 
-/**
- * @typedef {Pick<import('../models/paper.ts').Paper, 'id' | 'title'> &
- * { authors: string[]; category?: Paper['primaryCategory']; concepts?: string[]; date?: string; citations?: number; openUrl?: string; sourceId?: string } &
- * Partial<Pick<import('../models/paper.ts').Paper, 'abstract' | 'year' | 'doi' | 'arxivId'>>} PublicListPaper
- */
 export function sanitizePublicPaper(paper: PublicPaperInput | null | undefined) {
   if (!paper || typeof paper !== 'object') return null;
 
@@ -155,7 +150,6 @@ export function sanitizePublicPaper(paper: PublicPaperInput | null | undefined) 
   const title = cleanString(paper.title, PUBLIC_LIST_LIMITS.paperTitle);
   if (!id || !title) return null;
 
-  /** @type {PublicListPaper} */
   const result: PublicListPaper = {
     id,
     title,

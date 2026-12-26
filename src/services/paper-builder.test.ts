@@ -522,6 +522,8 @@ test("an article whose primary source is named like a working-paper series is no
   }
 });
 
+const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
+
 test('a working paper joined to a different article by title alone does not unreview the article', () => {
   // Synthetic records: an IMF working paper shaped as OpenAlex search returns
   // it, and its journal version shaped as PubMed returns it and mapped by the
@@ -562,7 +564,6 @@ test('a working paper joined to a different article by title alone does not unre
     'container-title': ['Journal of International Economics'],
     publisher: 'Elsevier BV',
   })!;
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   for (const [provider, article] of [['pubmed', pubmedArticle], ['crossref', crossrefArticle]] as const) {
     // The article first: the row keeps its DOI and journal, and its review.
@@ -742,6 +743,47 @@ test('an unreviewed row that is not a working paper still takes the DOI it was m
   }
 });
 
+// Synthetic records of the same eprint across providers.
+function workingPaperRecords() {
+  const title = 'Bank capital and the transmission of monetary policy';
+  const arxivId = '2601.00007';
+  const arxivLocation = {
+    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
+    is_published: false,
+    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
+  };
+  // Model the published article that arxivPaper returns for a publisher DOI or journal reference.
+  const arxivRecord = (doi: string, journal?: string) => PaperBuilder.create({
+    id: arxivId,
+    arxivId,
+    sources: { primary: 'arxiv', enrichedBy: [] },
+    title,
+    authors: [{ name: 'Ana Economist' }],
+    doi,
+    journal,
+    publicationType: 'article',
+    publicationStatus: 'published',
+  });
+  const work = (id: string, doi: string, type: string, source: OpenAlexLocation['source'], isPublished = true): OpenAlexWork => {
+    const location = { landing_page_url: `https://doi.org/${doi}`, is_published: isPublished, source };
+    return {
+      id: `https://openalex.org/${id}`,
+      doi: `https://doi.org/${doi}`,
+      title,
+      type,
+      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
+      publication_year: 2026,
+      primary_location: location,
+      locations: [location, arxivLocation],
+    };
+  };
+  return { title, arxivId, arxivLocation, arxivRecord, work };
+}
+
+const search = (work: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(work)!;
+const explorer = (work: OpenAlexWork) => slimWorksPage({ results: [work] }).papers[0];
+const enrichment = (work: OpenAlexWork) => mapOpenAlexEnrichmentWork(work)!.enrichment;
+
 test('a FEDS revision that arXiv lists under its own DOI stays a working paper beside the original', () => {
   // Synthetic records. The Federal Reserve Board issues a revised FEDS paper
   // under the original DOI plus `r1`, and arXiv records carry whichever DOI
@@ -750,8 +792,7 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
   // so `deduplicate` joins the two on the arXiv id. The working paper reaches
   // the feed and search through the OpenAlex adapter, the Explorer through
   // its works page, and an arXiv card through the enrichment.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
+  const { title, arxivId, arxivLocation, arxivRecord } = workingPaperRecords();
   const fedsDoi = '10.17016/FEDS.2026.007';
   const fedsLocation = {
     landing_page_url: `https://doi.org/${fedsDoi}`,
@@ -777,42 +818,26 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
       source: { display_name: 'arXiv (Cornell University)', type: 'repository' },
     }],
   };
-  // As `arxivService` maps an entry: a DOI or a journal reference makes it a
-  // published article.
-  const arxivRecord = (doi: string, journal = '') => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    journal,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
-  const searchRecord = () => new OpenAlexAdapter().mapToStandard(fedsWork)!;
-  const explorerRecord = () => slimWorksPage({ results: [fedsWork] }).papers[0];
   const flows = (arxiv: Paper, { workingPaperFirst = true } = {}): Array<[string, Paper[]]> => [
-    ['search, arXiv first', PaperBuilder.deduplicate([arxiv, searchRecord()])],
-    ['Explorer page, arXiv first', PaperBuilder.deduplicate([arxiv, explorerRecord()])],
-    ['Explorer across pages, arXiv first', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([arxiv]), explorerRecord()])],
-    ['feed enrichment', [PaperBuilder.merge(arxiv, mapOpenAlexEnrichmentWork(fedsWork)!.enrichment, 'openalex')]],
+    ['search, arXiv first', PaperBuilder.deduplicate([arxiv, search(fedsWork)])],
+    ['Explorer page, arXiv first', PaperBuilder.deduplicate([arxiv, explorer(fedsWork)])],
+    ['Explorer across pages, arXiv first', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([arxiv]), explorer(fedsWork)])],
+    ['feed enrichment', [PaperBuilder.merge(arxiv, enrichment(fedsWork), 'openalex')]],
     // A topic asks arXiv for its category listing and for its query
     // (`fetchTopicPapers`), and two followed authors can both list the eprint,
     // so the arXiv record can merge a copy of itself first.
-    ['topic, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, searchRecord()])],
-    ['Explorer page, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, explorerRecord()])],
-    ['feed enrichment after an arXiv copy', [PaperBuilder.merge(PaperBuilder.deduplicate([arxiv, arxiv])[0], mapOpenAlexEnrichmentWork(fedsWork)!.enrichment, 'openalex')]],
+    ['topic, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, search(fedsWork)])],
+    ['Explorer page, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, explorer(fedsWork)])],
+    ['feed enrichment after an arXiv copy', [PaperBuilder.merge(PaperBuilder.deduplicate([arxiv, arxiv])[0], enrichment(fedsWork), 'openalex')]],
     // The followed feed deduplicates a name-only author's arXiv records with
     // a followed topic's rows, which `fetchTopicPapers` has already merged.
-    ['followed, author arXiv record before a topic row', PaperBuilder.deduplicate([arxiv, ...PaperBuilder.deduplicate([arxiv, searchRecord()])])],
+    ['followed, author arXiv record before a topic row', PaperBuilder.deduplicate([arxiv, ...PaperBuilder.deduplicate([arxiv, search(fedsWork)])])],
     ...(workingPaperFirst ? [
-      ['search, working paper first', PaperBuilder.deduplicate([searchRecord(), arxiv])],
-      ['Explorer page, working paper first', PaperBuilder.deduplicate([explorerRecord(), arxiv])],
-      ['Explorer across pages, working paper first', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([explorerRecord()]), arxiv])],
+      ['search, working paper first', PaperBuilder.deduplicate([search(fedsWork), arxiv])],
+      ['Explorer page, working paper first', PaperBuilder.deduplicate([explorer(fedsWork), arxiv])],
+      ['Explorer across pages, working paper first', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([explorer(fedsWork)]), arxiv])],
     ] as Array<[string, Paper[]]> : []),
   ];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // The revision's DOI comes from the registrant that issued the working
   // paper's, so the row is that working paper in every flow and order.
@@ -828,11 +853,6 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
   // the revision's DOI stays the arXiv record's only claim and the row is
   // still the FEDS paper. OpenAlex's record of a journal article under the
   // DOI arXiv lists does say the paper was reviewed, and the row stays so.
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
   const preprintWork: OpenAlexWork = {
     id: 'https://openalex.org/W501',
     doi: `https://doi.org/10.48550/arXiv.${arxivId}`,
@@ -858,16 +878,14 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
     locations: [articleLocation, arxivLocation],
   };
   const throughSecondRecord = (arxiv: Paper, second: OpenAlexWork): Array<[string, Paper[]]> => {
-    const explorer = (work: OpenAlexWork) => slimWorksPage({ results: [work] }).papers[0];
-    const enrichment = (work: OpenAlexWork) => mapOpenAlexEnrichmentWork(work)!.enrichment;
     return [
-      ['search', PaperBuilder.deduplicate([arxiv, new OpenAlexAdapter().mapToStandard(second)!, searchRecord()])],
-      ['Explorer page', PaperBuilder.deduplicate([arxiv, explorer(second), explorerRecord()])],
-      ['Explorer across pages', [arxiv, explorer(second), explorerRecord()]
+      ['search', PaperBuilder.deduplicate([arxiv, search(second), search(fedsWork)])],
+      ['Explorer page', PaperBuilder.deduplicate([arxiv, explorer(second), explorer(fedsWork)])],
+      ['Explorer across pages', [arxiv, explorer(second), explorer(fedsWork)]
         .reduce<Paper[]>((rows, record) => PaperBuilder.deduplicate([...rows, record]), [])],
       ['feed enrichment', [PaperBuilder.merge(PaperBuilder.merge(arxiv, enrichment(second), 'openalex'), enrichment(fedsWork), 'openalex')]],
       ['followed, author arXiv record before a topic row', PaperBuilder.deduplicate([
-        arxiv, ...PaperBuilder.deduplicate([arxiv, new OpenAlexAdapter().mapToStandard(second)!, searchRecord()]),
+        arxiv, ...PaperBuilder.deduplicate([arxiv, search(second), search(fedsWork)]),
       ])],
     ];
   };
@@ -913,8 +931,8 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
   for (const [provider, article] of otherArticles) {
     const arxiv = arxivRecord(`${fedsDoi}r1`);
     const otherFlows: Array<[string, Paper[]]> = [
-      ['Explorer page', PaperBuilder.deduplicate([arxiv, article(), explorerRecord()])],
-      ['Explorer across pages', [arxiv, article(), explorerRecord()]
+      ['Explorer page', PaperBuilder.deduplicate([arxiv, article(), explorer(fedsWork)])],
+      ['Explorer across pages', [arxiv, article(), explorer(fedsWork)]
         .reduce<Paper[]>((rows, record) => PaperBuilder.deduplicate([...rows, record]), [])],
     ];
     for (const [flow, rows] of otherFlows) {
@@ -947,7 +965,7 @@ test('a FEDS revision that arXiv lists under its own DOI stays a working paper b
   // An arXiv record that names the journal backs a row whose `true` rested on
   // the DOI alone, as OpenAlex's article does; a copy without it does not.
   const [referenced] = PaperBuilder.deduplicate([
-    arxivRecord(journalDoi), arxivRecord(journalDoi, 'J. Int. Econ. 160 (2026) 103900'), searchRecord(),
+    arxivRecord(journalDoi), arxivRecord(journalDoi, 'J. Int. Econ. 160 (2026) 103900'), search(fedsWork),
   ]);
   assert.equal(referenced.peerReviewed, true);
   assert.equal(reviewTagForPaper(referenced), null);
@@ -976,8 +994,7 @@ test('an arXiv record beside a working paper it is not takes neither its series 
   // among a working paper's locations, so `deduplicate` joins it with the
   // arXiv record on the arXiv id; an arXiv card's enrichment can resolve to
   // that work too. The arXiv record comes first, as in the feed.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
+  const { title, arxivId, arxivRecord } = workingPaperRecords();
   const journalDoi = '10.1016/j.jinteco.2026.103900';
   const workingPaperWork = (doi: string | null, source: { id: string; display_name: string; type: string; host_organization_name?: string }, type: string): OpenAlexWork => {
     const location = {
@@ -1006,39 +1023,25 @@ test('an arXiv record beside a working paper it is not takes neither its series 
     type: 'journal',
     host_organization_name: 'Board of Governors of the Federal Reserve System',
   }, 'article');
-  // As `arxivService` maps an entry: a DOI or a journal reference makes it a
-  // published article.
-  const arxivRecord = (doi: string, journal = '') => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    journal,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
   const nberSource = { id: 'S2809516038', display_name: 'National Bureau of Economic Research', type: 'repository' };
   const flows = (arxiv: Paper, work: OpenAlexWork): Array<[string, Paper[]]> => {
-    const explorerPage = PaperBuilder.deduplicate([arxiv, slimWorksPage({ results: [work] }).papers[0]]);
+    const explorerPage = PaperBuilder.deduplicate([arxiv, explorer(work)]);
     return [
-      ['search', PaperBuilder.deduplicate([arxiv, new OpenAlexAdapter().mapToStandard(work)!])],
-      ['topic, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, new OpenAlexAdapter().mapToStandard(work)!])],
+      ['search', PaperBuilder.deduplicate([arxiv, search(work)])],
+      ['topic, arXiv copy first', PaperBuilder.deduplicate([arxiv, arxiv, search(work)])],
       ['Explorer page', explorerPage],
-      ['Explorer across pages', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([arxiv]), slimWorksPage({ results: [work] }).papers[0]])],
+      ['Explorer across pages', PaperBuilder.deduplicate([...PaperBuilder.deduplicate([arxiv]), explorer(work)])],
       // Each further page deduplicates the rows already shown again.
       ['Explorer, a later page', PaperBuilder.deduplicate(explorerPage)],
       // The feed asks followed authors and institutions in random order, so a
       // second author's copy of the eprint can follow the institution's work.
-      ['followed, arXiv copy last', PaperBuilder.deduplicate([arxiv, slimWorksPage({ results: [work] }).papers[0], arxiv])],
+      ['followed, arXiv copy last', PaperBuilder.deduplicate([arxiv, explorer(work), arxiv])],
       // A name-only author's arXiv record before a topic row that already
       // merged the working paper.
-      ['followed, arXiv record before a topic row', PaperBuilder.deduplicate([arxiv, ...PaperBuilder.deduplicate([arxiv, new OpenAlexAdapter().mapToStandard(work)!])])],
+      ['followed, arXiv record before a topic row', PaperBuilder.deduplicate([arxiv, ...PaperBuilder.deduplicate([arxiv, search(work)])])],
       ['feed enrichment', [PaperBuilder.merge(arxiv, mapOpenAlexEnrichmentWork(work)!.enrichment, 'openalex')]],
     ];
   };
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // The journal version, which arXiv lists with the journal's DOI and its
   // reference, keeps its own journal and takes no publisher from the series.
@@ -1096,9 +1099,6 @@ test('an arXiv record beside a working paper it is not takes neither its series 
     primary_location: articleLocation,
     locations: [articleLocation, feds.locations![1]],
   };
-  const search = (work: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(work)!;
-  const explorer = (work: OpenAlexWork) => slimWorksPage({ results: [work] }).papers[0];
-  const enrichment = (work: OpenAlexWork) => mapOpenAlexEnrichmentWork(work)!.enrichment;
   for (const [label, doi, work, answer] of [
     ['journal DOI, FEDS', journalDoi, feds, true],
     ['SSRN DOI, NBER', '10.2139/ssrn.4400000', workingPaperWork('10.3386/w31999', nberSource, 'report'), undefined],
@@ -1129,13 +1129,7 @@ test('a row merged again keeps the answer its first merge gave it', () => {
   // topic's candidates are rows `fetchTopicPapers` has already merged. A
   // topic with an OpenAlex id lists OpenAlex's works first, its record of the
   // eprint under arXiv's DOI among them; one without asks arXiv first.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
+  const { title, arxivId, arxivLocation, arxivRecord } = workingPaperRecords();
   const openAlexRecord = (id: string, doi: string | null, type: string, location: typeof arxivLocation | {
     landing_page_url: string;
     is_published: boolean;
@@ -1169,17 +1163,6 @@ test('a row merged again keeps the answer its first merge gave it', () => {
     landing_page_url: 'https://www.nber.org/papers/w30000', is_published: true, source: nberSource,
   });
   const preprint = () => openAlexRecord('W703', `10.48550/arXiv.${arxivId}`, 'preprint', arxivLocation);
-  // As `arxivService` maps an entry with a DOI and no journal reference.
-  const arxivRecord = (doi: string) => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
   const flows = (arxiv: Paper, workingPaper: () => Paper): Array<[string, Paper[]]> => [
     // A topic row holding only OpenAlex's preprint record, then a topic row
     // that merged the arXiv record and the working paper.
@@ -1199,7 +1182,6 @@ test('a row merged again keeps the answer its first merge gave it', () => {
       arxiv, ...PaperBuilder.deduplicate([preprint(), ...PaperBuilder.deduplicate([arxiv, workingPaper()])]),
     ])],
   ];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // Each row reads as it does after its first merge: the FEDS revision as
   // the FEDS paper, the other DOIs as unknown.
@@ -1226,13 +1208,7 @@ test('a working paper joined on title alone keeps a DOI-only arXiv row out of "P
   // followed feed puts a name-only author's arXiv record before a topic row
   // that merged the two, and search deduplicates the feed's card with its own
   // OpenAlex-then-arXiv row.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
+  const { title, arxivId, arxivLocation, arxivRecord } = workingPaperRecords();
   const fedsDoi = '10.17016/FEDS.2026.007';
   const fedsLocation = {
     landing_page_url: `https://doi.org/${fedsDoi}`,
@@ -1256,20 +1232,6 @@ test('a working paper joined on title alone keeps a DOI-only arXiv row out of "P
   });
   const fedsWork = work('W700', fedsDoi, 'article', fedsLocation);
   const preprintWork = work('W703', `10.48550/arXiv.${arxivId}`, 'preprint', arxivLocation);
-  const explorer = (record: OpenAlexWork) => slimWorksPage({ results: [record] }).papers[0];
-  const search = (record: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(record)!;
-  // As `arxivService` maps an entry with a DOI and no journal reference.
-  const arxivRecord = (doi: string) => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   for (const doi of [`${fedsDoi}r1`, '10.2139/ssrn.4400000']) {
     const arxiv = arxivRecord(doi);
@@ -1296,27 +1258,8 @@ test('a working paper\'s `false` left off a row keeps a later DOI-only arXiv `tr
   // OpenAlex's works before arXiv's records, and the followed feed can put an
   // OpenAlex author's works, or a topic row that joined them, before a
   // name-only author's arXiv record. That record's only claim is a DOI.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
+  const { title, arxivRecord, work } = workingPaperRecords();
   const journalDoi = '10.1016/j.jinteco.2026.103900';
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
-  const work = (id: string, doi: string, type: string, source: OpenAlexLocation['source']): OpenAlexWork => {
-    const location = { landing_page_url: `https://doi.org/${doi}`, is_published: true, source };
-    return {
-      id: `https://openalex.org/${id}`,
-      doi: `https://doi.org/${doi}`,
-      title,
-      type,
-      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
-      publication_year: 2026,
-      primary_location: location,
-      locations: [location, arxivLocation],
-    };
-  };
   const noSource = work('W507', journalDoi, 'article', null);
   const ecb = work('W520', '10.2866/402116', 'article', {
     id: 'https://openalex.org/S4210190871', display_name: 'ECB Working Paper Series', type: 'journal', host_organization_name: 'European Central Bank',
@@ -1330,20 +1273,6 @@ test('a working paper\'s `false` left off a row keeps a later DOI-only arXiv `tr
   const nber = work('W508', '10.3386/w31999', 'report', {
     id: 'https://openalex.org/S2809516038', display_name: 'National Bureau of Economic Research', type: 'repository',
   });
-  // As `arxivService` maps an entry with a DOI and no journal reference.
-  const arxivRecord = (doi: string) => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
-  const search = (record: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(record)!;
-  const explorer = (record: OpenAlexWork) => slimWorksPage({ results: [record] }).papers[0];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // The arXiv record's DOI is another version's or the row's own. Either way
   // it says no more than the DOI, so the answer stays unknown in every order,
@@ -1405,28 +1334,9 @@ test('a journal record under the row\'s DOI keeps the row reviewed beside a work
   // Synthetic records through the real mappers. OpenAlex files the eprint
   // among the locations of the journal article, of the working paper and of
   // the paper's SSRN entry, so `deduplicate` joins them on the arXiv id.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
+  const { title, arxivId, arxivLocation, arxivRecord, work } = workingPaperRecords();
   const journalDoi = '10.1016/j.jinteco.2026.103900';
   const fedsDoi = '10.17016/FEDS.2026.007';
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
-  const work = (id: string, doi: string, type: string, source: OpenAlexLocation['source'], isPublished = true): OpenAlexWork => {
-    const location = { landing_page_url: `https://doi.org/${doi}`, is_published: isPublished, source };
-    return {
-      id: `https://openalex.org/${id}`,
-      doi: `https://doi.org/${doi}`,
-      title,
-      type,
-      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
-      publication_year: 2026,
-      primary_location: location,
-      locations: [location, arxivLocation],
-    };
-  };
   const article = work('W502', journalDoi, 'article', {
     id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal', host_organization_name: 'Elsevier',
   });
@@ -1453,17 +1363,6 @@ test('a journal record under the row\'s DOI keeps the row reviewed beside a work
     primary_location: arxivLocation,
     locations: [arxivLocation],
   };
-  // As `arxivService` maps an entry with a DOI and no journal reference.
-  const arxivRecord = (doi: string) => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
   const semanticScholarArticle = () => new SemanticScholarAdapter().mapToStandard({
     paperId: 'e'.repeat(40),
     title,
@@ -1472,9 +1371,6 @@ test('a journal record under the row\'s DOI keeps the row reviewed beside a work
     year: 2026,
     externalIds: { DOI: journalDoi, ArXiv: arxivId },
   });
-  const search = (record: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(record)!;
-  const explorer = (record: OpenAlexWork) => slimWorksPage({ results: [record] }).papers[0];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // The followed feed puts a name-only author's arXiv record before a topic
   // row that joined the SSRN entry, the journal article and a working paper.
@@ -1589,44 +1485,14 @@ test('a record\'s own `false` under the row\'s DOI stands against a merged row\'
   // among the locations of the journal article and of the paper's SSRN
   // entry. NASA ADS can list the article without the refereed property, and
   // Crossref can type it `other`.
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivId = '2601.00007';
+  const { title, arxivId, arxivLocation, arxivRecord, work } = workingPaperRecords();
   const journalDoi = '10.1016/j.jinteco.2026.103900';
-  const arxivLocation = {
-    landing_page_url: `https://arxiv.org/abs/${arxivId}`,
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
-  const work = (id: string, doi: string, type: string, source: OpenAlexLocation['source'], isPublished = true): OpenAlexWork => {
-    const location = { landing_page_url: `https://doi.org/${doi}`, is_published: isPublished, source };
-    return {
-      id: `https://openalex.org/${id}`,
-      doi: `https://doi.org/${doi}`,
-      title,
-      type,
-      authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
-      publication_year: 2026,
-      primary_location: location,
-      locations: [location, arxivLocation],
-    };
-  };
   const article = work('W502', journalDoi, 'article', {
     id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal', host_organization_name: 'Elsevier',
   });
   const ssrn = work('W513', '10.2139/ssrn.4400000', 'preprint', {
     id: 'https://openalex.org/S4210172589', display_name: 'SSRN Electronic Journal', type: 'repository', host_organization_name: 'RELX Group',
   }, false);
-  // As `arxivService` maps an entry with a DOI and no journal reference.
-  const arxivRecord = (doi = journalDoi) => PaperBuilder.create({
-    id: arxivId,
-    arxivId,
-    sources: { primary: 'arxiv', enrichedBy: [] },
-    title,
-    authors: [{ name: 'Ana Economist' }],
-    doi,
-    publicationType: 'article',
-    publicationStatus: 'published',
-  });
   const notRefereed = () => mapAdsPaper({
     bibcode: '2026JIntE.160j3900E',
     title: [title],
@@ -1648,9 +1514,6 @@ test('a record\'s own `false` under the row\'s DOI stands against a merged row\'
     'container-title': ['Journal of International Economics'],
     publisher: 'Elsevier',
   })!;
-  const search = (record: OpenAlexWork) => new OpenAlexAdapter().mapToStandard(record)!;
-  const explorer = (record: OpenAlexWork) => slimWorksPage({ results: [record] }).papers[0];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   // The followed feed puts the author's arXiv record before a topic row that
   // began as the SSRN entry and joined the article and the record denying
@@ -1666,8 +1529,8 @@ test('a record\'s own `false` under the row\'s DOI stands against a merged row\'
         const topic = PaperBuilder.deduplicate([map(ssrn), ...records]);
         assert.equal(topic.length, 1, where);
         for (const [flow, rows] of [
-          ['followed', PaperBuilder.deduplicate([arxivRecord(), ...topic])],
-          ['one list', PaperBuilder.deduplicate([arxivRecord(), map(ssrn), ...records])],
+          ['followed', PaperBuilder.deduplicate([arxivRecord(journalDoi), ...topic])],
+          ['one list', PaperBuilder.deduplicate([arxivRecord(journalDoi), map(ssrn), ...records])],
         ] as Array<[string, Paper[]]>) {
           assert.equal(rows.length, 1, `${where}, ${flow}`);
           assert.equal(rows[0].doi, journalDoi, `${where}, ${flow}`);
@@ -1771,8 +1634,8 @@ test('a record\'s own `false` under the row\'s DOI stands against a merged row\'
     assert.equal(workingPaper.length, 1, where);
     assert.equal(workingPaper[0].peerReviewed, false, where);
     for (const [flow, rows] of [
-      ['followed', PaperBuilder.deduplicate([arxivRecord(), ...workingPaper])],
-      ['one list', PaperBuilder.deduplicate([arxivRecord(), map(feds), arxivRecord('10.2139/ssrn.4400000'), crossrefReport()])],
+      ['followed', PaperBuilder.deduplicate([arxivRecord(journalDoi), ...workingPaper])],
+      ['one list', PaperBuilder.deduplicate([arxivRecord(journalDoi), map(feds), arxivRecord('10.2139/ssrn.4400000'), crossrefReport()])],
     ] as Array<[string, Paper[]]>) {
       assert.equal(rows.length, 1, `${where}, ${flow}`);
       assert.equal(rows[0].doi, journalDoi, `${where}, ${flow}`);
@@ -1862,7 +1725,6 @@ test('a report from a journal\'s registrant does not unreview the journal articl
   };
   const searchReport = () => new OpenAlexAdapter().mapToStandard(reportWork)!;
   const explorerReport = () => slimWorksPage({ results: [reportWork] }).papers[0];
-  const peerReviewedOnly = (rows: Paper[]) => filterAndSortEntityPapers(rows, { filters: { peerReviewed: true } });
 
   for (const [flow, rows] of [
     ['eprint, OpenAlex article, report', PaperBuilder.deduplicate([eprint, new OpenAlexAdapter().mapToStandard(articleWork)!, searchReport()])],

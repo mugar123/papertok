@@ -278,7 +278,7 @@
 /* Base UI portals live outside the triggering control's focus subtree.
    Match the input that opened or dismissed them, even after focus moves. */
 :root[data-platform][data-keyboard] :is(
-  [role='menu'], [data-slot='select-content'], [data-slot='popover-content'],
+  [role='menu'], [data-slot='select-content'], [data-slot='select-trigger'] svg, [data-slot='popover-content'],
   [data-slot='tooltip-content'],
   .ui-drawer-popup, .ui-drawer-backdrop, .rd-podcast-body, .rd-podcast-drawer,
   .sc-sheet input, .navbar-similar, .navbar-return, .navbar-link-rule.is-measured,
@@ -293,7 +293,7 @@
   animation-delay: 0s;
 }
 
-:root[data-platform][data-keyboard] [data-slot='button']:active {
+:root[data-platform][data-keyboard] :is([data-slot='button'], [data-slot='select-trigger']):active {
   scale: none;
   transition: none;
 }

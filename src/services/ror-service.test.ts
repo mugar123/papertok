@@ -8,6 +8,7 @@ import {
 } from '../test-support/deadline-harness.ts';
 import {
   fetchJson,
+  getRorInstitution,
   matchRorAffiliation,
   mergeInstitutionWithRor,
   normalizeRorId,
@@ -106,7 +107,16 @@ test('merges ROR identity without losing OpenAlex metrics', () => {
 test('normalizes full and compact ROR identifiers', () => {
   assert.equal(normalizeRorId('https://ror.org/02F40ZC51'), '02f40zc51');
   assert.equal(normalizeRorId('02f40zc51'), '02f40zc51');
+  assert.equal(normalizeRorId(' ror.org/02f40zc51/ '), '02f40zc51');
   assert.equal(normalizeRorId('not-ror'), '');
+});
+
+test('a follow with only an OpenAlex ID cannot request an unrelated ROR record', async () => {
+  await withStubbedFetch(async () => { throw new Error('Unrelated registry lookup'); }, async () => {
+    for (const id of ['I2012345678', 'https://openalex.org/I2012345678', 'https://another.test/02f40zc51', '02f40zc51x']) {
+      assert.equal(await getRorInstitution(id), null, id);
+    }
+  });
 });
 
 test('caches repeated institution searches in memory', async () => {

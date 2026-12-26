@@ -8,6 +8,7 @@
     "strict": true,
     "allowJs": false,
     "noEmit": true,
+    "incremental": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,

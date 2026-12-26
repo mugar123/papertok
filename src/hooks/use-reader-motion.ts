@@ -1,9 +1,13 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { EASE_DRAWER, MOTION_BASE_S, MOTION_FAST_S, MOTION_SHEET_S } from '../utils/motion-curves.ts';
+import { EASE_DRAWER, MOTION_BASE_S, MOTION_FAST_S } from '../utils/motion-curves.ts';
 import { afterFirstPaint } from '../utils/start-on-first-frame.ts';
 
-// --ease-out-cubic, the curve a page travels on.
+// Normalized desktop page-opening timings matching page-transition.css (`--page-enter-ms`,
+// `pageCover`, `--page-reduced-ms`, `--ease-out-cubic`).
 const TRAVEL = 'cubic-bezier(0.33, 1, 0.68, 1)';
+const PAGE_ENTER_MS = 220;
+const PAGE_COVER_MS = Math.round(PAGE_ENTER_MS * 0.36);
+const PAGE_REDUCED_MS = 120;
 
 // Register while paused so Base UI sees the animation before it decides that a close is done.
 // A long content commit cannot spend its duration before the first painted frame.
@@ -43,7 +47,7 @@ export function useReaderMotion(open: boolean, popup: HTMLElement | null, enable
     // promote the article or the (potentially very long) stack of PDF pages.
     const shell = element?.hasAttribute('data-shell');
     const surface = element?.querySelector<HTMLElement>(shell ? ':scope > .pdf-viewer' : '.pdf-topbar, .rd-topbar');
-    const offset = shell ? 'translateX(24px)' : 'translateY(12px)';
+    const offset = shell ? 'translateX(56px)' : 'translateY(12px)';
     // Read before cancelling: a close during entry must start at the visible frame.
     const opacity = element && previous.length ? Number(getComputedStyle(element).opacity) : open ? 0 : 1;
     const transform = surface && previous.length ? getComputedStyle(surface).transform : open ? offset : 'none';
@@ -51,11 +55,10 @@ export function useReaderMotion(open: boolean, popup: HTMLElement | null, enable
     active.current = [];
     if (!enabled || !element || (!open && !closing) || (open && !enter) || typeof element.animate !== 'function') return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const duration = reduced ? (open ? 110 : 90) : 1000 * (open ? MOTION_SHEET_S : MOTION_BASE_S);
-    // Arriving, the sheet covers the page under it instead of blending with it: opaque by a third
-    // of the toolbar's travel, as a page is (`pageCover`, page-transition.css). A sheet still half
-    // transparent showed its loader through the page's text.
-    const cover = open && !reduced ? 100 : duration;
+    const duration = reduced ? PAGE_REDUCED_MS : open ? PAGE_ENTER_MS : 1000 * MOTION_BASE_S;
+    // Arriving, the sheet covers the page under it on the same clock as `pageCover`
+    // in page-transition.css (36% of the 220ms travel), so the reader matches a detail page.
+    const cover = open && !reduced ? PAGE_COVER_MS : duration;
     const animations = [element.animate([{ opacity }, { opacity: open ? 1 : 0 }], { duration: cover, easing: 'linear', fill: 'both' })];
     if (surface && !reduced) {
       animations.push(surface.animate([{ transform }, { transform: open ? 'none' : offset }], {

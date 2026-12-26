@@ -21,6 +21,7 @@ interface DeletionOptions { admin?: DeletionAdmin; fetchImpl?: typeof fetch; idT
  * removed are deleted: nothing shows them any more.
  */
 
+import { readBoundedJson } from './bounded-body.ts';
 import { verifyFirebaseIdentity, WorkerAuthError } from './firebase-auth.ts';
 import {
   clearFieldsWrite,
@@ -104,17 +105,10 @@ function bearerToken(request: Request) {
 }
 
 async function readConfirmBody(request: Request) {
-  const declared = Number(request.headers.get('content-length') || 0);
-  if (declared > 4096) throw new AccountDeletionError('PAYLOAD_TOO_LARGE', 413);
-  const buffer = await request.arrayBuffer();
-  if (buffer.byteLength > 4096) throw new AccountDeletionError('PAYLOAD_TOO_LARGE', 413);
-  const text = new TextDecoder().decode(buffer);
-  let body: { confirm?: unknown } | null;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw new AccountDeletionError('INVALID_BODY', 400);
-  }
+  const body = await readBoundedJson<{ confirm?: unknown } | null>(request, 4096, {
+    tooLarge: () => new AccountDeletionError('PAYLOAD_TOO_LARGE', 413),
+    invalid: () => new AccountDeletionError('INVALID_BODY', 400),
+  });
   if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true) {
     throw new AccountDeletionError('CONFIRMATION_REQUIRED', 400);
   }

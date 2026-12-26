@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toast } from 'sonner';
-import { actionStart, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount } from './toast.ts';
+import { actionStart, confirmCopy, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount } from './toast.ts';
 
 // Sonner announces the dismissal of one toast on the next frame; Node has no frames.
 globalThis.requestAnimationFrame ??= (callback) => Number(setTimeout(() => callback(0), 0));
@@ -548,4 +548,23 @@ test('an error waits for a new dialog even if it replaced the original at the sa
   closeEditor();
   assert.ok(onScreen(id));
   toast.dismiss(id);
+});
+
+test('confirmCopy stacks distinct copy notices and notices separated by another toast while renewing an identical front notice', () => {
+  const doi = confirmCopy('DOI copied');
+  const link = confirmCopy('Link copied');
+  assert.notEqual(doi, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), ['DOI copied', 'Link copied']);
+
+  const renewed = confirmCopy('Link copied');
+  assert.equal(renewed, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), ['DOI copied', 'Link copied']);
+
+  toast.success('Saved to Read later');
+  const later = confirmCopy('Link copied');
+  assert.notEqual(later, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), [
+    'DOI copied', 'Link copied', 'Saved to Read later', 'Link copied',
+  ]);
+  toast.dismiss();
 });

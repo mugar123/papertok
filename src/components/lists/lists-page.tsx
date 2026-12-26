@@ -58,7 +58,7 @@ import { interactionMarksOf } from '../../utils/interaction-aliases.ts';
 import SaveToListModal from './save-to-list-modal.tsx';
 import { FolderArt, FolderInfo, LibraryIndex, LibraryToolbar, ListGlyph, PaperAnnotation, PaperTools, PublicMark } from './mac-library.tsx';
 import { FolderMenuItems } from './list-folder-menu.tsx';
-import { dropItems, filterPapers, initialFilter, inSavedOrder, moveItems, PRIVATE_LIST_IDS, type DropPosition } from './mac-library-model.ts';
+import { dropItems, filterPapers, initialFilter, initialListRowBatch, inSavedOrder, LIST_ROW_BATCH, moveItems, PRIVATE_LIST_IDS, type DropPosition } from './mac-library-model.ts';
 import { useLibraryDrag } from './use-library-drag.ts';
 import { ArrowSquareOut, BookmarkSimple, NotePencil, ClockCounterClockwise } from '@phosphor-icons/react';
 import ListAbstract from './list-abstract.tsx';
@@ -386,17 +386,17 @@ export type ListVisit = { filter: typeof initialFilter; paperId: string; ids: re
 
 // Keep a screen ahead of the reader. Mounting every placeholder while the
 // library loads makes the first answer replace hundreds of rows in one frame.
-const ROW_BATCH = 12;
-function PaperRows({ ids, children, through, showAll }: {
+function PaperRows({ ids, children, through, initialBatch = LIST_ROW_BATCH, showAll }: {
   ids: readonly string[];
   children: (id: string) => ReactElement;
   through: number;
+  initialBatch?: number;
   showAll: React.Ref<() => void>;
 }) {
-  const [budget, setBudget] = useState(through + ROW_BATCH);
+  const [budget, setBudget] = useState(through + initialBatch);
   const foot = useRef<HTMLDivElement>(null);
   useImperativeHandle(showAll, () => () => setBudget(Infinity), []);
-  const count = Math.max(budget, through + ROW_BATCH);
+  const count = Math.max(budget, through + initialBatch);
   const present = useIsPresent();
   const more = count < ids.length && typeof IntersectionObserver !== 'undefined';
   useEffect(() => {
@@ -413,7 +413,7 @@ function PaperRows({ ids, children, through, showAll }: {
   useEffect(() => {
     if (!present || !more || !foot.current) return undefined;
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) startTransition(() => setBudget(current => Math.max(current, count + ROW_BATCH)));
+      if (entry.isIntersecting) startTransition(() => setBudget(current => Math.max(current, count + LIST_ROW_BATCH)));
     }, { rootMargin: `0px 0px ${window.innerHeight}px` });
     observer.observe(foot.current);
     return () => observer.disconnect();
@@ -755,13 +755,21 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
     if (viewUid && auth.currentUser?.uid === viewUid) saveListRows(viewUid, rows);
   }
   const [filter, setFilter] = useState(visit?.filter ?? initialFilter);
+  const previewListId = expandedList ?? (targetOpenId && targetOpenId !== '__read_later__' ? targetOpenId : null);
   const membership = displayLists.find(list => list.id === expandedList)?.paperIds;
-  const manualOrder = inMacApp && expandedList && expandedList !== '__read__' ? expandedList : null;
+  const previewMembership = displayLists.find(list => list.id === previewListId)?.paperIds;
+  const manualOrder = inMacApp && previewListId && previewListId !== '__read__' ? previewListId : null;
   const { order: paperOrder, move: savePaperMove } = useLibraryOrder(manualOrder ? user?.uid : undefined, manualOrder ?? undefined);
   const activeIds = useMemo(() => membership && inSavedOrder(membership, paperOrder, id => id), [membership, paperOrder]);
-  // Favorites already has a stable order. History needs the read dates.
-  const firstFavorites = useEffectEvent(() => inMacApp && expandedList === '__favorites__'
-    ? activeIds?.slice(0, ROW_BATCH) : undefined);
+  const previewIds = useMemo(() => previewMembership && inSavedOrder(previewMembership, paperOrder, id => id), [previewMembership, paperOrder]);
+  const initialRowBatch = inMacApp
+    ? initialListRowBatch(typeof window !== 'undefined' ? window.innerHeight : undefined)
+    : LIST_ROW_BATCH;
+  // Favorites and custom lists have a stable order immediately, even before
+  // `openList` flips `expandedList`; history needs read dates.
+  const firstPreviewRows = useEffectEvent(() => inMacApp && previewListId && previewListId !== '__read__'
+    ? previewIds?.slice(0, initialRowBatch) : undefined);
+  const visibleListIds = useEffectEvent(() => activeIds ?? previewIds);
   useEffect(() => {
     if (!readingLater || !present) return;
     const retry = () => { void ensureReadLater(); };
@@ -771,15 +779,19 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
   }, [ensureReadLater, readingLater, present]);
   useEffect(() => {
     if (!present || readingLater) return;
-    const rows = firstFavorites();
+    const rows = firstPreviewRows();
     let active = true;
-    void ensurePersonalLibrary?.(rows?.length ? {
-      paperId: rows[0],
+    void ensurePersonalLibrary?.(inMacApp ? {
+      paperId: rows?.[0],
+      paperIds: rows,
       onBatch(records) {
         if (!active || !user?.uid || auth.currentUser?.uid !== user.uid) return;
+        const wantedIds = visibleListIds() ?? rows;
+        if (!wantedIds?.length) return;
+        const wanted = new Set(wantedIds);
         const copies: Record<string, Partial<Paper>> = {};
         for (const { id, data } of records) {
-          if (!rows.includes(id)) continue;
+          if (!wanted.has(id)) continue;
           const paper = paperFromMetadataDoc('interaction', id, data);
           if (paper.title && !isPlaceholderPaperTitle(paper.title, id)) copies[id] = paper;
         }
@@ -789,8 +801,8 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
       },
     } : undefined);
     return () => { active = false; };
-  }, [ensurePersonalLibrary, present, readingLater, user?.uid]);
-  const canMovePaper = manualOrder && present && (!readingLater || membershipReady)
+  }, [ensurePersonalLibrary, inMacApp, present, readingLater, user?.uid]);
+  const canMovePaper = Boolean(expandedList && manualOrder) && present && (!readingLater || membershipReady)
     && (activeIds?.length ?? 0) > 1 && !filter.query.trim() &&
     !filter.tag && !filter.notes && filter.sort === 'List order';
   const dragPaper = useLibraryDrag(canMovePaper ? manualOrder : null, (ids, position) => {
@@ -2700,7 +2712,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
                     ? ('Loading papers in this list...')
                     : undefined}
                 >
-                  <PaperRows ids={openPaperIds ?? []} through={through} showAll={showAllRows}>
+                  <PaperRows ids={openPaperIds ?? []} through={through} initialBatch={initialRowBatch} showAll={showAllRows}>
                   {paperId => {
                     const awaitingDate = waitingForLibrary && list.id === '__read__' && !personalLibrary[paperId]?.readAt;
                     const paper = awaitingDate ? undefined : getPaper(paperId);
