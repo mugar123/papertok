@@ -587,13 +587,16 @@ export function normalizeSavedLatexText(text: unknown) {
  * commands are unwrapped. Quotes saved before the unwrapping hold wrappers, or
  * start or end inside one (`HERMES}, a harness`), and an unwrapped mention
  * reads exactly like a plain one with the same words, so this stays the one
- * space quotes live in. `current` is the painted text, `source` the index in
- * `text` of each of its characters, and `toCurrent` maps an offset in `text`
- * onto `current`: the number of characters before it that unwrapping kept.
+ * space quotes live in. `current` is the painted text. `source` maps its UTF-16
+ * positions back to `text`. A null map means the positions already match.
+ * `toCurrent` counts how many characters before a saved offset survived.
  * `formulas` are the spans of `current` that `splitLatexText` hands to KaTeX.
  */
 export function savedHighlightSpace(text: unknown) {
   const saved = normalizeSavedLatexText(text);
+  if (saved.search(TEXT_FORMATTING) === -1 && saved === saved.trim()) {
+    return { text: saved, current: saved, source: null, formulas: formulaSpans(saved), toCurrent: (offset: number) => offset };
+  }
   const { text: current, source } = unwrapTextFormatting(saved);
   const offsets = new Array<number>(saved.length + 1);
   let kept = 0;
