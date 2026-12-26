@@ -62,7 +62,7 @@ async function renderReaderHistory(t: TestContext, path: string, strict = false)
     Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations');
   });
   window.history.replaceState({ idx: 0, key: 'history-origin', usr: { fromReader: true } }, '', path);
-  const tree = createElement(BrowserRouter, null, createElement(App));
+  const tree = createElement(BrowserRouter, { useTransitions: false }, createElement(App));
   render(strict ? createElement(StrictMode, null, tree) : tree);
 }
 
@@ -362,7 +362,7 @@ for (const kind of ['search', 'explorer'] as const) test(`${kind} restores its p
     SimilarFeedContext: { openSimilar() {} },
   };
   const tree = (returnedPaper?: Paper) => {
-    let content: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } }, createElement(BrowserRouter, null,
+    let content: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } }, createElement(BrowserRouter, { useTransitions: false },
       createElement(Routes, null, createElement(Route, { path: kind === 'search' ? '/search' : '/explorer/:type/:id', element: createElement(Page, { visits, searchSlot: null, publicMode: true, returnedPaper, onOpenPdf: (value: Paper) => { opened.push(value); } }) }))));
     for (const [name, value] of Object.entries(values)) content = createElement(contexts[name].Provider, { value }, content);
     return content;
@@ -418,7 +418,7 @@ test('the app keeps an explorer reader mounted across an institution visit and r
   });
   // Direct launch: React Router calls this entry "default", with no key in browser history.
   window.history.replaceState(null, '', '/explorer/institution/I99099001');
-  render(createElement(BrowserRouter, null, createElement(App)));
+  render(createElement(BrowserRouter, { useTransitions: false }, createElement(App)));
   fireEvent.click(await screen.findByRole('button', { name: 'A retained article' }, { timeout: 15_000 }));
   await screen.findByRole('dialog', { name: 'Publication details' });
   fireEvent.click(screen.getByRole('button', { name: /Read article/i }));
@@ -429,18 +429,13 @@ test('the app keeps an explorer reader mounted across an institution visit and r
   fireEvent.click(screen.getByRole('link', { name: 'Destination University' }));
   await waitFor(() => assert.equal(window.location.pathname, '/explorer/institution/I99099002'));
   await screen.findByRole('heading', { name: 'Destination University' });
-  // jsdom has no CSS animation engine. Finish both route roots, allowing AnimatePresence to unmount the origin.
-  for (const page of document.querySelectorAll('.page-transition')) fireEvent(page, new window.Event('webkitAnimationEnd', { bubbles: true }));
-  await waitFor(() => assert.equal(document.querySelectorAll('.page-transition').length, 1));
+  await finishHistoryPageMotion();
   assert.equal(original.isConnected, true, 'the full reader survives removal of its originating route');
   await expectParkedReader(original);
   act(() => { window.history.back(); });
   await waitFor(() => assert.equal(window.location.pathname, '/explorer/institution/I99099001'));
   await waitFor(() => assert.ok(document.querySelector('.page-transition[data-over-reader][data-page-motion="leave"]')));
-  for (const page of document.querySelectorAll('.page-transition')) {
-    fireEvent(page, new window.Event('animationend', { bubbles: true }));
-    fireEvent(page, new window.Event('webkitAnimationEnd', { bubbles: true }));
-  }
+  await finishHistoryPageMotion();
   await screen.findByRole('dialog', { name: 'Paper viewer' });
   assert.equal(screen.getByRole('region', { name: 'Paper text' }), original);
   assert.equal(original.scrollTop, 320);
