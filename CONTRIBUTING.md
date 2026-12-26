@@ -30,6 +30,16 @@ commands; a pull request also needs Documentation, Verification and Review secti
 filled in as described in [documentation maintenance](#documentation-maintenance)
 and `.github/workflows/pr-body.yml`.
 
+On macOS, full checks in the same Git clone run one at a time. If an
+agent is already checking another worktree, leave your check queued.
+Starting it again just adds another run. Each worktree runs all the steps
+and gets its own result, even if the previous check failed.
+
+The Mac uses `lockf` on a file in the shared Git directory. The file stays
+there between runs. Its presence does not mean a check is active. Separate
+clones, focused tests and individual commands such as `npm run lint` can
+still overlap. Linux and Windows run the steps without the queue.
+
 ESLint and knip findings are fixed, not recorded or suppressed. A disable directive is only
 for a constraint a dependency or platform imposes, on one line, with its reason after `--`.
 knip reports unused files, exports and dependencies; `knip.jsonc` lists the entry points it
@@ -286,8 +296,9 @@ Agent instructions live in [`AGENTS.md`](AGENTS.md) and the skills in `.agents/s
 `.claude/settings.json` applies to every Claude Code session in the repository: it blocks
 recording ESLint suppressions, asks before an edit to a file that defines a check
 (`eslint.config.ts`, `eslint-rules/`, `knip.jsonc`, `package.json`, tsconfig files,
-workflows, the hook scripts), refuses edits to generated bindings and local secrets, and, before
-a session can finish, lints the files changed on the branch and in the working tree.
+workflows, the full check launcher and the hook scripts), refuses edits to generated bindings
+and local secrets, and lints the files changed on the branch and in the working tree before
+the session can finish.
 `.claude/agents/reviewer.md` reviews a diff in a context that did not write it.
 
 ## Pull Request Scope
