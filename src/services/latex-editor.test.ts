@@ -3,17 +3,13 @@ import { afterEach, test } from 'node:test';
 import { mockDesktop } from '../../tests/dom/desktop.ts';
 import { latexEditor, ReaderPublicationError } from './latex-editor.ts';
 import type { EditorReaderAnnotations, EditorReaderAnnotationSnapshot } from '../models/latex-editor.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const originalDesktop = Object.getOwnPropertyDescriptor(globalThis, 'paperTokDesktop');
 afterEach(() => {
   if (originalDesktop) Object.defineProperty(globalThis, 'paperTokDesktop', originalDesktop);
   else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
 });
-function deferred<T>() {
-  let resolve: (value: T | PromiseLike<T>) => void = () => { throw new Error('Promise not initialized'); };
-  const promise = new Promise<T>(complete => { resolve = complete; });
-  return { promise, resolve };
-}
 
 test('editor commands wait for native account activation', async () => {
   const ready = deferred<void>();

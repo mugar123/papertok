@@ -5,14 +5,10 @@ import { createElement, useLayoutEffect } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { loadLiveEditorBuild } from '../../../tests/dom/component-modules.ts';
 import type { EditorBuild, EditorReaderBuild, EditorScope } from '../../models/latex-editor.ts';
+import { deferred } from '../../test-support/deferred.ts';
 
 const scope = { uid: 'reader', paperKey: 'paper-a' };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
-function deferred<T>() {
-  let resolve: (value: T) => void = () => { throw new Error('Uninitialized promise'); };
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 type ReaderProps = { scope: EditorScope | null; visible: boolean; editing: boolean };
 async function reader(t: TestContext, initial: Partial<ReaderProps> = {}) {
   const loaded = await loadLiveEditorBuild();

@@ -6,6 +6,7 @@ import { loadReaderChangeMessages } from '../../../tests/dom/component-modules.t
 import type { ReaderChangeHandlers, ReaderChangeReport } from '../../services/agent-session.ts';
 import type { EditorReaderBuild, EditorReaderDocument, EditorReaderPublicationEvent, EditorReaderUndo, EditorScope } from '../../models/latex-editor.ts';
 import type { FullText } from '../../utils/full-text.ts';
+import { deferred } from '../../test-support/deferred.ts';
 
 type Props = Parameters<typeof import('./use-reader-change-messages.ts').useReaderChangeMessages>[0];
 const scope = { uid: 'reader', paperKey: 'paper' };
@@ -13,12 +14,6 @@ const doc = (id: string, ...text: string[]): FullText => ({ source: 'editor', so
 const publication = (id = '1', kind: 'source' | 'annotations' | 'mixed' = 'source'): EditorReaderPublicationEvent => ({ publication: { changeId: `change-${id}`, kind, canUndo: kind === 'source' }, buildId: `build-${id}`, sourceRevision: `revision-${id}`, undone: false });
 const nativeUndo = (): EditorReaderUndo => ({ publication: { changeId: 'change-1', kind: 'source', canUndo: false }, selected: null, latest: null, project: { id: 'project', rootFile: 'main.tex', source: 'import', files: [] } });
 const metadata = (id: string): EditorReaderBuild => ({ buildId: `build-${id}`, builtAt: '2026-12-03T10:00:00Z', sourceRevision: `revision-${id}`, currentSourceRevision: `revision-${id}`, stale: false, rootFile: 'main.tex', source: 'import', textAvailable: true, publication: publication(id).publication });
-function deferred<T>() {
-  let resolve: (value: T) => void = () => {};
-  let reject: (error: Error) => void = () => {};
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 async function setup(t: TestContext, patch: Partial<Props> = {}) {
   const parser = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
