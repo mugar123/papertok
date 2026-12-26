@@ -1224,8 +1224,10 @@ export async function ingestPaperIds(env: SourceEnv, paperIds: string[], { keepU
   if (arxivIds.length) {
     lookups.push(fetchArxivPapers(env, arxivIds).then(papers => papers.map(paper => ({ paper, lanes: [] }))));
   }
-  const deadline = new Promise<'late'>(resolve => setTimeout(() => resolve('late'), deadlineMs));
-  const settled = await Promise.all(lookups.map(lookup => Promise.race([lookup.catch(() => [] as Harvested[]), deadline])));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), deadlineMs); });
+  const settled = await Promise.all(lookups.map(lookup => Promise.race([lookup.catch(() => [] as Harvested[]), deadline])))
+    .finally(() => clearTimeout(timer));
   const found = settled.flatMap(result => (result === 'late' ? [] : result));
   // One reader's like must not put an older paper on top of every reader's day-by-day feed.
   const stored = await ingestPapers(env, found, { keepUntil, now, firstLoad: true });
