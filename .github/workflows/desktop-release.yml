@@ -11,6 +11,7 @@ on:
     paths:
       - 'src/**'
       - '!src/**/*.test.ts'
+      - '!src/test-support/**'
       - 'public/**'
       - 'index.html'
       - 'package.json'
