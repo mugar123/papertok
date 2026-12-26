@@ -9,7 +9,7 @@ import { ENRICH_STEPS, carryArxivVectors, runPaperHarvest } from './paper-harves
 import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { ingestPapers } from './paper-store.ts';
-import { arxivRecordPaper } from './paper-sources.ts';
+import { SourceRefused, arxivRecordPaper } from './paper-sources.ts';
 import { settleOnMockedClock } from './test-support/mocked-clock.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
@@ -465,6 +465,23 @@ test("accounts registering 40 broad followed searches a day between them do not 
 // reader's, without end.
 test("one account following 40 new searches a day and asking again daily for all of them still leaves another reader's lane refreshed at least once a week", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-19T12:00:00Z') });
+  // The same quota refusal occurs thousands of times. Keep the first stack
+  // for each reason and report how often it occurred across all 24 nights.
+  const warn = console.warn;
+  const refusals = new Map<string, number>();
+  console.warn = (...args: unknown[]) => {
+    const error = args[1];
+    if (error instanceof SourceRefused) {
+      const count = (refusals.get(error.message) ?? 0) + 1;
+      refusals.set(error.message, count);
+      if (count > 1) return;
+    }
+    warn(...args);
+  };
+  t.after(() => {
+    console.warn = warn;
+    for (const [reason, count] of refusals) t.diagnostic(`${count} × ${reason}`);
+  });
   // Every search answers empty: ten units each, one a night for a lane whose
   // weekly listing is not due and three when it is.
   providers(t);
