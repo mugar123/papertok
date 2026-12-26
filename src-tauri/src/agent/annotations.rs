@@ -2778,6 +2778,12 @@ mod tests {
         json!({"kind": "translation", "title": "Spanish", "expectedRootFile": root_file})
     }
 
+    fn assert_no_partial_translation(access: &ReaderAccess) {
+        let offer = call_tool(access, OFFER_TOOL, translation_offer("main.tex"));
+        assert_eq!(offer["isError"], true);
+        assert_eq!(status(&offer), "preparation_failed");
+    }
+
     /// The editor's answer for a passage it found between these bytes of the file.
     fn prepared_at(start: usize, end: usize) -> Value {
         json!({"status": "prepared", "start": start, "end": end})
@@ -3287,14 +3293,7 @@ mod tests {
             assert_eq!(status(&poll_translation(&access)), "failed");
             assert!(events.lock().unwrap().is_empty());
             assert_eq!(locked(&REGISTRY.turns)[&access.key].plan.prepared, 0);
-            assert_eq!(
-                status(&call_tool(
-                    &access,
-                    OFFER_TOOL,
-                    translation_offer("main.tex")
-                )),
-                "preparation_failed"
-            );
+            assert_no_partial_translation(&access);
         }
     }
 
@@ -3946,11 +3945,7 @@ mod tests {
             )["structuredContent"]["status"],
             "preparation_failed"
         );
-        assert_eq!(
-            call_tool(&access, OFFER_TOOL, translation_offer("main.tex"))["structuredContent"]
-                ["status"],
-            "preparation_failed"
-        );
+        assert_no_partial_translation(&access);
     }
 
     #[test]
@@ -4220,20 +4215,21 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_fatal_preparation_refusal_says_this_answer_cannot_offer_a_version() {
+    fn assert_fatal_preparation(answer: &Value, status: &str) {
         const ENDING: &str = "This answer cannot offer a version. Tell the reader why; write the result in chat only if it is a few paragraphs at most.";
-        let says_so = |answer: &Value, status: &str| {
-            let refusal = &answer["structuredContent"];
-            assert_eq!(answer["isError"], true, "{status}");
-            assert_eq!(refusal["status"], status);
-            let message = refusal["message"].as_str().unwrap();
-            assert!(message.ends_with(ENDING), "{status}: {message}");
-            assert_eq!(message.matches(ENDING).count(), 1, "{status}: {message}");
-            let text: Value =
-                serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(&text, refusal, "{status}");
-        };
+        let refusal = &answer["structuredContent"];
+        assert_eq!(answer["isError"], true, "{status}");
+        assert_eq!(refusal["status"], status);
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.ends_with(ENDING), "{status}: {message}");
+        assert_eq!(message.matches(ENDING).count(), 1, "{status}: {message}");
+        let text: Value =
+            serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(&text, refusal, "{status}");
+    }
+
+    #[test]
+    fn fatal_editor_and_preflight_refusals_say_this_answer_cannot_offer_a_version() {
         let editor_answers: [(&str, Result<Value, String>); 5] = [
             (
                 "stale_revision",
@@ -4272,25 +4268,12 @@ mod tests {
                     .expect("one preparation reaches the editor")
             });
             let access = open_for_paper(|_| true, false, Some(editor), None).unwrap();
-            says_so(&call_tool(&access, PREPARE_TOOL, replacement()), status);
-            says_so(
+            assert_fatal_preparation(&call_tool(&access, PREPARE_TOOL, replacement()), status);
+            assert_fatal_preparation(
                 &call_tool(&access, PREPARE_TOOL, replacement()),
                 "preparation_failed",
             );
         }
-
-        let (limited, _) = editor_turn();
-        let large = json!({"path":"main.tex", "expectedRevision":REVISION, "oldText":"a".repeat(10_000), "newText":"b".repeat(10_000)});
-        for _ in 0..60 {
-            assert_eq!(
-                call_tool(&limited, PREPARE_TOOL, large.clone())["isError"],
-                false
-            );
-        }
-        says_so(
-            &call_tool(&limited, PREPARE_TOOL, replacement()),
-            "preparation_limit",
-        );
 
         // A paper known to take no version stops the preparation before anything reaches the editor.
         for known in ["paper_does_not_build", "source_unsupported"] {
@@ -4299,11 +4282,11 @@ mod tests {
                 |_| panic!("no passage is prepared for a paper that can take no version"),
             );
             let access = open_for_paper(|_| true, false, Some(editor), None).unwrap();
-            says_so(
+            assert_fatal_preparation(
                 &call_tool(&access, PREPARE_TOOL, replacement()),
                 "reader_unsupported",
             );
-            says_so(
+            assert_fatal_preparation(
                 &call_tool(&access, PREPARE_TOOL, replacement()),
                 "preparation_failed",
             );
@@ -4350,17 +4333,8 @@ mod tests {
             PREPARE_TOOL,
             passage("source-material.md", "Supplied text."),
         );
-        assert_eq!(protected["isError"], true);
-        assert_eq!(protected["structuredContent"]["status"], "protected_target");
-        assert!(protected["structuredContent"]["message"]
-            .as_str()
-            .unwrap()
-            .ends_with("This answer cannot offer a version. Tell the reader why; write the result in chat only if it is a few paragraphs at most."));
-        assert_eq!(
-            call_tool(&access, OFFER_TOOL, translation_offer("main.tex"))["structuredContent"]
-                ["status"],
-            "preparation_failed"
-        );
+        assert_fatal_preparation(&protected, "protected_target");
+        assert_no_partial_translation(&access);
     }
 
     #[test]
@@ -4373,18 +4347,11 @@ mod tests {
                 false
             );
         }
-        assert_eq!(
-            call_tool(&access, PREPARE_TOOL, replacement())["structuredContent"]["status"],
-            "preparation_limit"
+        assert_fatal_preparation(
+            &call_tool(&access, PREPARE_TOOL, replacement()),
+            "preparation_limit",
         );
-        assert_eq!(
-            call_tool(
-                &access,
-                OFFER_TOOL,
-                json!({"kind":"translation", "title":"Spanish", "expectedRootFile":"main.tex"})
-            )["isError"],
-            true
-        );
+        assert_no_partial_translation(&access);
     }
 
     #[test]
