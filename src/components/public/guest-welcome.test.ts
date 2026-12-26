@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderApp } from '../../../tests/dom/render-app.ts';
 // After render-app, which makes the jsdom browser these queries read.
-import { act, createEvent, fireEvent, screen } from '@testing-library/react';
+import { act, createEvent, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderErrors, translatePage } from '../../../tests/dom/browser-translation.ts';
 import { clearGuestInterests, readGuestInterests } from '../../utils/guest-interests.ts';
 
@@ -63,6 +63,8 @@ test('a live reduced-motion change stops the landing stars without moving focus'
   const app = await renderApp('/onboarding');
   try {
     const account = await screen.findByRole('button', { name: 'I already have an account' });
+    // The button can appear before React subscribes to live preference changes.
+    await waitFor(() => assert.ok(listeners.size > 0));
     account.focus();
     assert.ok(document.querySelector('.gw-stars'));
     reduce(true);
