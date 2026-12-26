@@ -311,32 +311,6 @@
   a.institution-service-title-link:hover .institution-service-title-name { text-decoration: underline; text-underline-offset: 3px; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .institution-link-reveal,
-  .is-just-linked > .institution-pill,
-  .institution-service-titles > li { animation: none; }
-  .institution-services-message,
-  .institution-services-retry,
-  .institution-services-count,
-  .institution-services-pending > li { animation: appear var(--motion-base) linear backwards; }
-  .institution-services-pending > li { animation-delay: 320ms; }
-  .institution-services-message[data-state='loading'] {
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-  .institution-placeholder-plate,
-  .institution-placeholder-lines > span { animation: none; }
-  .institution-services-list > li { animation: fadeIn 100ms ease-out; }
-  .institution-service-chevron, .institution-service-panel { transition: none; }
-  .institution-service-details { transition: opacity 100ms ease-out; }
-}
-
-@media (max-width: 480px) {
-  .institution-service-summary { gap: var(--space-2); }
-  .institution-service-summary .institution-service-plate { width: 64px; }
-  .institution-placeholder-plate { width: 64px; }
-}
-
 /* The brand colour is data from the Worker's catalogue, like a field's
    `--area-accent`; it does not flip with the theme, so the monogram's ink
    does not either. `data-ink` is chosen in JS by contrast with the colour.
@@ -509,6 +483,33 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .institution-link-reveal,
+  .is-just-linked > .institution-pill,
+  .institution-service-titles > li { animation: none; }
+  .institution-services-list > li { animation: fadeIn 100ms ease-out; }
+  .institution-services-message,
+  .institution-services-message[data-state='loading'],
+  .institution-services-retry,
+  .institution-services-count,
+  .institution-services-pending > li { animation: appear var(--motion-base) linear backwards; }
+  .institution-services-pending > li { animation-delay: 320ms; }
+  .institution-services-message[data-state='loading'] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .institution-placeholder-plate,
+  .institution-placeholder-lines > span { animation: none; }
+  .institution-service-chevron, .institution-service-panel { transition: none; }
+  .institution-service-details { transition: opacity 100ms ease-out; }
+}
+
+@media (max-width: 480px) {
+  .institution-service-summary, .institution-service-placeholder { gap: var(--space-2); }
+  .institution-service-summary .institution-service-plate { width: 64px; }
+  .institution-placeholder-plate { width: 64px; }
 }
 
 /* The verification page is the app's status screen (EmptyState) on its own
