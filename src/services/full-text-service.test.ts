@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { loadFullTextService } from '../../tests/dom/component-modules.ts';
 import { fullTextQuery } from './full-text-service.ts';
 
 test('asks the Worker by every identifier the paper has, and not at all without one', () => {
@@ -13,7 +14,6 @@ test('asks the Worker by every identifier the paper has, and not at all without 
 });
 
 test('a text it has already answered is read back without a wait, and nothing before it was asked', async t => {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   // The answer is parsed as a document, by the browser's own parser.
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
@@ -38,7 +38,6 @@ test('a text it has already answered is read back without a wait, and nothing be
 });
 
 test('concurrent readers share a download and one reader can cancel without cancelling the other', async t => {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });
@@ -73,7 +72,6 @@ test('concurrent readers share a download and one reader can cancel without canc
 });
 
 test('the last cancellation stops the download, drops a late answer and allows an immediate retry', async t => {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   const worker = stubWorker();
   t.after(worker.stop);
@@ -104,7 +102,6 @@ test('the last cancellation stops the download, drops a late answer and allows a
 });
 
 test('a failed shared request is retried and an already cancelled reader starts no download', async t => {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   const worker = stubWorker();
   t.after(worker.stop);
@@ -123,7 +120,6 @@ test('a failed shared request is retried and an already cancelled reader starts 
 
 /** The full-text service against a held Worker route, counting the requests that reach it. */
 async function sourceService(t: TestContext) {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });
@@ -202,7 +198,6 @@ test('a failed request keeps no source document', async t => {
 });
 
 test('a source document answered during a provider outage is asked for again', async t => {
-  const { loadFullTextService } = await import('../../tests/dom/component-modules.ts');
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });

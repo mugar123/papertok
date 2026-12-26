@@ -52,6 +52,26 @@ test('unlinking an institution confirms through Sonner', async t => {
   assert.ok(!screen.queryByText('Institution unlinked.'));
 });
 
+for (const moveOn of [false, true]) {
+  test(moveOn ? 'a library retry leaves focus on Unlink after the reader moves on' : 'the library heading takes focus when Retry disappears', async t => {
+    const domain = moveOn ? 'left-button.edu' : 'on-button.edu';
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    let requests = 0;
+    t.mock.method(globalThis, 'fetch', async () => ++requests === 1 ? new Response(null, { status: 503 }) : pending);
+    universityForm({ institution: { name: 'Example University', domain } });
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    const unlink = screen.getByRole('button', { name: 'Unlink' });
+    retry.focus();
+    fireEvent.click(retry);
+    if (moveOn) unlink.focus();
+    finish(Response.json({ services: [] }));
+    await screen.findByText(/No access found/);
+    const heading = screen.getByRole('heading', { name: 'Through your library' });
+    assert.ok(document.activeElement === (moveOn ? unlink : heading));
+  });
+}
+
 test('sending a verification email confirms once and keeps the inbox instructions with Cancel', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ sent: true }));
   universityForm({});

@@ -234,9 +234,6 @@ function projectOfPublication(publication: GraphPublication): Project | null {
   return null;
 }
 
-/**
- * Get papers (PIDs/DOIs) for a specific project
- */
 export async function getPapersByProject(projectCode: string, page = 1, { funder = '' } = {}) {
   if (!projectCode) return { arxivIds: [], dois: [], total: 0 };
   // Graph refuses offsets past 10,000 with a 400; the list ends there. The

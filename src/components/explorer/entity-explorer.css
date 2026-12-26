@@ -1463,6 +1463,10 @@
   padding: 0 var(--space-5) var(--space-3);
 }
 
+.ee-chip-item {
+  display: inline-flex;
+}
+
 .ee-chip {
   display: inline-flex;
   align-items: center;
@@ -1492,24 +1496,12 @@
   outline-offset: 2px;
 }
 
-/* The year chosen on the Mac app's chart. It arrives once; another year only
-   changes its text. */
+/* The year chosen on the Mac app's chart. Monospace tabular figures keep its
+   width stable when switching between years; enter/exit motion is shared across
+   all active filter chips in EntityExplorer. */
 .ee-chip--year {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  animation: eeChipArrive 150ms var(--ease-out);
-}
-
-@keyframes eeChipArrive {
-  from { opacity: 0; scale: 0.96; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ee-chip--year { animation-name: eeChipFade; }
-}
-
-@keyframes eeChipFade {
-  from { opacity: 0; }
 }
 
 .ex-skel-seg { flex: none; width: 168px; height: 42px; border-radius: var(--radius-lg); }
@@ -2089,7 +2081,7 @@
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform 0.16s ease-out;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform 150ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2725,9 +2717,7 @@
    at length about for a page. */
 .project-summary-toggle:active:not(:disabled),
 .project-show-more:active:not(:disabled),
-.ee-filter-chip:active:not(:disabled),
-.ee-filter-reset:active:not(:disabled),
-.ee-filter-apply:active:not(:disabled) {
+.ee-filter-chip:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -2735,12 +2725,12 @@
    given as a fresh shorthand: `transition` is a shorthand, so a later rule
    naming only `transform` would silently drop their colour fades. That trap is
    documented in `layout/theme-toggle.css`. Only the controls that declare no
-   transition at all get one of their own, below. */
+   transition at all get one of their own, below. `.ee-filter-reset` and
+   `.ee-filter-apply` are `<Button>`s and already inherit `buttonVariants`'s
+   native `scale` press and colour transitions. */
 .project-summary-toggle,
-.project-show-more,
-.ee-filter-reset,
-.ee-filter-apply {
-  transition: transform 0.16s ease-out;
+.project-show-more {
+  transition: transform 150ms var(--ease-out);
 }
 
 /* The rows: the same value their own hover uses (`:888`, `:1511`, `:1825`),
@@ -2810,9 +2800,7 @@
      keeping feedback here. */
   .project-summary-toggle:active:not(:disabled),
   .project-show-more:active:not(:disabled),
-  .ee-filter-chip:active:not(:disabled),
-  .ee-filter-reset:active:not(:disabled),
-  .ee-filter-apply:active:not(:disabled) {
+  .ee-filter-chip:active:not(:disabled) {
     transform: none;
   }
 }

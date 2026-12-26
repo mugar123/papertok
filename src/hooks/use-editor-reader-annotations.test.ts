@@ -9,6 +9,7 @@ import { loadEditorReaderAnnotations } from '../../tests/dom/component-modules.t
 import type { EditorReaderAnnotations, EditorReaderAnnotationSnapshot, EditorScope } from '../models/latex-editor.ts';
 import type { SavedReaderAnnotations, UserHighlight } from '../services/user-highlight-service.ts';
 import { placementSummary } from '../components/editor/reader-placement.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const scope = { uid: 'reader-a', paperKey: 'paper-a' };
 const snapshot: EditorReaderAnnotationSnapshot = { paperId: 'W1', complete: true, annotations: [] };
@@ -20,13 +21,6 @@ const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 /** What the hook says about the highlights, without its actions. */
 const answer = (app: { state: () => { sync: EditorReaderAnnotations | null | undefined; error: string | null } }) => ({ sync: app.state().sync, error: app.state().error });
-
-function deferred<T>() {
-  let resolve: (value: T) => void = () => {};
-  let reject: (cause: Error) => void = () => {};
-  const promise = new Promise<T>((done, failed) => { resolve = done; reject = failed; });
-  return { promise, resolve, reject };
-}
 
 async function reader(t: TestContext, {
   sync = () => Promise.resolve(ready),

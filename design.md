@@ -822,13 +822,17 @@ menu requests
 the reading time when it opens. The reader uses the published text it already
 has. A reading time that arrives later fades in at the end of its line.
 
-On macOS, the reader fades in over 100ms and out over 200ms. Both readers
-(`pdf/pdf-viewer.tsx` and `reader/paper-reader.tsx`) use `useReaderMotion`.
-The shared window toolbar stays fixed. A reader with its own toolbar moves
-that toolbar by 12px over 260ms. The document stays in place. Animations
-start on the first frame and an interrupted opening closes from its current
-position and opacity. Base UI keeps the reader mounted through the exit.
-Back from a page above the reader uncovers it in place.
+On desktop, opening a paper in the reader (`pdf/pdf-viewer.tsx`, `useReaderMotion`)
+uses the normalized page opening: the bounded reader panel slides in from 56px to
+the right over 220ms on `--ease-out-cubic`, reaching full opacity in ~79ms (`36%`
+of the travel), while the page underneath dims in place and brightens when the
+reader closes. Under Reduce Motion it uses a 120ms fade in both directions. The
+shared window toolbar stays fixed, and a standalone reader with its own toolbar
+(`reader/paper-reader.tsx`) moves that toolbar by 12px over 220ms. The document
+never scales or composites its full scroll stack. Animations start on the first
+frame and an interrupted opening closes from its current position and opacity.
+Base UI keeps the reader mounted through the exit. Back from a page above the
+reader uncovers it in place.
 
 On Mac, Notes enters from the right and the agent enters from the left.
 A pointer opening uses the drawer curve over 240ms. Closing uses ease-out
@@ -856,7 +860,7 @@ removed her. An opening that also waits for images took 1 to 2.6 seconds and
 shows her. The sheet stays
 over the text until a frame has painted its first part, then fades out over
 120ms while Petri shrinks to 0.97. The sheet is removed after 600ms even if that
-animation never finishes. Reduced motion uses a 110ms/90ms surface fade, a 90ms
+animation never finishes. Reduced motion uses a 120ms surface fade, a 90ms
 sheet fade with Petri still, and a stationary toolbar.
 
 In the Mac reader, More actions opens above the dock. A paper opened from
@@ -1334,23 +1338,22 @@ triple click in a feed card's abstract selects the whole abstract.
   controls (`switch`, `checkbox`, `radio-group`, `select`, `input`,
   `textarea`).
 - **Notifications.** A single Sonner stack (`ui/sonner.tsx`) sits at the top
-  right, below the toolbar. On phones it leaves an 8px margin on either side.
-  A short notice fits in 36px. Longer messages and actions wrap. A check
-  identifies success. Email and ORCID reminders wait while a dialog or
+  right: below the navbar on the web, and at one fixed anchor below the window
+  title bar in the desktop app (`max(--title-height, --inset-top)` + `--space-2`),
+  regardless of the current route, card size or open dialog. On phones it leaves an 8px margin on
+  either side. A short notice fits in 36px. Longer messages and actions wrap. A
+  check identifies success. Email and ORCID reminders wait while a dialog or
   another notification needs attention. Their icons and close buttons
   align with the title. A short description spans the text column and the
   link to Settings or My profile sits below it, aligned with the title.
-  An expanded stack stops above the web feed's rail. In the macOS app a
-  notice of one line keeps clear of the actions of a wide card. In the feeds,
-  in Similar papers and over Search, a list or the Explorer it stands between
-  them and the row above the card, which has the tabs or Back. It stands over
-  that row when the card is under 30rem high, where the actions are its first
-  line. On a paper's own page and over Connections there is no such row: it
-  stands above the actions, or right under them on a card that low.
-  Alt+T focuses and expands the stack. Hover also expands it. A long
-  stack scrolls within the window. Tab reaches only visible actions, and
-  leaving the stack resumes the timers. A persistent error has a close
-  button. Escape
+  An expanded stack stops above the web feed's rail.
+  Repeated confirmations — saves, follows and unfollows, and distinct copy
+  actions — enter the stack as separate notifications, keeping up to two
+  earlier confirmations for the same paper or followed entity behind the latest
+  with stale actions removed. Alt+T focuses and expands the stack. Hover also
+  expands it to reveal previous notifications. A long stack scrolls within the
+  window. Tab reaches only visible actions, and leaving the stack resumes the
+  timers. A persistent error has a close button. Escape
   dismisses persistent messages unless a dialog, menu or field handles it.
   Timed messages such as Undo keep their normal lifetime.
   When a dialog, alert dialog, drawer or sheet opens, it clears older errors.
@@ -1987,10 +1990,28 @@ arrive. A page opened from the keyboard arrives as its slide and its rows do; on
 motion shows its content at once. With Reduce Motion the placeholders are still and fade together
 over 120ms, and nothing rises or grows.
 
-In the desktop app the list's rows take their skeleton's place one after another, 30ms apart up to
-the ninth, each rising 6px as it fades in over 200ms (with Reduce Motion they only fade). That
-covers the first papers or authors and every further page. A list sorted, filtered, shown again by
-its tab or restored by Back stays still.
+In the desktop app the list's rows take their skeleton's place in reading order. On Mac, when a
+first page or a pointer-driven year, filter, sort or search fetch answers, up to five placeholder
+rows (matching the landed row count) dissolve where they stand over 160ms on a 32ms step while
+the first 16 paper rows underneath start 40ms later, fading in over 200ms and rising 8px over
+320ms on `--ease-out-expo` (capped at the ninth step; rows under the placeholders keep their
+surfaces steady, and rows below them enter whole). On other desktop platforms, for further pages,
+for cached year, filter or sort reloads (which skip the skeleton), and when sorting desktop
+authors with the pointer, rows rise 6px as they fade in over 200ms on `--ease-out`, 30ms apart
+up to the ninth. A list opened from the keyboard, changed with the keyboard, shown again by its
+tab or restored by Back stays still. With Reduce Motion, dissolving placeholders on Mac fade
+together over 120ms over steady rows, while non-handover arriving rows fade over 200ms without
+rising or staggering.
+
+Active filter chips (`2023`, area, date range, peer-reviewed) scale in from 0.95 with opacity
+over 160ms on `--ease-out`. When multiple chips are active, a removed chip exits over 110ms
+while inert and non-interactive; clearing the last chip removes the chip row immediately so the
+list does not shift mid-cascade (opacity-only with Reduce Motion, instant from the keyboard).
+Removing a focused chip moves focus to the next chip or, after the last one, to the Filters
+trigger (or the search field where no trigger sits). The Filters popover and sort selects open
+from their trigger over 170–180ms (`--ease-out` / `--ease-out-expo`), close faster (100–120ms),
+give to 0.97 on pointer press when enabled, and skip motion from the keyboard; select triggers
+rotate their carets on open.
 
 A confirmed author's header draws "Papers per year" from OpenAlex's counts
 (`utils/author-activity.ts`). On the web the count is printed under each bar.

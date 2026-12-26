@@ -5,6 +5,7 @@ import { createElement, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
 import { loadAgentPanel } from '../../../tests/dom/component-modules.ts';
+import { readerAgentSession } from '../../../tests/dom/render-reader.ts';
 import { stubWorker } from '../../../tests/dom/worker-stub.ts';
 import type { AgentSessionValue, AgentTurnPaper } from '../../context/agent-session-context.ts';
 import type { AgentThread, AgentTurnEvent, AgentTurnRequest } from '../../models/agent-bridge.ts';
@@ -31,28 +32,10 @@ const residual = paperLegacyAdapter({ id: '1512.03385', title: 'Deep Residual Le
 function fakeSession(patch: Partial<AgentSessionValue> = {}) {
   const calls: string[] = [];
   const session: AgentSessionValue = {
-    agents: { status: 'ready', list: [{ id: 'claude', state: 'ready' }] },
-    settings: { panelWidth: 400, defaultAgent: null, enabledAgents: { claude: true, codex: true, antigravity: true }, models: {}, permissions: { readAccount: true, createLists: true, createFeeds: true, annotatePaper: true, editPaperSource: true }, binaryOverrides: {}, lastProjectId: 'none' },
-    agent: 'claude',
-    projects: [{ id: 'none', name: 'No project', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', editable: false }],
-    projectId: 'none',
-    threads: [],
-    chat: { id: 'c1', title: '', messages: [] },
-    running: false,
-    editingPaperKey: null,
-    runningElsewhere: null,
-    announcement: { text: '', n: 0 },
-    readerOffer: null,
+    ...readerAgentSession({ id: 'c1', title: '', messages: [] }),
     answerReaderOffer(replyId, choice) { calls.push(`answerReaderOffer ${replyId} ${choice}`); },
     askAgentAboutOffer(replyId) { calls.push(`askAgentAboutOffer ${replyId}`); },
     cancelReaderOffer(replyId) { calls.push(`cancelReaderOffer ${replyId}`); },
-    readerChanges: [],
-    reportReaderSelection() {},
-    reportReaderChange() {},
-    reportReaderShowFailure() {},
-    updateReaderChange() {},
-    attachReaderChanges: () => () => {},
-    readerOfferShown() {},
     goToReaderChange(changeId, withPointer) { calls.push(`goToReaderChange ${changeId} ${withPointer ? 'pointer' : 'keys'}`); },
     undoReaderChange(changeId, withPointer) { calls.push(`undoReaderChange ${changeId} ${withPointer ? 'pointer' : 'keys'}`); },
     send(prompt) { calls.push(`send ${prompt}`); },
@@ -60,30 +43,6 @@ function fakeSession(patch: Partial<AgentSessionValue> = {}) {
     newChat() { calls.push('newChat'); },
     showBeside(paperKey) { calls.push(`showBeside ${paperKey}`); },
     openChat: (threadId) => { calls.push(`openChat ${threadId}`); return Promise.resolve(); },
-    openChatIn: () => Promise.resolve(),
-    readThreads: () => Promise.resolve([]),
-    readChat: () => Promise.resolve(null),
-    renameChat: () => Promise.resolve(),
-    chooseProject() {},
-    createProject: () => Promise.reject(new Error('unused')),
-    renameProject: () => Promise.resolve(),
-    deleteProject: () => Promise.resolve(),
-    readProjectNotes: () => Promise.resolve(''),
-    saveProjectNotes: () => Promise.resolve(),
-    revealProject: () => Promise.resolve(),
-    listProjectDocuments: () => Promise.reject(new Error('unused')),
-    addProjectDocuments: () => Promise.reject(new Error('unused')),
-    removeProjectDocument: () => Promise.reject(new Error('unused')),
-    chooseAgent() {},
-    chooseModel() {},
-    checkAgents() {},
-    markUndone() {},
-    markHighlightsUndone() {},
-    removeList: () => Promise.resolve({}), markRestored: () => {}, redoAnnotations: () => Promise.resolve(null), restoreList: () => Promise.resolve(),
-    setPanelWidth() {},
-    attachReader: () => () => {},
-    undoAnnotations: () => Promise.resolve({ removed: [] }),
-    revealAnnotation: () => null,
     ...patch,
   };
   return { session, calls };

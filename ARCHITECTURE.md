@@ -107,6 +107,16 @@ flowchart TD
   notes and reading state are not part of this cache. Missing classifications
   use provider recovery after the saved-document read answers, including when
   no saved document exists and when the answer lands after the read's deadline.
+  [Following](src/context/following-updates-context.tsx) keeps up to 500 seen
+  paper IDs per account. Firestore replaces the whole list on each write, so the
+  client reads the server copy once per session before its first save.
+  While that read is pending or after a rejected write, the local cache
+  records how many IDs at the end still need to sync. The next visit can
+  merge those marks without another swipe. If the page closes before an
+  ordinary save gets a response, its marks may stay local until the next
+  swipe. A full server list can displace them. Signing out clears the local cache,
+  including marks still waiting to sync. Two open devices can still
+  overwrite each other's changes after their initial reads.
   The [Save menu](src/components/feed/bookmark-list-menu.tsx) reads the signed-in
   account's current lists. A list choice enters the same
   [per-paper queue](src/hooks/quick-save-operation.ts) as bookmark presses.

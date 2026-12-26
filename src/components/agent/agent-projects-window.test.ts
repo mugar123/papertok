@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'sonner';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { loadAgentProjectsWindow } from '../../../tests/dom/component-modules.ts';
+import { readerAgentSession } from '../../../tests/dom/render-reader.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import type { AgentSessionValue } from '../../context/agent-session-context.ts';
 import type { AgentProjectDocuments, AgentThreadSummary } from '../../models/agent-bridge.ts';
@@ -31,63 +32,27 @@ const listing: AgentProjectDocuments = {
 /** A session as the provider hands it, on Thesis, with nothing running; it records what the window asks of it. */
 function fakeSession(patch: Partial<AgentSessionValue> = {}) {
   const calls: string[] = [];
+  const base = readerAgentSession();
   const session: AgentSessionValue = {
+    ...base,
     agents: { status: 'ready', list: [] },
-    settings: { panelWidth: 400, defaultAgent: null, enabledAgents: { claude: true, codex: true, antigravity: true }, models: {}, permissions: { readAccount: true, createLists: true, createFeeds: true, annotatePaper: true, editPaperSource: true }, binaryOverrides: {}, lastProjectId: 'thesis' },
-    agent: 'claude',
+    settings: { ...base.settings, lastProjectId: 'thesis' },
     projects: [
-      { id: 'none', name: 'No project', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', editable: false },
+      ...base.projects,
       { id: 'thesis', name: 'Thesis', createdAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z', editable: true },
     ],
     projectId: 'thesis',
     threads: thesisChats,
     chat: { id: 't1', title: 'Where attention came from', messages: [] },
-    running: false,
-    editingPaperKey: null,
-    runningElsewhere: null,
-    announcement: { text: '', n: 0 },
-    readerOffer: null,
-    answerReaderOffer() {},
-    askAgentAboutOffer() {},
-    cancelReaderOffer() {},
-    readerChanges: [],
-    reportReaderSelection() {},
-    reportReaderChange() {},
-    reportReaderShowFailure() {},
-    updateReaderChange() {},
-    attachReaderChanges: () => () => {},
-    readerOfferShown() {},
-    goToReaderChange() {},
-    undoReaderChange() {},
-    send() {},
-    stop() {},
     newChat() { calls.push('newChat'); },
-    showBeside() {},
-    openChat: () => Promise.resolve(),
     openChatIn: (projectId, threadId) => { calls.push(`openChatIn ${projectId} ${threadId}`); return Promise.resolve(); },
     readThreads: projectId => Promise.resolve(projectId === 'none' ? looseChats : thesisChats),
     readChat: (projectId, threadId) => { calls.push(`readChat ${projectId} ${threadId}`); return Promise.resolve(null); },
     renameChat: (projectId, threadId, title) => { calls.push(`renameChat ${projectId} ${threadId} ${title}`); return Promise.resolve(); },
     chooseProject(projectId) { calls.push(`chooseProject ${projectId}`); },
-    createProject: () => Promise.reject(new Error('unused')),
     renameProject: (projectId, name) => { calls.push(`renameProject ${projectId} ${name}`); return Promise.resolve(); },
-    deleteProject: () => Promise.resolve(),
     readProjectNotes: () => Promise.resolve('Prefer primary sources.'),
-    saveProjectNotes: () => Promise.resolve(),
-    revealProject: () => Promise.resolve(),
     listProjectDocuments: () => Promise.resolve(listing),
-    addProjectDocuments: () => Promise.reject(new Error('unused')),
-    removeProjectDocument: () => Promise.reject(new Error('unused')),
-    chooseAgent() {},
-    chooseModel() {},
-    checkAgents() {},
-    markUndone() {},
-    markHighlightsUndone() {},
-    removeList: () => Promise.resolve({}), markRestored: () => {}, redoAnnotations: () => Promise.resolve(null), restoreList: () => Promise.resolve(),
-    setPanelWidth() {},
-    attachReader: () => () => {},
-    undoAnnotations: () => Promise.resolve({ removed: [] }),
-    revealAnnotation: () => null,
     ...patch,
   };
   return { session, calls };

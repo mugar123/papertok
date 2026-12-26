@@ -263,18 +263,140 @@ test('a create whose answer was lost is looked up by its key, not made a second 
   assert.equal(record(admin).itemVersion, 7);
 });
 
-test('a failing lookup is an error, not a missing item to create again', async () => {
-  const admin = memoryAdmin({
-    [`users/${UID}/zoteroItems/${PAPER.id}`]: { zoteroUserId: '12345', itemKey: 'ITEMKEY2', itemVersion: null, itemType: 'preprint' },
+function pendingNote(quote = 'New quote') {
+  return memoryAdmin({
+    [`users/${UID}/highlights/h1`]: { paperId: PAPER.id, kind: 'user', quote, level: 'full-text', sectionId: 's1', paragraphIndex: 0 },
+    [`users/${UID}/zoteroItems/${PAPER.id}`]: { zoteroUserId: '12345', itemKey: 'ITEMKEY2', itemVersion: 7, itemType: 'preprint', noteKey: 'NTEKEY23', noteVersion: 0 },
   });
+}
+
+test('reuses an unconfirmed note only if it still matches this item and the current highlights', async () => {
+  const quote = 'New\u00a0quote';
+  const note = highlightsNote(PAPER.title, [{ quote, note: '', level: 'full-text' }]);
+  // The API returns sanitized HTML. It can serialize quotes and spacing differently.
+  const sanitized = "<h1>PaperTok highlights: A Paper</h1><p><em>Quoted from the paper's original text.</em></p><blockquote><p>New&nbsp;quote</p></blockquote>";
+  for (const [change, reuse] of [
+    [{}, true],
+    [{ note: sanitized }, true],
+    [{ note: sanitized.replace('&nbsp;', '&#160;') }, true],
+    [{ note: sanitized.replace('&nbsp;', '&#xA0;') }, true],
+    [{ note: sanitized.replace('&nbsp;', '&amp;nbsp;') }, false],
+    [{ note: sanitized.replace('&nbsp;', ' ') }, false],
+    [{ note: sanitized.replace('&nbsp;', '  ') }, false],
+    [{ deleted: 1 }, false],
+    [{ itemType: 'attachment' }, false],
+    [{ relations: { 'dc:relation': 'http://zotero.org/users/12345/items/OTHERKEY' } }, false],
+    [{ note: 'Previous quotation or a private edit' }, false],
+    [{ parentItem: 'OTHERKEY' }, false],
+    [{ tags: [{ tag: 'Important' }] }, false],
+    [null, true],
+  ] as const) {
+    const admin = pendingNote(quote);
+    await connected(admin);
+    const upstream = stubFetch((_url, init) => {
+      if (init.method === 'PATCH') return new Response(null, { status: 204, headers: { 'last-modified-version': '10' } });
+      if (init.method === 'POST') return created(init, 11);
+      if (!change) return new Response(null, { status: 404 });
+      return Response.json({ key: 'NTEKEY23', version: 9, data: { itemType: 'note', parentItem: 'ITEMKEY2', note, tags: [], relations: {}, ...change } });
+    });
+    try {
+      const result = await handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin });
+      assert.equal((result as { highlights: number }).highlights, 1);
+      const [item, lookup, write] = upstream.calls;
+      assert.equal(item.init.method, 'PATCH');
+      assert.equal(lookup.init.method, 'GET');
+      assert.equal(new URL(lookup.url).pathname, '/users/12345/items/NTEKEY23');
+      assert.equal(record(admin).noteKey === 'NTEKEY23', reuse);
+      if (change && reuse) {
+        assert.equal(record(admin).noteVersion, 9);
+        assert.equal(write, undefined);
+      } else {
+        assert.equal(write.init.method, 'POST');
+        const [added] = JSON.parse(String(write.init.body));
+        assert.equal(added.key, record(admin).noteKey);
+        assert.equal(added.note, note);
+        assert.equal(added.parentItem, 'ITEMKEY2');
+        assert.equal(record(admin).noteVersion, 11);
+      }
+    } finally {
+      upstream.restore();
+    }
+  }
+});
+
+test('with no highlights left, a lost create acknowledgement never authorizes deleting a note', async () => {
+  const admin = pendingNote();
+  delete admin.documents[`users/${UID}/highlights/h1`];
   await connected(admin);
-  const upstream = stubFetch(() => new Response('Server error', { status: 500 }));
+  const upstream = stubFetch((_url, init) => (init.method === 'GET'
+    ? Response.json({ NTEKEY23: 9 })
+    : new Response(null, { status: 204, headers: { 'last-modified-version': '10' } })));
   try {
-    await assert.rejects(handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin }),
-      (error: ZoteroError) => error.code === 'ZOTERO_UNAVAILABLE');
-    assert.deepEqual(upstream.calls.map(call => call.init.method), ['GET']);
+    await handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin });
+    assert.deepEqual(upstream.calls.map(call => call.init.method), ['PATCH']);
+    assert.equal(record(admin).noteKey, null);
   } finally {
     upstream.restore();
+  }
+});
+
+test('a failed or malformed note lookup leaves the send pending without a second create', async () => {
+  const data = { itemType: 'note', parentItem: 'ITEMKEY2', note: 'An edited note', tags: [], relations: {} };
+  for (const response of [
+    new Response(null, { status: 500 }),
+    Response.json({}),
+    Response.json({ key: 'NTEKEY23', version: 9, data: {} }),
+    Response.json({ key: 'OTHERKEY', version: 9, data }),
+    Response.json({ key: 'NTEKEY23', version: 9, data: { ...data, note: null } }),
+  ]) {
+    const admin = pendingNote();
+    await connected(admin);
+    const upstream = stubFetch((_url, init) => (init.method === 'PATCH' ? new Response(null, { status: 204 }) : response));
+    try {
+      await assert.rejects(handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin }),
+        (error: ZoteroError) => error.code === 'ZOTERO_UNAVAILABLE');
+      assert.deepEqual(upstream.calls.map(call => call.init.method), ['PATCH', 'GET']);
+      assert.equal(record(admin).noteVersion, 0);
+      assert.equal(record(admin).sentAt, undefined);
+    } finally {
+      upstream.restore();
+    }
+  }
+});
+
+test('an empty version map confirms that a pending item can be created with its original key', async () => {
+  const admin = memoryAdmin({
+    [`users/${UID}/zoteroItems/${PAPER.id}`]: { zoteroUserId: '12345', itemKey: 'ITEMKEY2', itemVersion: 0, itemType: 'preprint' },
+  });
+  await connected(admin);
+  const upstream = stubFetch((_url, init) => init.method === 'GET' ? Response.json({}) : created(init, 12));
+  try {
+    await handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin });
+    assert.deepEqual(upstream.calls.map(call => call.init.method), ['GET', 'POST']);
+    assert.equal(JSON.parse(String(upstream.calls[1].init.body))[0].key, 'ITEMKEY2');
+    assert.equal(record(admin).itemVersion, 12);
+  } finally {
+    upstream.restore();
+  }
+});
+
+test('a failing or malformed item lookup cannot authorize another create', async () => {
+  for (const response of [
+    new Response('Server error', { status: 500 }),
+    Response.json([]), Response.json({ ITEMKEY2: 'bad version' }), Response.json({ OTHERKEY: 7 }),
+  ]) {
+    const admin = memoryAdmin({
+      [`users/${UID}/zoteroItems/${PAPER.id}`]: { zoteroUserId: '12345', itemKey: 'ITEMKEY2', itemVersion: response.ok ? 0 : null, itemType: 'preprint' },
+    });
+    await connected(admin);
+    const upstream = stubFetch(() => response);
+    try {
+      await assert.rejects(handleZoteroRequest(request('/zotero/send', { paper: PAPER }), ENV, ORIGIN, { admin }),
+        (error: ZoteroError) => error.code === 'ZOTERO_UNAVAILABLE');
+      assert.deepEqual(upstream.calls.map(call => call.init.method), ['GET']);
+    } finally {
+      upstream.restore();
+    }
   }
 });
 

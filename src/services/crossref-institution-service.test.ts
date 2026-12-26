@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { knownCitationCount } from '../models/paper.ts';
 import {
   getInstitutionAuthorsFromCrossref,
   getInstitutionWorksFromCrossref,
@@ -45,6 +46,12 @@ test('builds a searchable institution author fallback from Crossref works', asyn
   assert.equal(result.authors[0].display_name, 'Ada Lovelace');
   assert.equal(result.authors[0].works_count, 2);
   assert.equal(result.authors[0].cited_by_count, 20);
+});
+
+test('Crossref distinguishes no citation count from a reported zero', () => {
+  const work = { DOI: '10.1000/a', title: ['Cell division'] };
+  assert.equal(knownCitationCount(mapCrossrefInstitutionWork(work)!), null);
+  assert.equal(knownCitationCount(mapCrossrefInstitutionWork({ ...work, 'is-referenced-by-count': 0 })!), 0);
 });
 
 test('does not pretend that the Crossref author fallback has further pages', async () => {

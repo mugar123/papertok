@@ -103,6 +103,18 @@ test('an error body that is not JSON leaves the error exactly as the bare status
   );
 });
 
+test('two app runners sharing Vite keep independent Worker sessions', async t => {
+  const signedIn = await loadWorkerApiClient();
+  t.after(signedIn.close);
+  const { auth } = await signedIn.firebase();
+  auth.currentUser = { uid: 'reader', getIdToken: async () => 'test-token' };
+
+  const guest = await loadWorkerApiClient();
+  t.after(guest.close);
+  assert.equal(guest.client.hasWorkerSession(), false);
+  assert.equal(signedIn.client.hasWorkerSession(), true);
+});
+
 // A token refresh can outlast the account it was asked for: sign-out or a
 // switch lands while it is in flight. The outgoing account's token must not
 // reach the Worker on the next account's behalf, nor on nobody's.

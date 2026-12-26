@@ -390,9 +390,11 @@ export async function loadReadingDock() {
   return { ...dock, ...contexts, firebase, close };
 }
 
+const pdfPagesStub = fileURLToPath(new URL('./pdf-pages-stub.ts', import.meta.url));
+const pdfPagesAlias = { find: /^pdfjs-dist\/legacy\/build\/pdf\.min\.mjs$/, replacement: pdfPagesStub };
+
 export async function loadPaperViewer({ pdf: pdfMode, annotationUndo }: { pdf?: 'ready' | 'failed'; annotationUndo?: 'superseded' | 'rebuild' } = {}) {
-  const stub = fileURLToPath(new URL('./pdf-pages-stub.ts', import.meta.url));
-  const aliases = pdfMode ? [{ find: /^pdfjs-dist\/legacy\/build\/pdf\.min\.mjs$/, replacement: stub }] : [];
+  const aliases = pdfMode ? [pdfPagesAlias] : [];
   const undoStub = annotationUndo && fileURLToPath(annotationUndo === 'superseded' ? new URL('./superseded-annotation-undo-stub.ts', import.meta.url)
     : new URL('./rebuild-annotation-undo-stub.ts', import.meta.url));
   if (undoStub) aliases.push({ find: /^\.\.\/\.\.\/hooks\/use-reader-annotation-undo\.ts$/, replacement: undoStub });
@@ -409,7 +411,7 @@ export async function loadPaperViewer({ pdf: pdfMode, annotationUndo }: { pdf?: 
     typeof import('./pdf-pages-stub.ts'),
     { default: Component<{ children?: ReactNode }> },
     typeof import('../../src/context/desktop-navigation-context.ts'),
-  ]>(app, '/src/components/pdf/pdf-viewer.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts', '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts', '/src/hooks/use-page-transition-custom.ts', '/src/services/latex-editor.ts', '/src/components/pdf/desktop-reader-parts.ts', stub, '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts');
+  ]>(app, '/src/components/pdf/pdf-viewer.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts', '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts', '/src/hooks/use-page-transition-custom.ts', '/src/services/latex-editor.ts', '/src/components/pdf/desktop-reader-parts.ts', pdfPagesStub, '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts');
   pdf.settings.failLoading = pdfMode === 'failed';
   let annotationUndoGiven: typeof import('./rebuild-annotation-undo-stub.ts')['given'] | undefined;
   try {
@@ -466,7 +468,7 @@ export async function loadAuthorYearChart() {
   const { modules: [chart], close } = await loadModules<[{
     default: Component<{
       counts: Array<{ year: number; works_count: number }>; selectedYear: number | null;
-      onSelectYear: (year: number | null, byKeyboard: boolean) => void;
+      onSelectYear: (year: number | null, byKeyboard: boolean) => void; instant?: boolean;
     }>;
   }]>('/src/components/explorer/author-year-chart.tsx');
   return { AuthorYearChart: chart.default, close };
@@ -827,7 +829,7 @@ export async function loadExplorerListFoot() {
   const { modules: [foot], close } = await loadModules<[
     {
       ExplorerListFoot: Component<{ list: 'papers' | 'authors'; loading: boolean; ref: Ref<HTMLDivElement> }>;
-      ExplorerSkeletonRows: Component<{ opening?: boolean }>;
+      ExplorerSkeletonRows: Component<{ opening?: boolean; leaving?: boolean; count?: number }>;
     },
   ]>('/src/components/explorer/explorer-list-skeleton.tsx');
   return { ...foot, close };
@@ -964,7 +966,10 @@ export async function loadFigurePdfPage() {
  * highlight sync PDFViewer gives it, from one module runner.
  */
 export async function loadLatexEditorPane() {
-  const { modules: [pane, service, sync, snapshots, overleaf], close } = await loadModules<[
+  // The pane tests use marker bytes to identify builds. A warm PDF.js import
+  // can reject them and show a second retry button during a publication retry.
+  const app = await startAppModules({ aliases: [pdfPagesAlias] });
+  const { modules: [pane, service, sync, snapshots, overleaf], close } = await loadModulesFrom<[
     { default: Component<{
       scope: { uid: string; paperKey: string }; arxivId?: string; title: string; hidden: boolean; instant?: boolean; reviewHighlights?: boolean;
       agent: { id: string; open: boolean; instant: boolean; onToggle: (withPointer: boolean) => void } | null;
@@ -978,7 +983,7 @@ export async function loadLatexEditorPane() {
     typeof import('../../src/hooks/use-editor-reader-annotations.ts'),
     typeof import('../../src/services/editor-reader-annotations.ts'),
     typeof import('../../src/services/overleaf-account.ts'),
-  ]>('/src/components/editor/latex-editor-pane.tsx', '/src/services/latex-editor.ts', '/src/hooks/use-editor-reader-annotations.ts', '/src/services/editor-reader-annotations.ts', '/src/services/overleaf-account.ts');
+  ]>(app, '/src/components/editor/latex-editor-pane.tsx', '/src/services/latex-editor.ts', '/src/hooks/use-editor-reader-annotations.ts', '/src/services/editor-reader-annotations.ts', '/src/services/overleaf-account.ts');
   return { Pane: pane.default, latexEditor: service.latexEditor, useEditorReaderAnnotations: sync.useEditorReaderAnnotations, editorReaderAnnotationSnapshot: snapshots.editorReaderAnnotationSnapshot, readOverleafAccount: overleaf.readOverleafAccount, close };
 }
 
@@ -1146,8 +1151,7 @@ export async function loadPdfZoomControls() {
 
 /** The PDF pages (`pdf-pages.tsx`) with each page's drawing and text layer controlled by the test (pdf-pages-stub.ts). */
 export async function loadPdfPages() {
-  const stub = fileURLToPath(new URL('./pdf-pages-stub.ts', import.meta.url));
-  const app = await startAppModules({ aliases: [{ find: /^pdfjs-dist\/legacy\/build\/pdf\.min\.mjs$/, replacement: stub }] });
+  const app = await startAppModules({ aliases: [pdfPagesAlias] });
   const { modules: [pages, pdf, worker], close } = await loadModulesFrom<[
     { default: Component<{
       src: string; title: string; onDrawn?: () => void; loading?: import('react').ReactNode; paused?: boolean;
@@ -1155,7 +1159,7 @@ export async function loadPdfPages() {
     }> },
     typeof import('./pdf-pages-stub.ts'),
     typeof import('../../src/components/pdf/pdf-worker.ts'),
-  ]>(app, '/src/components/pdf/pdf-pages.tsx', stub, '/src/components/pdf/pdf-worker.ts');
+  ]>(app, '/src/components/pdf/pdf-pages.tsx', pdfPagesStub, '/src/components/pdf/pdf-worker.ts');
   return { PdfPages: pages.default, preparePdfWorker: worker.preparePdfWorker, pdf, close };
 }
 
@@ -1177,11 +1181,10 @@ export async function loadProjectFiles() {
 }
 
 export async function loadLatexPreviewPages() {
-  const stub = fileURLToPath(new URL('./pdf-pages-stub.ts', import.meta.url));
-  const app = await startAppModules({ aliases: [{ find: /^pdfjs-dist\/legacy\/build\/pdf\.min\.mjs$/, replacement: stub }] });
+  const app = await startAppModules({ aliases: [pdfPagesAlias] });
   const { modules: [preview, pdf], close } = await loadModulesFrom<[
     Pick<Awaited<ReturnType<typeof loadLatexPreview>>, 'LatexPreview'>, typeof import('./pdf-pages-stub.ts'), unknown,
-  ]>(app, '/src/components/editor/latex-preview.tsx', stub, '/src/components/pdf/pdf-pages.tsx');
+  ]>(app, '/src/components/editor/latex-preview.tsx', pdfPagesStub, '/src/components/pdf/pdf-pages.tsx');
   return { LatexPreview: preview.LatexPreview, pdf, close };
 }
 

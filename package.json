@@ -12,7 +12,7 @@
     "mac:build": "bash src-tauri/installer/package.sh",
     "dev:emulators": "firebase emulators:exec \"vite --mode emulators\" --only auth,firestore --import .firebase-emulators --export-on-exit",
     "build": "vite build",
-    "lint": "npm run worker:types && eslint --flag unstable_native_nodejs_ts_config .",
+    "lint": "npm run worker:types && node eslint-rules/lint.ts",
     "typecheck": "npm run worker:types && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p worker/tsconfig.json && tsc --noEmit -p worker/tsconfig.test.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p proxy/tsconfig.json && tsc --noEmit -p proxy/tsconfig.test.json",
     "security:secrets": "node scripts/check-secrets.ts",
     "test": "node --test \"src/**/*.test.ts\" \"worker/**/*.test.ts\" \"proxy/**/*.test.ts\" \"scripts/**/*.test.ts\" \"eslint-rules/**/*.test.ts\"",

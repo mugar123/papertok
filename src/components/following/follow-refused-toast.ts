@@ -28,11 +28,58 @@ type FollowControls = {
   toggleFollow: (entity: FollowInput) => Promise<boolean>;
 };
 
-type Attempt = { startedAt: ActionStart; keys: string[]; pending: boolean; id?: string | number };
+type Attempt = {
+  startedAt: ActionStart;
+  keys: string[];
+  pending: boolean;
+  retired?: boolean;
+  kind?: 'success' | 'error';
+  id?: string | number;
+};
 const attempts = new Set<Attempt>();
 
 export function forgetFollowAttempts() {
   attempts.clear();
+}
+
+/**
+ * Each toggle enters Sonner as its own notification so hovering expands prior
+ * follow confirmations (matching `picker-undo-toast.ts`). Clear earlier errors
+ * and held results for the same entity, keep at most two earlier confirmations
+ * behind the new one, and strip any stale Undo action from them.
+ */
+function retirePreviousFollowAttempts(previous: Attempt[]) {
+  const active = new Map(toast.getToasts().map(item => [item.id, item]));
+  const liveSuccesses: Array<{ attempt: Attempt; id: string | number; shown: NonNullable<ReturnType<typeof active.get>> }> = [];
+  for (const other of previous) {
+    other.retired = true;
+    if (other.id === undefined || other.kind !== 'success') {
+      attempts.delete(other);
+      if (other.id !== undefined) toast.dismiss(other.id);
+      continue;
+    }
+    const shown = active.get(other.id);
+    if (!shown || !('title' in shown)) {
+      attempts.delete(other);
+      continue;
+    }
+    liveSuccesses.push({ attempt: other, id: other.id, shown });
+  }
+  liveSuccesses.forEach(({ attempt: other, id, shown }, index) => {
+    if (index < liveSuccesses.length - 2) {
+      attempts.delete(other);
+      toast.dismiss(id);
+    } else if ('action' in shown && shown.action) {
+      const releaseOther = () => { attempts.delete(other); };
+      toast.success(shown.title, {
+        id,
+        className: 'pt-follow-result',
+        action: undefined,
+        onDismiss: releaseOther,
+        onAutoClose: releaseOther,
+      });
+    }
+  });
 }
 
 /** A retry can come from another view while the first result is still behind a dialog. */
@@ -60,7 +107,7 @@ export async function toggleFollowWithNotice(current: FollowControls, input: Fol
   const following = current.isFollowing(input);
   const attempt: Attempt = { startedAt, keys, pending: true };
   attempts.add(attempt);
-  const latest = () => sameAccount(startedAt) && attempts.has(attempt);
+  const latest = () => sameAccount(startedAt) && attempts.has(attempt) && !attempt.retired;
   const release = () => { attempts.delete(attempt); };
   const claim = () => {
     if (!latest() || attempt.id === undefined || !toast.getToasts().some(item => item.id === attempt.id)) return false;
@@ -80,16 +127,15 @@ export async function toggleFollowWithNotice(current: FollowControls, input: Fol
     release();
     return;
   }
-  for (const other of previous) {
-    attempts.delete(other);
-    if (other.id !== undefined) toast.dismiss(other.id);
-  }
+  retirePreviousFollowAttempts(previous);
   afterOverlaysSince(startedAt, () => {
     if (!latest()) return;
     if ('error' in result) {
+      attempt.kind = 'error';
       attempt.id = toastFollowRefused(result.error, { name: label, following, startedAt, onDismiss: release });
       return;
     }
+    attempt.kind = 'success';
     const action = !result.nowFollowing && undo ? undo(claim) : undefined;
     attempt.id = toastForAccount(startedAt, result.nowFollowing ? `Following ${label}` : `Unfollowed ${label}`, {
       type: 'success', className: 'pt-follow-result', action, onDismiss: release, onAutoClose: release,

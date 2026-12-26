@@ -1781,12 +1781,13 @@ test('an offer its chat does not show hangs from the Reader before there is a My
     session.readerOffer = offer;
     const { transition } = await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
     await screen.findByText('Claude Code’s translation is ready.');
+    await screen.findByRole('region', { name: 'Paper text' });
     screen.getByRole('button', { name: 'Keep in chat' }).focus();
     // Kept in the chat, the notice goes; with no version switch to take the focus, the paper's text does.
     session.readerOffer = null;
     transition({ direction: 0, lateral: false, historyDirection: 0 });
     assert.equal(screen.queryByText('Claude Code’s translation is ready.'), null);
-    assert.equal(document.activeElement, screen.getByRole('region', { name: 'Paper text' }));
+    assert.ok(document.activeElement === screen.getByRole('region', { name: 'Paper text' }), 'the paper text takes focus from the notice');
   });
   await t.test('being added', async t => {
     setupMacReader(t);

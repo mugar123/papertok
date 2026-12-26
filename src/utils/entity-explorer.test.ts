@@ -11,9 +11,9 @@ import {
   guestPreviewRows,
   shouldShowGuestGate,
   nextExplorerRowBudget,
+  explorerInitialRowBudget,
   explorerArrivalSteps,
   explorerLandingRowBudget,
-  explorerListOpening,
   explorerShownBefore,
   entityPapersRequestKey,
   filterAndSortEntityPapers,
@@ -292,6 +292,13 @@ test('the list mounts eight rows at a time and never more than it has', () => {
   assert.equal(nextExplorerRowBudget(-1, 0), 0);
 });
 
+test('desktop initial row budget covers the viewport plus buffer while web stays at one chunk', () => {
+  assert.equal(explorerInitialRowBudget({ desktop: false, viewportHeight: 1440 }), EXPLORER_ROW_CHUNK);
+  assert.equal(explorerInitialRowBudget({ desktop: true, viewportHeight: 900 }), 24);
+  assert.ok(explorerInitialRowBudget({ desktop: true, viewportHeight: 1800 }) >= 30);
+  assert.equal(explorerInitialRowBudget({ desktop: true, viewportHeight: 0 }), 24);
+});
+
 const NONE: ReadonlySet<string> = new Set();
 // The rows of `ids` that arrive once the list changes, given what was shown.
 function arrival(ids: string[], change: Parameters<typeof explorerShownBefore>[0]) {
@@ -347,14 +354,34 @@ test('a list shown again by its tab arrives only with what it gained while hidde
   assert.deepEqual(explorerArrivalSteps(['a', 'b'], opened), [0, 1]);
 });
 
-test('a desktop list is opening until its first rows have landed, once', () => {
-  const list = { opening: true, previousRows: 0, reloading: false, rows: 0, onScreen: true };
-  assert.equal(explorerListOpening(list), true, 'its first page is still to be asked for, or came back empty');
-  assert.equal(explorerListOpening({ ...list, onScreen: false }), true, 'an unopened tab keeps its opening');
-  assert.equal(explorerListOpening({ ...list, reloading: true, rows: 30 }), true, 'the rows land');
-  assert.equal(explorerListOpening({ ...list, reloading: true, rows: 30, onScreen: false }), false, 'they land behind the other tab');
-  assert.equal(explorerListOpening({ ...list, previousRows: 30, rows: 60 }), false, 'a further page');
-  assert.equal(explorerListOpening({ ...list, opening: false, reloading: true, rows: 30 }), false, 'a sort or a filter');
+test('a cached query change arrives whole for pointer input and stays still for keyboard input', () => {
+  const shown = new Set(['a', 'b']);
+  const pointer = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: false, queryChanged: true, instant: false, nextRows: ['b', 'a'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['b', 'a'], pointer), [0, 1]);
+
+  const keyboard = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: false, queryChanged: true, instant: true, nextRows: ['b', 'a'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['b', 'a'], keyboard), [null, null]);
+
+  // A keyboard reload whose first page came back empty keeps the follow-up page instant too.
+  const waitingKeyboard = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: true, queryChanged: true, instant: true, nextRows: ['a', 'b'],
+  });
+  const emptyFirst = explorerShownBefore({
+    shownBefore: waitingKeyboard, previousRows: ['a', 'b'], previousRowsOnScreen: false,
+    reloading: false, instant: true, nextRows: [],
+  });
+  const secondKeyboard = explorerShownBefore({
+    shownBefore: emptyFirst, previousRows: [], previousRowsOnScreen: true,
+    reloading: false, instant: true, nextRows: ['c', 'd'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['c', 'd'], secondKeyboard), [null, null]);
 });
 
 test('a further page mounts its first chunk with it, onto a list whose rows were all mounted', () => {

@@ -7,18 +7,13 @@ import { Timestamp } from 'firebase/firestore';
 import { loadReaderAnnotationUndo } from '../../tests/dom/component-modules.ts';
 import type { SavedReaderAnnotations, UserHighlight } from '../services/user-highlight-service.ts';
 import type { EditorReaderPublicationEvent } from '../models/latex-editor.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const scope = { uid: 'reader', paperKey: 'paper-key' };
 const row = (note: string, stamp: number): UserHighlight => ({ id: 'h1', paperId: 'paper', paperTitle: 'A paper', kind: 'user', level: 'full-text', language: 'en', sectionId: 'b1', paragraphIndex: 0, quote: 'Selected words.', note, createdAt: new Timestamp(stamp, 0) });
 const saved = (...annotations: UserHighlight[]): SavedReaderAnnotations => ({ uid: scope.uid, paperId: 'paper', status: 'ready', annotations });
 const publication = (revision: string, kind: 'annotations' | 'source' | 'mixed' = 'annotations'): EditorReaderPublicationEvent => ({ publication: { changeId: `change-${revision}`, kind, canUndo: false }, buildId: `build-${revision}`, sourceRevision: `source-${revision}`, annotationsRevision: revision, undone: false });
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
-function deferred<T>() {
-  let resolve: (value: T) => void = () => {};
-  let reject: (error: Error) => void = () => {};
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 
 async function reader(t: TestContext, initial = saved(row('Before.', 10))) {
   const hook = await loadReaderAnnotationUndo();

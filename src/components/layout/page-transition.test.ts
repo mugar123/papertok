@@ -322,6 +322,52 @@ for (const [preference, reduceMotion, expected] of [
   });
 });
 
+for (const [preference, reduceMotion, expectedDuration] of [
+  ['full motion', false, 0.22],
+  ['Reduce Motion', true, 0.12],
+] as const) test(`opening the desktop paper reader dims the page underneath and closing uncovers it (${preference})`, async t => {
+  await pageStyles(t, reduceMotion);
+  document.documentElement.dataset.platform = 'macos';
+  t.after(() => { delete document.documentElement.dataset.platform; });
+
+  const main = document.createElement('div');
+  main.id = 'main-content';
+  const rest = document.createElement('div');
+  rest.className = 'page-transition';
+  rest.dataset.pageMotion = 'rest';
+  main.append(rest);
+
+  const reader = document.createElement('div');
+  reader.className = 'pdf-overlay';
+  reader.dataset.shell = '';
+  reader.dataset.open = '';
+  document.body.append(main, reader);
+  t.after(() => { main.remove(); reader.remove(); });
+
+  assert.equal(getComputedStyle(rest).animationName, 'pageDim');
+  assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
+
+  // Returning to a parked reader via Back does not dim the underlying route.
+  reader.dataset.arrival = 'reveal';
+  assert.equal(getComputedStyle(rest).animationName, 'none');
+
+  // Closing the reader normally uncovers the page underneath.
+  delete reader.dataset.arrival;
+  delete reader.dataset.open;
+  reader.dataset.closed = '';
+  assert.equal(getComputedStyle(rest).animationName, 'pageUncover');
+  assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
+
+  // Opening a non-shell desktop paper card uses the normalized opening motion.
+  const card = document.createElement('div');
+  card.className = 'paper-overlay';
+  card.dataset.open = '';
+  document.body.append(card);
+  t.after(() => card.remove());
+  assert.equal(getComputedStyle(card).animationName, reduceMotion ? 'pageCover' : 'pageEnterTravel, pageCover');
+  assert.equal(Math.max(...seconds(getComputedStyle(card).animationDuration)), expectedDuration);
+});
+
 test('Back lets go of the page over the reader in the event that ends its slide', async t => {
   const { PageTransition, PageTransitionCustomProvider, close } = await loadPageTransition();
   t.after(async () => { cleanup(); await close(); });

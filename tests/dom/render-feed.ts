@@ -62,7 +62,7 @@ export async function renderFeed({ container = false, cards = [], source, profil
     Object.assign(console, consoleOutput);
     await app.close();
   };
-  // A setup that throws still releases the Vite server, `fetch` and `console`.
+  // A setup that throws still releases the module runner, `fetch` and `console`.
   try {
     if (profile) {
       const stub = await app.load<{ profileLoads: { next: (() => Promise<unknown>) | null } }>(PROFILE_LOADER_STUB);

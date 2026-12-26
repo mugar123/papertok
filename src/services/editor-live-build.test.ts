@@ -3,6 +3,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 import type { EditorBuild, EditorReaderBuild } from '../models/latex-editor.ts';
 import { createEditorLiveBuild, type EditorLiveBuildState } from './editor-live-build.ts';
 import { latexEditor } from './latex-editor.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const scope = { uid: 'qa-account', paperKey: 'qa-paper' };
 const metadata = (source: string, current = source): EditorReaderBuild => ({
@@ -17,11 +18,6 @@ const native: EditorReaderBuild = {
   ...metadata('text'), buildId: 'native', rootFile: 'papertok-reader-text', source: 'reader', hasPdf: false,
 };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
-function deferred<T>() {
-  let resolve: (value: T) => void = () => { throw new Error('Uninitialized promise'); };
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 afterEach(() => mock.restoreAll());
 beforeEach(() => {
   mock.method(latexEditor, 'sourceState', async () => {

@@ -216,8 +216,10 @@ synthetic protocol and OT tests cannot establish live service compatibility.
 Application code in `src/`, `worker/`, `proxy/` and `tests/` uses TypeScript.
 Every configuration enables `strict: true`, `allowJs: false` and
 `erasableSyntaxOnly`. `npm run typecheck` generates Worker declarations from
-`wrangler.toml`, then runs `tsc --noEmit` for each environment. Vite and Wrangler
-still compile the application; TypeScript does not emit a second build.
+`wrangler.toml`, then runs `tsc --noEmit` for each environment. Each project
+keeps an ignored `.tsbuildinfo` file beside its configuration so repeat checks
+can reuse previous results. Deleting these files forces a fresh check. Vite and
+Wrangler still build the application.
 
 | Configuration | Files and runtime types |
 | --- | --- |
@@ -243,6 +245,11 @@ Node 22.23.3 and Node 24.21.0 run the `.ts` tests without a stripping flag.
 The rules suite runs separately through `npm run test:rules`.
 ESLint loads `eslint.config.ts` with `unstable_native_nodejs_ts_config`, using
 the same Node runtime without a separate TypeScript loader.
+To keep type information within Node’s default heap, `npm run lint` checks
+the repository in two passes. The second covers every `.test.ts` file the
+first leaves out. Both report findings. Supplying extra ESLint options
+runs one pass so a formatter or fix sees the whole repository. That mode
+can need more memory.
 
 Use explicit relative extensions such as `./helper.ts` and `import type` for
 types. Enums, value namespaces and parameter properties are rejected. Node does
@@ -266,8 +273,9 @@ Missing metadata stays optional. A zero citation count with
 `citationCountKnown: false` is unknown; only a known zero is a confirmed count.
 The legacy adapter can return a partial stored record without normalizing it.
 
-Tailwind's `@source` includes `.ts` and `.tsx`. Vite keeps its existing chunk
-strategy and required-backend guards.
+Tailwind scans `.ts` and `.tsx` files in `src/` for utilities. It excludes
+`.test.ts` files so test fixtures cannot change the shipped CSS. Vite keeps
+its existing chunk strategy and required-backend guards.
 
 Remaining JavaScript has a separate execution or ownership boundary:
 `public/sw-html-warm.js` is copied directly into the service worker;
@@ -434,6 +442,10 @@ npm run desktop:dev
 npm run desktop:build:stable
 npm run desktop:build:preview
 ```
+
+Changes to `.test.ts` files under `src/` and `scripts/electron/` run in CI
+without triggering a desktop Preview. A push to `main` that also changes a
+desktop build input still triggers a Preview build.
 
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` in web-only environments such as Vercel
 and CI jobs that do not launch Electron. `.github/workflows/desktop-release.yml`

@@ -288,6 +288,11 @@ type StoredPaperInput = Omit<Partial<Paper>, 'id' | 'sources'> & {
   journalRef?: string;
 };
 
+export function providerCitationCount(value: unknown) {
+  const count = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
 /**
  * The citation count a source gave, or null when none did. `PaperBuilder`
  * writes 0 for a paper nobody counted, with `citationCountKnown: false`; that

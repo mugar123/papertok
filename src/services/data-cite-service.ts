@@ -16,6 +16,7 @@ import { withRequestDeadline } from '../utils/request-deadline.ts';
 
 const API_BASE = 'https://api.datacite.org/dois';
 const CACHE_PREFIX = 'papertok_datacite_';
+const INCOMPLETE_TTL = 60_000;
 const POSITIVE_TTL = 7 * 24 * 60 * 60 * 1000;
 const NEGATIVE_TTL = 24 * 60 * 60 * 1000;
 const MEMORY_CACHE = new Map<string, CacheEntry>();
@@ -160,10 +161,11 @@ function readCache(doi: string) {
   return undefined;
 }
 
-function writeCache(doi: string, value: DataCiteResource[]) {
-  const entry = { value, timestamp: Date.now(), ttl: value.length > 0 ? POSITIVE_TTL : NEGATIVE_TTL };
+function writeCache(doi: string, value: DataCiteResource[], complete: boolean) {
+  const ttl = complete ? (value.length > 0 ? POSITIVE_TTL : NEGATIVE_TTL) : INCOMPLETE_TTL;
+  const entry = { value, timestamp: Date.now(), ttl };
   MEMORY_CACHE.set(doi, entry);
-  if (typeof localStorage !== 'undefined') {
+  if (complete && typeof localStorage !== 'undefined') {
     try { localStorage.setItem(`${CACHE_PREFIX}${doi}`, JSON.stringify(entry)); } catch { /* Cache is optional. */ }
   }
 }
@@ -178,7 +180,9 @@ export async function fetchJson<T>(url: string | URL, timeoutMs = 7000): Promise
   }, timeoutMs));
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`DataCite Error: ${response.status}`);
-  return response.json();
+  const payload = await response.json();
+  if (payload?.data == null) throw new Error('DataCite response has no data');
+  return payload;
 }
 
 function deduplicateResources(resources: DataCiteResource[]) {
@@ -198,27 +202,41 @@ function deduplicateResources(resources: DataCiteResource[]) {
     .slice(0, MAX_RESOURCES);
 }
 
+const pendingRelations = new Map<string, ReturnType<typeof requestRelations>>();
+
+function requestRelations(doi: string) {
+  const reverseUrl = new URL(API_BASE);
+  reverseUrl.searchParams.set('query', `relatedIdentifiers.relatedIdentifier:"${doi}" AND relatedIdentifiers.relationType:(HasVersion OR IsVersionOf OR IsNewVersionOf OR IsPreviousVersionOf OR IsIdenticalTo OR HasPart OR IsPartOf OR IsSupplementTo OR IsSupplementedBy OR IsDocumentedBy OR Documents OR IsCompiledBy OR Compiles OR IsSourceOf OR IsDerivedFrom OR IsMetadataFor OR HasMetadata) AND types.resourceTypeGeneral:(Dataset OR Software OR Workflow OR ComputationalNotebook OR Collection OR PhysicalObject OR Image OR Audiovisual OR InteractiveResource OR Model OR Instrument)`);
+  reverseUrl.searchParams.set('page[size]', '20');
+
+  return Promise.allSettled([
+    fetchJson<{ data: DataCiteRecord }>(`${API_BASE}/${encodeURIComponent(doi)}`),
+    fetchJson<{ data?: DataCiteRecord[] }>(reverseUrl),
+  ]).finally(() => pendingRelations.delete(doi));
+}
+
 export async function getRelatedResearchResources(rawDoi: unknown, { title = '' } = {}) {
   const doi = normalizeDoi(rawDoi);
   if (!doi || !doi.startsWith('10.')) return [];
   const cached = readCache(doi);
   if (cached !== undefined) return cached;
 
-  const reverseUrl = new URL(API_BASE);
-  reverseUrl.searchParams.set('query', `relatedIdentifiers.relatedIdentifier:"${doi}" AND relatedIdentifiers.relationType:(HasVersion OR IsVersionOf OR IsNewVersionOf OR IsPreviousVersionOf OR IsIdenticalTo OR HasPart OR IsPartOf OR IsSupplementTo OR IsSupplementedBy OR IsDocumentedBy OR Documents OR IsCompiledBy OR Compiles OR IsSourceOf OR IsDerivedFrom OR IsMetadataFor OR HasMetadata) AND types.resourceTypeGeneral:(Dataset OR Software OR Workflow OR ComputationalNotebook OR Collection OR PhysicalObject OR Image OR Audiovisual OR InteractiveResource OR Model OR Instrument)`);
-  reverseUrl.searchParams.set('page[size]', '20');
-
-  const [directResult, reverseResult] = await Promise.allSettled([
-    fetchJson<{ data: DataCiteRecord }>(`${API_BASE}/${encodeURIComponent(doi)}`),
-    fetchJson<{ data?: DataCiteRecord[] }>(reverseUrl),
-  ]);
-  const directResources = directResult.status === 'fulfilled' && directResult.value
-    ? mapDataCiteDirectRelations(directResult.value.data, doi)
-    : [];
-  const reverseResources = reverseResult.status === 'fulfilled'
-    ? (reverseResult.value?.data || []).map(record => mapDataCiteRecord(record, doi, title)).filter(Boolean) as DataCiteResource[]
+  let pending = pendingRelations.get(doi);
+  if (!pending) {
+    pending = requestRelations(doi);
+    pendingRelations.set(doi, pending);
+  }
+  const [directResult, reverseResult] = await pending;
+  // The direct endpoint can confirm that a DOI is missing. The search endpoint
+  // confirms no matches with an empty array, never a missing endpoint.
+  const direct = directResult.status === 'fulfilled' ? directResult.value : undefined;
+  const reverse = reverseResult.status === 'fulfilled' ? reverseResult.value?.data : undefined;
+  const directResources = direct?.data ? mapDataCiteDirectRelations(direct.data, doi) : [];
+  const reverseResources = Array.isArray(reverse)
+    ? reverse.map(record => mapDataCiteRecord(record, doi, title)).filter(resource => resource !== null)
     : [];
   const resources = deduplicateResources([...reverseResources, ...directResources]);
-  writeCache(doi, resources);
+  const complete = (direct === null || Boolean(direct?.data?.attributes)) && Array.isArray(reverse);
+  writeCache(doi, resources, complete);
   return resources;
 }

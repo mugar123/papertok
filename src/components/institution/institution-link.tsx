@@ -100,9 +100,8 @@ export default function InstitutionLink({
         toastForAccount(startedAt, 'Verification email sent', { type: 'success' });
         pendingFocus.current = null;
       } else {
-        const linked = await linkInstitution(email);
+        await linkInstitution(email);
         if (!sameAccount(startedAt)) return;
-        if (!linked) throw new Error('Missing institution');
         setEmail('');
         toastForAccount(startedAt, COPY.linkedNow, { type: 'success' });
       }

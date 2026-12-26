@@ -15,22 +15,28 @@ const notificationHotkey = ['altKey', 'KeyT'];
 
 function observeToasts(region: HTMLElement | null) {
   if (!region) return;
-  // Absolute cards contribute no layout height. Use Sonner's last offset
-  // so only stacks taller than the available space clip their shadows.
+  // Absolute cards contribute no layout height. Measure Sonner's expanded items
+  // so only stacks taller than the available space scroll and clip shadows.
   const sizeStack = () => {
     const list = region.querySelector<HTMLElement>('[data-sonner-toaster]');
     if (!list) return;
-    const last = Array.from(list.querySelectorAll<HTMLElement>('[data-expanded="true"]:not([data-removed="true"])')).at(-1);
-    const height = last ? parseFloat(last.style.getPropertyValue('--offset')) + last.offsetHeight : 0;
-    const value = height ? height + 'px' : '';
+    const expanded = Array.from(list.querySelectorAll<HTMLElement>('[data-expanded="true"]:not([data-removed="true"])'));
+    const height = expanded.reduce(
+      (max, item) => Math.max(max, (parseFloat(item.style.getPropertyValue('--offset')) || 0) + item.offsetHeight),
+      0,
+    );
+    const value = height ? `${height}px` : '';
     if (list.style.getPropertyValue('--stack-height') !== value) list.style.setProperty('--stack-height', value);
     list.toggleAttribute('data-scrollable', height > list.clientHeight + 1);
   };
   const resize = new ResizeObserver(sizeStack);
-  const observer = new MutationObserver(() => {
+  const sync = () => {
     const list = region.querySelector('[data-sonner-toaster]');
     if (list) resize.observe(list);
     sizeStack();
+  };
+  const observer = new MutationObserver(() => {
+    sync();
     // Release focus before paint so Sonner can restore the previous control
     // when an action becomes inert during dismissal or collapse.
     const active = region.ownerDocument.activeElement;
@@ -41,13 +47,17 @@ function observeToasts(region: HTMLElement | null) {
     if (removed === 'true' || (front === 'false' && expanded === 'false')) active.blur();
   });
   observer.observe(region, { subtree: true, childList: true, attributeFilter: ['data-removed', 'data-front', 'data-expanded', 'style'] });
+  sync();
   return () => { observer.disconnect(); resize.disconnect(); };
 }
 
-/** One live region for the app. Keep the stack clear of the toolbar in every layout. */
+/** One live region for the app. Keep one fixed top-right anchor in every layout. */
 function Toaster(props: ComponentProps<typeof Sonner>) {
   const { theme } = useTheme();
   const desktopApp = isDesktop();
+  const topOffset = desktopApp
+    ? 'calc(max(var(--title-height), var(--inset-top)) + var(--space-2))'
+    : 'calc(var(--nav-total) + var(--space-2))';
   useEffect(() => listenForToastEscape(window), []);
   return (
     <>
@@ -58,8 +68,8 @@ function Toaster(props: ComponentProps<typeof Sonner>) {
         hotkey={notificationHotkey}
         theme={theme}
         position="top-right"
-        offset={{ top: 'calc(var(--nav-total) + var(--space-2))', right: 'var(--space-4)' }}
-        mobileOffset={{ top: 'calc(var(--nav-total) + var(--space-2))', left: 8, right: 8 }}
+        offset={{ top: topOffset, right: 'var(--space-4)' }}
+        mobileOffset={{ top: topOffset, left: 8, right: 8 }}
         gap={desktopApp ? 8 : 10}
         className="toaster group"
         icons={{
