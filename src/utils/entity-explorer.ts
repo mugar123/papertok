@@ -231,6 +231,24 @@ export function entityPapersRequestKey({
  */
 export const EXPLORER_ROW_CHUNK = 8;
 
+const DESKTOP_ROW_MIN_HEIGHT_PX = 70;
+const DESKTOP_INITIAL_ROW_FLOOR = 24;
+
+/**
+ * How many rows the Explorer mounts immediately on page 1.
+ *
+ * Web rows include abstracts, so `EXPLORER_ROW_CHUNK` (8) covers two screens.
+ * Desktop rows omit abstracts (`min-height: 4.375rem`), so eight rows stop
+ * short of the fold on desktop windows; mounting a full viewport plus scroll
+ * buffer renders every visible row on first paint while still deferring long
+ * tails below the fold.
+ */
+export function explorerInitialRowBudget({ desktop, viewportHeight }: { desktop: boolean; viewportHeight?: number }) {
+  if (!desktop) return EXPLORER_ROW_CHUNK;
+  const height = viewportHeight && viewportHeight > 0 ? viewportHeight : 900;
+  return Math.max(DESKTOP_INITIAL_ROW_FLOOR, Math.ceil(height / DESKTOP_ROW_MIN_HEIGHT_PX) + 4);
+}
+
 /** The next row budget: `chunk` more rows, never past what the list has. */
 export function nextExplorerRowBudget(budget: number, total: number, chunk = EXPLORER_ROW_CHUNK) {
   return Math.min(Math.max(0, total), Math.max(0, budget) + chunk);
@@ -239,31 +257,39 @@ export function nextExplorerRowBudget(budget: number, total: number, chunk = EXP
 /**
  * The papers the reader has been shown, which do not arrive again
  * (entity-explorer.css, "The rows arriving"). While a new list loads behind
- * the skeleton (page 1: a first visit, a filter, a sort, a retry) nothing is
- * on screen, so whatever lands next arrives, even if its first page came back
- * empty and a later one brings the rows. Otherwise, each time the list or its
- * tab changes, the rows that were on screen join the shown ones: a further
- * page's papers arrive wherever they sort to (sorted by citations, a topic's
- * next page lands between the rows it extends), rows still waiting for their
- * chunk arrive when it mounts, and a list shown again by its tab arrives only
- * with what it gained while hidden.
+ * the skeleton (page 1: a first visit, a year, a filter, a sort, a retry)
+ * nothing is on screen, so whatever lands next arrives, even if its first page
+ * came back empty and a later one brings the rows. A cached query change
+ * (`queryChanged`) arrives fresh without a skeleton unless the action was
+ * keyboard-initiated (`instant`), which keeps every row still. Otherwise, each
+ * time the list or its tab changes, the rows that were on screen join the
+ * shown ones: a further page's papers arrive wherever they sort to, rows still
+ * waiting for their chunk arrive when it mounts, and a list shown again by its
+ * tab arrives only with what it gained while hidden.
  */
-export function explorerShownBefore({ shownBefore, previousRows, previousRowsOnScreen, reloading }: {
-  shownBefore: ReadonlySet<string>; previousRows: readonly string[]; previousRowsOnScreen: boolean; reloading: boolean;
+export function explorerShownBefore({
+  shownBefore,
+  previousRows,
+  previousRowsOnScreen,
+  reloading,
+  queryChanged = false,
+  instant = false,
+  nextRows = [],
+}: {
+  shownBefore: ReadonlySet<string>;
+  previousRows: readonly string[];
+  previousRowsOnScreen: boolean;
+  reloading: boolean;
+  queryChanged?: boolean;
+  instant?: boolean;
+  nextRows?: readonly string[];
 }): ReadonlySet<string> {
   if (reloading) return new Set();
+  if (queryChanged) return instant ? new Set(nextRows) : new Set();
+  if (instant && shownBefore.size === 0 && (!previousRowsOnScreen || previousRows.length === 0)) {
+    return new Set(nextRows);
+  }
   return previousRowsOnScreen ? new Set([...shownBefore, ...previousRows]) : shownBefore;
-}
-
-/**
- * Whether the desktop app is still waiting for the first rows of a list, which
- * take the place of its skeleton. It stops with the change after they land,
- * and at once when they land behind the other tab.
- */
-export function explorerListOpening({ opening, previousRows, reloading, rows, onScreen }: {
-  opening: boolean; previousRows: number; reloading: boolean; rows: number; onScreen: boolean;
-}) {
-  return opening && (reloading || previousRows === 0) && (onScreen || rows === 0);
 }
 
 /**

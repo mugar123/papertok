@@ -15,21 +15,11 @@
   display: none;
 }
 
-/* Allow a copy notice to sit above the record, including when it opens
-   from the reader. Reserve the space on open so copying never moves the
-   title, the code, or a button under the pointer. */
+/* Reserve room above the dialog on short desktop windows so it stays clear
+   of the window controls without shifting when tabs switch. */
 :root[data-platform] {
   --record-height: 31rem;
   --record-space: calc((100dvh - var(--record-height)) / 2);
-}
-:root[data-platform]:has(.pc-record[data-open]) .toaster[data-sonner-toaster][data-x-position='right'] {
-  --dialog-notice-top: clamp(var(--space-1), var(--record-space) - 2.75rem, var(--nav-total) + var(--space-2));
-  /* The sidebar toggle is behind the modal. Stop at the window controls
-     so the full clipboard error and its close button fit on one line. */
-  width: min(var(--width, 20rem), 100vw - var(--shell-toggle-left, 5.25rem) - var(--space-4));
-  &:has(> [data-expanded='true'][data-front='false']):not(:has([data-description], [data-type='error'])) {
-    max-height: max(2.375rem, var(--record-space) - var(--dialog-notice-top) - var(--space-1));
-  }
 }
 
 /* A full-window paper viewer sits above ordinary dialogs. */

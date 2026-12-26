@@ -6,10 +6,10 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { useReaderLoadingExit, useReaderMotion, useReaderTabSwitch } from './use-reader-motion.ts';
 
 function setup(t: TestContext, reduced = false) {
-  const animations: { element: HTMLElement; frames: Keyframe[]; cancelled: boolean; paused: boolean }[] = [];
+  const animations: { element: HTMLElement; frames: Keyframe[]; options?: number | KeyframeAnimationOptions; cancelled: boolean; paused: boolean }[] = [];
   const pending = new Promise<Animation>(() => {});
-  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, writable: true, value: function(this: HTMLElement, frames: Keyframe[]) {
-    const entry = { element: this, frames, cancelled: false, paused: false };
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, writable: true, value: function(this: HTMLElement, frames: Keyframe[], options?: number | KeyframeAnimationOptions) {
+    const entry = { element: this, frames, options, cancelled: false, paused: false };
     animations.push(entry);
     return { finished: pending, pause() { entry.paused = true; }, play() { entry.paused = false; }, cancel: () => { entry.cancelled = true; } };
   } });
@@ -130,13 +130,18 @@ test('with controls in the title bar only the bounded reader panel travels, incl
   const hook = renderHook(({ open }) => useReaderMotion(open, popup, true), { initialProps: { open: true } });
   assert.deepEqual(animations.map(a => a.element), [popup, pane]);
   assert.ok(animations.every(a => !a.paused), 'show the shell on the first frame even if laying out the paper keeps JS busy');
-  assert.match(String(animations[1].frames[0].transform), /^translateX\(/);
+  assert.equal(animations[0].options && typeof animations[0].options === 'object' ? animations[0].options.duration : null, 79);
+  assert.equal(animations[1].frames[0].transform, 'translateX(56px)');
+  assert.equal(animations[1].frames[1].transform, 'none');
+  assert.equal(animations[1].options && typeof animations[1].options === 'object' ? animations[1].options.duration : null, 220);
+  assert.equal(animations[1].options && typeof animations[1].options === 'object' ? animations[1].options.easing : null, 'cubic-bezier(0.33, 1, 0.68, 1)');
   pane.style.transform = 'translateX(6px)';
   popup.style.opacity = '0.75';
   hook.rerender({ open: false });
   assert.ok(animations[0].cancelled && animations[1].cancelled);
   assert.equal(animations[2].frames[0].opacity, 0.75);
   assert.equal(animations[3].frames[0].transform, 'translateX(6px)');
+  assert.equal(animations[3].frames[1].transform, 'translateX(56px)');
   assert.ok(animations.every(a => a.element !== content));
   hook.unmount();
   assert.ok(animations.every(a => a.cancelled));
@@ -154,6 +159,7 @@ test('restoring a reader skips its entrance and reduced motion leaves the panel 
   hook.rerender({ enter: true });
   assert.deepEqual(animations.map(a => a.element), [popup]);
   assert.deepEqual(animations[0].frames.map(frame => frame.opacity), [0, 1]);
+  assert.equal(animations[0].options && typeof animations[0].options === 'object' ? animations[0].options.duration : null, 120);
 });
 
 test('a suspended native animation cannot keep the reader invisible', t => {

@@ -1,7 +1,7 @@
 import type { SessionCache } from '../../utils/session-cache.ts';
 import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
 import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
-import type { ComponentProps, KeyboardEvent, MouseEvent } from 'react';
+import type { AnimationEvent, ComponentProps, KeyboardEvent, MouseEvent } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import type { OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from '../../services/adapters/open-alex-types.ts';
@@ -83,11 +83,10 @@ import { PaperBuilder } from '../../services/paper-builder.ts';
 import { extractOrcid, getOrcidRecord } from '../../services/orcid-service.ts';
 import {
   EXPLORER_AUTO_PAGES,
-  EXPLORER_ROW_CHUNK,
   authorIdentityVerified,
   explorerArrivalSteps,
+  explorerInitialRowBudget,
   explorerLandingRowBudget,
-  explorerListOpening,
   explorerListErrorCode,
   explorerShownBefore,
   explorerListState,
@@ -107,8 +106,8 @@ import {
   sourceArxivIdFrom,
 } from '../../utils/entity-explorer.ts';
 import { toast } from 'sonner';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { EASE_OUT_EXPO } from '../../utils/motion-curves.ts';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { EASE_OUT, EASE_OUT_EXPO } from '../../utils/motion-curves.ts';
 import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-custom.ts';
 import { useHeightSettle } from '../../hooks/use-height-settle.ts';
 import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
@@ -223,11 +222,112 @@ function ParticipantName({ name }: { name: string }) {
 }
 
 /**
- * A row of the papers list that rises into place when it mounts, or stays
- * still with a `null` step (`useRowArrival`).
+ * Whether a Base UI control event came from keyboard input rather than a pointer.
+ * Base UI dispatches Enter/Space item and trigger presses as synthetic clicks with
+ * `detail === 0`, closed-Select typeahead as `reason: 'none'`, and Switch toggles
+ * as native `change` events, so combine event details with the last input modality.
  */
-function ArrivingPaperRow({ arrivalStep, style, ...props }: ComponentProps<typeof PaperListRow> & { arrivalStep: number | null }) {
-  const arrival = useRowArrival(arrivalStep, style);
+function isKeyboardControlDetails(
+  details: { event?: Event; reason?: string } | undefined,
+  lastInput: 'pointer' | 'keyboard',
+  { noneIsKeyboard = false } = {},
+) {
+  const event = details?.event;
+  if (event?.type === 'pointerdown' || event?.type === 'mousedown') return false;
+  if (event?.type === 'click' && 'detail' in event && Number(event.detail) > 0) return false;
+  if (details?.reason === 'escape-key' || details?.reason === 'list-navigation') return true;
+  if (noneIsKeyboard && details?.reason === 'none') return true;
+  if (typeof KeyboardEvent !== 'undefined' && event instanceof KeyboardEvent) return true;
+  return lastInput === 'keyboard' || (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-keyboard'));
+}
+
+/** GPU-composited enter/exit motion for active filter chips (full transform string for framer-motion 12). */
+function chipMotion(reduce: boolean | null, instant: boolean) {
+  if (instant) {
+    return {
+      initial: false as const,
+      animate: { opacity: 1, transform: 'scale(1)' },
+      exit: { opacity: 0, transition: { duration: 0 } },
+      transition: { duration: 0 },
+    };
+  }
+  if (reduce) {
+    return {
+      initial: { opacity: 0 },
+      animate: { opacity: 1, transition: { duration: 0.12, ease: 'linear' as const } },
+      exit: { opacity: 0, transition: { duration: 0.09, ease: 'linear' as const } },
+    };
+  }
+  return {
+    initial: { opacity: 0, transform: 'scale(0.95)' },
+    animate: { opacity: 1, transform: 'scale(1)', transition: { duration: 0.16, ease: EASE_OUT } },
+    exit: { opacity: 0, transform: 'scale(0.96)', transition: { duration: 0.11, ease: EASE_OUT } },
+  };
+}
+
+/** Active filter chip that becomes non-interactive and unfocusable while exiting. */
+function FilterChipItem({
+  chipKey,
+  label,
+  reduce,
+  instant,
+  onRemove,
+}: {
+  chipKey: string;
+  label: string;
+  reduce: boolean | null;
+  instant: boolean;
+  onRemove: (event: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const isPresent = useIsPresent();
+  return (
+    <motion.span
+      className="ee-chip-item"
+      inert={!isPresent || undefined}
+      style={isPresent ? undefined : { pointerEvents: 'none' }}
+      {...chipMotion(reduce, instant)}
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        data-chip-key={chipKey}
+        tabIndex={isPresent ? undefined : -1}
+        className={chipKey === 'year' ? 'ee-chip ee-chip--year' : 'ee-chip'}
+        onClick={event => { if (isPresent) onRemove(event); }}
+        aria-label={`Remove filter: ${label}`}
+      >
+        {label}
+        <X size={12} aria-hidden="true" />
+      </Button>
+    </motion.span>
+  );
+}
+
+function settleHandoverRow({ currentTarget }: AnimationEvent<HTMLElement>) {
+  if (currentTarget.getAnimations({ subtree: true }).some(animation => animation instanceof CSSAnimation)) return;
+  currentTarget.removeAttribute('data-arriving');
+}
+
+/**
+ * A row of the papers list that rises into place when it mounts, takes a
+ * dissolving skeleton's place (`handoverStep` on macOS), or stays still with
+ * `null` (`useRowArrival`).
+ */
+function ArrivingPaperRow({ arrivalStep, handoverStep, style, ...props }: ComponentProps<typeof PaperListRow> & {
+  arrivalStep: number | null;
+  handoverStep?: number;
+}) {
+  const arrival = useRowArrival(handoverStep !== undefined ? null : arrivalStep, style);
+  if (handoverStep !== undefined) {
+    return (
+      <PaperListRow
+        {...props}
+        data-arriving="handover"
+        onAnimationEnd={settleHandoverRow}
+        style={{ ...style, '--arrival-step': handoverStep }}
+      />
+    );
+  }
   return <PaperListRow {...props} {...arrival} />;
 }
 
@@ -500,7 +600,11 @@ export default function EntityExplorer({
   // reader gets a word for what is being waited on instead of a silent wait.
   // How many rows of the list are mounted (utils/entity-explorer.ts says why
   // it is not all of them at once).
-  const [rowBudget, setRowBudget] = useState(previousList?.rowBudget ?? EXPLORER_ROW_CHUNK);
+  const initialRowBudget = explorerInitialRowBudget({
+    desktop,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : undefined,
+  });
+  const [rowBudget, setRowBudget] = useState(previousList?.rowBudget ?? initialRowBudget);
   const [debouncedSearch, setDebouncedSearch] = useState(previousList?.searchQuery ?? '');
   const observerRef = useRef<HTMLDivElement | null>(null);
   const papersRequestRef = useRef<{ key: string; cancelled: boolean; done: boolean } | null>(null);
@@ -562,6 +666,43 @@ export default function EntityExplorer({
     // One year of an author's output, chosen on the Mac app's chart.
     year: null as number | null,
   });
+  const [listMotionInstant, setListMotionInstant] = useState(false);
+  const [chipsInstant, setChipsInstant] = useState(false);
+  const [animateChipEnter, setAnimateChipEnter] = useState(false);
+  const [authorOrderInstant, setAuthorOrderInstant] = useState(false);
+  const [instantPopups, setInstantPopups] = useState({ filters: false, sort: false, area: false, date: false, authorSort: false });
+  const [readerQueryCount, setReaderQueryCount] = useState(0);
+  const filtersTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const chipsContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastInputRef = useRef<'pointer' | 'keyboard'>('pointer');
+  useEffect(() => {
+    const onPointer = () => { lastInputRef.current = 'pointer'; };
+    const onClick = (event: globalThis.MouseEvent) => {
+      if (event.detail > 0) lastInputRef.current = 'pointer';
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) lastInputRef.current = 'keyboard';
+    };
+    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, []);
+  useEffect(() => {
+    if (!chipsInstant) return undefined;
+    const clear = () => setChipsInstant(false);
+    document.addEventListener('pointermove', clear, { capture: true, once: true });
+    document.addEventListener('pointerdown', clear, { capture: true, once: true });
+    return () => {
+      document.removeEventListener('pointermove', clear, true);
+      document.removeEventListener('pointerdown', clear, true);
+    };
+  }, [chipsInstant]);
 
   const restoringAuthors = useRef(true);
   const restoredAuthors = resumed?.authorsSearch === debouncedSearch ? resumed : null;
@@ -609,8 +750,15 @@ export default function EntityExplorer({
   const entityDisplayName = type === 'institution'
     ? getLocalizedInstitutionName(entity)
     : entityOfficialName;
+  const [listOrder, setListOrder] = useState({ visitKey, sortBy, filters });
+  const settlingPageReset = listOrder.visitKey !== visitKey || listOrder.sortBy !== sortBy || listOrder.filters !== filters;
+  if (settlingPageReset) {
+    setListOrder({ visitKey, sortBy, filters });
+    setPage(1);
+  }
+  const effectivePage = settlingPageReset ? 1 : page;
   const listKey = entityPapersRequestKey({
-    type, id, entity, entityDisplayName, sortBy, page, searchQuery: debouncedSearch,
+    type, id, entity, entityDisplayName, sortBy, page: effectivePage, searchQuery: debouncedSearch,
     filters, searchParams: searchParams.toString(),
     projectFunder: type === 'project' ? projectLookupFunder(searchParams.get('funder'), entity?.funder) : undefined,
   });
@@ -621,7 +769,34 @@ export default function EntityExplorer({
   const [papersError, setPapersError] = useState<string | null>(() => initialPage?.error ?? null);
   const [papers, setPapers] = useState<Paper[]>(() => initialPage?.papers ?? []);
   const [isLoadingPapers, setIsLoadingPapers] = useState(!initialPage);
+  const [isRefreshingSaved, setIsRefreshingSaved] = useState(
+    () => Boolean(entity && warmPage && !previousList?.more && warmPage.freshUntil <= Date.now()),
+  );
   const [hasMore, setHasMore] = useState(initialPage?.hasMore ?? false);
+  // Sync page-1 query changes before paint so switching year, filters or sort
+  // never flashes stale/re-sorted rows before the skeleton, and cached pages
+  // from `publicationPages` never flash a skeleton or false handover.
+  const [syncedPapers, setSyncedPapers] = useState(requestKey);
+  const papersQuerySyncing = Boolean(entity) && effectivePage === 1 && syncedPapers !== requestKey;
+  const syncedLoadingPapers = !warmPage;
+  if (papersQuerySyncing) {
+    setSyncedPapers(requestKey);
+    if (warmPage) {
+      setIsLoadingPapers(false);
+      setIsFetchingMore(false);
+      setPapers(warmPage.papers);
+      setPapersError(warmPage.error ?? null);
+      setHasMore(warmPage.hasMore);
+      setIsRefreshingSaved(true);
+      setRowBudget(initialRowBudget);
+    } else {
+      setIsLoadingPapers(true);
+      setIsFetchingMore(false);
+      setPapersError(null);
+      setIsRefreshingSaved(false);
+      setRowBudget(initialRowBudget);
+    }
+  }
   const publicEntityPath = useMemo(
     () => entity ? getPublicEntityPath(type, id) : null,
     [entity, id, type],
@@ -713,6 +888,7 @@ export default function EntityExplorer({
   // fetches: the frame the tab opens on then already shows the rows' shapes
   // and never the empty-state copy.
   const openTab = useCallback((tab: string) => {
+    setAnimateChipEnter(false);
     setActiveTab(tab);
     if (tab === 'authors' && !authorsOpened) {
       setAuthorsOpened(true);
@@ -910,6 +1086,19 @@ export default function EntityExplorer({
     ...(filters.year === null ? [] : [{ value: 'year', label: String(filters.year) }]),
   ];
   const dateValue = filters.year === null ? filters.dateRange || 'any' : 'year';
+  const applyFilters = (next: typeof filters, { byKeyboard = false }: { byKeyboard?: boolean } = {}) => {
+    setListMotionInstant(byKeyboard);
+    setChipsInstant(byKeyboard);
+    setAnimateChipEnter(!byKeyboard);
+    setReaderQueryCount(count => count + 1);
+    setFilters(next);
+  };
+  const applySort = (next: string, { byKeyboard = false }: { byKeyboard?: boolean } = {}) => {
+    if (next === sortBy) return;
+    setListMotionInstant(byKeyboard);
+    setReaderQueryCount(count => count + 1);
+    setSortBy(next);
+  };
   const activeFilterChips = [
     filters.category && { key: 'category', label: CATEGORIES[filters.category as keyof typeof CATEGORIES]?.label || filters.category, clear: () => setFilters({ ...filters, category: '' }) },
     filters.dateRange && { key: 'date', label: dateItems.find(item => item.value === filters.dateRange)?.label ?? filters.dateRange, clear: () => setFilters({ ...filters, dateRange: '' }) },
@@ -919,6 +1108,25 @@ export default function EntityExplorer({
   // A phone's filters live in a sheet, so each one shows as a chip. A desktop's
   // are the lists of its filter bar, except the year, which only the chart sets.
   const shownFilterChips = isPhone || desktop ? activeFilterChips : activeFilterChips.filter(chip => chip.key === 'year');
+  const removeFilterChip = (chip: { key: string; clear: () => void }, idx: number, event: MouseEvent<HTMLButtonElement>) => {
+    const byKeyboard = event.detail === 0;
+    // Restore focus before the chip leaves so removing a focused chip never drops focus to body.
+    if (byKeyboard || event.currentTarget.contains(document.activeElement)) {
+      const remaining = shownFilterChips.filter(item => item.key !== chip.key);
+      if (remaining.length > 0) {
+        const nextKey = remaining[Math.min(idx, remaining.length - 1)].key;
+        chipsContainerRef.current?.querySelector<HTMLButtonElement>(`[data-chip-key="${nextKey}"]`)?.focus({ preventScroll: true });
+      } else {
+        const fallback = filtersTriggerRef.current?.isConnected ? filtersTriggerRef.current : searchInputRef.current;
+        fallback?.focus({ preventScroll: true });
+      }
+    }
+    setListMotionInstant(byKeyboard);
+    setChipsInstant(byKeyboard);
+    setAnimateChipEnter(!byKeyboard);
+    setReaderQueryCount(count => count + 1);
+    chip.clear();
+  };
   // A visitor's list is a preview, so the chart asks for an account as the
   // search does.
   // The list sits under the career and the biography, often below the fold, so
@@ -929,7 +1137,7 @@ export default function EntityExplorer({
       requestAccount('explorer_search');
       return;
     }
-    setFilters(filterByYear(filters, year));
+    applyFilters(filterByYear(filters, year), { byKeyboard });
     const toolbar = listToolbarRef.current;
     if (year !== null && !byKeyboard && toolbar && toolbar.getBoundingClientRect().top > window.innerHeight * 0.6) {
       toolbar.scrollIntoView({ block: 'start', behavior: prefersReducedMotion ? 'auto' : 'smooth' });
@@ -1039,6 +1247,7 @@ export default function EntityExplorer({
     const timer = setTimeout(() => {
       setSelectedPaper(null);
       setPdfOpen(null);
+      setAnimateChipEnter(false);
       setActiveTab('papers');
       setAuthorOrder(type === 'source' ? 'publications' : 'citations');
       setFactsOpen(resumed?.inspector?.open ?? false);
@@ -1053,18 +1262,14 @@ export default function EntityExplorer({
   useEffect(() => {
     if (searchQuery === debouncedSearch) return;
     const handler = setTimeout(() => {
+      setListMotionInstant(false);
+      setAuthorOrderInstant(false);
       setDebouncedSearch(searchQuery);
       setPage(1);
       setAuthorsPage(1);
     }, 600);
     return () => clearTimeout(handler);
   }, [searchQuery, debouncedSearch]);
-
-  const [listOrder, setListOrder] = useState({ visitKey, sortBy, filters });
-  if (listOrder.visitKey !== visitKey || listOrder.sortBy !== sortBy || listOrder.filters !== filters) {
-    setListOrder({ visitKey, sortBy, filters });
-    setPage(1);
-  }
 
   useEffect(() => {
     if (loadedEntityKeyRef.current === entityLoadKey) return undefined;
@@ -1376,17 +1581,20 @@ export default function EntityExplorer({
         // place of the skeleton.
         setIsFetchingMore(false);
         setPapersError(saved?.error ?? null);
-        if (!restoring) setRowBudget(EXPLORER_ROW_CHUNK);
+        if (!restoring) setRowBudget(initialRowBudget);
         // A new list is the reader's request.
         papersAutoPagesRef.current = EXPLORER_AUTO_PAGES;
         papersFootHiddenRef.current = false;
         setPapersAwaitReader(false);
         if (saved) {
           setPapers(saved.papers);
-          const fresh = saved.freshUntil > Date.now() && !papersReloadKey && !entityReloadKey;
-          setHasMore(fresh && saved.hasMore);
+          const fresh = saved.freshUntil > Date.now();
+          setHasMore(saved.hasMore);
+          setIsRefreshingSaved(!fresh);
           setIsFetchingMore(false);
           if (fresh) return;
+        } else {
+          setIsRefreshingSaved(false);
         }
       }
       else setIsFetchingMore(true);
@@ -1648,12 +1856,13 @@ export default function EntityExplorer({
       if (request.cancelled) return;
       request.done = true;
       setIsLoadingPapers(false);
+      setIsRefreshingSaved(false);
       setIsFetchingMore(continuing);
     }
     void loadPapers();
     // No cleanup: a request is superseded by key, above, and cancelled on
     // unmount, below — not by the next render of the same request.
-  }, [afterPageArrival, requestKey, listKey, publicationPages, type, id, entity, entityDisplayName, sortBy, page, debouncedSearch, filters, searchParams, papersReloadKey, entityReloadKey, publicMode, requestNextPapersPage]);
+  }, [afterPageArrival, requestKey, listKey, publicationPages, type, id, entity, entityDisplayName, sortBy, page, debouncedSearch, filters, searchParams, papersReloadKey, entityReloadKey, publicMode, requestNextPapersPage, initialRowBudget]);
 
   useEffect(() => () => {
     if (papersRequestRef.current && !papersRequestRef.current.done) papersRequestRef.current.cancelled = true;
@@ -1791,62 +2000,116 @@ export default function EntityExplorer({
   const visibleAuthors = useMemo(() => authorDirectory?.rows ?? guestPreviewRows(entityAuthors, { publicMode }),
     [authorDirectory, entityAuthors, publicMode]);
   // A new list loading behind the skeleton: no row of the papers list is on screen.
-  const papersReloading = isLoadingPapers && !isFetchingMore;
-  // The papers already shown, which do not arrive again
-  // (`explorerShownBefore`), and the step each other row enters on. What was
-  // on screen is read from the state this render replaces, not from the flags
-  // of this one: a first page the filters emptied lands in the same render
-  // that asks for the next one. In the desktop app only a list's first rows and
-  // a further page's arrive: a list sorted, filtered or shown again by its tab
-  // comes back still.
-  const [rowArrival, setRowArrival] = useState<{ opening: boolean; list: Paper[]; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
-    // A list the Mac app restored from its session cache was shown on the
-    // earlier visit and comes back still, like the rest of a revisited profile.
-    () => ({ opening: desktop && !filteredPapers.length, list: filteredPapers, tab: activeTab, reloading: papersReloading, shownBefore: new Set(filteredPapers.map(paper => paper.id)) }),
+  const papersReloading = papersQuerySyncing ? syncedLoadingPapers : isLoadingPapers && !isFetchingMore;
+  // Query identity without pagination: changes on year, filter, sort or search,
+  // stays stable across load-more pages and tab switches.
+  const papersQueryKey = entityPapersRequestKey({
+    type, id, entity, entityDisplayName, sortBy, page: 1, searchQuery: debouncedSearch,
+    filters, searchParams: searchParams.toString(),
+    projectFunder: type === 'project' ? projectLookupFunder(searchParams.get('funder'), entity?.funder) : undefined,
+  });
+  const papersWaiting = activeTab === 'papers' && (isLoadingEntity || papersReloading);
+  const papersHandoverInstant = !mac || Boolean(navigation.still) || listMotionInstant;
+  const papersHandover = useSkeletonHandover(
+    `${papersQueryKey}:${papersReloadKey}:${entityReloadKey}:${activeTab}`,
+    papersWaiting,
+    papersHandoverInstant,
+    () => guestPreviewRows(filteredPapers, { publicMode }).map(paper => paper.id),
   );
-  if (rowArrival.list !== filteredPapers || rowArrival.tab !== activeTab || rowArrival.reloading !== papersReloading) {
-    const opening = explorerListOpening({
-      opening: rowArrival.opening, previousRows: rowArrival.list.length, reloading: rowArrival.reloading,
-      rows: filteredPapers.length, onScreen: activeTab === 'papers',
-    });
-    const furtherPage = page > 1 && rowArrival.list.length > 0 && rowArrival.list !== filteredPapers && !rowArrival.reloading && !papersReloading;
-    setRowArrival({
-      opening,
+  const isPapersHandover = Boolean(papersHandover) && visiblePapers.length > 0;
+  // The papers already shown, which do not arrive again (`explorerShownBefore`),
+  // and the step each other row enters on. First load, further pages, and
+  // pointer-initiated year, filter or sort reloads cascade cleanly; Back,
+  // returning to a tab and keyboard-initiated reloads stay still.
+  const [rowArrival, setRowArrival] = useState<{
+    queryKey: string;
+    list: Paper[];
+    tab: string;
+    reloading: boolean;
+    generation: number;
+    shownBefore: ReadonlySet<string>;
+  }>(
+    // A list restored from the session cache was shown on the earlier visit and comes back still.
+    () => ({
+      queryKey: papersQueryKey,
       list: filteredPapers,
       tab: activeTab,
       reloading: papersReloading,
-      shownBefore: desktop && !opening && !furtherPage ? new Set(filteredPapers.map(paper => paper.id)) : explorerShownBefore({
+      generation: 0,
+      shownBefore: new Set(filteredPapers.map(paper => paper.id)),
+    }),
+  );
+  if (
+    !settlingPageReset
+    && !papersQuerySyncing
+    && (rowArrival.queryKey !== papersQueryKey
+      || rowArrival.list !== filteredPapers
+      || rowArrival.tab !== activeTab
+      || rowArrival.reloading !== papersReloading)
+  ) {
+    const queryChanged = rowArrival.queryKey !== papersQueryKey;
+    setRowArrival({
+      queryKey: papersQueryKey,
+      list: filteredPapers,
+      tab: activeTab,
+      reloading: papersReloading,
+      generation: queryChanged && !papersReloading ? rowArrival.generation + 1 : rowArrival.generation,
+      shownBefore: explorerShownBefore({
         shownBefore: rowArrival.shownBefore,
         previousRows: guestPreviewRows(rowArrival.list.slice(0, rowBudget), { publicMode }).map(paper => paper.id),
         previousRowsOnScreen: rowArrival.tab === 'papers' && !rowArrival.reloading,
         reloading: papersReloading,
+        queryChanged,
+        instant: listMotionInstant || Boolean(navigation.still),
+        nextRows: filteredPapers.map(paper => paper.id),
       }),
     });
     if (page > 1) {
       setRowBudget(budget => explorerLandingRowBudget({ budget, previousLength: rowArrival.list.length, length: filteredPapers.length }));
     }
   }
-  // The authors list's cards arrive the same way: only those not shown before.
+  // The authors list's cards arrive the same way: first load, further pages,
+  // searches and pointer sort switches cascade; tab returns and keyboard sorts stay still.
   const authorsReloading = isLoadingAuthors && !isFetchingMoreAuthors;
-  const [authorArrival, setAuthorArrival] = useState<{ opening: boolean; list: typeof entityAuthors; tab: string; reloading: boolean; shownBefore: ReadonlySet<string> }>(
-    () => ({ opening: desktop && !entityAuthors.length, list: entityAuthors, tab: activeTab, reloading: authorsReloading, shownBefore: new Set(entityAuthors.map(author => author.id)) }),
-  );
-  if (authorArrival.list !== entityAuthors || authorArrival.tab !== activeTab || authorArrival.reloading !== authorsReloading) {
-    const opening = explorerListOpening({
-      opening: authorArrival.opening, previousRows: authorArrival.list.length, reloading: authorArrival.reloading,
-      rows: entityAuthors.length, onScreen: activeTab === 'authors',
-    });
-    const furtherPage = authorsPage > 1 && authorArrival.list.length > 0 && authorArrival.list !== entityAuthors && !authorArrival.reloading && !authorsReloading;
-    setAuthorArrival({
-      opening,
+  const authorSortKey = `${authorOrder}:${debouncedSearch}`;
+  const [authorArrival, setAuthorArrival] = useState<{
+    sortKey: string;
+    list: typeof entityAuthors;
+    tab: string;
+    reloading: boolean;
+    generation: number;
+    shownBefore: ReadonlySet<string>;
+  }>(
+    () => ({
+      sortKey: authorSortKey,
       list: entityAuthors,
       tab: activeTab,
       reloading: authorsReloading,
-      shownBefore: desktop && !opening && !furtherPage ? new Set(entityAuthors.map(author => author.id)) : explorerShownBefore({
+      generation: 0,
+      shownBefore: new Set(entityAuthors.map(author => author.id)),
+    }),
+  );
+  if (
+    authorArrival.sortKey !== authorSortKey
+    || authorArrival.list !== entityAuthors
+    || authorArrival.tab !== activeTab
+    || authorArrival.reloading !== authorsReloading
+  ) {
+    const sortChanged = authorArrival.sortKey !== authorSortKey;
+    setAuthorArrival({
+      sortKey: authorSortKey,
+      list: entityAuthors,
+      tab: activeTab,
+      reloading: authorsReloading,
+      generation: sortChanged && !authorsReloading ? authorArrival.generation + 1 : authorArrival.generation,
+      shownBefore: explorerShownBefore({
         shownBefore: authorArrival.shownBefore,
         previousRows: guestPreviewRows(authorArrival.list, { publicMode }).map(author => author.id),
         previousRowsOnScreen: authorArrival.tab === 'authors' && !authorArrival.reloading,
         reloading: authorsReloading,
+        queryChanged: sortChanged,
+        instant: authorOrderInstant || Boolean(navigation.still),
+        nextRows: visibleAuthors.map(author => author.id),
       }),
     });
   }
@@ -1879,7 +2142,7 @@ export default function EntityExplorer({
   // that kept loading itself. The wall takes its place. Nor under the skeleton
   // of a new list, whose rows and `hasMore` are still the old list's.
   const papersFootMounted = !papersReloading && papersSentinelMounted({
-    publicMode, awaitingReader: papersAwaitReader, hasMore, rowsSettled, rows: filteredPapers.length, isFetchingMore,
+    publicMode, awaitingReader: papersAwaitReader, hasMore, rowsSettled, rows: filteredPapers.length, isFetchingMore, isRefreshing: isRefreshingSaved,
   });
   // What the foot of the list says once it waits for "Keep looking", and what
   // each press found. Nothing before that: the pages the list asks for on its
@@ -1936,7 +2199,7 @@ export default function EntityExplorer({
         if (activeTab === 'papers') {
           // On whose behalf the foot asks: explorer-list-foot.ts.
           const report = papersFootReport({
-            isIntersecting: entries[0].isIntersecting, hasMore, isLoading: isLoadingPapers, isFetchingMore,
+            isIntersecting: entries[0].isIntersecting, hasMore, isLoading: isLoadingPapers || isRefreshingSaved, isFetchingMore,
             footHidden: papersFootHiddenRef.current,
           });
           if (report === 'left') papersFootHiddenRef.current = true;
@@ -1950,7 +2213,7 @@ export default function EntityExplorer({
     if (activeTab === 'papers' && observerRef.current) observer.observe(observerRef.current);
     if (activeTab === 'authors' && observerAuthorsRef.current) observer.observe(observerAuthorsRef.current);
     return () => observer.disconnect();
-  }, [hasMore, isLoadingPapers, isFetchingMore, hasMoreAuthors, isLoadingAuthors, isFetchingMoreAuthors, activeTab, rowsSettled, papersAwaitReader, requestNextPapersPage, isPageLeaving]);
+  }, [hasMore, isLoadingPapers, isRefreshingSaved, isFetchingMore, hasMoreAuthors, isLoadingAuthors, isFetchingMoreAuthors, activeTab, rowsSettled, papersAwaitReader, requestNextPapersPage, isPageLeaving]);
 
   const handleFollow = (event: MouseEvent, current = follows) => {
     event.stopPropagation();
@@ -2089,12 +2352,16 @@ export default function EntityExplorer({
   const explorerPrivacy = publicMode && <PrivacyPopover className={EXPLORER_PRIVACY_BUTTON} />;
 
   const retryPapers = () => {
+    const saved = publicationPages?.get(papersQueryKey);
+    if (saved) publicationPages?.set(papersQueryKey, { ...saved, freshUntil: 0 });
     setPapersError(null);
     setPage(1);
     setPapersReloadKey(key => key + 1);
   };
 
   const retryEntity = () => {
+    const saved = publicationPages?.get(papersQueryKey);
+    if (saved) publicationPages?.set(papersQueryKey, { ...saved, freshUntil: 0 });
     setEntityError(null);
     setEntityReloadKey(key => key + 1);
   };
@@ -2763,7 +3030,7 @@ export default function EntityExplorer({
         {projectTimeline}
       </section>
       {type === 'author' && !authorIdentityUnverified && Boolean(entity.counts_by_year?.length) && (
-        <AuthorYearChart counts={entity.counts_by_year!} selectedYear={filters.year} onSelectYear={selectYear} />
+        <AuthorYearChart counts={entity.counts_by_year!} selectedYear={filters.year} onSelectYear={selectYear} instant={chipsInstant} />
       )}
       {publication && (
         <section className="ee-description ee-publication">
@@ -2791,7 +3058,7 @@ export default function EntityExplorer({
         </section>
       )}
       {publicationYears.length > 0 && (
-        <AuthorYearChart counts={publicationYears} reportedOnly selectedYear={filters.year} onSelectYear={selectYear} />
+        <AuthorYearChart counts={publicationYears} reportedOnly selectedYear={filters.year} onSelectYear={selectYear} instant={chipsInstant} />
       )}
       {authorDetails}
       {(institutionAbout || topicAbout || projectSummary || sheetLinksSection) && (
@@ -2830,8 +3097,8 @@ export default function EntityExplorer({
           className="ee-facets"
           aria-label={'Area'}
           value={[filters.category || 'all']}
-          onValueChange={([next]) => {
-            if (next !== undefined) setFilters({ ...filters, category: next === 'all' ? '' : next });
+          onValueChange={([next], details) => {
+            if (next !== undefined) applyFilters({ ...filters, category: next === 'all' ? '' : next }, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current) });
           }}
         >
           <ToggleGroupItem value="all" className="ee-facet">
@@ -2859,7 +3126,7 @@ export default function EntityExplorer({
           className="ee-filter-chips"
           aria-label={'Sort by'}
           value={[sortBy]}
-          onValueChange={([next]) => { if (next !== undefined) setSortBy(next); }}
+          onValueChange={([next], details) => { if (next !== undefined) applySort(next, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current) }); }}
         >
           {sortItems.map(item => <ToggleGroupItem key={item.value} value={item.value} className="ee-filter-chip">{item.label}</ToggleGroupItem>)}
         </ToggleGroup>
@@ -2871,8 +3138,8 @@ export default function EntityExplorer({
           className="ee-filter-chips"
           aria-label={'Published'}
           value={[dateValue]}
-          onValueChange={([next]) => {
-            if (next !== undefined && next !== 'year') setFilters(filterByDateRange(filters, next === 'any' ? '' : next));
+          onValueChange={([next], details) => {
+            if (next !== undefined && next !== 'year') applyFilters(filterByDateRange(filters, next === 'any' ? '' : next), { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current) });
           }}
         >
           {dateItems.map(item => <ToggleGroupItem key={item.value} value={item.value} className="ee-filter-chip">{item.label}</ToggleGroupItem>)}
@@ -2882,14 +3149,14 @@ export default function EntityExplorer({
         <Label className="ee-toggle-label">
           <Switch
             checked={filters.peerReviewed}
-            onCheckedChange={(checked) => setFilters({ ...filters, peerReviewed: checked })}
+            onCheckedChange={(checked, details) => applyFilters({ ...filters, peerReviewed: checked }, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current) })}
           />
           {'Peer-reviewed only'}
         </Label>
       </div>
     </div>
     <div className="ee-filter-footer">
-      <Button variant="outline" className="ee-filter-reset" onClick={() => { setFilters({ category: '', peerReviewed: false, dateRange: '', year: null }); setShowFilters(false); }}>
+      <Button variant="outline" className="ee-filter-reset" onClick={event => { applyFilters({ category: '', peerReviewed: false, dateRange: '', year: null }, { byKeyboard: event.detail === 0 }); setShowFilters(false); }}>
         {'Reset'}
       </Button>
       <Button className="ee-filter-apply" onClick={() => setShowFilters(false)}>
@@ -2903,11 +3170,20 @@ export default function EntityExplorer({
   // a phone keeps the sheet above.
   const areaItems = [{ value: 'all', label: 'All areas' }, ...facetAreas.map(area => ({ value: area.key, label: area.label }))];
   const paperSort = (
-    <Select items={sortItems} value={sortBy} onValueChange={(next) => { if (next) setSortBy(next); }}>
+    <Select
+      items={sortItems}
+      value={sortBy}
+      onOpenChange={(_open, details) => {
+        setInstantPopups(current => ({ ...current, sort: isKeyboardControlDetails(details, lastInputRef.current) }));
+      }}
+      onValueChange={(next, details) => {
+        if (next) applySort(next, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current, { noneIsKeyboard: true }) });
+      }}
+    >
       <SelectTrigger size="sm" className={desktop ? 'ee-author-order' : 'ee-filter-select'} aria-label="Sort by">
         {desktop && <SortDescending size={14} aria-hidden="true" />}<SelectValue />
       </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false}>
+      <SelectContent align={desktop ? 'end' : 'start'} alignItemWithTrigger={false} data-instant={instantPopups.sort || undefined}>
         {sortItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
       </SelectContent>
     </Select>
@@ -2915,9 +3191,18 @@ export default function EntityExplorer({
   const filterBar = (
     <div className="ee-filter-bar" role="group" aria-label={'Filters'}>
       {desktop && <span aria-hidden="true">Area</span>}
-      <Select items={areaItems} value={filters.category || 'all'} onValueChange={(next) => { if (next) setFilters({ ...filters, category: next === 'all' ? '' : next }); }}>
+      <Select
+        items={areaItems}
+        value={filters.category || 'all'}
+        onOpenChange={(_open, details) => {
+          setInstantPopups(current => ({ ...current, area: isKeyboardControlDetails(details, lastInputRef.current) }));
+        }}
+        onValueChange={(next, details) => {
+          if (next) applyFilters({ ...filters, category: next === 'all' ? '' : next }, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current, { noneIsKeyboard: true }) });
+        }}
+      >
         <SelectTrigger size="sm" className="ee-filter-select" aria-label={'Area'}><SelectValue /></SelectTrigger>
-        <SelectContent alignItemWithTrigger={false} className="ee-area-list">
+        <SelectContent alignItemWithTrigger={false} className="ee-area-list" data-instant={instantPopups.area || undefined}>
           <SelectItem value="all"><span className="ee-facet-dot" aria-hidden="true" />{'All areas'}</SelectItem>
           {facetAreas.map(area => (
             <SelectItem key={area.key} value={area.key} style={{ '--area-accent': area.accent }}>
@@ -2930,14 +3215,23 @@ export default function EntityExplorer({
       </Select>
       {!desktop && paperSort}
       {desktop && <span aria-hidden="true">Published</span>}
-      <Select items={dateItems} value={dateValue} onValueChange={(next) => { if (next && next !== 'year') setFilters(filterByDateRange(filters, next === 'any' ? '' : next)); }}>
+      <Select
+        items={dateItems}
+        value={dateValue}
+        onOpenChange={(_open, details) => {
+          setInstantPopups(current => ({ ...current, date: isKeyboardControlDetails(details, lastInputRef.current) }));
+        }}
+        onValueChange={(next, details) => {
+          if (next && next !== 'year') applyFilters(filterByDateRange(filters, next === 'any' ? '' : next), { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current, { noneIsKeyboard: true }) });
+        }}
+      >
         <SelectTrigger size="sm" className="ee-filter-select" aria-label={'Published'}><SelectValue /></SelectTrigger>
-        <SelectContent alignItemWithTrigger={false}>
+        <SelectContent alignItemWithTrigger={false} data-instant={instantPopups.date || undefined}>
           {dateItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
         </SelectContent>
       </Select>
       <Label className="ee-toggle-label">
-        <Switch checked={filters.peerReviewed} onCheckedChange={(checked) => setFilters({ ...filters, peerReviewed: checked })} />
+        <Switch checked={filters.peerReviewed} onCheckedChange={(checked, details) => applyFilters({ ...filters, peerReviewed: checked }, { byKeyboard: isKeyboardControlDetails(details, lastInputRef.current) })} />
         {'Peer-reviewed only'}
       </Label>
     </div>
@@ -3174,6 +3468,7 @@ export default function EntityExplorer({
               <>
                 <MagnifyingGlass size={16} className="es-icon" />
                 <Input
+                  ref={searchInputRef}
                   type="text"
                   className="explorer-search-input"
                   placeholder={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'papers' : type === 'source' ? 'top 200 authors' : 'authors'} from ${guestSearchScope.en}...`}
@@ -3192,6 +3487,7 @@ export default function EntityExplorer({
               <>
                 <span className="explorer-search-rule" aria-hidden="true" />
                 <Button
+                  ref={filtersTriggerRef}
                   variant="ghost"
                   className={`explorer-filter-trigger${activeFilterCount > 0 ? ' is-active' : ''}`}
                   onClick={publicMode ? () => requestAccount('explorer_search') : () => setShowFilters(true)}
@@ -3205,15 +3501,19 @@ export default function EntityExplorer({
           </div>
           {showFilterBar && (desktop ? (
             <div className="ee-paper-tools">
-              <Popover>
-                <PopoverTrigger render={<Button size="sm" variant="ghost" className="ee-filters" />}>
-                  <Funnel size={14} aria-hidden="true" />Filters{activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+              <Popover
+                onOpenChange={(_open, details) => {
+                  setInstantPopups(current => ({ ...current, filters: isKeyboardControlDetails(details, lastInputRef.current) }));
+                }}
+              >
+                <PopoverTrigger render={<Button ref={filtersTriggerRef} size="sm" variant="ghost" className={`ee-filters${activeFilterCount > 0 ? ' has-active-filters' : ''}`} data-instant={chipsInstant || undefined} />}>
+                  <Funnel size={14} aria-hidden="true" />{'Filters'}{activeFilterCount > 0 && <> <span className="ee-filters-count">{activeFilterCount}</span></>}
                 </PopoverTrigger>
-                <PopoverContent align="end" className="ee-filter-popup">
+                <PopoverContent align="end" className="ee-filter-popup" data-instant={instantPopups.filters || undefined}>
                   <div className="ee-filter-heading">
                     <PopoverTitle>Filters</PopoverTitle>
-                    <Button size="sm" variant="ghost" disabled={!activeFilterCount}
-                      onClick={() => setFilters({ category: '', peerReviewed: false, dateRange: '', year: null })}>Clear all</Button>
+                    <Button size="sm" variant="ghost" disabled={!activeFilterCount} focusableWhenDisabled
+                      onClick={event => applyFilters({ category: '', peerReviewed: false, dateRange: '', year: null }, { byKeyboard: event.detail === 0 })}>Clear all</Button>
                   </div>
                   {filterBar}
                 </PopoverContent>
@@ -3222,24 +3522,42 @@ export default function EntityExplorer({
             </div>
           ) : filterBar)}
           {authorDirectory && activeTab === 'authors' && (
-            <Select items={authorDirectory.items} value={authorDirectory.value} disabled={isLoadingAuthors || !authorDirectory.rows.length}
-              onValueChange={next => { if (next) setAuthorOrder(next); }}>
+            <Select
+              items={authorDirectory.items}
+              value={authorDirectory.value}
+              disabled={isLoadingAuthors || !authorDirectory.rows.length}
+              onOpenChange={(_open, details) => {
+                setInstantPopups(current => ({ ...current, authorSort: isKeyboardControlDetails(details, lastInputRef.current) }));
+              }}
+              onValueChange={(next, details) => {
+                if (next && next !== authorOrder) {
+                  setAuthorOrderInstant(isKeyboardControlDetails(details, lastInputRef.current, { noneIsKeyboard: true }));
+                  setAuthorOrder(next);
+                }
+              }}
+            >
               <SelectTrigger size="sm" className="ee-author-order" aria-label="Sort authors">
                 <SortDescending size={14} aria-hidden="true" /><SelectValue />
               </SelectTrigger>
-              <SelectContent align="end" alignItemWithTrigger={false}>
+              <SelectContent align="end" alignItemWithTrigger={false} data-instant={instantPopups.authorSort || undefined}>
                 {authorDirectory.items.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
               </SelectContent>
             </Select>
           )}
           {activeTab === 'papers' && shownFilterChips.length > 0 && (
-            <div className="ee-chips">
-              {shownFilterChips.map(chip => (
-                <Button key={chip.key} variant="outline" size="sm" className={chip.key === 'year' ? 'ee-chip ee-chip--year' : 'ee-chip'} onClick={chip.clear} aria-label={`Remove filter: ${chip.label}`}>
-                  {chip.label}
-                  <X size={12} aria-hidden="true" />
-                </Button>
-              ))}
+            <div ref={chipsContainerRef} className="ee-chips">
+              <AnimatePresence initial={animateChipEnter}>
+                {shownFilterChips.map((chip, idx) => (
+                  <FilterChipItem
+                    key={chip.key}
+                    chipKey={chip.key}
+                    label={chip.label}
+                    reduce={prefersReducedMotion}
+                    instant={chipsInstant}
+                    onRemove={event => removeFilterChip(chip, idx, event)}
+                  />
+                ))}
+              </AnimatePresence>
             </div>
           )}
           {!desktop && listTabs}
@@ -3253,13 +3571,12 @@ export default function EntityExplorer({
         onScroll={event => { if (desktop && !isPageLeaving()) listPosition.current = event.currentTarget.scrollTop; }}>
         {activeTab === 'papers' ? (
           <>
-
-            
-            <div className="explorer-grid">
-              {(!isLoadingPapers || isFetchingMore) && visiblePapers.map((paper, idx) => (
+            <div className="explorer-grid" aria-busy={papersReloading || undefined}>
+              {!papersReloading && visiblePapers.map((paper, idx) => (
                 <ArrivingPaperRow
-                  key={paper.id}
-                  arrivalStep={arrivalSteps[idx]}
+                  key={`${rowArrival.generation}:${paper.id}`}
+                  arrivalStep={isPapersHandover && page === 1 ? null : arrivalSteps[idx]}
+                  handoverStep={isPapersHandover ? papersHandover?.get(paper.id) : undefined}
                   paper={paper}
                   data-return-row={previousList?.lastRow === paper.id || undefined}
                   showField={!desktop}
@@ -3283,7 +3600,13 @@ export default function EntityExplorer({
                 </ArrivingPaperRow>
               ))}
 
-              {isLoadingPapers && !isFetchingMore && <ExplorerSkeletonRows key="skeleton" />}
+              {(papersReloading || isPapersHandover) && (
+                <ExplorerSkeletonRows
+                  key="skeleton"
+                  leaving={isPapersHandover}
+                  count={isPapersHandover ? Math.min(5, visiblePapers.length) : 5}
+                />
+              )}
 
 
               {/* Infinite Scroll Sentinel — once every row of this page is in.
@@ -3296,7 +3619,8 @@ export default function EntityExplorer({
                   (`papersPartialNoticeShown`). Inside the grid, so it spans
                   the rows rather than stopping 420px short of them. */}
               {papersPartialNoticeShown({
-                isLoading: isLoadingPapers, isFetchingMore, hasError: Boolean(papersError), rows: filteredPapers.length,
+                isLoading: isLoadingPapers, isFetchingMore, isRefreshing: isRefreshingSaved, rowsSettled,
+                hasError: Boolean(papersError), rows: filteredPapers.length,
                 hasMore, publicMode, awaitingReader: papersAwaitReader,
               }) && (
                 <div className="explorer-inline-error" role="status">
@@ -3346,6 +3670,13 @@ export default function EntityExplorer({
                 />
               )}
             </div>
+            {!publicMode && (
+              <span className="sr-only" role="status">
+                {readerQueryCount > 0 && !papersReloading && !isFetchingMore && !papersError && filteredPapers.length > 0
+                  ? `${filteredPapers.length.toLocaleString(locale)}${hasMore ? '+' : ''} ${filteredPapers.length === 1 && !hasMore ? 'paper' : 'papers'} shown${filters.year !== null ? ` for ${filters.year}` : ''}, sorted by ${(sortItems.find(item => item.value === sortBy)?.label ?? sortBy).toLowerCase()}.`
+                  : ''}
+              </span>
+            )}
 
             {/* `isFetchingMore` cuenta tanto como `isLoadingPapers`. El
                 primero sólo cubre la página 1; el segundo, de la 2 en
@@ -3367,16 +3698,16 @@ export default function EntityExplorer({
                
                 errorMessage={papersError ? getUiErrorMessage(papersError, 'PUBLICATIONS_LOAD_FAILED') : ''}
                 onRetry={retryPapers}
-                onClearFilters={() => { setSearchQuery(''); setFilters({ category: '', peerReviewed: false, dateRange: '', year: null }); }}
+                onClearFilters={() => { setSearchQuery(''); applyFilters({ category: '', peerReviewed: false, dateRange: '', year: null }, { byKeyboard: lastInputRef.current === 'keyboard' }); }}
                 openAireUrl={entity?.openaireId ? `https://explore.openaire.eu/search/project?projectId=${encodeURIComponent(entity.openaireId)}` : null}
               />
             )}
           </>
         ) : (
-          <div className="ee-authors-grid">
-            {(!isLoadingAuthors || isFetchingMoreAuthors) && visibleAuthors.map((author, idx) => (
+          <div className="ee-authors-grid" aria-busy={authorsReloading || undefined}>
+            {!authorsReloading && visibleAuthors.map((author, idx) => (
               <ArrivingAuthorCard
-                key={author.id}
+                key={`${authorArrival.generation}:${author.id}`}
                 arrivalStep={authorArrivalSteps[idx]}
                 className="ee-author-card"
                 data-return-row={previousList?.lastRow === author.id || undefined}

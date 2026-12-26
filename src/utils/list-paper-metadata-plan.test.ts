@@ -5,8 +5,10 @@ import {
   PAPER_METADATA_BATCH_SIZE,
   answeredIds,
   isFetchableDocumentId,
+  orderLibraryBatchIndices,
   planMetadataRequests,
   planRetryRequests,
+  restoreBatchOrder,
 } from './list-paper-metadata-plan.ts';
 
 /**
@@ -167,4 +169,19 @@ test('a snapshot answers for the ids it lacks only when the server sent it', () 
   assert.deepEqual(answeredIds(requested, ['2505.06123'], false), requested, 'the server: present or absent');
   assert.deepEqual(answeredIds(requested, [], false), requested, 'the server, with none of them');
   assert.deepEqual(answeredIds(requested, ['2505.06123'], true), ['2505.06123'], 'the cache: only what it holds');
+});
+
+test('orderLibraryBatchIndices prioritizes every batch covering visible preview ids and restoreBatchOrder restores original positions', () => {
+  const batches = [
+    ['read-1', 'read-2'],
+    ['saved-1', 'fav-3', 'fav-4'],
+    ['saved-2', 'fav-1', 'fav-2'],
+    ['tail-1', 'tail-2'],
+  ];
+  const order = orderLibraryBatchIndices(batches, ['fav-1', 'fav-2', 'fav-3', 'missing-id', '']);
+  assert.deepEqual(order, [2, 1, 0, 3], 'trailing batches move to the front in deduplicated first-appearance order');
+  const resultsInExecutionOrder = order.map(index => `batch-${index}`);
+  assert.deepEqual(restoreBatchOrder(order, resultsInExecutionOrder), ['batch-0', 'batch-1', 'batch-2', 'batch-3']);
+  assert.deepEqual(orderLibraryBatchIndices(batches, ['missing-id']), [0, 1, 2, 3]);
+  assert.deepEqual(orderLibraryBatchIndices([['only-1']], ['only-1']), [0]);
 });
