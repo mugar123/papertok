@@ -361,17 +361,6 @@ const GHOST_LINES = Object.freeze([
  */
 
 /**
- * The panel's own coming and going, independent of the reader's.
- *
- * Asymmetric on purpose: arriving is an offer and takes its time, leaving is an
- * answer and should be out of the way before you notice. The transitions live
- * inside each target rather than on the element, which is what lets the two
- * directions differ at all.
- *
- * Passed to `animate` as objects, never as variant labels, so the panel animates
- * whenever its own state changes and nothing above it can override that.
- */
-/**
  * Turns a DOM selection into an anchor in the paragraph's *source*.
  *
  * `selection.toString()` cannot do this once maths is involved. KaTeX renders

@@ -216,12 +216,8 @@ const INTERACTIONS_NETWORK_TIMEOUT_MS = 5000;
 // When a reader's kept publications are read again from ORCID (ENG-251): after the first screens.
 const PUBLICATION_SEEDS_REFRESH_DELAY_MS = 20_000;
 const isForYouMode = (mode: string | null) => mode === 'top' || mode === null;
-// Upper bound on the reading-library records fetched on demand by the library
-// screens. How many queries that costs depends on the `in` operator's cap,
-// which is stated once in `utils/firestore-limits.ts` and nowhere else — this
-// comment used to do the arithmetic itself and was still quoting a cap
-// Firestore had already raised. It is reached only by an account with hundreds
-// of deliberately kept papers.
+// Library screens fetch these records on demand in batches bounded by
+// the Firestore `in` limit in utils/firestore-limits.ts.
 const PERSONAL_LIBRARY_MAX_RECORDS = 600;
 // How often a device re-checks the aggregate against its subcollection. The
 // check costs a count aggregation, so it must stay off the normal feed load: at
@@ -598,10 +594,6 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     };
   }, []);
 
-  // The reading library used to arrive with the feed's profile load because both
-  // came out of the same full scan. It holds a serialised paper per record, so
-  // it is now fetched only by the screens that render it, from the ids the
-  // aggregate already knows, in bounded `in` batches.
   // The id a reader's marks for a paper live under. A mark is keyed by the
   // id the feed gave the paper the day it was made — `openalex:W…`, `arxiv:…`,
   // a Semantic Scholar hash — and the same paper comes back under another of
@@ -1180,16 +1172,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       };
     }
 
-    // Real Firebase mode
-    //
-    // This used to read the whole `interactions` subcollection, one Firestore
-    // read per paper the account had ever scrolled past. It now reads a single
-    // aggregate document that is maintained incrementally on every interaction.
-    // The old two-phase getDocsFromCache/getDocs dance is gone with it: offline
-    // persistence is deliberately off, so that cache is memory-only and empty on
-    // a cold load, and it only ever paid off on a remount inside one session.
-    // A single document read is a single round trip, so the timeout guard below
-    // is all the protection the feed still needs against a slow Firestore.
+    // Read the account's interaction aggregate. Without offline persistence
+    // the local Firestore cache is empty on a cold start.
     /**
      * Everything a profile changes once it is in hand, in one place, so the
      * answer that arrives late does exactly what the answer in time does.
@@ -1233,10 +1217,8 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
         setNotInterestedIds(notInterested);
         setSavedPaperIds(saved);
         setReadPaperIds(read);
-        // The reading library is no longer a side effect of the feed's profile
-        // load. It carries a serialised paper per record, which is exactly the
-        // payload that must not ride along on every feed load, so the screens
-        // that render it call ensurePersonalLibrary() instead.
+        // Each library record includes a full paper. Only screens that
+        // display the library request that payload via ensurePersonalLibrary.
         // A late profile must keep the Mac's independently loaded Read later rows.
         if (!readLaterRequest.current) setLibraryState(current => ({ ...current, personalLibrary: {} }));
         // Bumping the generation gives ensurePersonalLibrary a new identity, so
@@ -2780,34 +2762,14 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     };
   }, [userPreferences, deselectedPreferences, addedPreferences]);
 
-  // Every function key below is already `useCallback`-wrapped (or, for
-  // `setFeedMode`/`loadPapers`, deliberately re-created when the state its own
-  // logic needs — papers/page/feedMode/hasMore — actually changes; see the
-  // per-key audit in the Task 11 report). Wrapping only this object and not
-  // those would be a `useMemo` that never hits: it recomputes whenever any
-  // dependency below gets a new identity, and an unwrapped function has a new
-  // identity on every render regardless of what it reads.
-  //
-  // Every one of those functions that touches the signed-in user depends on
-  // `user?.uid`, never on bare `user` — deliberately, and it matters for all
-  // twelve of them at once, not just individually. Firebase re-emits
-  // `currentUser` with the same uid but a new object identity on every token
-  // refresh; `user` itself is therefore not stable across that refresh, only
-  // `user.uid` is. Because this whole object is a single `useMemo`, a single
-  // function anywhere in this dependency list still keying off bare `user`
-  // would invalidate the entire memo — and therefore re-render every
-  // consumer of this context — on every token refresh, even though every
-  // other function narrowed for nothing. Narrowing eleven of twelve buys
-  // nothing; it has to be all of them or none. If a new action is added here
-  // and it touches the signed-in user, read `user?.uid` into a local
-  // `userId` as its first statement (see `toggleLike` for the pattern) and
-  // depend on `user?.uid`, not `user` — unless it genuinely needs a field of
-  // `user` beyond the id, which none of the current ones do.
   // Generation 0 is before the profile arrived, when the library has no ids to ask for.
   const interactionProfileLoaded = recommendationProfileReady && interactionProfileGeneration > 0;
   const personalLibraryReady = interactionProfileGeneration > 0
     && personalLibraryReadyFor === `${user?.uid}:${interactionProfileGeneration}`;
 
+  // Firebase replaces the user object on token refresh. A callback that
+  // needs only the uid should depend on that field so a token refresh
+  // doesn't invalidate this value for every consumer.
   const value = useMemo(() => ({
     papers, loading, error, autoRetryPending, resetFailed, lastVisit: lastVisit.status, hasMore, isRefreshing, loadingAbstractIds,
     likedPaperIds, notInterestedIds, savedPaperIds, readPaperIds, personalLibrary,

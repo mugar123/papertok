@@ -503,25 +503,9 @@ function AppContent() {
     if (sessionUid) return primeAIUses(sessionUid)
   }, [sessionUid])
 
-  // The href stays for assistive technology; the click is handled here rather
-  // than left to the browser, for two reasons that outlived the one this
-  // handler was written for.
-  //
-  // The original: the router read the URL fragment, so letting
-  // href="#main-content" through rewrote the whole route — react-router saw
-  // "/main-content", matched nothing, and the catch-all below ejected a
-  // keyboard user from whatever page they were on. Verified live from #/login
-  // at the time: the hash became #main-content, then #/, and the login page
-  // was gone. That hazard is gone with the router (src/main.tsx mounts a
-  // BrowserRouter now; the path is the route and a fragment is just a place on
-  // the page), and the handler stays anyway because:
-  //
-  //   - a fragment jump scrolls reliably but does NOT reliably move KEYBOARD
-  //     focus — Safari in particular leaves focus behind — and a skip link
-  //     that scrolls without moving focus has skipped nothing for the one
-  //     person using it. `focus()` is the guarantee, not a nicety;
-  //   - and it keeps `#main-content` out of the address, so nothing the reader
-  //     copies or shares carries it.
+  // Keep the href for assistive technology. Safari can scroll to a
+  // fragment without moving keyboard focus. Focusing the target directly
+  // also keeps #main-content out of links the reader shares.
   const handleSkipLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     document.getElementById('main-content')?.focus()
