@@ -53,7 +53,8 @@ test("the corpus's copy of a paper comes back by any id the app holds for it, in
   await assert.rejects(ask({ categories: [] }), { code: 'LANES_REQUIRED' });
 });
 
-test("a reader's new follows are harvested at once up to 20 a day, however many a request brings; past them the follow waits for the nightly run, and no reader is recorded with it", async () => {
+test("a reader's new follows are harvested at once up to 20 a day, however many a request brings; past them the follow waits for the nightly run, and no reader is recorded with it", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   // Authors known by name only: each is an arXiv search, which spends no share of OpenAlex.
   const author = (index: number) => ({ type: 'author', canonicalId: `name-${index}`, displayName: `Author ${index}` });
@@ -156,7 +157,8 @@ test("a lane asked for daily stays followed while other readers ask daily, befor
 
 // The app sends every follow with each page, so new lanes the allowance refused
 // all together would come back refused in every request that day.
-test("a reader near the day's allowances still adds, and has harvested at once, the new lanes that fit", async () => {
+test("a reader near the day's allowances still adds, and has harvested at once, the new lanes that fit", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   const authors = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({
     type: 'author', canonicalId: `name-${from + index}`, displayName: `Author ${from + index}`,
@@ -180,7 +182,8 @@ test("a reader near the day's allowances still adds, and has harvested at once, 
   assert.equal(registered().includes('author-name:author 50'), false);
 });
 
-test('two follows that name one lane count once against the allowances and are harvested once', async () => {
+test('two follows that name one lane count once against the allowances and are harvested once', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   // Two authors known by the same name: one arXiv search.
   await ask({ follows: [
@@ -2164,6 +2167,8 @@ test('ranked pages and ID lookups expose the Worker version and omit the referen
 
 // OpenAlex's record of one work by id (synthetic), and how often it was asked.
 function openAlexLookups(t: TestContext) {
+  // Each test spends a single UTC day's allowance.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const asked: string[] = [];
   stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
@@ -2269,8 +2274,10 @@ test('all accounts together add at most 6,000 papers the store lacked in a day b
     periodKey: `store-new-papers:day:${new Date().toISOString().slice(0, 10)}`,
     subject: 'uid:others', subjectLimit: 6_000, globalLimit: 6_000, amount: 5_998,
   });
-  assert.equal((await ask({ ids: ['W7000001', 'W7000002', 'W7000003'] })).papers.length, 2);
-  assert.deepEqual(asked, ['W7000001', 'W7000002']);
+  const { papers } = await ask({ ids: ['W7000003', 'W7000001', 'W7000002'] });
+  // OpenAlex requests run concurrently. The reader gets the papers in the order asked.
+  assert.deepEqual(papers.map(paper => paper.id), ['openalex:W7000003', 'openalex:W7000001']);
+  assert.deepEqual(asked.toSorted(), ['W7000001', 'W7000003']);
   assert.deepEqual((await ask({ ids: ['W7000004'] }, 'reader-2')).papers, []);
   assert.equal(asked.length, 2);
 });
