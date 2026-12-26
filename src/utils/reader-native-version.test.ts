@@ -206,9 +206,7 @@ test('whole-paper translations work across Spanish, Arabic, Japanese, Russian an
     assert.equal(introBlock.lang, '');
     // Equation block stayed verbatim.
     assert.deepEqual(applied.doc.body[2], base.body[2]);
-    // Footnote translated cleanly.
     assert.equal(plainText(applied.doc.notes[0].content), sample.note);
-    // Numeric table cell kept intact.
     assert.equal(applied.doc.body[5].t, 'table');
     assert.equal(plainText(applied.doc.body[5].rows[1][1].content), '94.2%');
   }
@@ -277,7 +275,6 @@ test('explanation inserts attributed headings, lists, equations and blockquotes 
   assert.ok(applied);
   assert.equal(applied.doc.body.length > base.body.length, true);
   assert.equal(hasPdfOnlyBlock(applied.doc.body), false);
-  // Original block b:1 remains at index 1, inserted heading starts at index 2.
   assert.equal(applied.doc.body[1], base.body[1]);
   assert.equal(applied.doc.body[2].t, 'heading');
   assert.equal(plainText(applied.doc.body[2].children), 'Intuition for sparse routing');
@@ -408,14 +405,11 @@ test('parseNativeFullText accepts valid Reader-native documents and refuses pdf-
   assert.equal(parsed.source, 'editor');
   assert.equal(parsed.sourceUrl, `papertok-editor://${buildId}`);
 
-  // Rejects pdf-only blocks in body or abstract.
   assert.equal(parseNativeFullText({ ...valid, body: [{ t: 'pdf-only', passages: 2 }] }, buildId), null);
   assert.equal(parseNativeFullText({ ...valid, abstract: [{ t: 'pdf-only', passages: 1 }] }, buildId), null);
 
-  // Rejects empty body.
   assert.equal(parseNativeFullText({ ...valid, body: [] }, buildId), null);
 
-  // Rejects javascript: link or unsafe image src or invalid highlight color.
   assert.equal(parseNativeFullText({
     ...valid,
     body: [{ t: 'p', children: [{ t: 'link', href: 'javascript:alert(1)', children: [{ t: 'text', text: 'x' }] }] }],
@@ -621,7 +615,6 @@ test('multi-unit explanation anchor with side=after inserts after the last unit 
   }, { author: 'Claude Code', requestId: 'exp-multi' });
 
   assert.ok(applied);
-  // b:0 and b:1 remain adjacent at indices 0 and 1; inserted explanation begins at index 2.
   assert.equal(applied.doc.body[0], base.body[0]);
   assert.equal(applied.doc.body[1], base.body[1]);
   assert.equal(applied.doc.body[2].t, 'heading');

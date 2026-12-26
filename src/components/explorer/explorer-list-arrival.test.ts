@@ -192,18 +192,21 @@ test('inserting a more cited paper preserves an existing row, its keyboard focus
 const arrivals = (container: HTMLElement, rows: string, name: string) => [...container.querySelectorAll<HTMLElement>(rows)]
   .map(row => [row.querySelector(name)?.textContent, row.hasAttribute('data-arriving') ? row.style.getPropertyValue('--arrival-step') : null]);
 
-function onDesktop(t: TestContext) {
+function onDesktop(t: TestContext, platform?: string) {
   localStorage.clear();
   sessionStorage.clear();
   Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } });
-  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: { zoomFactor: () => 1, invoke: async () => ({ value: null }), listen: () => () => {} } });
+  Object.defineProperty(globalThis, 'paperTokDesktop', {
+    configurable: true,
+    value: { ...(platform ? { platform } : {}), zoomFactor: () => 1, invoke: async () => ({ value: null }), listen: () => () => {} },
+  });
   t.after(() => {
     Reflect.deleteProperty(document, 'fonts');
     Reflect.deleteProperty(globalThis, 'paperTokDesktop');
   });
 }
 
-test('on desktop a further page of papers cascades like the first, while a new order and a return stay still', async t => {
+test('on desktop a further page and pointer sort cascade like the first, while Back stays still', async t => {
   onDesktop(t);
   const enterPageEnd = observePageEnds(t);
   const entity = { id: 'https://openalex.org/A999918392', display_name: 'Test Person', works_count: 60, cited_by_count: 100 };
@@ -251,11 +254,14 @@ test('on desktop a further page of papers cascades like the first, while a new o
   fireEvent.click(recent);
   await waitFor(() => assert.equal(returned.container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 0));
   await waitFor(() => assert.equal(returned.container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 3), { timeout: 3_000 });
-  assert.ok(arrivals(returned.container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn').every(([, step]) => step === null),
-    'a list in another order comes back still');
+  assert.deepEqual(
+    arrivals(returned.container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Test Paper 5', '0'], ['Test Paper 4', '1'], ['Test Paper 3', '2']],
+    'a pointer sort cascades the reloaded list in reading order',
+  );
 });
 
-test('on desktop each page of authors cascades, and the list shown again by its tab stays still', async t => {
+test('on desktop each page of authors and pointer author sort cascade, while tab returns stay still', async t => {
   onDesktop(t);
   const enterPageEnd = observePageEnds(t);
   const entity = { id: 'https://openalex.org/I999918393', display_name: 'Test Institution', works_count: 0, cited_by_count: 0 };
@@ -283,4 +289,480 @@ test('on desktop each page of authors cascades, and the list shown again by its 
   fireEvent.click(screen.getByRole('button', { name: /^Authors/ }));
   await screen.findByText('Test Author 4');
   assert.ok(cards().every(([, step]) => step === null));
+
+  fireEvent.click(within(container).getByRole('combobox', { name: 'Sort authors' }));
+  const byName = await screen.findByRole('option', { name: /Name/ });
+  fireEvent.mouseMove(byName);
+  fireEvent.pointerDown(byName);
+  fireEvent.click(byName);
+  assert.deepEqual(
+    cards(),
+    [['Test Author 1', '0'], ['Test Author 2', '1'], ['Test Author 3', '2'], ['Test Author 4', '3']],
+    'pointer author sort cascades the reordered directory cleanly',
+  );
+});
+
+test('on macOS year-bar click dissolves generic paper skeletons into cascading rows, cached clear skips skeletons, and removing a chip restores focus', async t => {
+  onDesktop(t, 'macos');
+  const thisYear = new Date().getFullYear();
+  const prevYear = thisYear - 1;
+  const entity = {
+    id: 'https://openalex.org/A999918401',
+    display_name: 'Yi-Yun Example',
+    works_count: 2,
+    cited_by_count: 2,
+    summary_stats: { h_index: 1 },
+    counts_by_year: [
+      { year: prevYear, works_count: 1 },
+      { year: thisYear, works_count: 1 },
+    ],
+  };
+  const paperPrev = {
+    id: 'https://openalex.org/W9918411',
+    title: 'Gamma-ray burst observation',
+    display_name: 'Gamma-ray burst observation',
+    publication_date: `${prevYear}-06-01`,
+    publication_year: prevYear,
+    cited_by_count: 2,
+    type: 'article',
+    authorships: [{ author: { id: entity.id, display_name: entity.display_name } }],
+  };
+  const paperNow = {
+    id: 'https://openalex.org/W9918412',
+    title: 'Recent follow-up study',
+    display_name: 'Recent follow-up study',
+    publication_date: `${thisYear}-02-01`,
+    publication_year: thisYear,
+    cited_by_count: 0,
+    type: 'article',
+    authorships: [{ author: { id: entity.id, display_name: entity.display_name } }],
+  };
+  let answerYear: ((response: Response) => void) | undefined;
+  const yearFetch = new Promise<Response>(resolve => { answerYear = resolve; });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/authors/A999918401')) return Response.json(entity);
+    if (url.pathname.endsWith('/works') && !url.search.includes('fwci')) {
+      const filter = url.searchParams.get('filter') ?? '';
+      if (filter.includes(`publication_year:${prevYear}`)) return yearFetch;
+      if (filter.includes(`publication_year:${thisYear}`)) return Response.json({ results: [paperNow], meta: { count: 1 } });
+      return Response.json({ results: [paperPrev, paperNow], meta: { count: 2 } });
+    }
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => {
+    cleanup();
+    answerYear?.(Response.json({ results: [paperPrev], meta: { count: 1 } }));
+    await loaded.close();
+  });
+  window.history.replaceState({ usr: { entity, entityType: 'author' }, key: 'mac-year-chart' }, '', '/explorer/author/A999918401');
+  const session = { visits: createSessionCache(), publicationPages: createSessionCache() };
+  const { container } = renderExplorer(loaded, session);
+  await screen.findByRole('button', { name: 'Gamma-ray burst observation' });
+  await waitFor(() => assert.ok(container.querySelector('.ayc-column')), { timeout: 4_000 });
+  // Wait for any initial handover to settle.
+  await waitFor(() => assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0), { timeout: 2_500 });
+
+  // Click the previous year bar with the pointer -> immediate skeleton, no stale rows.
+  const yearBar = screen.getByRole('button', { name: new RegExp(`^${prevYear}, 1 paper`) });
+  fireEvent.click(yearBar, { detail: 1 });
+  const skeletons = [...container.querySelectorAll<HTMLElement>('.explorer-grid > .ex-skel-row')];
+  assert.equal(skeletons.length, 5, 'clicking an uncached year bar immediately shows the five generic paper skeletons');
+  assert.equal(container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 0);
+  assert.equal(container.querySelector('.explorer-grid')?.getAttribute('aria-busy'), 'true');
+  const yearChip = await screen.findByRole('button', { name: `Remove filter: ${prevYear}` });
+  assert.ok(yearChip);
+
+  // Resolve the year fetch -> the matching skeleton node dissolves over the single arriving paper row (no overflow skeletons).
+  await act(async () => {
+    answerYear?.(Response.json({ results: [paperPrev], meta: { count: 1 } }));
+    await yearFetch;
+  });
+  await screen.findByRole('button', { name: 'Gamma-ray burst observation' });
+  const currentSkeletons = [...container.querySelectorAll<HTMLElement>('.explorer-grid > .ex-skel-row')];
+  assert.equal(currentSkeletons.length, 1, 'short-list handover keeps only one dissolving skeleton for the single landed paper');
+  assert.equal(
+    currentSkeletons[0] === skeletons[0],
+    true,
+    'the first skeleton row stays mounted during the macOS handover dissolve',
+  );
+  assert.equal(currentSkeletons[0].hasAttribute('data-leaving'), true);
+  assert.equal(currentSkeletons[0].style.getPropertyValue('--step'), '0');
+  const landedRow = screen.getByRole('button', { name: 'Gamma-ray burst observation' }).closest<HTMLElement>('.list-row')!;
+  assert.equal(landedRow.getAttribute('data-arriving'), 'handover');
+  assert.equal(landedRow.style.getPropertyValue('--arrival-step'), '0');
+  assert.equal(
+    container.querySelector('.explorer-content > [role="status"]')?.textContent,
+    `1 paper shown for ${prevYear}, sorted by most cited.`,
+  );
+  assert.ok(within(container).getByRole('button', { name: 'Filters 1' }), 'Filters trigger keeps whitespace before the active count');
+
+  // Remove the focused year chip with the pointer -> cached unfiltered list skips skeletons, cascades rows, and restores focus to Filters.
+  yearChip.focus();
+  const observer = new MutationObserver(() => {});
+  observer.observe(container, { childList: true, subtree: true });
+  fireEvent.click(yearChip, { detail: 1 });
+  const addedNodes = observer.takeRecords().flatMap(record => [...record.addedNodes]);
+  observer.disconnect();
+  const sawSkeletonOnCachedClear = addedNodes.some(
+    node => node instanceof HTMLElement && (node.matches('.ex-skel-row:not([data-leaving])') || Boolean(node.querySelector('.ex-skel-row:not([data-leaving])'))),
+  );
+  assert.equal(sawSkeletonOnCachedClear, false, 'clearing back to a cached unfiltered page never flashes a skeleton');
+  assert.equal(document.activeElement === container.querySelector('.ee-filters'), true, 'removing the last chip restores focus to the Filters trigger');
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0, 'clearing cancels any active leaving skeleton');
+  assert.deepEqual(
+    arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Gamma-ray burst observation', '0'], ['Recent follow-up study', '1']],
+    'cached clear arrives in a clean cascade without flashing skeletons',
+  );
+  assert.equal(
+    container.querySelector('.explorer-content > [role="status"]')?.textContent,
+    '2 papers shown, sorted by most cited.',
+  );
+
+  // Keyboard activation on the year bar lands instantly with zero arrival animation,
+  // and moving the pointer afterward restores smooth transitions on the year chart.
+  const cachedYearBar = screen.getByRole('button', { name: new RegExp(`^${prevYear}, 1 paper`) });
+  fireEvent.click(cachedYearBar, { detail: 0 });
+  assert.deepEqual(
+    arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Gamma-ray burst observation', null]],
+    'keyboard year selection skips row cascade motion',
+  );
+  const chartFigure = screen.getByRole('figure', { name: /Papers per year/ });
+  assert.equal(chartFigure.hasAttribute('data-instant'), true);
+  fireEvent.pointerMove(cachedYearBar);
+  fireEvent.pointerOver(cachedYearBar);
+  assert.equal(chartFigure.hasAttribute('data-instant'), false, 'pointer hover clears instant state after keyboard chart selection');
+
+  // Keyboard chip removal also sets external instant on the chart, and subsequent pointer movement clears it.
+  const keyboardYearChip = screen.getByRole('button', { name: `Remove filter: ${prevYear}` });
+  fireEvent.click(keyboardYearChip, { detail: 0 });
+  assert.equal(chartFigure.hasAttribute('data-instant'), true);
+  fireEvent.pointerMove(document);
+  assert.equal(chartFigure.hasAttribute('data-instant'), false, 'pointer movement clears external instant state after keyboard chip removal');
+});
+
+test('on macOS Filters popover and rapid Most cited <-> Most recent switches use unified handover, never flash cached skeletons, and stay interruptible', async t => {
+  onDesktop(t, 'macos');
+  const entity = {
+    id: 'https://openalex.org/A999918402',
+    display_name: 'Interruptible Author',
+    works_count: 2,
+    cited_by_count: 42,
+    summary_stats: { h_index: 2 },
+  };
+  const citedTop = {
+    id: 'https://openalex.org/W9918421',
+    title: 'Highly cited classic',
+    display_name: 'Highly cited classic',
+    publication_date: '2021-03-01',
+    publication_year: 2021,
+    cited_by_count: 40,
+    type: 'article',
+    primary_location: { is_published: true, source: { type: 'journal', display_name: 'Nature' } },
+    authorships: [{ author: { id: entity.id, display_name: entity.display_name } }],
+  };
+  const recentTop = {
+    id: 'https://openalex.org/W9918422',
+    title: 'Newest preprint',
+    display_name: 'Newest preprint',
+    publication_date: '2026-08-01',
+    publication_year: 2026,
+    cited_by_count: 2,
+    type: 'preprint',
+    authorships: [{ author: { id: entity.id, display_name: entity.display_name } }],
+  };
+  let answerRecent: ((response: Response) => void) | undefined;
+  let recentFetch = new Promise<Response>(resolve => { answerRecent = resolve; });
+  let answerPeer: ((response: Response) => void) | undefined;
+  const peerFetch = new Promise<Response>(resolve => { answerPeer = resolve; });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/authors/A999918402')) return Response.json(entity);
+    if (url.pathname.endsWith('/works') && !url.search.includes('fwci')) {
+      const filter = url.searchParams.get('filter') ?? '';
+      const sort = url.searchParams.get('sort') ?? '';
+      if (filter.includes('primary_location.is_published:true')) return peerFetch;
+      if (sort === 'publication_date:desc') return recentFetch;
+      return Response.json({ results: [citedTop, recentTop], meta: { count: 2 } });
+    }
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => {
+    cleanup();
+    answerRecent?.(Response.json({ results: [recentTop, citedTop], meta: { count: 2 } }));
+    answerPeer?.(Response.json({ results: [citedTop], meta: { count: 1 } }));
+    await loaded.close();
+  });
+  window.history.replaceState({ usr: { entity, entityType: 'author' }, key: 'mac-sort-filter' }, '', '/explorer/author/A999918402');
+  const session = { visits: createSessionCache(), publicationPages: createSessionCache() };
+  const { container } = renderExplorer(loaded, session);
+  await screen.findByRole('button', { name: 'Highly cited classic' });
+  await waitFor(() => assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0), { timeout: 2_500 });
+
+  // Switch to Most recent (uncached) -> immediate skeleton, no pre-sorted flash of old rows!
+  const sortTrigger = within(container).getByRole('combobox', { name: 'Sort by' });
+  fireEvent.click(sortTrigger, { detail: 1 });
+  const recentOption = await screen.findByRole('option', { name: 'Most recent' });
+  fireEvent.mouseMove(recentOption);
+  fireEvent.pointerDown(recentOption);
+  fireEvent.click(recentOption, { detail: 1 });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 5, 'uncached sort immediately enters skeleton loading without flashing re-sorted old rows');
+  assert.equal(container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)').length, 0);
+
+  // Rapidly toggle back to Most cited BEFORE Most recent finishes -> cancels pending skeleton cleanly from cache!
+  fireEvent.click(sortTrigger, { detail: 1 });
+  const citedOption = await screen.findByRole('option', { name: 'Most cited' });
+  fireEvent.mouseMove(citedOption);
+  fireEvent.pointerDown(citedOption);
+  fireEvent.click(citedOption, { detail: 1 });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0, 'interrupting with cached Most cited skips skeletons');
+  assert.deepEqual(
+    arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Highly cited classic', '0'], ['Newest preprint', '1']],
+  );
+
+  // Resolve the superseded Most recent fetch late -> cannot overwrite Most cited!
+  await act(async () => {
+    answerRecent?.(Response.json({ results: [recentTop, citedTop], meta: { count: 2 } }));
+    await recentFetch;
+  });
+  assert.deepEqual(
+    [...container.querySelectorAll('.list-row-title-btn')].map(button => button.textContent),
+    ['Highly cited classic', 'Newest preprint'],
+    'superseded sort response cannot overwrite the active order',
+  );
+
+  // Now switch to Most recent again with a fresh fetch and let it complete -> handover dissolve + cascade.
+  recentFetch = new Promise<Response>(resolve => { answerRecent = resolve; });
+  fireEvent.click(sortTrigger, { detail: 1 });
+  const recentOptionAgain = await screen.findByRole('option', { name: 'Most recent' });
+  fireEvent.mouseMove(recentOptionAgain);
+  fireEvent.pointerDown(recentOptionAgain);
+  fireEvent.click(recentOptionAgain, { detail: 1 });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row:not([data-leaving])').length, 5);
+  await act(async () => {
+    answerRecent?.(Response.json({ results: [recentTop, citedTop], meta: { count: 2 } }));
+    await recentFetch;
+  });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row[data-leaving]').length, 2);
+  assert.deepEqual(
+    [...container.querySelectorAll<HTMLElement>('.explorer-grid > .list-row:not(.ex-skel-row)')]
+      .map(row => [row.querySelector('.list-row-title-btn')?.textContent, row.getAttribute('data-arriving'), row.style.getPropertyValue('--arrival-step')]),
+    [['Newest preprint', 'handover', '0'], ['Highly cited classic', 'handover', '1']],
+  );
+  assert.equal(
+    container.querySelector('.explorer-content > [role="status"]')?.textContent,
+    '2 papers shown, sorted by most recent.',
+  );
+
+  // Keyboard sort switch back to cached Most cited -> popup opens instant and rows stay still (no cascade/skeleton).
+  sortTrigger.focus();
+  fireEvent.keyDown(sortTrigger, { key: 'Enter' });
+  fireEvent.click(sortTrigger, { detail: 0 });
+  const citedOptionKeyboard = await screen.findByRole('option', { name: 'Most cited' });
+  const sortPopup = citedOptionKeyboard.closest<HTMLElement>('[data-slot="select-content"]');
+  assert.equal(sortPopup?.hasAttribute('data-instant'), true, 'keyboard-opened sort popup sets data-instant');
+  fireEvent.keyDown(citedOptionKeyboard, { key: 'Enter' });
+  fireEvent.click(citedOptionKeyboard, { detail: 0 });
+  assert.deepEqual(
+    arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Highly cited classic', null], ['Newest preprint', null]],
+    'keyboard sort selection skips row cascade motion',
+  );
+  assert.equal(
+    container.querySelector('.explorer-content > [role="status"]')?.textContent,
+    '2 papers shown, sorted by most cited.',
+  );
+
+  // Open Filters popover and toggle Peer-reviewed only with pointer -> unified skeleton handover + badge + chip + Clear all focus retention.
+  const filtersButton = within(container).getByRole('button', { name: 'Filters' });
+  fireEvent.pointerDown(filtersButton);
+  fireEvent.click(filtersButton, { detail: 1 });
+  const peerSwitch = await screen.findByRole('switch', { name: 'Peer-reviewed only' });
+  fireEvent.pointerDown(peerSwitch);
+  fireEvent.click(peerSwitch, { detail: 1 });
+  assert.ok(within(container).getByRole('button', { name: 'Filters 1' }));
+  assert.equal(container.querySelector('.ee-filters-count')?.textContent, '1');
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row:not([data-leaving])').length, 5);
+  await act(async () => {
+    answerPeer?.(Response.json({ results: [citedTop], meta: { count: 1 } }));
+    await peerFetch;
+  });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row[data-leaving]').length, 1);
+  assert.equal(screen.getByRole('button', { name: 'Highly cited classic' }).closest('.list-row')?.getAttribute('data-arriving'), 'handover');
+
+  // Keyboard toggle off on Peer-reviewed only -> cached unfiltered list lands still with zero cascade or skeleton.
+  peerSwitch.focus();
+  fireEvent.keyDown(peerSwitch, { key: ' ' });
+  fireEvent.click(peerSwitch, { detail: 0 });
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0);
+  assert.deepEqual(
+    arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
+    [['Highly cited classic', null], ['Newest preprint', null]],
+    'keyboard Switch toggle keeps reloaded rows still',
+  );
+
+  // Re-enable Peer-reviewed only via pointer, then Clear all keeps focus on Clear all (focusableWhenDisabled) and returns without skeletons.
+  fireEvent.pointerDown(peerSwitch);
+  fireEvent.click(peerSwitch, { detail: 1 });
+  const clearAll = screen.getByRole('button', { name: 'Clear all' });
+  clearAll.focus();
+  fireEvent.pointerDown(clearAll);
+  fireEvent.click(clearAll, { detail: 1 });
+  assert.equal(document.activeElement === clearAll, true, 'Clear all stays focusable when disabled so focus is never dropped');
+  assert.equal(clearAll.getAttribute('aria-disabled'), 'true');
+  assert.equal(container.querySelector('.ee-filters-count') === null, true);
+  assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0);
+});
+
+test('prefers-reduced-motion keeps filter/year/sort reloads functional without stuck states', async t => {
+  onDesktop(t, 'macos');
+  const originalMatchMedia = window.matchMedia.bind(window);
+  t.mock.method(window, 'matchMedia', (query: string) => ({
+    ...originalMatchMedia(query),
+    matches: query.includes('prefers-reduced-motion') ? true : originalMatchMedia(query).matches,
+  }));
+  const entity = { id: 'https://openalex.org/A999918403', display_name: 'Reduced Motion Author', works_count: 2, cited_by_count: 10 };
+  const paper1 = { id: 'https://openalex.org/W9918431', title: 'First paper', display_name: 'First paper', publication_date: '2024-01-01', publication_year: 2024, cited_by_count: 10, type: 'article', authorships: [{ author: { id: entity.id, display_name: entity.display_name } }] };
+  const paper2 = { id: 'https://openalex.org/W9918432', title: 'Second paper', display_name: 'Second paper', publication_date: '2026-01-01', publication_year: 2026, cited_by_count: 1, type: 'article', authorships: [{ author: { id: entity.id, display_name: entity.display_name } }] };
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/authors/A999918403')) return Response.json(entity);
+    if (url.pathname.endsWith('/works') && !url.search.includes('fwci')) {
+      return Response.json({
+        results: url.searchParams.get('sort') === 'publication_date:desc' ? [paper2, paper1] : [paper1, paper2],
+        meta: { count: 2 },
+      });
+    }
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await loaded.close(); });
+  window.history.replaceState({ usr: { entity, entityType: 'author' }, key: 'reduced-motion' }, '', '/explorer/author/A999918403');
+  const { container } = renderExplorer(loaded, { visits: createSessionCache(), publicationPages: createSessionCache() });
+  await screen.findByRole('button', { name: 'First paper' });
+  await waitFor(() => assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0), { timeout: 2_500 });
+
+  fireEvent.click(within(container).getByRole('combobox', { name: 'Sort by' }), { detail: 1 });
+  const recent = await screen.findByRole('option', { name: 'Most recent' });
+  fireEvent.mouseMove(recent);
+  fireEvent.pointerDown(recent);
+  fireEvent.click(recent, { detail: 1 });
+  await waitFor(() => assert.deepEqual(
+    [...container.querySelectorAll('.list-row-title-btn')].map(button => button.textContent),
+    ['Second paper', 'First paper'],
+  ));
+  await waitFor(() => assert.equal(container.querySelectorAll('.explorer-grid > .ex-skel-row').length, 0), { timeout: 2_500 });
+});
+
+test('reopening a cached desktop Explorer page mounts all visible rows immediately without a premature partial-load box', async t => {
+  onDesktop(t);
+  const { entityPapersRequestKey } = await import('../../utils/entity-explorer.ts');
+
+  const makeCached = (authorId: string, name: string, count: number) => {
+    const entity = { id: `https://openalex.org/${authorId}`, display_name: name, works_count: count, cited_by_count: 500 };
+    const cachedPapers = Array.from({ length: count }, (_, index) => ({
+      id: `${authorId}-W${String(index + 1).padStart(2, '0')}`,
+      title: `Relativity Paper ${index + 1}`,
+      authors: [{ name, id: entity.id }],
+      year: 2025,
+      published: '2025-01-01',
+      citationCount: 200 - index,
+      citationCountKnown: true,
+      categories: ['gr-qc'],
+      primaryCategory: 'gr-qc',
+      sources: { openalex: true },
+    }));
+    const listKey = entityPapersRequestKey({
+      type: 'author',
+      id: authorId,
+      entity,
+      entityDisplayName: name,
+      sortBy: 'cited_by_count:desc',
+      page: 1,
+      searchQuery: '',
+      filters: { category: '', peerReviewed: false, dateRange: '', year: null },
+      searchParams: '',
+    });
+    const publicationPages = createSessionCache<{ papers: unknown[]; hasMore: boolean; freshUntil: number; error: string | null }>();
+    publicationPages.set(listKey, {
+      papers: cachedPapers,
+      hasMore: false,
+      error: 'PARTIAL_PUBLICATIONS_LOAD_FAILED',
+      freshUntil: 0,
+    });
+    return { entity, publicationPages };
+  };
+
+  const clean = makeCached('A999918394', 'Cached Physicist', 57);
+  const failing = makeCached('A999918395', 'Failing Refresh Physicist', 24);
+  let releaseClean: (() => void) | undefined;
+  let releaseFail: (() => void) | undefined;
+  const cleanRefresh = new Promise<void>(resolve => { releaseClean = resolve; });
+  const failRefresh = new Promise<void>(resolve => { releaseFail = resolve; });
+  t.after(() => { releaseClean?.(); releaseFail?.(); });
+  // Mock fetch before loading EntityExplorer, because OpenAlexClient captures globalThis.fetch on import.
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname.endsWith('/authors/A999918394')) return Response.json(clean.entity);
+    if (url.pathname.endsWith('/authors/A999918395')) return Response.json(failing.entity);
+    if (url.pathname.endsWith('/works') && url.searchParams.get('sort')) {
+      if (url.searchParams.get('filter')?.includes('A999918394')) {
+        await cleanRefresh;
+        return Response.json({
+          results: Array.from({ length: 30 }, (_, index) => ({
+            id: `https://openalex.org/W991841${String(index + 1).padStart(2, '0')}`,
+            title: `Refreshed Relativity Paper ${index + 1}`,
+            display_name: `Refreshed Relativity Paper ${index + 1}`,
+            publication_date: '2025-01-01',
+            publication_year: 2025,
+            cited_by_count: 200 - index,
+            type: 'article',
+            authorships: [{ author: { id: clean.entity.id, display_name: clean.entity.display_name } }],
+          })),
+          meta: { count: 30 },
+        });
+      }
+      if (url.searchParams.get('filter')?.includes('A999918395')) {
+        await failRefresh;
+        return new Response('provider failed', { status: 400 });
+      }
+    }
+    return Response.json({ results: [], meta: { count: 0 } });
+  });
+  const loaded = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await loaded.close(); });
+
+  // Case 1: Reopen a stale cached 57-paper page while its clean background refresh is in flight.
+  window.history.replaceState({ usr: { entity: clean.entity, entityType: 'author' }, key: 'cached-explorer-clean' }, '', '/explorer/author/A999918394');
+  const first = renderExplorer(loaded, { visits: createSessionCache(), publicationPages: clean.publicationPages });
+
+  const mountedRows = first.container.querySelectorAll('.explorer-grid > .list-row:not(.ex-skel-row)');
+  assert.ok(mountedRows.length >= 24, `expected at least 24 cached rows immediately on desktop, got ${mountedRows.length}`);
+  assert.ok(screen.getByRole('button', { name: 'Relativity Paper 9' }), 'row 9 is rendered immediately on frame 0');
+  assert.ok(screen.getByRole('button', { name: 'Relativity Paper 24' }), 'row 24 is rendered immediately on frame 0');
+  assert.equal(first.container.querySelector('.explorer-inline-error'), null, 'no partial-load notice appears under partial rows or while refreshing');
+
+  await act(async () => {
+    releaseClean?.();
+    await cleanRefresh;
+  });
+  await screen.findByRole('button', { name: 'Refreshed Relativity Paper 1' }, { timeout: 5_000 });
+  assert.equal(first.container.querySelector('.explorer-inline-error'), null, 'clean refresh settles without an error banner');
+  cleanup();
+
+  // Case 2: Reopen a stale cached 24-paper page whose background refresh fails: error stays hidden
+  // while refreshing, then appears once the refresh settles and all rows are mounted.
+  window.history.replaceState({ usr: { entity: failing.entity, entityType: 'author' }, key: 'cached-explorer-fail' }, '', '/explorer/author/A999918395');
+  const second = renderExplorer(loaded, { visits: createSessionCache(), publicationPages: failing.publicationPages });
+  assert.equal(second.container.querySelector('.explorer-inline-error'), null, 'error stays hidden while stale refresh is in flight');
+  await act(async () => {
+    releaseFail?.();
+    await failRefresh;
+  });
+  await waitFor(() => assert.ok(second.container.querySelector('.explorer-inline-error'), 'error banner appears once refresh settles with failure'), { timeout: 5_000 });
 });

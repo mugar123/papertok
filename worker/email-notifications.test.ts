@@ -303,9 +303,8 @@ test('relevance-filters query-topic OpenAlex results before attaching a match', 
     externalIds: {},
     metadata: { query: 'Spatial transcriptomics', source: 'pubmed', categoryIds: [] },
   };
-  const originalFetch = globalThis.fetch;
   let requestedSearch = '';
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     requestedSearch = url.searchParams.get('search') || '';
     return jsonResponse(200, {
@@ -328,16 +327,12 @@ test('relevance-filters query-topic OpenAlex results before attaching a match', 
         },
       ],
     });
-  };
-
-  try {
+  }, async () => {
     const papers = await fetchOpenAlexUpdates(follow, {}, Date.parse('2026-08-03T07:00:00Z'));
     assert.equal(requestedSearch, 'Spatial transcriptomics');
     assert.deepEqual(papers.map(paper => paper!.id), ['W1']);
     assert.equal(papers[0]!.matches[0].canonicalId, 'query-1234abcd');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 function invertedIndex(text: string) {
@@ -546,8 +541,7 @@ test('excludes sent preview backlog throughout the rolling freshness window', as
 
 test('uses at most one strong exploration paper when followed selection is empty', async () => {
   const now = Date.parse('2026-08-09T07:00:00Z');
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if ((url.searchParams.get('filter') || '').includes('author.id:A1')) {
       return jsonResponse(200, { results: [] });
@@ -568,15 +562,11 @@ test('uses at most one strong exploration paper when followed selection is empty
         },
       ],
     });
-  };
-
-  try {
+  }, async () => {
     const result = await collectDigestPapers(digestSubscription(), { REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding }, { now });
     assert.deepEqual(result.papers.map(paper => paper.id), ['WEXPLORE']);
     assert.equal(result.papers[0].matches!.length, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('a digest that finds no arXiv seat of its own does not call arXiv and reads the topic from OpenAlex', async t => {
@@ -758,8 +748,7 @@ test('scheduled digest fetches native arXiv follows before OpenAlex indexes them
     </feed>`;
   let arxivQuery = '';
   let resendPayload;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options = {}) => {
+  await withStubbedFetch(async (input, options = {}) => {
     const url = new URL(String(input));
     if (url.hostname === 'export.arxiv.org') {
       arxivQuery = url.searchParams.get('search_query') || '';
@@ -771,9 +760,7 @@ test('scheduled digest fetches native arXiv follows before OpenAlex indexes them
       return jsonResponse(201, { id: 'arxiv-email-id' });
     }
     throw new Error(`Unexpected request: ${url}`);
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule({
       NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv),
         RESEND_API_KEY: 're_test',
@@ -798,9 +785,7 @@ test('scheduled digest fetches native arXiv follows before OpenAlex indexes them
     // The KV record moved into the object, so KV keeps only the index.
     assert.deepEqual(rawSubscription, { uid: 'arxiv-reader' });
     assert.equal(deliveryState!.lastSentAt, now.toISOString());
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('scheduled digest fetches and emails papers from every followed entity type', async () => {
@@ -828,8 +813,7 @@ test('scheduled digest fetches and emails papers from every followed entity type
   const requests: string[] = [];
   let resendPayload!: { from: string; to: string[]; subject: string; html: string; };
   let idempotencyKey: string | null = null;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options = {}) => {
+  await withStubbedFetch(async (input, options = {}) => {
     const url = new URL(String(input));
     requests.push(url.toString());
 
@@ -870,9 +854,7 @@ test('scheduled digest fetches and emails papers from every followed entity type
     }
 
     throw new Error(`Unexpected request: ${url}`);
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.sent, 1);
@@ -908,9 +890,7 @@ test('scheduled digest fetches and emails papers from every followed entity type
       [...kv.values.keys()].some(key => key.startsWith(deliveryLedgerPrefix)),
       true,
     );
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 // --- One schedule run shares identical OpenAlex requests between readers ----
@@ -3221,17 +3201,14 @@ test('does not attach a completed send from an old subscription generation to a 
     return basePut(key, value, options);
   };
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
       return jsonResponse(201, { id: 'old-generation-delivery' });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.sent, 1);
@@ -3243,9 +3220,7 @@ test('does not attach a completed send from an old subscription generation to a 
     assert.equal(current!.stateId, 'new-generation');
     assert.equal(current!.lastSentAt, undefined);
     assert.deepEqual(current!.sentPaperKeys, []);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('rotates oversized follow sets so every follow can contribute to later digests', () => {
@@ -3354,9 +3329,7 @@ test('a zero-follow subscription already marked invalid is not written again by 
     RESEND_FROM_EMAIL: 'PaperTok <hello@papertok.app>',
     EMAIL_DELIVERY_LEDGER_FALLBACK: 'kv',
   };
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => { throw new Error('No network call expected'); };
-  try {
+  await withStubbedFetch(async () => { throw new Error('No network call expected'); }, async () => {
     await runEmailNotificationSchedule(env, Date.parse('2026-08-03T07:00:02Z'));
     const writes: string[] = [];
     const { put } = kv;
@@ -3371,9 +3344,7 @@ test('a zero-follow subscription already marked invalid is not written again by 
     assert.deepEqual(writes.filter(key => key.startsWith('notification:delivery-state:')), []);
     const stored = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(stored!.lastDelivery!.status, 'invalid');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('marks a legacy enabled subscription with zero follows invalid without calling a provider', async () => {
@@ -3391,10 +3362,7 @@ test('marks a legacy enabled subscription with zero follows invalid without call
       unsubscribeToken: 'unsubscribe-token',
     },
   });
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => { throw new Error('No network call expected'); };
-
-  try {
+  await withStubbedFetch(async () => { throw new Error('No network call expected'); }, async () => {
     const result = await runEmailNotificationSchedule({
       NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv),
         RESEND_API_KEY: 're_test',
@@ -3419,9 +3387,7 @@ test('marks a legacy enabled subscription with zero follows invalid without call
       [...kv.values.keys()].some(key => key.startsWith(scheduleHistoryPrefix)),
       true,
     );
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('counts all required source failures as failed rather than empty and never calls the provider', async () => {
@@ -3431,14 +3397,11 @@ test('counts all required source failures as failed rather than empty and never 
     [subscriptionKey]: digestSubscription({ uid: 'source-failure' }),
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') providerCalls += 1;
     return jsonResponse(503, { message: 'temporarily unavailable' });
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.failed, 1);
@@ -3451,9 +3414,7 @@ test('counts all required source failures as failed rather than empty and never 
     const stored = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(stored!.lastDelivery!.status, 'failed');
     assert.equal(stored!.lastDelivery!.code, 'EMAIL_DIGEST_SOURCES_UNAVAILABLE');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('counts authoritative successful source responses with no papers as empty', async () => {
@@ -3463,14 +3424,11 @@ test('counts authoritative successful source responses with no papers as empty',
     [subscriptionKey]: digestSubscription({ uid: 'authoritative-empty' }),
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') providerCalls += 1;
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.empty, 1);
@@ -3482,9 +3440,7 @@ test('counts authoritative successful source responses with no papers as empty',
     assert.equal(stored!.lastDelivery!.status, 'empty');
     assert.equal(stored!.lastDelivery!.sources!.succeeded, 2);
     assert.equal(stored!.lastDelivery!.sources!.failed, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('retries an empty weekly selection in a later cron window and sends when papers appear', async () => {
@@ -3496,8 +3452,7 @@ test('retries an empty weekly selection in a later cron window and sends when pa
   });
   let papersAvailable = false;
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
@@ -3521,9 +3476,7 @@ test('retries an empty weekly selection in a later cron window and sends when pa
       });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const first = await runEmailNotificationSchedule(emailEnvironment(kv), firstWindow.getTime());
     papersAvailable = true;
     const retry = await runEmailNotificationSchedule(emailEnvironment(kv), retryWindow.getTime());
@@ -3537,9 +3490,7 @@ test('retries an empty weekly selection in a later cron window and sends when pa
     assert.equal(stored!.lastSentAt, retryWindow.toISOString());
     assert.equal(stored!.lastDelivery!.status, 'sent');
     assert.equal(stored!.sentPaperKeys!.includes('id:wretry'), true);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('sends usable papers after a partial source failure and records the partial outcome', async () => {
@@ -3552,8 +3503,7 @@ test('sends usable papers after a partial source failure and records the partial
     }),
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
@@ -3578,9 +3528,7 @@ test('sends usable papers after a partial source failure and records the partial
       });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.sent, 1);
@@ -3594,9 +3542,7 @@ test('sends usable papers after a partial source failure and records the partial
     assert.equal(stored!.lastDelivery!.status, 'sent');
     assert.equal(stored!.lastDelivery!.partial, true);
     assert.equal(stored!.lastDelivery!.sources!.requiredFailed, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('uses a fresh idempotency key for each allowed email test window', () => {
@@ -3644,8 +3590,7 @@ test('two cron windows cannot duplicate a successful weekly digest', async () =>
     }),
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
@@ -3653,9 +3598,7 @@ test('two cron windows cannot duplicate a successful weekly digest', async () =>
       return jsonResponse(201, { id: 'single-delivery' });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const [first, retry] = await Promise.all([
       runEmailNotificationSchedule(emailEnvironment(kv), firstWindow.getTime()),
       runEmailNotificationSchedule(emailEnvironment(kv), retryWindow.getTime()),
@@ -3668,9 +3611,7 @@ test('two cron windows cannot duplicate a successful weekly digest', async () =>
     assert.equal(later.skipped, 1);
     const stored = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(stored!.lastDelivery!.status, 'sent');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('retries one unknown provider outcome inside the idempotency window', async () => {
@@ -4120,12 +4061,9 @@ test('does not start a new digest in the final recovery-only cron window', async
       previewItems: [digestPaper({ id: 'final-window-paper', published: '2026-08-09' })],
     }),
   });
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     throw new Error('The recovery-only window must not query sources or contact the provider');
-  };
-
-  try {
+  }, async () => {
     const result = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(result.sent, 0);
@@ -4135,9 +4073,7 @@ test('does not start a new digest in the final recovery-only cron window', async
     const stored = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(stored!.lastSentAt, undefined);
     assert.equal(stored!.lastDelivery, undefined);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 // --- A weekly digest whose sources failed this week may retry on Tuesday ----
@@ -5007,8 +4943,7 @@ test('provider success followed by state reconciliation failure does not resend'
   };
   let providerCalls = 0;
   let rejectSourceCalls = false;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
@@ -5016,9 +4951,7 @@ test('provider success followed by state reconciliation failure does not resend'
     }
     if (rejectSourceCalls) throw new Error('No source call expected during reconciliation');
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const first = await runEmailNotificationSchedule(emailEnvironment(kv), firstWindow.getTime());
     rejectDeliveryStateWrites = false;
     rejectSourceCalls = true;
@@ -5031,9 +4964,7 @@ test('provider success followed by state reconciliation failure does not resend'
     assert.equal(stored!.lastDelivery!.status, 'reconciled');
     assert.equal(stored!.lastSentAt, firstWindow.toISOString());
     assert.equal(stored!.sentPaperKeys!.includes('id:reconcile-paper'), true);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('a settled Monday digest is not replayed on Tuesday and does not swallow the next one', async () => {
@@ -5048,17 +4979,14 @@ test('a settled Monday digest is not replayed on Tuesday and does not swallow th
     }),
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
       return jsonResponse(201, { id: `delivery-${providerCalls}` });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const first = await runEmailNotificationSchedule(emailEnvironment(kv), firstWindow.getTime());
     // Tuesday looks back at Monday's ledger. A reservation the delivery state
     // already records must be left alone, not replayed as a reconciliation.
@@ -5078,9 +5006,7 @@ test('a settled Monday digest is not replayed on Tuesday and does not swallow th
     assert.equal(state!.lastSentAt, secondWindow.toISOString());
     assert.equal(state!.lastDelivery!.status, 'sent');
     assert.equal(state!.sentPaperKeys!.includes('id:paper-week-two'), true);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('an expired reservation already reflected in delivery state does not replace today digest', async () => {
@@ -5133,17 +5059,14 @@ test('an expired reservation already reflected in delivery state does not replac
     },
   });
   let providerCalls = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+  await withStubbedFetch(async (input) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       providerCalls += 1;
       return jsonResponse(201, { id: 'today-delivery' });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const summary = await runEmailNotificationSchedule(emailEnvironment(kv), todayWindow.getTime());
 
     assert.equal(summary.sent, 1);
@@ -5152,9 +5075,7 @@ test('an expired reservation already reflected in delivery state does not replac
     const state = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(state!.lastSentAt, todayWindow.toISOString());
     assert.equal(state!.sentPaperKeys!.includes('id:paper-today'), true);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('a pending Brevo draft is recorded as uncertain without sending it through Resend', async () => {
@@ -5928,8 +5849,7 @@ test('an older client that still asks for daily emails is subscribed weekly', as
 
 test('gives the identity lookup and both provider probes a deadline', async () => {
   const calls: { host: string; signal: AbortSignal|null|undefined; }[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options = {}) => {
+  await withStubbedFetch(async (input, options = {}) => {
     const url = new URL(String(input));
     calls.push({ host: url.hostname, signal: options.signal });
     if (url.hostname === 'identitytoolkit.googleapis.com') {
@@ -5941,9 +5861,7 @@ test('gives the identity lookup and both provider probes a deadline', async () =
       return jsonResponse(200, { data: [{ name: 'papertok.app', status: 'verified' }] });
     }
     return jsonResponse(200, { data: [] });
-  };
-
-  try {
+  }, async () => {
     await withIdentityCache(() => handleEmailNotificationRequest(
       preferencesRequest(),
       identityEnvironment(createMemoryKv()),
@@ -5962,9 +5880,7 @@ test('gives the identity lookup and both provider probes a deadline', async () =
     calls.forEach((call) => {
       assert.ok(call.signal instanceof AbortSignal, `${call.host} was called without a deadline`);
     });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('an Identity Toolkit outage on a notification route is a retryable 503, not a sign-out', async t => {
@@ -6008,17 +5924,14 @@ test('sends the Resend digest with one-click unsubscribe headers', async () => {
     }),
   });
   let payload;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, options = {}) => {
+  await withStubbedFetch(async (input, options = {}) => {
     const url = new URL(String(input));
     if (url.hostname === 'api.resend.com') {
       payload = JSON.parse(options.body as string);
       return jsonResponse(201, { id: 'resend-delivery' });
     }
     return jsonResponse(200, { results: [] });
-  };
-
-  try {
+  }, async () => {
     const summary = await runEmailNotificationSchedule(emailEnvironment(kv), now.getTime());
 
     assert.equal(summary.sent, 1);
@@ -6027,9 +5940,7 @@ test('sends the Resend digest with one-click unsubscribe headers', async () => {
     assert.equal(payload!.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
     assert.equal(payload!.from, 'PaperTok <hello@papertok.app>');
     assert.equal(payload!.text.includes(unsubscribeUrl), true);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('refuses to run the schedule without an atomic delivery ledger', async () => {
@@ -6041,12 +5952,9 @@ test('refuses to run the schedule without an atomic delivery ledger', async () =
       previewItems: [digestPaper({ id: 'unprotected-paper', published: '2026-08-09' })],
     }),
   });
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     throw new Error('No delivery may be attempted without the delivery ledger binding');
-  };
-
-  try {
+  }, async () => {
     // Without the Durable Object the daily limit degrades to a per-isolate lock
     // that cannot stop two isolates from sending twice: fail loud, not silently.
     const summary = await runEmailNotificationSchedule({
@@ -6061,9 +5969,7 @@ test('refuses to run the schedule without an atomic delivery ledger', async () =
     assert.equal(summary.failureCodes.EMAIL_DELIVERY_LEDGER_MISSING, 1);
     const stored = await storedSubscriptionWithState(kv, subscriptionKey);
     assert.equal(stored!.lastSentAt, undefined);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 // --- F2 residue: the deadline must cover the body, not just the headers ------
@@ -6697,12 +6603,10 @@ for (const [outage, answer] of Object.entries(ledgerOutages)) {
 
 test('notification authentication screens junk locally and reuses a verified identity for repeated requests', async () => {
   let lookups = 0;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     lookups += 1;
     return new Response(JSON.stringify({ users: [{ localId: 'reader', email: 'reader@example.com', emailVerified: true, displayName: 'Reader' }] }));
-  };
-  try {
+  }, async () => {
     await withIdentityCache(async () => {
       const env = identityEnvironment(createMemoryKv());
       await assert.rejects(() => handleEmailNotificationRequest(new Request('https://worker.example/notifications/preferences', {
@@ -6716,7 +6620,7 @@ test('notification authentication screens junk locally and reuses a verified ide
       assert.equal(second.preferences.email, 'reader@example.com');
       assert.equal(lookups, 1);
     });
-  } finally { globalThis.fetch = originalFetch; }
+  });
 });
 
 test('a notification write asks Identity Toolkit again, so a deleted account cannot bring its subscription back', async () => {
@@ -7587,10 +7491,8 @@ test('a reader with no follows and chosen interests gets the most cited papers o
     { lane: 'quant-ph', id: 'qp-cited', published: '2026-08-08T00:00:00.000Z', citationCount: 3 },
     { lane: 'quant-ph', id: 'qp-sent', published: '2026-08-08T00:00:00.000Z', citationCount: 50 },
   ]);
-  const originalFetch = globalThis.fetch;
   let providerCalls = 0;
-  globalThis.fetch = async () => { providerCalls += 1; return new Response('{}'); };
-  try {
+  await withStubbedFetch(async () => { providerCalls += 1; return new Response('{}'); }, async () => {
     const { papers } = await collectDigestPapers(digestSubscription({
       follows: [],
       interests: ['cs.LG', 'quant-ph'],
@@ -7603,9 +7505,7 @@ test('a reader with no follows and chosen interests gets the most cited papers o
       ['lg-new', 'cs.LG'],
     ], 'one leaf after another, most cited first, within the week, never a paper already sent');
     assert.equal(providerCalls, 0, 'no provider is asked');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('a reader with follows keeps the follows digest whatever interests are stored', async () => {

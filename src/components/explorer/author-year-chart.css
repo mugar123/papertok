@@ -197,9 +197,13 @@
   font-weight: 600;
 }
 
-/* A key press is answered at once: no colour fade, no travelling guide. */
+/* A key press is answered at once: no colour fade, no travelling guide, no press squeeze. */
 .ayc[data-instant] :is(.ayc-bar, .ayc-year, .ayc-guide, .ayc-reading, .ayc-tick) {
   transition: none;
+}
+
+.ayc[data-instant] .ayc-column:active .ayc-bar {
+  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -207,7 +211,7 @@
     transform: none;
   }
 
-  .ayc-chart[data-travel] :is(.ayc-guide, .ayc-reading) {
+  .ayc:not([data-instant]) .ayc-chart[data-travel] :is(.ayc-guide, .ayc-reading) {
     transition: opacity 100ms ease;
   }
 }
@@ -278,7 +282,7 @@
   .ayc-column:is(:focus-visible,[aria-pressed='true']) .ayc-bar {
     background-color: color-mix(in srgb, var(--accent-secondary) 72%, var(--text-primary));
   }
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .ayc-column:not([aria-disabled='true']):hover .ayc-bar {
       background-color: color-mix(in srgb, var(--accent-secondary) 72%, var(--text-primary));
     }
@@ -293,6 +297,14 @@
     .ayc-column:not(:nth-last-child(4n + 1)) .ayc-year { visibility: hidden; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .ayc-bar, .ayc-year, .ayc-guide, .ayc-reading, .ayc-tick { transition: none; }
+    &:not([data-instant]) {
+      .ayc-bar { transition: background-color var(--transition-fast); }
+      .ayc-year { transition: color var(--transition-fast); }
+      .ayc-chart[data-travel] :is(.ayc-guide, .ayc-reading) { transition: opacity 100ms ease; }
+    }
   }
+}
+
+:root[data-platform][data-keyboard] .explorer-inspector .ayc :is(.ayc-bar, .ayc-year, .ayc-guide, .ayc-reading, .ayc-tick) {
+  transition: none;
 }

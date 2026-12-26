@@ -747,6 +747,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       const beforeRead = getLibraryState();
       const { records, fromCache } = await (desktopNotes ? desktopNotes.readLibrary(paperIds, {
         paperId: preview?.paperId,
+        paperIds: preview?.paperIds,
         onBatch(records) {
           if (personalLibraryStatus.current !== request) return;
           request.lastBatch = performance.now();

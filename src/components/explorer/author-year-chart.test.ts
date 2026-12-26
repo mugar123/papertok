@@ -87,3 +87,29 @@ test('Escape with no year chosen is left to the page', async t => {
   assert.equal(fireEvent.keyDown(bar(THIS_YEAR), { key: 'Escape' }), true);
   assert.deepEqual(choices, []);
 });
+
+test('leaving keyboard focus on the chart clears data-instant so external pointer clears transition smoothly', async t => {
+  await renderChart(t, THIS_YEAR - 1);
+  const figure = screen.getByRole('figure', { name: /Papers per year/ });
+
+  bar(THIS_YEAR - 1).focus();
+  fireEvent.keyDown(bar(THIS_YEAR - 1), { key: 'ArrowLeft' });
+  assert.equal(figure.hasAttribute('data-instant'), true);
+
+  fireEvent.blur(bar(THIS_YEAR - 3), { relatedTarget: document.body });
+  assert.equal(figure.hasAttribute('data-instant'), false);
+});
+
+test('external instant prop keeps data-instant on the chart even after blur and clears when unset', async t => {
+  const { AuthorYearChart, close } = await loadAuthorYearChart();
+  t.after(async () => { cleanup(); await close(); });
+  const view = render(createElement(AuthorYearChart, { counts: COUNTS, selectedYear: THIS_YEAR - 1, onSelectYear() {}, instant: true }));
+  const figure = screen.getByRole('figure', { name: /Papers per year/ });
+  bar(THIS_YEAR - 1).focus();
+  fireEvent.keyDown(bar(THIS_YEAR - 1), { key: 'ArrowLeft' });
+  fireEvent.blur(bar(THIS_YEAR - 3), { relatedTarget: document.body });
+  assert.equal(figure.hasAttribute('data-instant'), true);
+
+  view.rerender(createElement(AuthorYearChart, { counts: COUNTS, selectedYear: THIS_YEAR - 1, onSelectYear() {}, instant: false }));
+  assert.equal(figure.hasAttribute('data-instant'), false);
+});

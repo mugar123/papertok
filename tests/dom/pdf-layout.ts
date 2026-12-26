@@ -1,5 +1,6 @@
 import type { TestContext } from 'node:test';
 import { act } from '@testing-library/react';
+import { restorePropertiesAfterTest } from './restore-properties.ts';
 
 /**
  * A browser's layout for PDF pages (pdf-pages.tsx), which jsdom does not lay out: every page
@@ -14,7 +15,7 @@ export function pdfLayout(t: TestContext) {
   const intersections: { node: Element; callback: IntersectionObserverCallback; observer: object; notified: boolean }[] = [];
   const nearby = new Set<Element>();
   const resizes: ResizeObserverCallback[] = [];
-  const saved = { io: globalThis.IntersectionObserver, ro: globalThis.ResizeObserver };
+  restorePropertiesAfterTest(t, globalThis, ['IntersectionObserver', 'ResizeObserver']);
   const deliver = (node: Element, isIntersecting: boolean, to = intersections.filter(item => item.node === node)) => {
     for (const entry of to) {
       entry.notified = true;
@@ -49,9 +50,7 @@ export function pdfLayout(t: TestContext) {
     },
   });
   const proto = window.HTMLElement.prototype;
-  const clientWidth = Object.getOwnPropertyDescriptor(proto, 'clientWidth');
-  const offsetWidth = Object.getOwnPropertyDescriptor(proto, 'offsetWidth');
-  const rect = proto.getBoundingClientRect;
+  restorePropertiesAfterTest(t, proto, ['clientWidth', 'offsetWidth', 'getBoundingClientRect']);
   Object.defineProperty(proto, 'clientWidth', { configurable: true, get() { return (this as HTMLElement).matches('.pdf-pages, .pdf-page') ? state.width : 0; } });
   // The pages' column is as wide as its zoom makes it (pdf-pages.tsx), and so is each page.
   const columnWidth = (sheet: Element | null) => state.width * (parseFloat((sheet as HTMLElement | null)?.style.width ?? '') || 100) / 100;
@@ -72,10 +71,6 @@ export function pdfLayout(t: TestContext) {
   t.after(() => {
     intersections.length = 0;
     nearby.clear();
-    Object.assign(globalThis, { IntersectionObserver: saved.io, ResizeObserver: saved.ro });
-    if (clientWidth) Object.defineProperty(proto, 'clientWidth', clientWidth);
-    if (offsetWidth) Object.defineProperty(proto, 'offsetWidth', offsetWidth);
-    proto.getBoundingClientRect = rect;
   });
   return {
     state,

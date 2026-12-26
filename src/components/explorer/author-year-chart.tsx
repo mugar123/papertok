@@ -45,11 +45,12 @@ function yearAxis(peak: number) {
  * bar to bar but not into view, and nothing here moves for a key press. The
  * bars grow once, when the facts take their skeleton's place.
  */
-export default function AuthorYearChart({ counts, selectedYear, onSelectYear, reportedOnly = false }: {
+export default function AuthorYearChart({ counts, selectedYear, onSelectYear, reportedOnly = false, instant = false }: {
   counts: Array<{ year: number; works_count: number }>;
   reportedOnly?: boolean;
   selectedYear: number | null;
   onSelectYear: (year: number | null, byKeyboard: boolean) => void;
+  instant?: boolean;
 }) {
   const [currentYear] = useState(() => new Date().getFullYear());
   const { years, values: series, firstKnown } = yearSeries(counts, currentYear);
@@ -108,7 +109,7 @@ export default function AuthorYearChart({ counts, selectedYear, onSelectYear, re
     <figure
       className={`ehc-activity ayc${rest === null ? '' : ' has-selection'}`}
       style={{ '--years': years.length }}
-      data-instant={byKeyboard || undefined}
+      data-instant={byKeyboard || instant || undefined}
       aria-label={`Papers per year, ${firstKnown} to ${currentYear}`}
     >
       <div className="ehc-activity-head" aria-hidden="true">
@@ -131,6 +132,7 @@ export default function AuthorYearChart({ counts, selectedYear, onSelectYear, re
           className="ayc-columns"
           role="group"
           aria-label={'Filter the papers by year'}
+          onPointerDown={() => setByKeyboard(false)}
           onPointerOver={(event) => {
             // The gap between two columns is this element itself: the guide
             // stays on the bar it left until the pointer reaches the next.
@@ -139,6 +141,13 @@ export default function AuthorYearChart({ counts, selectedYear, onSelectYear, re
             point(columnIndex(event.target));
           }}
           onPointerLeave={() => point(null)}
+          onBlur={(event) => {
+            // Leaving the chart restores smooth transitions for subsequent pointer controls
+            // outside the chart (such as clearing the year filter chip).
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              setByKeyboard(false);
+            }
+          }}
         >
           {years.map((year, i) => {
             const value = values[i];

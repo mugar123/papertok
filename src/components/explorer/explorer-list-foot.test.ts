@@ -70,7 +70,7 @@ test('a guest mounts neither sentinel and the list never asks for page 2 on its 
   assert.equal(authorsSentinelMounted({ publicMode: false, hasMore: true, rows: 2, isFetchingMore: false }), true);
 });
 
-test('a list still loading pages shows the skeleton at its foot, never the partial-load notice', () => {
+test('a loading list cannot also show an empty state or a partial-load notice', () => {
   // The reported screen: a topic with 117 rows, page 4 on its way, and an
   // earlier page that came back without one of its sources.
   const foot = { publicMode: false, awaitingReader: false, hasMore: true, rowsSettled: true, rows: 117, isFetchingMore: true };
@@ -83,9 +83,10 @@ test('a list still loading pages shows the skeleton at its foot, never the parti
   for (const publicMode of flags) for (const awaitingReader of flags) for (const hasMore of flags)
     for (const rowsSettled of flags) for (const isFetchingMore of flags) for (const isLoading of flags)
       for (const hasError of flags) for (const rows of [0, 1]) {
-        const sentinel = papersSentinelMounted({ publicMode, awaitingReader, hasMore, rowsSettled, rows, isFetchingMore });
-        const notice = papersPartialNoticeShown({ isLoading, isFetchingMore, hasError, rows, hasMore, publicMode, awaitingReader });
-        assert.equal(sentinel && notice, false, JSON.stringify({ publicMode, awaitingReader, hasMore, rowsSettled, isFetchingMore, isLoading, hasError, rows }));
+        const page = { publicMode, awaitingReader, hasMore, rowsSettled, rows, isFetchingMore, isLoading, hasError };
+        const sentinel = papersSentinelMounted(page);
+        assert.equal(sentinel && papersPartialNoticeShown(page), false, JSON.stringify(page));
+        assert.equal(sentinel && explorerListState(page) === 'empty', false, JSON.stringify(page));
       }
 });
 
@@ -98,12 +99,15 @@ test('the partial-load notice shows wherever the list is not loading more on its
   assert.equal(papersPartialNoticeShown({ ...stopped, hasMore: true, awaitingReader: true, isFetchingMore: true }), false, '"Keep looking" is loading a page');
   assert.equal(papersPartialNoticeShown({ ...stopped, hasError: false }), false, 'a complete list says nothing');
   assert.equal(papersPartialNoticeShown({ ...stopped, isLoading: true }), false, 'a new list is loading');
+  assert.equal(papersPartialNoticeShown({ ...stopped, isRefreshing: true }), false, 'a stale cached list is refreshing');
+  assert.equal(papersPartialNoticeShown({ ...stopped, rowsSettled: false }), false, 'rows already fetched are still mounting');
   assert.equal(papersPartialNoticeShown({ ...stopped, rows: 0 }), false, 'with no rows the error state says it');
 });
 
 test('the papers sentinel waits for the rows already fetched and gives way to "Keep looking"', () => {
   const ready = { publicMode: false, awaitingReader: false, hasMore: true, rowsSettled: true, rows: 2, isFetchingMore: false };
   assert.equal(papersSentinelMounted({ ...ready, rowsSettled: false }), false);
+  assert.equal(papersSentinelMounted({ ...ready, isRefreshing: true }), false);
   assert.equal(papersSentinelMounted({ ...ready, awaitingReader: true }), false);
   assert.equal(papersSentinelMounted({ ...ready, rows: 0 }), false);
   assert.equal(papersSentinelMounted({ ...ready, rows: 0, isFetchingMore: true }), true);

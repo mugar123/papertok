@@ -149,7 +149,6 @@ test('converts section headings, run-in paragraph headings and nested itemize an
     { t: 'heading', level: 4, children: [{ t: 'text', text: 'Extra' }] },
   ]);
 
-  // Refuses extra numbered section without original label.
   const extraNumbered = latexPassageToBlocks('\\section{Extra}');
   assert.equal(extraNumbered.ok, false);
   assert.equal(extraNumbered.reason, 'heading-count-mismatch');
@@ -168,12 +167,10 @@ test('converts section headings, run-in paragraph headings and nested itemize an
   assert.equal(starredOverNumbered.ok, false);
   assert.equal(starredOverNumbered.reason, 'heading-count-mismatch');
 
-  // Refuses heading in inline context.
   const headingInInline = latexPassageToBlocks('\\textbf{\\section*{Nope}}');
   assert.equal(headingInInline.ok, false);
   assert.equal(headingInInline.reason, 'heading-in-inline');
 
-  // Refuses list options, item options, empty lists, and lists in inline context.
   const listOpt = latexPassageToBlocks('\\begin{enumerate}[label=(\\alph*)]\n\\item One\n\\end{enumerate}');
   assert.equal(listOpt.ok, false);
   assert.equal(listOpt.reason, 'unsupported-list-opt');
@@ -265,7 +262,6 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(alignWithCases.blocks[0].t, 'equation');
   assert.equal(alignWithCases.blocks[0].label, '(2)');
 
-  // align with 2 numbered rows -> multi-numbered-equation refusal.
   const alignTwoNumbered = latexPassageToBlocks(
     '\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}',
     {
@@ -277,7 +273,6 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(alignTwoNumbered.reason, 'multi-numbered-equation');
   assert.equal(alignTwoNumbered.token, 'align');
 
-  // gather with 2 numbered rows -> multi-numbered-equation refusal.
   const gatherTwoNumbered = latexPassageToBlocks(
     '\\begin{gather}\nx = 1 \\\\\ny = 2\n\\end{gather}',
     {
@@ -301,7 +296,6 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
     assert.equal(b.label, undefined);
   }
 
-  // Adding a numbered equation beyond context.equations -> equation-count-mismatch.
   const addedEq = latexPassageToBlocks('\\begin{equation}x = 1\\end{equation}', {
     equations: [],
     checkMath: temmlCheck,
@@ -309,7 +303,6 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(addedEq.ok, false);
   assert.equal(addedEq.reason, 'equation-count-mismatch');
 
-  // Removing a numbered equation from context.equations -> equation-count-mismatch.
   const removedEq = latexPassageToBlocks('No equations left.', {
     equations: [{ id: 'S1.E1', label: '(1)' }],
     checkMath: temmlCheck,
@@ -317,19 +310,16 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(removedEq.ok, false);
   assert.equal(removedEq.reason, 'equation-count-mismatch');
 
-  // \tag inside display math -> math-render.
   const taggedEq = latexPassageToBlocks('\\begin{equation*}x = 1 \\tag{A}\\end{equation*}', {
     checkMath: temmlCheck,
   });
   assert.equal(taggedEq.ok, false);
   assert.equal(taggedEq.reason, 'math-render');
 
-  // Display math in inline -> display-math-in-inline.
   const displayInInline = latexPassageToBlocks('\\emph{$$x$$}', { checkMath: temmlCheck });
   assert.equal(displayInInline.ok, false);
   assert.equal(displayInInline.reason, 'display-math-in-inline');
 
-  // Invalid TeX rejected by Temml -> math-render.
   const badTeX = latexPassageToBlocks('$\\definitelyNotATemmlCmd{x}$', { checkMath: temmlCheck });
   assert.equal(badTeX.ok, false);
   assert.equal(badTeX.reason, 'math-render');
@@ -407,13 +397,11 @@ test('resolves citations and cross-references from context and refuses unknown k
   assert.equal(eqrefParens.blocks[0].t, 'p');
   assert.equal(plainText(eqrefParens.blocks[0].children), '(4)');
 
-  // Unknown citation key -> unresolved-cite.
   const unknownCite = latexPassageToBlocks('\\cite{missing}', { citations });
   assert.equal(unknownCite.ok, false);
   assert.equal(unknownCite.reason, 'unresolved-cite');
   assert.equal(unknownCite.token, 'missing');
 
-  // Empty cite and empty ref.
   const emptyCite = latexPassageToBlocks('\\cite{ }', { citations });
   assert.equal(emptyCite.ok, false);
   assert.equal(emptyCite.reason, 'empty-cite');
@@ -422,7 +410,6 @@ test('resolves citations and cross-references from context and refuses unknown k
   assert.equal(emptyRef.ok, false);
   assert.equal(emptyRef.reason, 'empty-ref');
 
-  // Author-style citations -> unsupported-author-cite.
   for (const cmd of ['citet', 'textcite', 'Citet', 'citeauthor', 'citeyear', 'citeyearpar']) {
     const authorCite = latexPassageToBlocks(`\\${cmd}{a}`, { citations });
     assert.equal(authorCite.ok, false, cmd);
@@ -473,7 +460,6 @@ test('converts footnotes in order and refuses added, removed or optional-numbere
   assert.equal(removed.ok, false);
   assert.equal(removed.reason, 'footnote-count-mismatch');
 
-  // Optional footnote number -> unsupported-footnote-opt.
   const optional = latexPassageToBlocks('Note\\footnote[5]{x}', {
     footnotes: [{ id: 'fn1', label: '5' }],
   });
@@ -515,12 +501,10 @@ test('converts url and href including a single line break between href arguments
     },
   ]);
 
-  // Paragraph break between {url} and {text} -> bad-arg.
   const hrefParaBreak = latexPassageToBlocks('\\href{https://example.org}\n\n{site}');
   assert.equal(hrefParaBreak.ok, false);
   assert.equal(hrefParaBreak.reason, 'bad-arg');
 
-  // Unsafe URL -> unsafe-url.
   const unsafeHref = latexPassageToBlocks('\\href{javascript:alert(1)}{x}');
   assert.equal(unsafeHref.ok, false);
   assert.equal(unsafeHref.reason, 'unsafe-url');
@@ -561,13 +545,11 @@ test('expands L1 text macros, passes math macros to checkMath, and refuses macro
   assert.ok(seenMathMacros);
   assert.equal(seenMathMacros['\\R'], '\\mathbb{R}');
 
-  // Macro expanding to disallowed command -> unknown-cmd.
   const badExpansion = latexPassageToBlocks('Use \\bad now.', { macros });
   assert.equal(badExpansion.ok, false);
   assert.equal(badExpansion.reason, 'unknown-cmd');
   assert.equal(badExpansion.token, '\\unit');
 
-  // Recursive macro -> macro-depth.
   const recursive = latexPassageToBlocks('\\loop', { macros });
   assert.equal(recursive.ok, false);
   assert.equal(recursive.reason, 'macro-depth');
@@ -578,7 +560,6 @@ test('expands L1 text macros, passes math macros to checkMath, and refuses macro
   assert.equal(defInBody.reason, 'unknown-cmd');
   assert.equal(defInBody.token, '\\newcommand');
 
-  // Missing macro argument -> macro-arg-missing.
   const missingArg = latexPassageToBlocks('\\hi', { macros });
   assert.equal(missingArg.ok, false);
   assert.equal(missingArg.reason, 'macro-arg-missing');
@@ -659,7 +640,6 @@ test('refuses every first-delivery exclusion and enforces input size bounds', ()
     assert.equal(res.reason, 'unknown-cmd', tex);
   }
 
-  // Input > 400,000 UTF-8 bytes -> input-too-large.
   const tooLargeAscii = latexPassageToBlocks('a'.repeat(400_001));
   assert.equal(tooLargeAscii.ok, false);
   assert.equal(tooLargeAscii.reason, 'input-too-large');

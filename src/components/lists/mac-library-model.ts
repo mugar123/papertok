@@ -4,6 +4,18 @@ import { getPaperFieldClassification } from '../../utils/paper-topic-tags.ts';
 
 export const PRIVATE_LIST_IDS: ReadonlySet<string> = new Set(['__favorites__', '__read__', '__read_later__']);
 
+export const LIST_ROW_BATCH = 12;
+const DESKTOP_LIST_ROW_MIN_HEIGHT_PX = 76;
+
+/**
+ * How many rows a desktop list mounts on first paint so every visible row plus
+ * scroll buffer is present immediately while long lists still defer the tail.
+ */
+export function initialListRowBatch(viewportHeight?: number) {
+  if (!viewportHeight || viewportHeight <= 0) return LIST_ROW_BATCH;
+  return Math.max(LIST_ROW_BATCH, Math.ceil(viewportHeight / DESKTOP_LIST_ROW_MIN_HEIGHT_PX) + 6);
+}
+
 export type DropPosition = { target: string; after: boolean };
 
 export function dropItems(order: string[], selected: Set<string>, { target, after }: DropPosition) {

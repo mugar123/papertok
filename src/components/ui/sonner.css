@@ -138,7 +138,7 @@
 }
 
 /* Only the web feed uses the free space beside the controls. In the
-   desktop shell the stack keeps the same right edge on every screen. */
+   desktop shell the stack keeps one fixed top-right anchor on every screen. */
 @supports (right: anchor(--paper-actions left)) and (height: anchor-size(--paper-actions height)) {
   .pc--visible > .pc-side-actions { anchor-name: --paper-actions; }
   @media (max-height: 660px) {
@@ -149,12 +149,12 @@
       max-width: var(--width, 24rem);
       margin-left: auto;
     }
-    :root .toaster[data-sonner-toaster] [data-sonner-toast] { width: 100%; }
+    :root:not([data-platform]) .toaster[data-sonner-toaster] [data-sonner-toast] { width: 100%; }
   }
   /* The rail is vertically centred. Stop the expanded stack above it.
      Without a rail the entire height below the toolbar is available. */
   @media (height > 660px) {
-    :root .toaster[data-sonner-toaster]:has(> [data-expanded='true']) {
+    :root:not([data-platform]) .toaster[data-sonner-toaster]:has(> [data-expanded='true']) {
       max-height: calc(min(var(--notice-room), (var(--notice-room) - anchor-size(--paper-actions height, -100dvh)) / 2) - var(--space-4));
     }
   }
@@ -167,7 +167,7 @@
 
   &:has(> [data-expanded='true']) {
     height: var(--stack-height, var(--front-toast-height, 0px));
-    @media (max-height: 660px) { max-height: calc(var(--notice-room) - var(--space-4)); }
+    max-height: max(2.375rem, calc(var(--notice-room) - var(--space-4)));
   }
 
   &[data-scrollable] {
@@ -268,88 +268,17 @@
   }
 }
 
-/* One horizontal inset, including after resizing through Sonner's mobile
-   breakpoint. Only the space above a notice depends on the active tools. */
+/* One fixed top-right anchor on every desktop view, clear of the window
+   title bar and independent of route, toolbar, card size or overlay. */
 :root[data-platform] .toaster[data-sonner-toaster][data-x-position='right'] {
-  --notice-top: calc(var(--nav-total) + var(--space-2));
-  --notice-anchor: var(--dialog-notice-top, var(--notice-top));
-  --notice-room: calc(100dvh - var(--notice-anchor) + var(--space-2));
-  top: var(--notice-anchor);
+  --notice-top: calc(max(var(--title-height), var(--inset-top)) + var(--space-2));
+  --notice-room: calc(100dvh - var(--notice-top));
+  top: var(--notice-top);
   right: var(--offset-right, var(--space-4));
   left: auto;
   width: min(var(--width, 20rem), 100vw - 2 * var(--space-4));
+  app-region: no-drag;
   [data-sonner-toast] { app-region: no-drag; }
-}
-
-/* Keep the first notice just inside the profile, above the Follow row.
-   The title can wrap or the header can scroll out of view. */
-:root[data-shell='sidebar']:has(.explorer-container .ehc-actions):where(:not(:has(.navbar-reader-slot > .pdf-topbar:not([hidden]), .pc-record[data-open]))) {
-  .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: calc(var(--title-height) + var(--space-2));
-    .pt-follow-result [data-title] {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-  }
-}
-
-/* A wide paper card has its actions at the right of its header, on the first
-   line of a card under 30rem high. The notice stays above them, or right
-   under them when only the title bar is above. These layers can cover one
-   another, so each sets both of its places, in the order they stack. One
-   that waits hidden under a reader sets none, except a paper's own page,
-   which nothing marks as waiting. */
-@media (min-width: 74rem) {
-  :root[data-shell='sidebar']:has(.dpc) .toaster[data-sonner-toaster][data-x-position='right'] {
-    @media (height < 36rem) { --notice-top: calc(var(--title-height) + var(--space-2)); }
-  }
-  /* A paper's own page has no tabs above the card, which gets the window
-     less 56px. */
-  :root[data-shell='sidebar']:has(.public-paper-page--app .dpc) .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: calc(var(--title-height) + var(--space-2));
-    @media (height < 33.5rem) { --notice-top: calc(var(--nav-total) + var(--space-2)); }
-  }
-  /* In Similar papers it has the tabs above it and gets the window less
-     104px. Opened over Search, a list or the Explorer, it has Back above it
-     and gets 1px less. */
-  :root[data-shell='sidebar']:has(:is(.similar-layer--shell:not([data-paused]), .paper-overlay[data-shell]) .dpc) .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: calc(var(--nav-total) + var(--space-2));
-    @media (height < 36.5625rem) { --notice-top: calc(var(--title-height) + var(--space-2)); }
-  }
-  /* Over Connections it has nothing above it, and gets the window less 64px. */
-  :root[data-shell='sidebar']:has(.related-card-overlay:not([data-under-reader]) .dpc) .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: calc(var(--title-height) + var(--space-2));
-    @media (height < 34rem) { --notice-top: calc(var(--nav-total) + var(--space-2)); }
-  }
-}
-
-/* In the reader the stack keeps its usual place, just under the toolbar.
-   The source view also has the build toolbar and the preview's tab row. */
-:root[data-shell='sidebar']:has(.navbar-reader-slot > .pdf-topbar:not([hidden])) {
-  .toaster[data-sonner-toaster][data-x-position='right'] {
-    --reader-top: var(--nav-total);
-    --notice-top: calc(var(--reader-top) + var(--space-2));
-    /* A short, zoomed window may have three rows of tools. Leave space
-       for a wrapped notice and for the stack when opened with Alt+T. */
-    --notice-anchor: clamp(var(--space-1), var(--dialog-notice-top, var(--notice-top)), 100dvh - 6rem);
-  }
-  /* Below 850px, Text / PDF and version controls take their own row.
-     Listen and the editor can leave that row out entirely. */
-  &:has(.pdf-overlay[data-shell][data-tools]) .toaster[data-sonner-toaster][data-x-position='right'] {
-    --reader-top: calc(var(--nav-total) + var(--reader-tools-height, 0px));
-  }
-  &:has(.pdf-stage[data-covered='source']) .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: calc(var(--reader-top) + anchor-size(--build-actions height, 3.25rem) + 3.25rem);
-  }
-  /* In a short window the empty chat scrolls as a whole. Leave its
-     suggestions and their keyboard focus clear of the confirmation. */
-  @media (max-height: 400px) {
-    &:has(.pdf-stage[data-agent-open] .ag-log > .ag-empty) .toaster[data-sonner-toaster][data-x-position='right'] {
-      --notice-top: calc(var(--reader-top) - 3rem);
-    }
-  }
-  .pdf-stage[data-covered='source'] .le-bar { anchor-name: --build-actions; }
 }
 
 @media (hover: hover) {

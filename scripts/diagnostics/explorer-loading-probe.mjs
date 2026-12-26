@@ -1,19 +1,18 @@
 // Explorer loading probe over CDP against a headless Chrome. No dependencies.
-// usage: node probe.mjs timeline '#/explorer/author/A…' [seconds]
-//        node probe.mjs tabs '#/explorer/institution/I…'
-//        node probe.mjs paint '#/explorer/author/A…' new|old
-//        node probe.mjs bootload '#/' [demo,mobile,hold]   (PROFILE_DIR=<profile> to reuse one)
-//        node probe.mjs open '#/' [mobile,slow,hold,late,viamodal,profile,sel=<css>,wait=<ms>]
-//        node probe.mjs swipe '#/' [mobile,slow,n=<swipes>]
-//        node probe.mjs tap '#/' demo,mobile[,slow=<rate>,follows=many,at=<ms>,until=<cards>,cycles=<n>,mouse,late]
-import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+// Run `node scripts/diagnostics/explorer-loading-probe.mjs` with one of these commands.
+//   timeline '#/explorer/author/A…' [seconds]
+//   tabs '#/explorer/institution/I…'
+//   paint '#/explorer/author/A…' new|old
+//   bootload '#/' [demo,mobile,hold]   (PROFILE_DIR=<profile> to reuse one)
+//   open '#/' [mobile,slow,hold,late,viamodal,profile,sel=<css>,wait=<ms>]
+//   swipe '#/' [mobile,slow,n=<swipes>]
+//   tap '#/' demo,mobile[,slow=<rate>,follows=many,at=<ms>,until=<cards>,cycles=<n>,mouse,late]
+import { setTimeout as sleep } from 'node:timers/promises';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connectPage, launchChrome } from './chrome-probe.mjs';
 
-// `CHROME` names another Chromium binary (a Playwright download, Brave) on a
-// machine without Chrome.
-const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = Number(process.env.PORT || 9224);
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
 // Under the OS temp dir, never beside this script: a run that dies leaves
@@ -23,50 +22,6 @@ const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
 // storage survives between runs, and it is never deleted.
 const OWN_PROFILE = !process.env.PROFILE_DIR;
 const PROFILE = process.env.PROFILE_DIR || join(tmpdir(), `papertok-probe-${process.pid}`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function launch() {
-  mkdirSync(PROFILE, { recursive: true });
-  return spawn(CHROME, [
-    '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`,
-    '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', '--hide-scrollbars', 'about:blank',
-  ], { stdio: 'ignore' });
-}
-
-async function pageTarget() {
-  for (let i = 0; i < 150; i++) {
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-      const page = list.find((t) => t.type === 'page');
-      if (page) return page.webSocketDebuggerUrl;
-    } catch { /* not up yet */ }
-    await sleep(100);
-  }
-  throw new Error('no page target');
-}
-
-class CDP {
-  constructor(ws) {
-    this.ws = ws; this.id = 0; this.pending = new Map(); this.listeners = new Map();
-    ws.addEventListener('message', (e) => {
-      const m = JSON.parse(e.data);
-      if (m.id) {
-        const p = this.pending.get(m.id); this.pending.delete(m.id);
-        if (m.error) p.reject(new Error(JSON.stringify(m.error))); else p.resolve(m.result);
-      } else (this.listeners.get(m.method) || []).forEach((fn) => fn(m.params));
-    });
-  }
-  send(method, params = {}) {
-    const id = ++this.id;
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.ws.send(JSON.stringify({ id, method, params })); });
-  }
-  on(method, fn) { if (!this.listeners.has(method)) this.listeners.set(method, []); this.listeners.get(method).push(fn); }
-  async eval(expression) {
-    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails) throw new Error(`${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`);
-    return r.result.value;
-  }
-}
 
 const RECORDER = `(() => {
   // The default buffer holds 250 entries and the explorer's chunks fill it
@@ -110,11 +65,9 @@ async function pollUntil(cdp, expression, timeoutMs, every = 250) {
 }
 
 const [, , mode, route, extra] = process.argv;
-const chrome = launch();
+const chrome = launchChrome(PORT, PROFILE);
 try {
-  const ws = new WebSocket(await pageTarget());
-  await new Promise((r) => ws.addEventListener('open', r));
-  const cdp = new CDP(ws);
+  const cdp = await connectPage(PORT);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
   // Page errors, for when a probe sees nothing at all.
