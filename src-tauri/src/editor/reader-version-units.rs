@@ -935,6 +935,14 @@ mod tests {
         answer
     }
 
+    fn arxiv_project() -> source::Staging {
+        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let root = project.path();
+        fs::create_dir(root.join(".research")).unwrap();
+        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
+        project
+    }
+
     fn imported(kind: &str, reason: &str, text: &str) -> source::Staging {
         let project = source::Staging::new(&std::env::temp_dir()).unwrap();
         let root = project.path();
@@ -1152,10 +1160,8 @@ mod tests {
                 false,
             ),
         ] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             let main = format!(
                 "\\usepackage{{bridge}}\n{}",
                 document(&format!("\\input{{part}}\n\nOriginal paragraph.\n\n{last}"))
@@ -1193,10 +1199,8 @@ mod tests {
     #[test]
     fn reads_in_recognized_test_arms_are_uncertain_on_both_paths() {
         let check = |body: &str, active: &str, expected: bool| {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(root.join("main.tex"), document(body)).unwrap();
             fs::write(root.join("active.tex"), active).unwrap();
             fs::write(root.join("part.tex"), "Original paragraph.").unwrap();
@@ -1395,10 +1399,8 @@ mod tests {
     }
 
     fn check_usage(package: &str, body: &str, complete: bool) {
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let project = arxiv_project();
         let root = project.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
         fs::write(
             root.join("main.tex"),
             format!("\\usepackage{{local}}\n{}", document(r"\input{part}")),
@@ -1498,10 +1500,8 @@ mod tests {
             ),
             (r"\includeonly{part}", r"\input{part}\include{./part}", true),
         ] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(
                 root.join("main.tex"),
                 format!("{prefix}\n{}", document(body)),
@@ -1524,10 +1524,8 @@ mod tests {
         let with = document("First.\n\\input{part}\nLast.");
         let without = document("First.\n\nLast.");
         for (old, new) in [(&with, &without), (&without, &with)] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(root.join("main.tex"), old).unwrap();
             fs::write(root.join("part.tex"), "Old result.").unwrap();
             history::capture(root, history::ARXIV_ORIGINAL).unwrap();
@@ -1556,10 +1554,8 @@ mod tests {
     #[test]
     fn a_retained_input_cannot_gain_or_lose_its_target_in_recovery() {
         for added in [true, false] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(root.join("main.tex"), document(r"\input{part}")).unwrap();
             if added {
                 fs::write(root.join("part"), "Previous.").unwrap();
@@ -1766,10 +1762,8 @@ mod tests {
             (r"\documentclass{local}", r"\input{../external.clo}", false),
             (r"\documentclass{local}", r"\input{directory.clo}", false),
         ] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             for name in ["local.cls", "local.sty", "local.tex"] {
                 fs::write(root.join(name), dependency).unwrap();
             }
@@ -1790,10 +1784,8 @@ mod tests {
 
     #[test]
     fn recovery_refuses_a_deleted_dependency_also_read_in_the_body() {
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let project = arxiv_project();
         let root = project.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
         fs::write(root.join("local.cls"), r"\input{part}").unwrap();
         fs::write(root.join("part.tex"), "Middle.").unwrap();
         fs::write(
@@ -1945,10 +1937,8 @@ mod tests {
     #[test]
     fn preamble_edits_and_inputs_are_incomplete_for_publication_and_recovery() {
         for target in ["main.tex", "macros.tex", "nested.tex"] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(root.join("main.tex"), "\\newcommand{\\method}{First}\n\\input{macros}\n\\begin{document}\nBody.\n\\input{nested}\n\\end{document}").unwrap();
             fs::write(
                 root.join("macros.tex"),
@@ -2032,10 +2022,8 @@ mod tests {
             "directory",
             "missing",
         ] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             fs::write(root.join("latin.tex"), b"\xff").unwrap();
             fs::write(root.join("latin.bbl"), b"\xff").unwrap();
             fs::create_dir(root.join("directory.tex")).unwrap();
@@ -2163,10 +2151,8 @@ mod tests {
         let plain = "First.\n\nLast.";
         let included = "First.\n\\input{body}\nLast.";
         for added in [true, false] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             let write = |with_body| {
                 fs::write(
                     root.join("main.tex"),
@@ -2294,10 +2280,8 @@ mod tests {
 
     #[test]
     fn unchanged_body_files_preserve_bytes_and_duplicate_passages_in_order() {
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let project = arxiv_project();
         let root = project.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
         let main = document("First.\n\n\\input{visible}\n\n\\input{part}\n\nLast.");
         let visible = "Original paragraph.\r\n";
         for (path, text) in [
@@ -2346,10 +2330,8 @@ mod tests {
             (false, true, false),
             (true, true, true),
         ] {
-            let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let project = arxiv_project();
             let root = project.path();
-            fs::create_dir(root.join(".research")).unwrap();
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             let paper = |include| {
                 document(if include {
                     "First.\n\n\\input{bridge}\n\nLast."
@@ -2469,10 +2451,8 @@ mod tests {
 
     #[test]
     fn unchanged_chapters_count_against_the_answer_limit() {
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let project = arxiv_project();
         let root = project.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
         let main = document("First.\n\n\\input{other}");
         fs::write(root.join("main.tex"), &main).unwrap();
         fs::write(root.join("other.tex"), "\"".repeat(TEXT_LIMIT / 2)).unwrap();
