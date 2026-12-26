@@ -7,7 +7,7 @@ import {
   resolveQueryTopicRoute,
   topicExplorerPath,
 } from './topic-navigation.ts';
-import { CATEGORIES } from '../data/categories.ts';
+import { CATEGORIES } from '../data/category-taxonomy.ts';
 
 test('inherited object keys are not local topics or category ids', () => {
   assert.equal(isScientificCategoryId('constructor'), false);
@@ -137,75 +137,40 @@ test('keeps query-topic metadata bounded to query, source, and scientific catego
   assert.deepEqual(metadata.categoryIds, ['nlin.CD']);
 });
 
-/**
- * Equivalence test for the taxonomy index.
- *
- * `findLocalTopic` used to walk the taxonomy and run `normalizeLabel` — NFKD
- * plus two Unicode regexes — over both labels of every area and subcategory, on
- * every call. A CPU profile of leaving Following for another tab (production
- * build, real session, 60 mounted cards) put 41ms of the ~100ms before the
- * transition drew its first frame inside this module. The labels are now
- * normalised once.
- *
- * The walk still visits in the same order and still stops at the first match,
- * so nothing about WHICH entry wins should have changed. This re-implements the
- * old loop and compares the two over every id and every label the taxonomy has,
- * plus the shapes that used to fall through it.
- */
-function findLocalTopicTheOldWay(value: string|null|undefined) {
-  const normalizeLabel = (input = '') => String(input || '')
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-  if (!value) return null;
-  if (CATEGORIES[value]) {
-    const area = CATEGORIES[value];
-    return { id: value, label: area.label, type: 'topic', reliable: true };
+test('every local topic opens by id and shared labels prefer a specific leaf', () => {
+  const preferred = new Map([
+    ['Artificial Intelligence', 'cs.AI'],
+    ['Machine Learning', 'cs.LG'],
+    ['Mathematical Physics', 'math-ph'],
+    ['Systems and Control', 'cs.SY'],
+  ]);
+  function checkTopic(id: string, label: string) {
+    const expected = { id, label, type: 'topic', reliable: true };
+    assert.deepEqual(resolvePaperTopic(id), expected, id);
+    assert.deepEqual(resolvePaperTopic(label), { ...expected, id: preferred.get(label) ?? id }, label);
   }
-  const normalized = normalizeLabel(value);
-  for (const area of Object.values(CATEGORIES)) {
-    for (const [categoryId, category] of Object.entries(area.subcategories || {})) {
-      if (categoryId === value || normalizeLabel(category.label) === normalized) {
-        return { id: categoryId, label: category.label, type: 'topic', reliable: true };
-      }
-    }
-  }
-  for (const [areaId, area] of Object.entries(CATEGORIES)) {
-    if (normalizeLabel(area.label) === normalized) {
-      return { id: areaId, label: area.label, type: 'topic', reliable: true };
-    }
-  }
-  return null;
-}
 
-test('the indexed taxonomy answers exactly what the per-call walk answered', () => {
-  const inputs = [];
-  for (const [areaId, area] of Object.entries(CATEGORIES)) {
-    inputs.push(areaId, area.label);
-    for (const [categoryId, category] of Object.entries(area.subcategories || {})) {
-      inputs.push(categoryId, category.label);
-    }
+  const areas = Object.entries(CATEGORIES);
+  assert.ok(areas.length > 0);
+  for (const [areaId, area] of areas) {
+    checkTopic(areaId, area.label);
+    for (const [id, category] of Object.entries(area.subcategories)) checkTopic(id, category.label);
   }
-  // The shapes that used to fall off the end of the walk, plus the accent and
-  // case folding the normaliser is there for.
-  inputs.push('', null, undefined, 'no-such-topic', 'BIOLOGY', '  biology  ', 'Phýsics', 'C123456');
-
-  let matched = 0;
-  for (const value of inputs) {
-    const now = resolvePaperTopic(value);
-    const before = findLocalTopicTheOldWay(value);
-    // `resolvePaperTopic` only returns the local answer when there is one;
-    // past that it builds a query topic, which this refactor never touched.
-    if (before) {
-      assert.deepEqual(now, before, String(value));
-      matched += 1;
-    }
-  }
-  assert.ok(matched > 30, `the comparison actually exercised the taxonomy (${matched} local hits)`);
 });
 
+test('local labels ignore case, surrounding spaces and accents', () => {
+  for (const value of ['BIOLOGY', '  biology  ']) {
+    assert.deepEqual(resolvePaperTopic(value), { id: 'bio', label: 'Biology', type: 'topic', reliable: true });
+  }
+  assert.deepEqual(resolvePaperTopic('Phýsics'), { id: 'physics', label: 'Physics', type: 'topic', reliable: true });
+});
+
+test('unmatched text opens a query and empty or opaque input has no destination', () => {
+  const topic = resolvePaperTopic('no-such-topic');
+  assert.equal(topic?.reliable, false);
+  assert.equal(topic?.query, 'no-such-topic');
+  for (const value of ['', undefined, 'C123456']) assert.equal(resolvePaperTopic(value), null);
+});
 
 test('an OpenAlex topic ID is retained when its name also matches a local category', () => {
   const topic = resolvePaperTopic({ id: 'https://openalex.org/T12345', display_name: 'Machine Learning' });
