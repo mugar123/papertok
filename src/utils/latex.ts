@@ -431,12 +431,13 @@ function unwrapTextFormatting(value: string) {
   let text = value;
   // By UTF-16 unit, not code point: `Array.from(value)` is shorter by one
   // for every character outside the BMP.
-  let source = Array.from({ length: value.length }, (_, index) => index);
+  let source = new Array<number>(value.length);
+  for (let index = 0; index < value.length; index += 1) source[index] = index;
   let walked = 0;
   // The argument each refused wrapper had, by where its backslash came from.
   const refused = new Map<number, string>();
-  for (let pass = 0, changed = true; changed && pass < NESTING_PASSES; pass += 1) {
-    changed = false;
+  for (let pass = 0; pass < NESTING_PASSES; pass += 1) {
+    let changed = false;
     // The walk is the costly part, so a text with no wrapper left skips it.
     let spans: [number, number][] | undefined;
     const output: string[] = [];
@@ -499,6 +500,7 @@ function unwrapTextFormatting(value: string) {
       if (/\s$/.test(tail)) while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
       changed = true;
     }
+    if (!changed) break;
     keep(cursor, text.length);
     text = output.join('');
     source = outputSource;
@@ -567,7 +569,9 @@ function normalizeProseMacros(value: string) {
 }
 
 export function normalizeLatexText(text: unknown) {
-  return unwrapTextFormatting(normalizeSavedLatexText(text)).text;
+  const saved = normalizeSavedLatexText(text);
+  // Display text without font commands can skip the character map.
+  return saved.search(TEXT_FORMATTING) === -1 ? saved.trim() : unwrapTextFormatting(saved).text;
 }
 
 /** `normalizeLatexText` as it was before font commands were unwrapped. */

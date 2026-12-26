@@ -112,6 +112,7 @@ function drawsMark(formulas: [number, number][], start: number, end: number) {
  * highlight is invisible, whereas a mis-placed one is a lie about the text.
  */
 export function resolveHighlightRanges(text: unknown, highlights: HighlightInput[] = []) {
+  if (highlights.length === 0) return [];
   const space = savedHighlightSpace(text);
   if (!space.current) return [];
 
