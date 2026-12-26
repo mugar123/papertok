@@ -1,17 +1,5 @@
-/* ============================================
-   The paper takeover
-
-   Values lifted unchanged from the explorer's overlay, which was the one the
-   other two were measured against. Edge to edge and opaque: no dimmed backdrop,
-   no radius, no shadow — the reader has gone somewhere, rather than had a
-   window opened over where they were.
-
-   The popup is a Base UI Dialog (ui/dialog.jsx), which arrives centred with
-   a hairline and a shadow: everything below that undoes that is the takeover
-   claiming the whole viewport. The z-index stays the one the takeover has
-   always had, so everything that opens over it (the reader, the sheets, the
-   PDF) keeps its place above.
-   ============================================ */
+/* Override the shared dialog’s centering and frame to fill the viewport. The
+   reader and its sheets still open above the paper. */
 
 .paper-overlay {
   position: fixed;

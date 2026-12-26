@@ -1,20 +1,5 @@
-/* ============================================
-   Mis listas
-
-   Rewritten in the light system. What was here before was the last screen
-   still speaking the dark one: an `h1` painted with a clipped gradient, cards
-   that lifted and dropped a 24px shadow on hover, four `rgba(239,68,68,…)`
-   literals no token could reach, and a `border-radius: 50%`.
-
-   Underneath that, thirty-five class names the component rendered had no rule
-   at all — `lists-eyebrow`, `lists-subtitle`, `lists-badge`, the whole expanded
-   header, every skeleton. They rendered as bare elements.
-
-   Structure here is hairline rules, counts are mono, titles are serif, and a
-   list's colour arrives as `--list-accent` from `list-colors.ts`. Inside an open
-   list two accents are live at once: the header wears the list's colour, each
-   row wears its paper's field (`--area-accent`). They must stay tellable apart.
-   ============================================ */
+/* Keep the list color (--list-accent) on the header and the research field
+   color (--area-accent) on each paper. */
 
 .lists-page {
   /* Explicit, and not `min-width`: `PageTransition` wraps every route in a
@@ -1034,12 +1019,7 @@
 
 @media (max-width: 768px) {
   .lists-page {
-    /* Kept (not redundant): the top offset also shrinks --space-8 to
-       --space-6 here, not just the nav token. The bottom value deliberately
-       stays --nav-height-mobile, not --nav-total: there is no bottom-docked
-       bar on this page, so --nav-height-mobile is only ever being reused
-       here as a spacing constant, and --nav-total would wrongly add the TOP
-       safe-area inset to a bottom padding that has nothing to do with it. */
+    /* Using --nav-total below the list would add the top safe area twice. */
     padding: calc(var(--nav-total) + var(--space-6)) var(--space-4)
       calc(var(--nav-height-mobile) + var(--space-8));
   }

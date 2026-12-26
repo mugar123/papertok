@@ -1,7 +1,5 @@
-/* PDF Viewer Overlay — the popup of a full-screen Base UI Dialog
-   (ui/dialog.jsx). The primitive arrives centred with a hairline and a
-   shadow; the overrides below are the viewer claiming the whole viewport at
-   the z-index it has always had, above every other surface. */
+/* Override the shared dialog’s centering and frame so the PDF covers the
+   viewport. */
 .pdf-overlay {
   position: fixed;
   inset: 0;
@@ -93,9 +91,6 @@ html:has(.pdf-overlay[data-shell][data-open]) {
   z-index: 1;
   flex-shrink: 0;
 }
-
-/* The two controls share one anatomy: the square bordered button the rest of
-   the app settled on — no more ghost circle beside a blue pill. */
 
 .pdf-topbar > :first-child { justify-self: start; }
 /* Text or PDF, at the bar's far end whether or not the bar's middle holds anything. */

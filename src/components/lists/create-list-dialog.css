@@ -1,11 +1,5 @@
-/* The "new list" window, shared by the lists page and the save-and-organize
-   modal. Lifted from the dialog that used to live inside save-to-list-modal.css,
-   which is why the shapes are already familiar. */
-
-/* A Base UI Dialog (ui/dialog.jsx): the primitive centres and portals the
-   popup and marks it `data-open` on the way in, `data-closed` on the way out,
-   holding it in the document until the exit has played. In the Mac app the save
-   modal opens it too, as a nested dialog with the same scrim over that modal. */
+/* The lists page and the save dialog share this form. On desktop it can
+   open as a nested dialog above the save dialog. */
 
 .create-list-scrim {
   /* No `backdrop-filter`: this scrim fades in with `fadeIn`, and animating
@@ -25,8 +19,7 @@
   box-shadow: var(--shadow-xl);
 }
 
-/* Arriving and leaving are the dialog's own (ui/dialog.jsx), like every
-   window in the app. No taps land on a window that is leaving. */
+/* Ignore taps while Base UI keeps the closing dialog mounted. */
 .create-list-card[data-closed] {
   pointer-events: none;
 }
@@ -53,9 +46,8 @@
   margin-bottom: var(--space-4);
 }
 
-/* A field's caption is machine data here (mono, uppercase) — on the name
-   field it is a real <label>, on the pickers the span the radio group is
-   named after. The name field itself is ui/input.jsx as it comes. */
+/* The name field has a label. The radio groups take their accessible names
+   from the corresponding captions. */
 .create-list-field-label {
   font: var(--mono-label);
   letter-spacing: var(--mono-track);
@@ -63,10 +55,6 @@
   color: var(--text-secondary);
 }
 
-/* The two radio groups. ui/radio-group.jsx lays a group out as a grid; the
-   icons flow instead, and the palette is its own grid further down. */
-/* The name field is the ui Input (hairline box, ink on focus from
-   global.css); this only keeps it at the dialog's own type size. */
 .create-list-input {
   width: 100%;
   font-size: var(--fs-sm);
