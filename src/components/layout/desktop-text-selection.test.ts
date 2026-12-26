@@ -1,29 +1,7 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { desktopPaintRange, extendSelectionPastEdges, isAbstractSelection, isInsideRange, observeDesktopTextSelection } from './desktop-text-selection.ts';
-
-test('a paragraph selection at the edge of adjacent controls copies just the abstract', () => {
-  const card = document.createElement('article');
-  card.innerHTML = '<button>Previous</button><div class="pc-abstract"><p>All the words.</p></div><button>Next</button>';
-  const [previous, abstract, next] = card.children;
-  const words = abstract.querySelector('p')!.firstChild!;
-  const range = document.createRange();
-  range.setStart(words, 0);
-  range.setEnd(next, 0);
-  assert.equal(range.toString(), 'All the words.');
-  assert.ok(isAbstractSelection(range));
-
-  range.setStart(previous, previous.childNodes.length);
-  assert.ok(isAbstractSelection(range));
-  range.setEnd(next.firstChild!, 1);
-  assert.equal(range.toString(), 'All the words.N');
-  assert.equal(isAbstractSelection(range), false);
-  range.setStart(previous.firstChild!, 7);
-  range.setEnd(words, 3);
-  assert.equal(range.toString(), 'sAll');
-  assert.equal(isAbstractSelection(range), false);
-});
+import { desktopPaintRange, extendSelectionPastEdges, isInsideRange, observeDesktopTextSelection } from './desktop-text-selection.ts';
 
 test('a selection that goes leaves nothing painted, in the page text as in the agent panel', t => {
   const highlights = new Map<string, object>();

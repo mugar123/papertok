@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentMessage, AgentToolPart } from '../models/agent-thread.ts';
-import { agentAnnotation, agentWrite, editorSourceWrite, editorToolFailure, undoableHighlights, paperAccents, removedWrites, replyBlocks, storedToolResult, toolAnswer, toolGroupKind, toolGroupLine, toolSummary } from './agent-tools.ts';
+import { agentAnnotation, agentWrite, editorSourceWrite, editorToolFailure, undoableHighlights, paperAccents, removedWrites, replyBlocks, storedToolResult, toolAnswer, toolGroupKind, toolSummary } from './agent-tools.ts';
 import { encodePaperKey } from './public-navigation.ts';
 
 const tool = (fields: Partial<AgentToolPart>): AgentToolPart => ({ type: 'tool', id: 't1', server: 'papertok', tool: 'search_papers', state: 'done', startedAt: 0, ...fields });
@@ -105,10 +105,11 @@ test('a paper a tool returned with its field gives its link that field’s ink',
   assert.equal(accents.has(encodePaperKey('doi', '10.1038/s41586-021-03819-2')!), false);
 });
 
-test('a call joins the papers, account or files group, and a write stands alone', () => {
+test('calls group by kind and writes stand alone', () => {
   assert.equal(toolGroupKind({ server: 'papertok', tool: 'search_papers' }), 'papers');
   assert.equal(toolGroupKind({ server: 'papertok', tool: 'mcp__papertok__get_citation_graph' }), 'papers');
   assert.equal(toolGroupKind({ server: 'papertok', tool: 'list_my_feeds' }), 'account');
+  assert.equal(toolGroupKind({ server: 'papertok_reader', tool: 'add_note' }), 'annotations');
   assert.equal(toolGroupKind({ server: 'claude', tool: 'Read' }), 'files');
   assert.equal(toolGroupKind({ server: 'github', tool: 'create_list' }), 'files');
   assert.equal(toolGroupKind({ server: 'papertok', tool: 'create_list' }), null);
@@ -244,20 +245,6 @@ test('a passage highlighted and then given a note is one highlight to undo, and 
   assert.deepEqual([...undoableHighlights(parts)], [['h1a2b3c4d1f', ['a', 'b']], ['h5a2b3c4d1f', ['e']]]);
 });
 
-test('the agent\'s highlights are one group whose line counts the passages it highlighted and the calls it could not make', () => {
-  const mark = (id: string, status: string, state: AgentToolPart['state'] = 'done', highlight = `h${id}a2b3c4d1f`) => tool({ id, server: 'papertok_reader', tool: 'highlight_passage', state, result: { status, ...(status === 'highlighted' ? { id: highlight } : {}) } });
-  assert.equal(toolGroupKind({ server: 'papertok_reader', tool: 'add_note' }), 'annotations');
-  assert.deepEqual(toolGroupLine('annotations', [mark('1', 'highlighted'), mark('2', 'highlighted'), mark('3', 'quote_not_found', 'failed')]),
-    { state: 'done', sentence: 'Highlighted the paper', count: '2 highlights · 1 not made' });
-  // A note on a passage it highlighted is the same highlight.
-  assert.deepEqual(toolGroupLine('annotations', [mark('1', 'highlighted'), mark('2', 'highlighted', 'done', 'h1a2b3c4d1f')]),
-    { state: 'done', sentence: 'Highlighted the paper', count: '1 highlight' });
-  assert.deepEqual(toolGroupLine('annotations', [mark('1', 'highlighted'), mark('2', 'highlighted', 'running')]),
-    { state: 'running', sentence: 'Highlighting the paper', count: '1 highlight' });
-  assert.deepEqual(toolGroupLine('annotations', [mark('1', 'ambiguous', 'failed')]),
-    { state: 'failed', sentence: 'Highlighted nothing', count: '1 not made' });
-});
-
 test('consecutive calls of one kind form a group, and text or a write ends it', () => {
   const search1 = tool({ id: 's1' });
   const search2 = tool({ id: 's2', tool: 'get_paper' });
@@ -289,18 +276,6 @@ test('two writes in a row stay two rows', () => {
   const add = tool({ id: 'c2', tool: 'add_papers_to_list' });
   assert.deepEqual(replyBlocks([list, add], 'completed'), [{ type: 'tool', part: list }, { type: 'tool', part: add }]);
 });
-
-test('a group line says whether its calls still run and how many failed', () => {
-  assert.deepEqual(toolGroupLine('papers', [tool({ id: 'a' }), tool({ id: 'b', state: 'running' })]), { state: 'running', sentence: 'Searching papers', count: '2 calls' });
-  assert.deepEqual(toolGroupLine('papers', [tool({ id: 'a' })]), { state: 'done', sentence: 'Searched papers', count: '1 call' });
-  assert.deepEqual(
-    toolGroupLine('account', [tool({ id: 'a', state: 'failed' }), tool({ id: 'b', state: 'failed' }), tool({ id: 'c' })]),
-    { state: 'failed', sentence: 'Read your lists and feeds', count: '3 calls · 2 failed' },
-  );
-  assert.deepEqual(toolGroupLine('files', [tool({ id: 'a' }), tool({ id: 'b', state: 'stopped' })]), { state: 'stopped', sentence: 'Read files', count: '2 calls' });
-  assert.deepEqual(toolGroupLine('files', [tool({ id: 'a', state: 'running' })]), { state: 'running', sentence: 'Reading files', count: '1 call' });
-});
-
 
 test('source-write receipts distinguish confirmed saves from interrupted or untrusted calls', () => {
   const saved = tool({ server: 'papertok_reader', tool: 'editor_replace_text', result: { status: 'saved', path: 'main.tex', revision: 'a'.repeat(64), content: 'private source' } });

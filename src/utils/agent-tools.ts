@@ -312,42 +312,6 @@ export function replyBlocks(parts: AgentPart[], status: AgentReplyMessage['statu
   return blocks;
 }
 
-type ToolGroupState = 'running' | 'done' | 'failed' | 'stopped';
-
-const GROUP_SENTENCES: Record<AgentToolKind, [running: string, done: string]> = {
-  papers: ['Searching papers', 'Searched papers'],
-  account: ['Reading your lists and feeds', 'Read your lists and feeds'],
-  files: ['Reading files', 'Read files'],
-  annotations: ['Highlighting the paper', 'Highlighted the paper'],
-  editor: ['Using the editor', 'Used the editor'],
-};
-
-/**
- * A group's line: its state (running while any call runs, then failed if any
- * call failed, then stopped if any was cut off), the sentence and the count.
- */
-export function toolGroupLine(kind: AgentToolKind, parts: AgentToolPart[]): { state: ToolGroupState; sentence: string; count: string } {
-  const failed = parts.filter(part => part.state === 'failed').length;
-  const state: ToolGroupState = parts.some(part => part.state === 'running') ? 'running'
-    : failed > 0 ? 'failed'
-      : parts.some(part => part.state === 'stopped') ? 'stopped'
-        : 'done';
-  const [running, done] = GROUP_SENTENCES[kind];
-  if (kind === 'annotations') {
-    // By highlight, not by call: a passage highlighted and then given a note is one highlight.
-    // A refused passage is the agent's to correct, not a failure of the panel: it is counted apart.
-    const made = new Set(parts.map(part => agentAnnotation(part)).filter(annotation => annotation?.status === 'highlighted').map(annotation => annotation?.id)).size;
-    const refused = parts.filter(part => part.state !== 'running' && agentAnnotation(part)?.status !== 'highlighted').length;
-    const settled = state === 'running' ? state : made === 0 && refused > 0 ? 'failed' : state === 'failed' ? 'done' : state;
-    const notMade = refused > 0 ? `${refused} not made` : '';
-    if (made === 0) return { state: settled, sentence: settled === 'running' ? running : 'Highlighted nothing', count: notMade };
-    const count = [`${made} ${made === 1 ? 'highlight' : 'highlights'}`, notMade].filter(Boolean).join(' · ');
-    return { state: settled, sentence: settled === 'running' ? running : done, count };
-  }
-  const calls = `${parts.length} ${parts.length === 1 ? 'call' : 'calls'}`;
-  return { state, sentence: state === 'running' ? running : done, count: failed > 0 ? `${calls} · ${failed} failed` : calls };
-}
-
 /** The lists and feeds the reader undid in this thread, as `list:<id>` and `feed:<id>`. */
 export function removedWrites(messages: AgentMessage[]): Set<string> {
   const removed = new Set<string>();
