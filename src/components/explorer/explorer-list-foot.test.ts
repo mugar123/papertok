@@ -70,7 +70,7 @@ test('a guest mounts neither sentinel and the list never asks for page 2 on its 
   assert.equal(authorsSentinelMounted({ publicMode: false, hasMore: true, rows: 2, isFetchingMore: false }), true);
 });
 
-test('a list still loading pages shows the skeleton at its foot, never the partial-load notice', () => {
+test('a loading list cannot also show an empty state or a partial-load notice', () => {
   // The reported screen: a topic with 117 rows, page 4 on its way, and an
   // earlier page that came back without one of its sources.
   const foot = { publicMode: false, awaitingReader: false, hasMore: true, rowsSettled: true, rows: 117, isFetchingMore: true };
@@ -83,9 +83,10 @@ test('a list still loading pages shows the skeleton at its foot, never the parti
   for (const publicMode of flags) for (const awaitingReader of flags) for (const hasMore of flags)
     for (const rowsSettled of flags) for (const isFetchingMore of flags) for (const isLoading of flags)
       for (const hasError of flags) for (const rows of [0, 1]) {
-        const sentinel = papersSentinelMounted({ publicMode, awaitingReader, hasMore, rowsSettled, rows, isFetchingMore });
-        const notice = papersPartialNoticeShown({ isLoading, isFetchingMore, hasError, rows, hasMore, publicMode, awaitingReader });
-        assert.equal(sentinel && notice, false, JSON.stringify({ publicMode, awaitingReader, hasMore, rowsSettled, isFetchingMore, isLoading, hasError, rows }));
+        const page = { publicMode, awaitingReader, hasMore, rowsSettled, rows, isFetchingMore, isLoading, hasError };
+        const sentinel = papersSentinelMounted(page);
+        assert.equal(sentinel && papersPartialNoticeShown(page), false, JSON.stringify(page));
+        assert.equal(sentinel && explorerListState(page) === 'empty', false, JSON.stringify(page));
       }
 });
 
