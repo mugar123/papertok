@@ -53,7 +53,7 @@ import { handleShareRoute } from './share-route.ts';
 import { MCP_PATH, handleMcpRequest } from './mcp-server.ts';
 import { handleDesktopReleases, isDesktopReleasesPath } from './desktop-releases.ts';
 import { AGENT_TOKEN_PATH, AgentTokenError, handleAgentTokenRequest } from './agent-token.ts';
-import { getConfigurationHealth, handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
+import { getConfigurationHealth, handleAIHealth, handleOpenAlexBudget, handleProviderHealth } from './health-api.ts';
 import {
   handleBioRxiv,
   handleCore,
@@ -582,7 +582,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/email') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleEmailHealth(request, env);
+    return handleProviderHealth(request, env, 'email');
   }
   if (url.pathname.startsWith('/openalex/')) {
     try {
@@ -611,7 +611,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/openalex') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleOpenAlexHealth(request, env);
+    return handleProviderHealth(request, env, 'openalex');
   }
   if (url.pathname === '/health/openalex/budget') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
@@ -619,7 +619,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/scopus') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleScopusHealth(request, env);
+    return handleProviderHealth(request, env, 'scopus');
   }
   // Read-only, and deliberately its own route rather than a field on
   // `/health/ai`: this one is per user and needs a session, and health is
