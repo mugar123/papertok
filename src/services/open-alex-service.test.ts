@@ -454,6 +454,7 @@ test('maps Crossref institution fallback records into PaperTok papers', () => {
     license: 'https://creativecommons.org/licenses/by/4.0/',
     landingPageUrl: 'https://doi.org/10.1000/example-work',
     citationCount: 18,
+    citationCountKnown: true,
     sourceType: 'journal-article',
     provider: 'crossref',
     sources: { primary: 'crossref', enrichedBy: [] },
