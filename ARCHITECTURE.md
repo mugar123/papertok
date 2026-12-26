@@ -112,9 +112,9 @@ flowchart TD
   client reads the server copy once per session before its first save.
   While that read is pending or after a rejected write, the local cache
   records how many IDs at the end still need to sync. The next visit can
-  merge those marks without another swipe. If an ordinary save is still
-  awaiting a response when the page closes, its marks can stay local until
-  the reader sees another paper. Signing out clears the local cache,
+  merge those marks without another swipe. If the page closes before an
+  ordinary save gets a response, its marks may stay local until the next
+  swipe. A full server list can displace them. Signing out clears the local cache,
   including marks still waiting to sync. Two open devices can still
   overwrite each other's changes after their initial reads.
   The [Save menu](src/components/feed/bookmark-list-menu.tsx) reads the signed-in
