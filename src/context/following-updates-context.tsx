@@ -4,6 +4,8 @@ import type { Paper } from '../models/paper.ts';
 type FollowingResult = Awaited<ReturnType<typeof fetchFollowingUpdates>>;
 interface StoredUpdates {
   items?: Paper[]; seenIds?: string[]; signature?: string;
+  // The last N marks still need to reach the account after a failed read or write.
+  pendingSeenCount?: number;
   nextOrder?: string[];
   meta?: Omit<FollowingResult, 'papers'>; savedAt?: string;
 }
@@ -19,7 +21,9 @@ export interface FollowingUpdatesContextValue {
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FollowingUpdatesContext } from './contexts.ts';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db } from '../services/firebase.ts';
+import { auth, db } from '../services/firebase.ts';
+import { patientRead } from '../utils/bounded-read.ts';
+import { documentIsFromServer } from '../utils/cache-authority.ts';
 import { fetchFollowingUpdates } from '../services/following-updates-service.ts';
 import { followingRefreshTurns, settleFollowingRefresh } from './following-refresh.ts';
 import { useAuth } from './auth-context.tsx';
@@ -45,13 +49,18 @@ const requestsInFlight = new Map<string, ReturnType<typeof fetchFollowingUpdates
 
 function readLocalState(userId: string | null): StoredUpdates {
   try {
-    return JSON.parse(localStorage.getItem(getFollowingUpdatesStorageKey(userId)) || '{}');
+    const saved: StoredUpdates | null = JSON.parse(localStorage.getItem(getFollowingUpdatesStorageKey(userId)) || '{}');
+    if (!saved || typeof saved !== 'object') return {};
+    if (!Array.isArray(saved.seenIds)) delete saved.seenIds;
+    return saved;
   } catch {
     return {};
   }
 }
 
 function writeLocalState(userId: string, value: StoredUpdates) {
+  // Sign-out can clear this cache before React runs the provider's cleanup.
+  if (auth.currentUser?.uid !== userId) return;
   try {
     localStorage.setItem(getFollowingUpdatesStorageKey(userId), JSON.stringify(value));
   } catch {
@@ -75,21 +84,17 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
   }, []);
   const refreshTurns = useRef(followingRefreshTurns());
   const [seenIds, setSeenIds] = useState(new Set<string>());
-  // Mirrors `seenIds` synchronously — assigned at every `setSeenIds` call
-  // site in this file, in the same statement/microtask that produces the
-  // next value, never via an effect. That's what makes it safe to read as
-  // "the current set" from async callbacks (a `.then()`, a queued
-  // microtask): a ref written on an effect lag would still be stale at
-  // those points, but one written synchronously alongside every state
-  // update never is, since JS callbacks never interleave with each other.
   const seenIdsRef = useRef(seenIds);
+  const showSeenIds = useCallback((next: Set<string>) => {
+    seenIdsRef.current = next;
+    setSeenIds(next);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [failure, setFailure] = useState<ReturnType<typeof sourceFeedFailure> | null>(null);
   const error = failure?.error ?? null;
   const [meta, setMeta] = useState({ checkedEntities: 0, totalEntities: 0, failedEntities: 0 });
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
-  const initializedForUser = useRef<string | null>(null);
   const signature = useMemo(() => getFollowingSignature(followedEntities), [followedEntities]);
   // The account and follows a response must still belong to when it lands.
   const activeRequestRef = useRef({ userId, signature });
@@ -101,50 +106,144 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
     };
   }, [signature, userId]);
 
+  // The account owns seen marks. A change of follows only invalidates the papers.
+  const pendingSeenRef = useRef<Set<string> | null>(null);
+  const scheduleSeenPersist = useRef<(() => void) | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    const restoreTimeout = setTimeout(() => {
-      if (cancelled) return;
-      if (!userId) {
-        showItems([]);
-        const emptySeen = new Set<string>();
-        seenIdsRef.current = emptySeen;
-        setSeenIds(emptySeen);
-        initializedForUser.current = null;
+    pendingSeenRef.current = null;
+    const { seenIds: cached, pendingSeenCount = 0 } = userId ? readLocalState(userId) : {};
+    const local = compactSeenIds(cached);
+    const synced = Number.isSafeInteger(pendingSeenCount) && pendingSeenCount > 0
+      ? local.slice(0, -pendingSeenCount) : local;
+    seenIdsRef.current = new Set(local);
+    let state: 'idle' | 'reading' | 'ready' = 'idle';
+    const restore = setTimeout(() => {
+      setSeenIds(seenIdsRef.current);
+      if (userId && state === 'idle') sync();
+    }, 0);
+    if (!userId) return () => clearTimeout(restore);
+
+    const account = doc(db, 'users', userId, 'settings', 'followingUpdates');
+    const controller = new AbortController();
+    let savedThrough = synced.length;
+    let pending = synced.length < local.length;
+    let recovering = pending;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const acknowledge = (saved: Iterable<string>) => {
+      if (!recovering || controller.signal.aborted) return;
+      // Another tab can have queued more papers or signed out during the write.
+      const current = readLocalState(userId);
+      const confirmed = new Set(saved);
+      if (!current.pendingSeenCount || !current.seenIds?.slice(-current.pendingSeenCount).every(id => confirmed.has(id))) return;
+      recovering = false;
+      delete current.pendingSeenCount;
+      writeLocalState(userId, current);
+    };
+
+    function sync() {
+      if (state === 'reading' || auth.currentUser?.uid !== userId) return;
+      if (state === 'ready') {
+        if (!pending) return;
+        pending = false;
+        const through = seenIdsRef.current.size;
+        const seenIds = compactSeenIds([...seenIdsRef.current]);
+        void setDoc(account, { seenIds, updatedAt: serverTimestamp() }, { merge: true }).then(() => {
+          savedThrough = Math.max(savedThrough, through);
+          acknowledge(seenIds);
+        }).catch(error => {
+          if (controller.signal.aborted || through <= savedThrough) return;
+          pending = true;
+          // Avoid serializing the inbox a second time on successful writes.
+          if (!recovering) {
+            const current = readLocalState(userId);
+            if (current.seenIds?.at(-1) === seenIds.at(-1)) {
+              recovering = true;
+              writeLocalState(userId, { ...current, pendingSeenCount: Math.min(seenIds.length, through - savedThrough) });
+            }
+          }
+          console.warn('Could not save the updates state', error);
+        });
         return;
       }
 
+      // Even with merge enabled Firestore replaces the whole array. Only a
+      // server answer can tell us which other devices' marks to keep.
+      state = 'reading';
+      void patientRead(() => getDoc(account), {
+        signal: controller.signal,
+        label: 'following updates',
+        isAnswer: documentIsFromServer,
+      }).then(snapshot => {
+        if (controller.signal.aborted) return;
+        const remote = new Set(snapshot.exists() ? compactSeenIds(snapshot.data().seenIds) : []);
+        // Keep the server's order for shared IDs. A full local cache may
+        // already have dropped the oldest one to make room for a new mark.
+        const unsent = [...seenIdsRef.current].slice(synced.length);
+        if (remote.size) {
+          const localOnly = synced.filter(id => !remote.has(id));
+          savedThrough = localOnly.length + remote.size;
+          showSeenIds(new Set([...localOnly, ...remote, ...unsent]));
+        }
+        if (pending) {
+          pending = unsent.some(id => !remote.has(id));
+          if (!pending) acknowledge(remote);
+        }
+        state = 'ready';
+        sync();
+      }).catch(error => {
+        if (controller.signal.aborted) return;
+        state = 'idle';
+        console.warn('Could not sync the updates state', error);
+      });
+    }
+
+    const flush = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      const seenIds = compactSeenIds([...seenIdsRef.current]);
+      recovering ||= state !== 'ready';
+      writeLocalState(userId, {
+        ...readLocalState(userId), seenIds,
+        pendingSeenCount: recovering ? Math.min(seenIds.length, seenIdsRef.current.size - savedThrough) : undefined,
+      });
+      pending = true;
+      sync();
+    };
+    // Serializing the cached papers during a swipe interrupts the snap.
+    scheduleSeenPersist.current = () => { timer ??= setTimeout(flush, SEEN_PERSIST_DELAY_MS); };
+    const reconnect = () => { if (pending) sync(); };
+    const hide = () => { if (document.visibilityState === 'hidden') flush(); };
+    window.addEventListener('online', reconnect);
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', hide);
+      clearTimeout(restore);
+      pendingSeenRef.current = null;
+      scheduleSeenPersist.current = null;
+      controller.abort();
+      flush();
+    };
+  }, [showSeenIds, userId]);
+
+  useEffect(() => {
+    const restore = setTimeout(() => {
+      if (!userId) {
+        showItems([]);
+        return;
+      }
       const local = readLocalState(userId);
-      const restoredSeen = new Set(compactSeenIds(local.seenIds || []));
-      seenIdsRef.current = restoredSeen;
-      setSeenIds(restoredSeen);
       if (local.signature === signature && Array.isArray(local.items)) {
         showItems(local.items);
         setMeta(local.meta || { checkedEntities: 0, totalEntities: followedEntities.length, failedEntities: 0 });
         setLastUpdatedAt(local.savedAt || null);
       }
     }, 0);
-
-    if (!userId || initializedForUser.current === userId) {
-      return () => {
-        cancelled = true;
-        clearTimeout(restoreTimeout);
-      };
-    }
-    initializedForUser.current = userId;
-    getDoc(doc(db, 'users', userId, 'settings', 'followingUpdates'))
-      .then((snapshot) => {
-        if (cancelled || !snapshot.exists()) return;
-        const remoteSeen = compactSeenIds(snapshot.data().seenIds || []);
-        const merged = new Set([...seenIdsRef.current, ...remoteSeen]);
-        seenIdsRef.current = merged;
-        setSeenIds(merged);
-      })
-      .catch(loadError => console.warn('Could not sync the updates state', loadError));
-    return () => {
-      cancelled = true;
-      clearTimeout(restoreTimeout);
-    };
+    return () => clearTimeout(restore);
   }, [followedEntities.length, showItems, signature, userId]);
 
   // A delivery from the service, as each follow answers (see
@@ -250,120 +349,28 @@ export function FollowingUpdatesProvider({ children }: PropsWithChildren) {
     return () => clearTimeout(refreshTimeout);
   }, [followsLoading, signature, userId]);
 
-  const persistSeenIds = useCallback(async (nextSeenIds: string[]) => {
-    if (!userId) return;
-    const compact = compactSeenIds(nextSeenIds);
-    const local = readLocalState(userId);
-    writeLocalState(userId, { ...local, seenIds: compact });
-    try {
-      await setDoc(doc(db, 'users', userId, 'settings', 'followingUpdates'), {
-        seenIds: compact,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-    } catch (persistError) {
-      console.warn('Could not save the updates state', persistError);
-    }
-  }, [userId]);
-
-  // The persisted write, off the scroll path. `persistSeenIds` re-reads and
-  // re-serialises the whole local state — the items with their abstracts
-  // included — and it used to run in the same task as the card leaving the
-  // screen, which is the middle of the snap to the next one. It now waits
-  // for the reader to be still (SEEN_PERSIST_DELAY_MS) and always writes the
-  // freshest set, so a fling across several cards is one write, taken after
-  // the feed has come to rest. A tab hidden or closed inside that window
-  // flushes first, the way FeedContext flushes its own debounced writes.
-  const pendingSeenPersistRef = useRef<{ timer: ReturnType<typeof setTimeout> } | null>(null);
-  const flushSeenPersist = useCallback(() => {
-    const pending = pendingSeenPersistRef.current;
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    pendingSeenPersistRef.current = null;
-    void persistSeenIds([...seenIdsRef.current]);
-  }, [persistSeenIds]);
-  const scheduleSeenPersist = useCallback(() => {
-    if (pendingSeenPersistRef.current) return;
-    pendingSeenPersistRef.current = { timer: setTimeout(flushSeenPersist, SEEN_PERSIST_DELAY_MS) };
-  }, [flushSeenPersist]);
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') flushSeenPersist();
-    };
-    window.addEventListener('pagehide', flushSeenPersist);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      window.removeEventListener('pagehide', flushSeenPersist);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      flushSeenPersist();
-    };
-  }, [flushSeenPersist]);
-
-  // A fast scroll or a fling across several cards calls this once per card,
-  // and each call used to run its own JSON parse-plus-stringify of the whole
-  // seen list through `persistSeenIds`. Accumulating in this ref and flushing
-  // once per microtask coalesces however many cards were marked in the same
-  // tick into a single state update; the persisted write is scheduled from
-  // here and taken later, once the feed is still (`scheduleSeenPersist`).
-  // Nothing reads `seenIds` synchronously right after calling this: the
-  // one place that keys off it (the ranking effect in FollowingFeedPage) only
-  // recomputes when `items` itself changes, by design, so the microtask delay
-  // is invisible to it.
-  //
-  // The merge reads `seenIdsRef.current` rather than going through
-  // `setSeenIds`'s functional-updater form, and the persist is scheduled
-  // here, outside any updater. A functional updater is not a safe place for
-  // this: React Router v7 navigations run inside `startTransition`
-  // (app.tsx) under a `<Suspense>` boundary, so a transition render that
-  // suspends on a lazy chunk gets discarded and re-rendered — but the
-  // updater would already have run and already have fired the localStorage
-  // write and the unawaited Firestore `setDoc` for state that never
-  // committed. Worse, on a lane rebase the updater re-runs against an older
-  // `current` and can persist a *smaller* set; since `persistSeenIds` is
-  // async and `setDoc` is last-write-wins, that stale, shorter write can
-  // land after a fuller one and resurface already-seen cards. `seenIdsRef`
-  // avoids both failure modes because it is written synchronously, in the
-  // same statement that computes each next value, at every `setSeenIds`
-  // call site in this file (see its declaration above) — never mirrored via
-  // an effect, so it is never stale when this microtask reads it, and
-  // reading it here doesn't re-run on a discarded/rebased render the way an
-  // updater body would.
-  //
-  // The early return reads the ref too, not `seenIds` state, and that is
-  // what keeps this callback's identity stable across a session. With
-  // `seenIds` in the dependency list, every card marked seen minted a new
-  // `markSeen`; FollowingFeedPage folds it into the `source` it hands
-  // FeedContainer, whose per-card callbacks derive from `source`, so every
-  // mounted PaperCard lost its memo and re-rendered — and re-subscribed its
-  // IntersectionObserver — on the very frame the outgoing card crossed the
-  // half-way mark. Measured 2026-09-22 (production bundle, 23 cards, 4x CPU
-  // throttle): two full-feed renders per swipe, 100-135 ms each, inside the
-  // snap animation. The state update below still happens, once per batch;
-  // what no longer happens is the function changing under its consumers.
-  const pendingSeenRef = useRef<Set<string> | null>(null);
+  // Cards from one swipe share a batch. A late observer from a previous
+  // account must never add a paper to the new account's batch.
+  // Reading the set through a ref keeps this callback stable across swipes.
   const markSeen = useCallback((paper: string | Partial<Paper>) => {
+    if (activeRequestRef.current.userId !== userId) return;
     const key = typeof paper === 'string' ? paper : getFollowingUpdatePaperKey(paper);
     if (!key || seenIdsRef.current.has(key)) return;
-    if (!pendingSeenRef.current) {
-      pendingSeenRef.current = new Set<string>();
-      queueMicrotask(() => {
-        const pending = pendingSeenRef.current!;
-        pendingSeenRef.current = null;
-        const next = new Set(seenIdsRef.current);
-        let changed = false;
-        pending.forEach((pendingKey) => {
-          if (!next.has(pendingKey)) {
-            next.add(pendingKey);
-            changed = true;
-          }
-        });
-        if (!changed) return;
-        seenIdsRef.current = next;
-        setSeenIds(next);
-        scheduleSeenPersist();
-      });
+    if (pendingSeenRef.current) {
+      pendingSeenRef.current.add(key);
+      return;
     }
-    pendingSeenRef.current.add(key);
-  }, [scheduleSeenPersist]);
+    const pending = new Set([key]);
+    pendingSeenRef.current = pending;
+    queueMicrotask(() => {
+      if (pendingSeenRef.current !== pending) return;
+      pendingSeenRef.current = null;
+      const next = new Set([...seenIdsRef.current, ...pending]);
+      if (next.size === seenIdsRef.current.size) return;
+      showSeenIds(next);
+      scheduleSeenPersist.current?.();
+    });
+  }, [showSeenIds, userId]);
 
   // The cards of a follow just removed leave with it, before any refresh.
   const shownItems = useMemo(() => keepPapersOfFollows(items, followedEntities), [followedEntities, items]);
