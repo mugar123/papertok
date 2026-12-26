@@ -43,64 +43,62 @@ const STEP_PETRI: Partial<Record<string, ComponentProps<typeof Petri>['pose']>> 
 // Where the intro's skip lands: the question, not past it.
 const TOPICS_INDEX = STEPS.indexOf('topics');
 
-const COPY = {
-  en: {
-    progress: 'Progress',
-    stepOf: (n: number, total: number) => `Step ${n} of ${total}`,
-    back: 'Back',
-    skip: 'Skip the intro',
-    welcome: {
-      kicker: 'Welcome to PaperTok',
-      title: <>Scientific papers, <em>in one feed.</em></>,
-      lede: 'Like TikTok, but you come out smarter. New papers from your fields, in a feed that learns what you like.',
-      cta: 'Get started',
-      or: 'or',
-      signIn: 'I already have an account',
-      github: 'Continue with GitHub',
-      google: 'Continue with Google',
-    },
-    how: {
-      kicker: 'Hello',
-      title: 'You read science the way you scroll.',
-      beats: [
-        { title: 'One paper per screen', body: 'Title, authors and abstract. Swipe for the next one.' },
-        { title: 'Read its AI summary', body: 'With a free account, many have an AI summary.' },
-        { title: 'Your feed learns', body: 'What you like and save decides what you see.' },
-      ],
-      cta: 'Choose my topics',
-    },
-    topics: {
-      kicker: 'Your topics',
-      title: 'What are you into?',
-      lede: 'This builds your feed. You can change it later.',
-      areasLabel: 'Areas of interest',
-      cta: 'Continue',
-    },
-    subtopics: {
-      kicker: 'Fine-tune your feed',
-      title: 'Anything more specific?',
-      lede: 'The more specific, the more personal your feed.',
-      cta: 'Continue',
-    },
-    reading: {
-      kicker: 'Your reading, your way',
-      title: 'How deep do you want to go?',
-      lede: 'Choose the level your AI summaries start at. Start simple, or keep the scientific depth.',
-      cta: 'Continue',
-    },
-    inbox: {
-      kicker: 'Your inbox',
-      title: 'A little science in your inbox?',
-      lede: 'Once a week, the papers worth your time from the fields you follow, in one short email.',
-      cta: 'Continue',
-    },
-    university: {
-      kicker: 'Your university',
-      title: 'Do you read through a university library?',
-      lede: 'Papers behind a paywall often open through your library.',
-      cta: 'Create your account',
-      invalid: 'Enter a full university email, like name@university.edu.',
-    },
+const copy = {
+  progress: 'Progress',
+  stepOf: (n: number, total: number) => `Step ${n} of ${total}`,
+  back: 'Back',
+  skip: 'Skip the intro',
+  welcome: {
+    kicker: 'Welcome to PaperTok',
+    title: <>Scientific papers, <em>in one feed.</em></>,
+    lede: 'Like TikTok, but you come out smarter. New papers from your fields, in a feed that learns what you like.',
+    cta: 'Get started',
+    or: 'or',
+    signIn: 'I already have an account',
+    github: 'Continue with GitHub',
+    google: 'Continue with Google',
+  },
+  how: {
+    kicker: 'Hello',
+    title: 'You read science the way you scroll.',
+    beats: [
+      { title: 'One paper per screen', body: 'Title, authors and abstract. Swipe for the next one.' },
+      { title: 'Read its AI summary', body: 'With a free account, many have an AI summary.' },
+      { title: 'Your feed learns', body: 'What you like and save decides what you see.' },
+    ],
+    cta: 'Choose my topics',
+  },
+  topics: {
+    kicker: 'Your topics',
+    title: 'What are you into?',
+    lede: 'This builds your feed. You can change it later.',
+    areasLabel: 'Areas of interest',
+    cta: 'Continue',
+  },
+  subtopics: {
+    kicker: 'Fine-tune your feed',
+    title: 'Anything more specific?',
+    lede: 'The more specific, the more personal your feed.',
+    cta: 'Continue',
+  },
+  reading: {
+    kicker: 'Your reading, your way',
+    title: 'How deep do you want to go?',
+    lede: 'Choose the level your AI summaries start at. Start simple, or keep the scientific depth.',
+    cta: 'Continue',
+  },
+  inbox: {
+    kicker: 'Your inbox',
+    title: 'A little science in your inbox?',
+    lede: 'Once a week, the papers worth your time from the fields you follow, in one short email.',
+    cta: 'Continue',
+  },
+  university: {
+    kicker: 'Your university',
+    title: 'Do you read through a university library?',
+    lede: 'Papers behind a paywall often open through your library.',
+    cta: 'Create your account',
+    invalid: 'Enter a full university email, like name@university.edu.',
   },
 };
 
@@ -173,7 +171,6 @@ function LearnDemo() {
 const BEAT_DEMOS = [SwipeDemo, SummaryDemo, LearnDemo];
 
 export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
-  const copy = COPY.en;
   const { stepIndex, direction, still, goTo } = useWelcomeStep(STEPS.length);
   const [readingLevel, setReadingLevel] = useState<ReadingLevel>('university');
   // Opt-in: off until the visitor turns it on.

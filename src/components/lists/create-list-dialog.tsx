@@ -48,35 +48,33 @@ import {
 import { LIST_COLORS, randomListColorId, resolveListColorId } from '../../utils/list-colors.ts';
 import './create-list-dialog.css';
 
-const COPY = {
-  en: {
-    title: 'New list',
-    editTitle: 'Edit list',
-    close: 'Close',
-    nameLabel: 'Name',
-    namePlaceholder: 'e.g. Thesis reading',
-    iconLabel: 'Icon',
-    colorLabel: 'Colour',
-    visibilityLabel: 'Visibility',
-    private: 'Private',
-    public: 'Public',
-    create: 'Create',
-    creating: 'Creating...',
-    save: 'Save',
-    saving: 'Saving...',
-    cancel: 'Cancel',
-    error: 'It could not be created. Try again.',
-    editError: 'It could not be saved. Try again.',
-    colors: {
-      ochre: 'Ochre',
-      olive: 'Olive',
-      green: 'Green',
-      teal: 'Teal',
-      blue: 'Blue',
-      indigo: 'Indigo',
-      violet: 'Violet',
-      crimson: 'Crimson',
-    },
+const copy = {
+  title: 'New list',
+  editTitle: 'Edit list',
+  close: 'Close',
+  nameLabel: 'Name',
+  namePlaceholder: 'e.g. Thesis reading',
+  iconLabel: 'Icon',
+  colorLabel: 'Colour',
+  visibilityLabel: 'Visibility',
+  private: 'Private',
+  public: 'Public',
+  create: 'Create',
+  creating: 'Creating...',
+  save: 'Save',
+  saving: 'Saving...',
+  cancel: 'Cancel',
+  error: 'It could not be created. Try again.',
+  editError: 'It could not be saved. Try again.',
+  colors: {
+    ochre: 'Ochre',
+    olive: 'Olive',
+    green: 'Green',
+    teal: 'Teal',
+    blue: 'Blue',
+    indigo: 'Indigo',
+    violet: 'Violet',
+    crimson: 'Crimson',
   },
 };
 
@@ -156,8 +154,6 @@ export default function CreateListDialog({
     });
     return () => { if (isDesktop()) inFlight.current = null; };
   }, [open, editing, listName, listIcon, listColor]);
-
-  const copy = COPY.en;
 
   /**
    * Every close path lands here, so none of them can abandon a write midway.
