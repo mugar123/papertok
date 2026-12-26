@@ -82,8 +82,6 @@ export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout
 
 /**
  * Validates and extracts a clean ORCID ID from a string or URL.
- * @param {string} input 
- * @returns {string|null} Clean ORCID or null if invalid
  */
 export function extractOrcid(input: string): string|null {
   if (!input) return null;
@@ -93,8 +91,6 @@ export function extractOrcid(input: string): string|null {
 
 /**
  * Fetch full ORCID record (biography, employments, education, works)
- * @param {string} orcidId 
- * @returns {Promise<Object|null>}
  */
 export async function getOrcidRecord(orcidId: string): Promise<OrcidRecord | null> {
   const cleanOrcid = extractOrcid(orcidId);
