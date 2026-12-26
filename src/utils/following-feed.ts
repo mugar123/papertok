@@ -70,11 +70,6 @@ export function getFollowingFeedRelevanceScore(paper: Partial<Paper> = {}, seenI
  * blocks returned by each followed entity. A soft repetition penalty mixes
  * similarly relevant sources, while a hard cap prevents three consecutive
  * papers from the same follow whenever another source is available.
- *
- * @param {Array} items - deduplicated papers from FollowingUpdatesContext
- * @param {Set<string>} seenIds - keys already seen by this user
- * @param {{now?: number, maxConsecutivePerFollow?: number}} options
- * @returns {Array}
  */
 export function orderFollowingFeedPapers<T extends Partial<Paper>>(items: T[] = [], seenIds: Iterable<string> = new Set(), options: { now?: number; maxConsecutivePerFollow?: number } = {}) {
   const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
@@ -191,8 +186,6 @@ export function retryFollowingFeed({ followsError, retryFollows, refresh }: { fo
  * items resume in the same order; items a refresh replaced meanwhile keep the
  * places they had (`mergeOrderedPapers`), with what is new appended. A fresh
  * ranking happens once, the first time in a session there is anything to rank.
- *
- * @param {{ items: Array|null, ordered: Array }} previous  what the page left last time
  */
 export function resumeOrderedPapers<T extends Partial<Paper>>(previous: { items?: T[] | null; ordered?: T[]; orderKeys?: string[] } | null, items: T[] = [], seenIds: Iterable<string> = new Set()) {
   if (previous?.items === items && Array.isArray(previous?.ordered)) return previous.ordered;
