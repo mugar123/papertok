@@ -10,6 +10,7 @@ export interface HuggingFaceRecord extends HuggingFaceResources {
   authors?: Array<string | { name?: string; user?: string }>;
 }
 
+import { providerResourceUrl } from '../utils/external-url.ts';
 import { PaperBuilder } from './paper-builder.ts';
 
 // Hugging Face's papers and linked resources as the app's, for the browser and
@@ -19,17 +20,8 @@ export function cleanText(value: unknown) {
   return String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function safeUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) ? url.toString() : '';
-  } catch {
-    return '';
-  }
-}
-
 function resource(kind: string, id: string, title: string, url: string, metadata: Pick<PaperResearchResource, 'downloads' | 'likes'> = {}): PaperResearchResource | null {
-  const safeResourceUrl = safeUrl(url);
+  const safeResourceUrl = providerResourceUrl(url);
   if (!id || !safeResourceUrl) return null;
   return { kind, id: `${kind}:${id}`, title: cleanText(title || id), url: safeResourceUrl, ...metadata };
 }

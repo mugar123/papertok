@@ -16,6 +16,19 @@ function isHostOrSubdomain(hostname: string, allowedHost: string) {
   return hostname === allowedHost || hostname.endsWith(`.${allowedHost}`);
 }
 
+// Keep the provider's scheme. Guessing HTTPS for a PDF can put a broken
+// download ahead of the DOI page. The opener still requires safeExternalUrl.
+export function providerResourceUrl(value: string | undefined, base?: string) {
+  if (!value) return '';
+  try {
+    const url = new URL(value, base);
+    if (url.username || url.password) return '';
+    return ['http:', 'https:'].includes(url.protocol) ? url.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function safeExternalUrl(value: unknown) {
   if (!value) return '';
   try {

@@ -15,7 +15,7 @@ interface CoreWork {
   id?: string | number; title?: string; doi?: string; publishedDate?: string; acceptedDate?: string; depositedDate?: string;
   downloadUrl?: string; links?: Array<{ type?: string; url?: string }>; fieldOfStudy?: string; documentType?: string;
   arxivId?: string; abstract?: string; authors?: ProviderAuthor[]; yearPublished?: number | string; publisher?: string;
-  journals?: Array<{ title?: string }>; citationCount?: number;
+  journals?: Array<{ title?: string }>; citationCount?: number | null;
 }
 interface OstiRecord {
   osti_id?: string | number; title?: string; doi?: string; links?: Array<{ rel?: string; href?: string }>;
@@ -32,7 +32,7 @@ interface NasaRecord {
 interface AdsRecord {
   bibcode?: string; title?: string | string[]; doi?: string | string[]; identifier?: string | string[];
   property?: string[]; keyword?: string | string[]; arxiv_class?: string | string[];
-  doctype?: string; esources?: string[]; citation_count?: number | string; pubdate?: string; year?: number | string;
+  doctype?: string; esources?: string[]; citation_count?: number | string | null; pubdate?: string; year?: number | string;
   abstract?: string; author?: string[]; pub?: string; reference_count?: number; reference?: unknown[]; has_data?: boolean; data?: unknown[];
 }
 interface InspireRecord {
@@ -41,16 +41,18 @@ interface InspireRecord {
   document_type?: string[]; publication_info?: Array<{ journal_title?: string; year?: number | string }>;
   documents?: Array<{ key?: string; url?: string }>; keywords?: Array<string | { value?: string }>;
   inspire_categories?: Array<string | { term?: string }>; primary_arxiv_category?: string[] | { value?: string };
-  citation_count?: number | string; earliest_date?: string; imprints?: Array<{ date?: string }>;
+  citation_count?: number | string | null; earliest_date?: string; imprints?: Array<{ date?: string }>;
   abstracts?: Array<{ value?: string }>; authors?: Array<{ full_name?: string; raw_name?: string }>; reference_count?: number; references?: unknown[];
 }
 interface PhysicsResponse { _papertok?: { source?: string }; response?: { docs?: AdsRecord[] }; hits?: { hits?: InspireRecord[] }; }
 
+import { providerCitationCount } from '../models/paper.ts';
 import { CATEGORIES } from '../data/category-taxonomy.ts';
 import { PaperBuilder } from './paper-builder.ts';
 import { isTechnicalClassification } from '../utils/scientific-classification.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
-import { mapHuggingFacePaper } from './hugging-face-records.ts';
+import { providerResourceUrl } from '../utils/external-url.ts';
+import { cleanText as normalizeText, mapHuggingFacePaper } from './hugging-face-records.ts';
 import { mapEuropePmcRecord } from '../utils/europe-pmc-record.ts';
 import { isAfterToday, isProtocolBookSeries } from '../utils/medline-record.ts';
 import { normalizeScientificMarkup } from '../utils/latex.ts';
@@ -140,21 +142,8 @@ function isPhysicsCategory(categoryId: string) {
   return /^(?:astro-ph(?:\.|$)|cond-mat(?:\.|$)|gr-qc$|hep-|math-ph$|nucl-|physics\.|quant-ph$|nlin\.)/i.test(categoryId);
 }
 
-function normalizeText(value: unknown) {
-  return String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
 function normalizeDoi(value: unknown) {
   return String(value || '').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').toLowerCase();
-}
-
-function safeUrl(value: string | undefined) {
-  try {
-    const url = new URL(value!);
-    return ['http:', 'https:'].includes(url.protocol) ? url.toString() : '';
-  } catch {
-    return '';
-  }
 }
 
 function safeYear(value: string | null | undefined) {
@@ -288,8 +277,8 @@ export function mapCoreWork(raw: CoreWork, requestedCategories: string[] = []): 
   if (!raw?.id || !raw?.title) return null;
   const doi = normalizeDoi(raw.doi);
   const published = raw.publishedDate || raw.acceptedDate || raw.depositedDate || '';
-  const downloadUrl = safeUrl(raw.downloadUrl);
-  const displayUrl = safeUrl((raw.links || []).find(link => link?.type === 'display')?.url);
+  const downloadUrl = providerResourceUrl(raw.downloadUrl);
+  const displayUrl = providerResourceUrl((raw.links || []).find(link => link?.type === 'display')?.url);
   const providerTerms = [raw.fieldOfStudy, raw.documentType].map(normalizeText).filter(Boolean);
   const paper = PaperBuilder.create({
     id: `core:${raw.id}`,
@@ -308,7 +297,7 @@ export function mapCoreWork(raw: CoreWork, requestedCategories: string[] = []): 
     openAccess: Boolean(downloadUrl),
     pdfUrl: downloadUrl || undefined,
     landingPageUrl: displayUrl || (doi ? `https://doi.org/${doi}` : ''),
-    citationCount: Number(raw.citationCount) || 0,
+    citationCount: providerCitationCount(raw.citationCount),
     concepts: providerTerms.map((term, index) => ({ id: `core:${raw.id}:${index}`, display_name: term, level: 2 })),
     categories: providerTerms,
     keywords: providerTerms,
@@ -320,8 +309,8 @@ export function mapCoreWork(raw: CoreWork, requestedCategories: string[] = []): 
 export function mapOstiRecord(raw: OstiRecord, requestedCategories: string[] = []): Paper | null {
   if (!raw?.osti_id || !raw?.title) return null;
   const doi = normalizeDoi(raw.doi);
-  const fullTextUrl = safeUrl((raw.links || []).find(link => link?.rel === 'fulltext')?.href);
-  const landingPageUrl = safeUrl((raw.links || []).find(link => link?.rel === 'citation')?.href);
+  const fullTextUrl = providerResourceUrl((raw.links || []).find(link => link?.rel === 'fulltext')?.href);
+  const landingPageUrl = providerResourceUrl((raw.links || []).find(link => link?.rel === 'citation')?.href);
   const subjects = (raw.subjects || []).map(normalizeText).filter(Boolean);
   const paper = PaperBuilder.create({
     id: `osti:${raw.osti_id}`,
@@ -352,8 +341,7 @@ export function mapNasaRecord(raw: NasaRecord, requestedCategories: string[] = [
   if (!raw?.id || !raw?.title) return null;
   const published = raw.publications?.[0]?.publicationDate || raw.distributionDate || raw.submittedDate || '';
   const download = (raw.downloads || []).find(item => item?.links?.pdf || item?.mimetype === 'application/pdf');
-  const pdfPath = download?.links?.pdf || download?.links?.original || '';
-  const pdfUrl = pdfPath ? safeUrl(new URL(pdfPath, 'https://ntrs.nasa.gov').toString()) : '';
+  const pdfUrl = providerResourceUrl(download?.links?.pdf || download?.links?.original, 'https://ntrs.nasa.gov');
   const terms = [...new Set([...(raw.subjectCategories || []), ...(raw.keywords || [])].map(normalizeText).filter(Boolean))];
   const paper = PaperBuilder.create({
     id: `nasa:${raw.id}`,
@@ -420,7 +408,6 @@ export function mapAdsPaper(raw: AdsRecord, requestedCategories: string[] = []):
   const openAccess = Boolean(arxivId)
     || properties.some(value => value.includes('OPENACCESS'))
     || (raw.esources || []).some(value => /eprint_pdf|openaccess/i.test(value));
-  const citationCount = Number(raw.citation_count);
   // ADS writes an unknown day or month as 00 (2018-03-00), which no date
   // parser reads; the month or year it names stays, read as its first day.
   const published = normalizeText(raw.pubdate).replace(/(?:-00)+$/, '') || (Number(raw.year) ? `${Number(raw.year)}-01-01` : '');
@@ -443,8 +430,7 @@ export function mapAdsPaper(raw: AdsRecord, requestedCategories: string[] = []):
     openAccess,
     pdfUrl: arxivId ? `https://arxiv.org/pdf/${arxivId}` : undefined,
     landingPageUrl: `https://ui.adsabs.harvard.edu/abs/${encodeURIComponent(bibcode)}/abstract`,
-    citationCount: Number.isFinite(citationCount) ? citationCount : 0,
-    citationCountKnown: Number.isFinite(citationCount),
+    citationCount: providerCitationCount(raw.citation_count),
     referenceCount: Number(raw.reference_count) || (Array.isArray(raw.reference) ? raw.reference.length : 0),
     concepts: terms.map((term, index) => ({ id: `ads:${bibcode}:term:${index}`, display_name: term, level: 2 })),
     primaryCategory: arxivCategories[0],
@@ -469,7 +455,7 @@ export function mapInspirePaper(hit: InspireRecord, requestedCategories: string[
   const journal = normalizeText(raw.publication_info?.[0]?.journal_title);
   const isPublished = Boolean(journal || doi) && !documentTypes.includes('thesis');
   const documents = Array.isArray(raw.documents) ? raw.documents : [];
-  const pdfUrl = safeUrl(documents.find(document => /pdf/i.test(document?.key || document?.url || ''))?.url);
+  const pdfUrl = providerResourceUrl(documents.find(document => /pdf/i.test(document?.key || document?.url || ''))?.url);
   // INSPIRE names the arXiv primary outright; it files the paper and leads the terms.
   const [primaryArxivCategory = ''] = (Array.isArray(raw.primary_arxiv_category)
     ? raw.primary_arxiv_category
@@ -479,7 +465,6 @@ export function mapInspirePaper(hit: InspireRecord, requestedCategories: string[
     ...(raw.keywords || []).map(keyword => (keyword as { value?: string })?.value || keyword),
     ...(raw.inspire_categories || []).map(category => (category as { term?: string })?.term || category),
   ].map(normalizeText).filter(Boolean))].slice(0, 12);
-  const citationCount = Number(raw.citation_count);
   const published = normalizeText(raw.earliest_date || raw.imprints?.[0]?.date || raw.publication_info?.[0]?.year);
   const paper = PaperBuilder.create({
     id: `inspire:${controlNumber}`,
@@ -500,8 +485,7 @@ export function mapInspirePaper(hit: InspireRecord, requestedCategories: string[
     openAccess: Boolean(pdfUrl || arxivId),
     pdfUrl: pdfUrl || (arxivId ? `https://arxiv.org/pdf/${arxivId}` : undefined),
     landingPageUrl: `https://inspirehep.net/literature/${encodeURIComponent(controlNumber)}`,
-    citationCount: Number.isFinite(citationCount) ? citationCount : 0,
-    citationCountKnown: Number.isFinite(citationCount),
+    citationCount: providerCitationCount(raw.citation_count),
     referenceCount: Number(raw.reference_count) || (Array.isArray(raw.references) ? raw.references.length : 0),
     concepts: terms.map((term, index) => ({ id: `inspire:${controlNumber}:term:${index}`, display_name: term, level: 2 })),
     primaryCategory: primaryArxivCategory,
