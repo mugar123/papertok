@@ -1,6 +1,6 @@
 import type { Paper, PaperAuthor } from '../models/paper.ts';
 import type { OpenAlexAuthor, OpenAlexWork } from './adapters/open-alex-types.ts';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mapCrossrefInstitutionWork } from './crossref-institution-service.ts';
 import { mapEuropePmcResult, mergeEuropePmcEnrichment } from './europe-pmc-records.ts';
@@ -974,6 +974,12 @@ function openAlexFilterKeeps(filter: string, work: OpenAlexWork) {
   });
 }
 
+function stubOpenAlexFetch(t: TestContext, fetchImpl: typeof fetch) {
+  const previous = openAlexClient.fetchImpl;
+  t.after(() => { openAlexClient.fetchImpl = previous; });
+  openAlexClient.fetchImpl = fetchImpl;
+}
+
 // OpenAlex's works endpoint over one author's works, in the order the query
 // sorts them: the count and the pages are of the works the filter keeps.
 function stubAuthorWorks(works: OpenAlexWork[]) {
@@ -1046,23 +1052,18 @@ test('"Peer-reviewed only" asks OpenAlex to leave out reports and listed series,
   );
 });
 
-test('an author whose most cited works are FEDS papers gets reviewed rows on the first "Peer-reviewed only" page', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('an author whose most cited works are FEDS papers gets reviewed rows on the first "Peer-reviewed only" page', async t => {
   const works = [
     ...Array.from({ length: 30 }, (_, n) => authorWork(n, FEDS)),
     ...Array.from({ length: 30 }, (_, n) => authorWork(30 + n, JOURNAL)),
   ];
-  openAlexClient.fetchImpl = stubAuthorWorks(works);
-  try {
-    const { papers, total } = await getWorksByEntity('author', 'A7000000006', 'cited_by_count:desc', 1, '', reviewedOnly, 'Ana Economist');
-    const rows = explorerRows(papers);
+  stubOpenAlexFetch(t, stubAuthorWorks(works));
+  const { papers, total } = await getWorksByEntity('author', 'A7000000006', 'cited_by_count:desc', 1, '', reviewedOnly, 'Ana Economist');
+  const rows = explorerRows(papers);
 
-    assert.equal(total, 30);
-    assert.equal(rows.length, 30);
-    assert.ok(rows.every(paper => paper.journal === 'Journal of Labor Economics'));
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  assert.equal(total, 30);
+  assert.equal(rows.length, 30);
+  assert.ok(rows.every(paper => paper.journal === 'Journal of Labor Economics'));
 });
 
 test('the enrichment carries the authors with their OpenAlex ids', () => {
@@ -1212,25 +1213,20 @@ test('the mapped authorships are capped, in authorship order', () => {
   assert.ok(JSON.stringify(mapped!.enrichment).length < 20_000, 'and the entry stays far under the persistent cap');
 });
 
-test('the enrichment request asks OpenAlex for the authorships and not the reference count', async () => {
+test('the enrichment request asks OpenAlex for the authorships and not the reference count', async t => {
   // Without this field the ids never reach the browser at all, and the card
   // has to send the reader through the name door. OpenAlex refuses subfield
   // selection (`authorships.author.id` answers 400), so it is all or nothing.
-  const realFetch = openAlexClient.fetchImpl;
   const urls: string[] = [];
-  openAlexClient.fetchImpl = async (url) => {
+  stubOpenAlexFetch(t, async (url) => {
     urls.push(String(url));
     return Response.json({ results: [] });
-  };
-  try {
-    await enrichPapersBatch(['W7000000003']);
-    assert.equal(urls.length, 1);
-    const fields = new URL(urls[0]).searchParams.get('select')!.split(',');
-    assert.ok(fields.includes('authorships'), urls[0]);
-    assert.equal(fields.includes('referenced_works_count'), false, urls[0]);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  });
+  await enrichPapersBatch(['W7000000003']);
+  assert.equal(urls.length, 1);
+  const fields = new URL(urls[0]).searchParams.get('select')!.split(',');
+  assert.ok(fields.includes('authorships'), urls[0]);
+  assert.equal(fields.includes('referenced_works_count'), false, urls[0]);
 });
 
 // The reader's lookup asks for the whole work, which carries OpenAlex's
@@ -1275,57 +1271,46 @@ test('a work fetched by arXiv id gives a paper and a cached enrichment without t
 // eight areas and nothing for the other four, while its rows are labelled by
 // their topic's field. Asked for Medicine, an entity page now asks OpenAlex for
 // the fields that label a row as Medicine.
-test('an entity page filtered by area asks OpenAlex for the fields that label that area', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('an entity page filtered by area asks OpenAlex for the fields that label that area', async t => {
   const urls: string[] = [];
-  openAlexClient.fetchImpl = async (url) => {
+  stubOpenAlexFetch(t, async (url) => {
     urls.push(decodeURIComponent(String(url)));
     return new Response(JSON.stringify({ meta: { count: 0 }, results: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-  try {
-    await getWorksByEntity('author', 'A123', 'cited_by_count:desc', 1, '', { category: 'med' }, 'Ada Lovelace');
-    const works = urls.find(url => url.includes('/works?'));
-    assert.ok(works, `asked for works, got ${urls.join(' ')}`);
-    assert.match(works, /filter=author\.id:A123,primary_topic\.field\.id:24\|27\|28\|29\|30\|35\|36(&|$)/);
-    assert.doesNotMatch(works, /concepts\.id/);
+  });
+  await getWorksByEntity('author', 'A123', 'cited_by_count:desc', 1, '', { category: 'med' }, 'Ada Lovelace');
+  const works = urls.find(url => url.includes('/works?'));
+  assert.ok(works, `asked for works, got ${urls.join(' ')}`);
+  assert.match(works, /filter=author\.id:A123,primary_topic\.field\.id:24\|27\|28\|29\|30\|35\|36(&|$)/);
+  assert.doesNotMatch(works, /concepts\.id/);
 
-    // Computer Science leaves out the subfields that label a row as AI.
-    urls.length = 0;
-    await getWorksByEntity('author', 'A123', 'cited_by_count:desc', 1, '', { category: 'cs' }, 'Ada Lovelace');
-    assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A123,primary_topic\.field\.id:17,primary_topic\.subfield\.id:!1702,primary_topic\.subfield\.id:!1707(&|$)/);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  // Computer Science leaves out the subfields that label a row as AI.
+  urls.length = 0;
+  await getWorksByEntity('author', 'A123', 'cited_by_count:desc', 1, '', { category: 'cs' }, 'Ada Lovelace');
+  assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A123,primary_topic\.field\.id:17,primary_topic\.subfield\.id:!1702,primary_topic\.subfield\.id:!1707(&|$)/);
 });
 
 // The Mac app's "Papers per year" chart filters an author's list to one bar,
 // which counts the works OpenAlex gives that publication year.
-test('an author page filtered to one year asks OpenAlex for the works published that year', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('an author page filtered to one year asks OpenAlex for the works published that year', async t => {
   const urls: string[] = [];
-  openAlexClient.fetchImpl = async (url) => {
+  stubOpenAlexFetch(t, async (url) => {
     urls.push(decodeURIComponent(String(url)));
     return new Response(JSON.stringify({ meta: { count: 0 }, results: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-  try {
-    await getWorksByEntity('author', 'A7000000991', 'cited_by_count:desc', 1, '', { year: 2024 }, 'Ada Lovelace');
-    assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A7000000991,publication_year:2024(&|$)/);
+  });
+  await getWorksByEntity('author', 'A7000000991', 'cited_by_count:desc', 1, '', { year: 2024 }, 'Ada Lovelace');
+  assert.match(urls.find(url => url.includes('/works?'))!, /filter=author\.id:A7000000991,publication_year:2024(&|$)/);
 
-    urls.length = 0;
-    await getWorksByEntity('author', 'A7000000992', 'cited_by_count:desc', 1, '', { year: null }, 'Ada Lovelace');
-    assert.doesNotMatch(new URL(urls.find(url => url.includes('/works?'))!).searchParams.get('filter')!, /publication_year/);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  urls.length = 0;
+  await getWorksByEntity('author', 'A7000000992', 'cited_by_count:desc', 1, '', { year: null }, 'Ada Lovelace');
+  assert.doesNotMatch(new URL(urls.find(url => url.includes('/works?'))!).searchParams.get('filter')!, /publication_year/);
 });
 
-test('a DOI-keyed id is fetched by DOI and comes back under that key', async () => {
+test('a DOI-keyed id is fetched by DOI and comes back under that key', async t => {
   // Overriding the singleton's fetchImpl rather than globalThis.fetch: the
   // client binds its own at construction, so a global stub never reaches it
   // and the test would go to the real network and pass for the wrong reason.
-  const realFetch = openAlexClient.fetchImpl;
   const urls: string[] = [];
-  openAlexClient.fetchImpl = async (url) => {
+  stubOpenAlexFetch(t, async (url) => {
     urls.push(String(url));
     return new Response(JSON.stringify({
       results: [{
@@ -1335,19 +1320,14 @@ test('a DOI-keyed id is fetched by DOI and comes back under that key', async () 
         authorships: [{ author: { id: 'https://openalex.org/A7', display_name: 'Ada Lovelace' } }],
       }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-
-  try {
-    const result = await enrichPapersBatch(['doi:10.1142/s0218271826500495']);
-    // The client percent-encodes the query on its way out, so the check is
-    // against the decoded URL rather than the literal one.
-    const asked = urls.map(url => decodeURIComponent(url));
-    assert.ok(asked.some(url => url.includes('filter=doi:10.1142/s0218271826500495')), `asked by DOI, got ${asked.join(' ')}`);
-    assert.ok(result['doi:10.1142/s0218271826500495'], 'keyed by the id the feed will look it up with');
-    assert.equal((result['doi:10.1142/s0218271826500495'].authors![0] as PaperAuthor).id, 'https://openalex.org/A7');
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  });
+  const result = await enrichPapersBatch(['doi:10.1142/s0218271826500495']);
+  // The client percent-encodes the query on its way out, so the check is
+  // against the decoded URL rather than the literal one.
+  const asked = urls.map(url => decodeURIComponent(url));
+  assert.ok(asked.some(url => url.includes('filter=doi:10.1142/s0218271826500495')), `asked by DOI, got ${asked.join(' ')}`);
+  assert.ok(result['doi:10.1142/s0218271826500495'], 'keyed by the id the feed will look it up with');
+  assert.equal((result['doi:10.1142/s0218271826500495'].authors![0] as PaperAuthor).id, 'https://openalex.org/A7');
 });
 
 // A helper for the two tests below: they both need to know WHEN each request
@@ -1367,11 +1347,10 @@ function recordingFetch(handlers: [string, () => Response | Promise<Response>][]
   };
 }
 
-test('the name search does not wait for the work lookup to fail', async () => {
+test('the name search does not wait for the work lookup to fail', async t => {
   // The paper OpenAlex has not indexed is the majority case -- 51 of 56 slow
   // links on a measured feed page -- and there the work lookup can only 404.
   // Running the name search behind it made three round trips out of one.
-  const realFetch = openAlexClient.fetchImpl;
   let releaseWork!: () => void;
   const workHeld = new Promise<void>((resolve) => { releaseWork = resolve; });
   const { urls, impl } = recordingFetch([
@@ -1380,33 +1359,27 @@ test('the name search does not wait for the work lookup to fail', async () => {
       results: [{ id: 'https://openalex.org/A5139858328', display_name: 'Romain Grane', works_count: 1, summary_stats: { h_index: 0 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
+  stubOpenAlexFetch(t, impl);
+  const pending = getAuthorProfileExact('Romain Grane', '2609.05134');
+  // Long enough for anything the call fires up front to have been issued.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(
+    urls.some(url => url.includes('authors?search=')),
+    `the name search was still waiting on the work: ${urls.join(' ')}`,
+  );
 
-  try {
-    const pending = getAuthorProfileExact('Romain Grane', '2609.05134');
-    // Long enough for anything the call fires up front to have been issued.
-    await new Promise(resolve => setTimeout(resolve, 50));
-    assert.ok(
-      urls.some(url => url.includes('authors?search=')),
-      `the name search was still waiting on the work: ${urls.join(' ')}`,
-    );
-
-    releaseWork();
-    const profile = await pending;
-    assert.equal(profile!.id, 'https://openalex.org/A5139858328');
-    assert.ok(
-      !urls.some(url => url.includes('works?filter=doi:')),
-      'the standby DOI query is gone: measured 2026-09-07, it rescued 0 of 8 and was strictly worse in 2',
-    );
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  releaseWork();
+  const profile = await pending;
+  assert.equal(profile!.id, 'https://openalex.org/A5139858328');
+  assert.ok(
+    !urls.some(url => url.includes('works?filter=doi:')),
+    'the standby DOI query is gone: measured 2026-09-07, it rescued 0 of 8 and was strictly worse in 2',
+  );
 });
 
-test('the authorship match still beats the name search when the work is there', async () => {
+test('the authorship match still beats the name search when the work is there', async t => {
   // "A. M. Gavrilik" is three different entities in OpenAlex, so the exact
   // identity has to win whenever the paper can supply one.
-  const realFetch = openAlexClient.fetchImpl;
   const { urls, impl } = recordingFetch([
     ['works/doi:', () => new Response(JSON.stringify({
       id: 'https://openalex.org/W1',
@@ -1419,16 +1392,11 @@ test('the authorship match still beats the name search when the work is there', 
       results: [{ id: 'https://openalex.org/A5087022088', display_name: 'A M Gavrilik', works_count: 1, summary_stats: { h_index: 0 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-
-  try {
-    const profile = await getAuthorProfileExact('A. M. Gavrilik', '2309.03290');
-    assert.equal(profile!.id, 'https://openalex.org/A5008807080');
-    assert.equal(profile!.h_index, 15);
-    assert.ok(!urls.some(url => url.includes('works?filter=doi:')), 'still no standby query');
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('A. M. Gavrilik', '2309.03290');
+  assert.equal(profile!.id, 'https://openalex.org/A5008807080');
+  assert.equal(profile!.h_index, 15);
+  assert.ok(!urls.some(url => url.includes('works?filter=doi:')), 'still no standby query');
 });
 
 /**
@@ -1439,8 +1407,7 @@ test('the authorship match still beats the name search when the work is there', 
  * "Nicolás Cuello" — which is the one more likely to miss. Both spellings are
  * tried again: the card's first (it was already out), OpenAlex's if that misses.
  */
-test('an authorship without an id falls back to a search from the spelling the work used', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('an authorship without an id falls back to a search from the spelling the work used', async t => {
   const { urls, impl } = recordingFetch([
     ['works/doi:', () => new Response(JSON.stringify({
       id: 'https://openalex.org/W1',
@@ -1452,14 +1419,10 @@ test('an authorship without an id falls back to a search from the spelling the w
       results: [{ id: 'https://openalex.org/A5', display_name: 'Nicolás Cuello', works_count: 12, summary_stats: { h_index: 4 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('N. Cuello', '2310.04521');
-    assert.equal(profile!.id, 'https://openalex.org/A5', 'found from the spelling the work used');
-    assert.ok(urls.some((url) => url.includes('authors?search=Nicol')), 'the second search ran');
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('N. Cuello', '2310.04521');
+  assert.equal(profile!.id, 'https://openalex.org/A5', 'found from the spelling the work used');
+  assert.ok(urls.some((url) => url.includes('authors?search=Nicol')), 'the second search ran');
 });
 
 // A PubMed card's author used to reach this with the paper's `pmid:` id as an
@@ -1467,8 +1430,7 @@ test('an authorship without an id falls back to a search from the spelling the w
 // and the name search behind it opened "Po-Wn Li" (1 work) for "Li WN". The
 // paper is on OpenAlex under its PMID, and it says who wrote it: Wan-Ning Li,
 // A5075361382 (audit 2026-09-23, issue 4).
-test('a PubMed paper is looked up by its PMID, and the author it names is the verified one', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a PubMed paper is looked up by its PMID, and the author it names is the verified one', async t => {
   const { urls, impl } = recordingFetch([
     ['works/pmid:42774036', () => new Response(JSON.stringify({
       id: 'https://openalex.org/W7211952859',
@@ -1484,19 +1446,14 @@ test('a PubMed paper is looked up by its PMID, and the author it names is the ve
       results: [{ id: 'https://openalex.org/A5050248117', display_name: 'Po-Wn Li', works_count: 1, summary_stats: { h_index: 0 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('Li WN', 'pmid:42774036');
-    assert.equal(profile!.id, 'https://openalex.org/A5075361382');
-    assert.equal(profile!.verified, true);
-    assert.ok(!urls.some(url => url.includes('arxiv.pmid')), `no arXiv DOI built from a PMID: ${urls.join(' ')}`);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('Li WN', 'pmid:42774036');
+  assert.equal(profile!.id, 'https://openalex.org/A5075361382');
+  assert.equal(profile!.verified, true);
+  assert.ok(!urls.some(url => url.includes('arxiv.pmid')), `no arXiv DOI built from a PMID: ${urls.join(' ')}`);
 });
 
-test('a paper with a DOI is looked up by that DOI', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a paper with a DOI is looked up by that DOI', async t => {
   const { urls, impl } = recordingFetch([
     ['works/doi:10.3389/fendo.2026.1980821', () => new Response(JSON.stringify({
       id: 'https://openalex.org/W7211952859',
@@ -1507,38 +1464,28 @@ test('a paper with a DOI is looked up by that DOI', async () => {
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
     ['authors?search=', () => new Response(JSON.stringify({ results: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('Li WN', 'doi:10.3389/fendo.2026.1980821');
-    assert.equal(profile!.verified, true);
-    assert.ok(urls.some(url => url.includes('works/doi:10.3389/fendo.2026.1980821')));
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('Li WN', 'doi:10.3389/fendo.2026.1980821');
+  assert.equal(profile!.verified, true);
+  assert.ok(urls.some(url => url.includes('works/doi:10.3389/fendo.2026.1980821')));
 });
 
-test('a journal DOI with parentheses reaches the author lookup through the relay', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a journal DOI with parentheses reaches the author lookup through the relay', async t => {
   // Synthetic authorship and homonym for a JHEP DOI.
-  openAlexClient.fetchImpl = async url => {
+  stubOpenAlexFetch(t, async url => {
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/works/doi:10.1007/jhep06%282019%29032')) {
       return Response.json({ authorships: [{ author: { id: 'https://openalex.org/A111', display_name: 'Yi Ling' } }] });
     }
     if (path.endsWith('/authors/A111')) return Response.json({ id: 'https://openalex.org/A111', display_name: 'Yi Ling' });
     return Response.json({ results: [{ id: 'https://openalex.org/A222', display_name: 'Yi Ling' }] });
-  };
-  try {
-    const profile = await getAuthorProfileExact('Yi Ling', 'doi:10.1007/JHEP06(2019)032');
-    assert.equal(profile?.id, 'https://openalex.org/A111');
-    assert.equal(profile?.verified, true);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  });
+  const profile = await getAuthorProfileExact('Yi Ling', 'doi:10.1007/JHEP06(2019)032');
+  assert.equal(profile?.id, 'https://openalex.org/A111');
+  assert.equal(profile?.verified, true);
 });
 
-test('an OpenAlex work identifies its author without a DOI or a name-only fallback', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('an OpenAlex work identifies its author without a DOI or a name-only fallback', async t => {
   const { urls, impl } = recordingFetch([
     ['works/W9000000011', () => Response.json({
       id: 'https://openalex.org/W9000000011',
@@ -1549,19 +1496,14 @@ test('an OpenAlex work identifies its author without a DOI or a name-only fallba
     })],
     ['authors?search=', () => Response.json({ results: [] })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('Quanzhou Li', 'openalex:W9000000011');
-    assert.equal(profile?.id, 'https://openalex.org/A9000000011');
-    assert.equal(profile?.verified, true);
-    assert.ok(urls.some(url => url.includes('works/W9000000011')));
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('Quanzhou Li', 'openalex:W9000000011');
+  assert.equal(profile?.id, 'https://openalex.org/A9000000011');
+  assert.equal(profile?.verified, true);
+  assert.ok(urls.some(url => url.includes('works/W9000000011')));
 });
 
-test('a confirmed authorship survives an unavailable author profile without borrowing a homonym', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a confirmed authorship survives an unavailable author profile without borrowing a homonym', async t => {
   const { impl } = recordingFetch([
     ['works/W9000000012', () => Response.json({
       id: 'https://openalex.org/W9000000012',
@@ -1572,23 +1514,18 @@ test('a confirmed authorship survives an unavailable author profile without borr
       id: 'https://openalex.org/A9000000099', display_name: 'Shuang Li', works_count: 555,
     }] })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('Shuang Li', 'openalex:W9000000012');
-    assert.equal(profile?.id, 'https://openalex.org/A9000000012');
-    assert.equal(profile?.verified, true);
-    assert.equal(profile?.works_count, null);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('Shuang Li', 'openalex:W9000000012');
+  assert.equal(profile?.id, 'https://openalex.org/A9000000012');
+  assert.equal(profile?.verified, true);
+  assert.equal(profile?.works_count, null);
 });
 
 // A card's short byline can fit two authors of the same paper: PubMed's
 // "Zhang W" is both Wei Zhang and Wen Zhang on a paper that lists both. The
 // first authorship that matched was taken and marked verified, so whoever
 // clicked Wen got Wei's page as a confirmed profile (review of 2026-09-25).
-test('a byline two authorships of the paper share is not a verified identity', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a byline two authorships of the paper share is not a verified identity', async t => {
   const { urls, impl } = recordingFetch([
     ['works/doi:10.1000/two-zhangs', () => new Response(JSON.stringify({
       id: 'https://openalex.org/W9',
@@ -1604,33 +1541,24 @@ test('a byline two authorships of the paper share is not a verified identity', a
       results: [{ id: 'https://openalex.org/A7', display_name: 'W. Zhang', works_count: 3, summary_stats: { h_index: 1 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    const profile = await getAuthorProfileExact('Zhang W', 'doi:10.1000/two-zhangs');
-    assert.notEqual(profile!.verified, true, 'the paper cannot say which of the two was meant');
-    assert.ok(!urls.some(url => /authors\/A900[12]/.test(url)), `neither author was opened as the one: ${urls.join(' ')}`);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  const profile = await getAuthorProfileExact('Zhang W', 'doi:10.1000/two-zhangs');
+  assert.notEqual(profile!.verified, true, 'the paper cannot say which of the two was meant');
+  assert.ok(!urls.some(url => /authors\/A900[12]/.test(url)), `neither author was opened as the one: ${urls.join(' ')}`);
 });
 
-test('a profile found only by the name is not verified', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a profile found only by the name is not verified', async t => {
   const { impl } = recordingFetch([
     ['works/doi:', () => new Response('{}', { status: 404 })],
     ['authors?search=', () => new Response(JSON.stringify({
       results: [{ id: 'https://openalex.org/A5024723899', display_name: 'XY Zhou', works_count: 7, summary_stats: { h_index: 2 } }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })],
   ]);
-  openAlexClient.fetchImpl = impl;
-  try {
-    // Another name than the tests above: the client caches searches by URL.
-    const profile = await getAuthorProfileExact('Zhou XY', '2609.05199');
-    assert.equal(profile!.id, 'https://openalex.org/A5024723899');
-    assert.notEqual(profile!.verified, true);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  stubOpenAlexFetch(t, impl);
+  // Another name than the tests above: the client caches searches by URL.
+  const profile = await getAuthorProfileExact('Zhou XY', '2609.05199');
+  assert.equal(profile!.id, 'https://openalex.org/A5024723899');
+  assert.notEqual(profile!.verified, true);
 });
 
 /**
@@ -2025,19 +1953,14 @@ test('local and remote topic suggestions tolerate typos with one provider reques
 // reserves ten list calls for on every miss. It carried the client's default
 // of two more attempts after a 5xx, each of them a fresh reservation for the
 // same outage; the typeahead branch also stops on the first failure.
-test('the author search asks once when OpenAlex answers a 5xx', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('the author search asks once when OpenAlex answers a 5xx', async t => {
   let requests = 0;
-  openAlexClient.fetchImpl = async () => {
+  stubOpenAlexFetch(t, async () => {
     requests += 1;
     return Response.json({ error: 'upstream' }, { status: 502 });
-  };
-  try {
-    await assert.rejects(searchAuthors('Ada Lovelace', { throwOnError: true }));
-    assert.equal(requests, 1);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  });
+  await assert.rejects(searchAuthors('Ada Lovelace', { throwOnError: true }));
+  assert.equal(requests, 1);
 });
 
 // PAP-88: a paper opened by DOI was a works list (`filter=doi:`), which
@@ -2102,10 +2025,9 @@ test('a DOI that cannot travel as a path is asked for as a one-work DOI list', a
   assert.equal(await fetchPaperByWorkId('doi', '10.1234/a..b', { openAlexJson: async () => ({ results: [] }) }), null);
 });
 
-test('a journal search is one autocomplete call for journals that have works, in OpenAlex order, without working-paper series or unnamed rows, cut to the limit', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a journal search is one autocomplete call for journals that have works, in OpenAlex order, without working-paper series or unnamed rows, cut to the limit', async t => {
   const urls: string[] = [];
-  openAlexClient.fetchImpl = async (url) => {
+  stubOpenAlexFetch(t, async (url) => {
     urls.push(String(url));
     // The Physical Review rows were captured from the live API on 2026-11-12,
     // cut to the fields read; the working-paper series and the unnamed row are added.
@@ -2116,56 +2038,46 @@ test('a journal search is one autocomplete call for journals that have works, in
       { id: 'https://openalex.org/S164566984', display_name: 'Physical Review A', hint: 'American Physical Society' },
       { id: 'https://openalex.org/S4210174675', display_name: 'Physical review. B, Condensed matter', hint: null },
     ] });
-  };
-  try {
-    const journals = await searchJournals('  Physical   REV| ', { limit: 2 });
+  });
+  const journals = await searchJournals('  Physical   REV| ', { limit: 2 });
 
-    assert.equal(urls.length, 1);
-    const url = new URL(urls[0]);
-    assert.equal(url.pathname, '/autocomplete/sources');
-    assert.equal(url.searchParams.get('q'), 'physical rev');
-    assert.equal(url.searchParams.get('filter'), 'type:journal,works_count:>0');
-    assert.equal(url.searchParams.has('search'), false);
-    assert.deepEqual(journals, [
-      { id: 'https://openalex.org/S24807848', display_name: 'Physical Review Letters', publisher: 'American Physical Society' },
-      { id: 'https://openalex.org/S164566984', display_name: 'Physical Review A', publisher: 'American Physical Society' },
-    ]);
-    assert.deepEqual((await searchJournals('physical rev b')).map(journal => journal.publisher), ['American Physical Society', 'American Physical Society', null]);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  assert.equal(urls.length, 1);
+  const url = new URL(urls[0]);
+  assert.equal(url.pathname, '/autocomplete/sources');
+  assert.equal(url.searchParams.get('q'), 'physical rev');
+  assert.equal(url.searchParams.get('filter'), 'type:journal,works_count:>0');
+  assert.equal(url.searchParams.has('search'), false);
+  assert.deepEqual(journals, [
+    { id: 'https://openalex.org/S24807848', display_name: 'Physical Review Letters', publisher: 'American Physical Society' },
+    { id: 'https://openalex.org/S164566984', display_name: 'Physical Review A', publisher: 'American Physical Society' },
+  ]);
+  assert.deepEqual((await searchJournals('physical rev b')).map(journal => journal.publisher), ['American Physical Society', 'American Physical Society', null]);
 });
 
-test('a blank journal search asks nothing, and a failed or cancelled one is empty unless the caller wants the error', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('a blank journal search asks nothing, and a failed or cancelled one is empty unless the caller wants the error', async t => {
   let calls = 0;
-  openAlexClient.fetchImpl = async () => {
+  stubOpenAlexFetch(t, async () => {
     calls += 1;
     throw new TypeError('network down');
-  };
-  try {
-    assert.deepEqual(await searchJournals('   '), []);
-    assert.equal(calls, 0);
+  });
+  assert.deepEqual(await searchJournals('   '), []);
+  assert.equal(calls, 0);
 
-    assert.deepEqual(await searchJournals('journal of failing requests'), []);
-    await assert.rejects(searchJournals('journal of failing requests again', { throwOnError: true }));
+  assert.deepEqual(await searchJournals('journal of failing requests'), []);
+  await assert.rejects(searchJournals('journal of failing requests again', { throwOnError: true }));
 
-    const controller = new AbortController();
-    controller.abort();
-    const before = calls;
-    await assert.rejects(searchJournals('journal of cancelled requests', { signal: controller.signal, throwOnError: true }), { code: 'aborted' });
-    assert.equal(calls, before);
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  const controller = new AbortController();
+  controller.abort();
+  const before = calls;
+  await assert.rejects(searchJournals('journal of cancelled requests', { signal: controller.signal, throwOnError: true }), { code: 'aborted' });
+  assert.equal(calls, before);
 });
 
 // The lists ask OpenAlex for a saved paper's field and ask again when the
 // request failed (list-paper-fields.ts). The returned record cannot tell a
 // work OpenAlex does not have from one whose request never got an answer, so
 // the failures are reported beside it, under the id the record is keyed by.
-test('the ids of a failed enrichment request are reported, and not those OpenAlex answered or the cache held', async () => {
-  const realFetch = openAlexClient.fetchImpl;
+test('the ids of a failed enrichment request are reported, and not those OpenAlex answered or the cache held', async t => {
   // Synthetic, shaped like a `/works?filter=openalex:...&select=...` page.
   const work = {
     id: 'https://openalex.org/W7100000001',
@@ -2174,39 +2086,35 @@ test('the ids of a failed enrichment request are reported, and not those OpenAle
     primary_topic: { id: 'https://openalex.org/T10020', display_name: 'Quantum Information', field: { id: 'https://openalex.org/fields/31', display_name: 'Physics and Astronomy' } },
   };
   let answer: (url: string) => Response = () => Response.json({ results: [work] });
-  openAlexClient.fetchImpl = async url => answer(decodeURIComponent(String(url)));
-  try {
-    // Answered once, so the next call serves it from the cache.
-    await enrichPapersBatch(['openalex:W7100000001']);
+  stubOpenAlexFetch(t, async url => answer(decodeURIComponent(String(url))));
+  // Answered once, so the next call serves it from the cache.
+  await enrichPapersBatch(['openalex:W7100000001']);
 
-    answer = (url) => {
-      // The Worker keeping the day's budget for other requests (PAP-88).
-      if (url.includes('filter=doi:')) {
-        return new Response('{"error":"budget"}', { status: 429, headers: { 'retry-after': '30', 'x-papertok-budget-tier': 'cards' } });
-      }
-      // A 200 whose body is not JSON: an HTML error page from something in between.
-      if (url.includes('landing_page_url')) return new Response('<html>Bad gateway</html>', { status: 200 });
-      // Answered, naming none of the works asked.
-      return Response.json({ results: [] });
-    };
-    const failures: { ids: string[]; retryAfterMs: unknown }[] = [];
-    const result = await enrichPapersBatch(
-      ['openalex:W7100000001', 'openalex:W7100000002', 'doi:10.1103/PhysRevD.113.000001', 'arxiv:2611.00001v2'],
-      { onRequestFailed: (ids, error) => { failures.push({ ids, retryAfterMs: (error as { retryAfterMs?: number } | undefined)?.retryAfterMs }); } },
-    );
+  answer = (url) => {
+    // The Worker keeping the day's budget for other requests (PAP-88).
+    if (url.includes('filter=doi:')) {
+      return new Response('{"error":"budget"}', { status: 429, headers: { 'retry-after': '30', 'x-papertok-budget-tier': 'cards' } });
+    }
+    // A 200 whose body is not JSON: an HTML error page from something in between.
+    if (url.includes('landing_page_url')) return new Response('<html>Bad gateway</html>', { status: 200 });
+    // Answered, naming none of the works asked.
+    return Response.json({ results: [] });
+  };
+  const failures: { ids: string[]; retryAfterMs: unknown }[] = [];
+  const result = await enrichPapersBatch(
+    ['openalex:W7100000001', 'openalex:W7100000002', 'doi:10.1103/PhysRevD.113.000001', 'arxiv:2611.00001v2'],
+    { onRequestFailed: (ids, error) => { failures.push({ ids, retryAfterMs: (error as { retryAfterMs?: number } | undefined)?.retryAfterMs }); } },
+  );
 
-    assert.deepEqual(Object.keys(result), ['openalex:W7100000001'], 'only the cached work has a record');
-    assert.deepEqual(
-      failures.sort((a, b) => a.ids[0].localeCompare(b.ids[0])),
-      [
-        { ids: ['2611.00001'], retryAfterMs: undefined },
-        { ids: ['doi:10.1103/physrevd.113.000001'], retryAfterMs: 30_000 },
-      ],
-      'keyed as the record is, with the wait a refusal asked for',
-    );
-  } finally {
-    openAlexClient.fetchImpl = realFetch;
-  }
+  assert.deepEqual(Object.keys(result), ['openalex:W7100000001'], 'only the cached work has a record');
+  assert.deepEqual(
+    failures.sort((a, b) => a.ids[0].localeCompare(b.ids[0])),
+    [
+      { ids: ['2611.00001'], retryAfterMs: undefined },
+      { ids: ['doi:10.1103/physrevd.113.000001'], retryAfterMs: 30_000 },
+    ],
+    'keyed as the record is, with the wait a refusal asked for',
+  );
 });
 
 test('a long DOI list is asked in chunks whose filter the relay forwards whole', async t => {
