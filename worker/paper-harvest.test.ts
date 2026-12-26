@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import type { TestGlobals } from './test-types.ts';
@@ -10,6 +10,7 @@ import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { ingestPapers } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
+import { settleOnMockedClock } from './test-support/mocked-clock.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 
@@ -605,7 +606,11 @@ function failingLedger(ledger: WorkerEnv['REQUEST_QUOTA_LEDGER'], failure: () =>
 // asked nothing; a provider that is down fails every lane alike. Neither says
 // anything about a lane.
 test('outages cost no followed lane a wait: the first night after one refreshes every lane', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-20T12:00:00Z') });
+  // Every refreshed lane must carry the same nightly timestamp, even while
+  // the test advances arXiv retries on a separate timer.
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-20T12:00:00Z') });
+  t.after(() => mock.timers.reset());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const tooMany = () => new Response('Too many requests', { status: 429, headers: { 'retry-after': '3600' } });
   const followedHosts = ['api.openalex.org', 'export.arxiv.org', 'api.openaire.eu'];
   const providerOutages: Record<string, (url: URL) => Response | Promise<Response> | undefined> = {
@@ -642,8 +647,8 @@ test('outages cost no followed lane a wait: the first night after one refreshes 
         // Asked for again every day, so none leaves the harvest.
         db.prepare('UPDATE followed_lanes SET requested_at = ?').run(new Date(at - 3_600_000).toISOString());
         outageNow = night <= outage ? kind : null;
-        t.mock.timers.setTime(at);
-        await runPaperHarvest(env, dailyRun(), workflowStep({ skipLanes: true }).step);
+        mock.timers.setTime(at);
+        await settleOnMockedClock(t, runPaperHarvest(env, dailyRun(), workflowStep({ skipLanes: true }).step));
         refreshed.push((db.prepare('SELECT COUNT(*) AS n FROM lane_state WHERE harvested_through = ?').get(new Date(at).toISOString()) as { n: number }).n);
       }
       outageNow = null;
