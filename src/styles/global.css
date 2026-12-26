@@ -27,6 +27,7 @@
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 @source '../**/*.{js,jsx,ts,tsx}';
 @source not '../**/*.test.ts';
+@source not '../test-support/**';
 
 /* Base UI writes these on a dialog's or drawer's popup whenever one opens or closes inside it, and
    the drawer's heights on every resize of its popup. Inherited, as unregistered custom properties
