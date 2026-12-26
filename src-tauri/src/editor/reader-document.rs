@@ -1096,25 +1096,11 @@ W^\mathsf{T}_i &= X_{i}^{\mathsf{T}} + Y_\mathsf{R}^2
 \end{aligned}\end{equation}\end{document}";
         fs::write(project.path().join("main.tex"), source).unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let document = parse(&result.html);
         let labels = document
             .descendants()
             .filter(|node| node.attribute("mathvariant") == Some("sans-serif"))
-            .map(|node| {
-                node.descendants()
-                    .filter(|part| part.is_text())
-                    .filter_map(|part| part.text())
-                    .collect::<String>()
-                    .trim()
-                    .to_owned()
-            })
+            .map(|node| node_text(node).trim().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(labels, ["T", "T", "R"]);
         assert_eq!(
@@ -1141,33 +1127,11 @@ $H_\textsl{h}$. $I^\textmd{i}$. $J_\mathscr{L}$. $K_\textrm{eff}^\textbf{T}$.
 \end{document}";
         fs::write(project.path().join("main.tex"), source).unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let document = parse(&result.html);
         let scripts = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "msup" | "msub" | "msubsup"))
-            .map(|node| {
-                (
-                    node.tag_name().name(),
-                    node.children()
-                        .filter(|part| part.is_element())
-                        .map(|part| {
-                            part.descendants()
-                                .filter(|text| text.is_text())
-                                .filter_map(|text| text.text())
-                                .collect::<String>()
-                                .split_whitespace()
-                                .collect::<String>()
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
+            .map(|node| (node.tag_name().name(), script_parts(node)))
             .collect::<Vec<_>>();
         let expected = [
             ("msup", vec!["A", "T"]),
@@ -1208,11 +1172,7 @@ $H_\textsl{h}$. $I^\textmd{i}$. $J_\mathscr{L}$. $K_\textrm{eff}^\textbf{T}$.
             assert_eq!(actual.0, expected.0);
             assert_eq!(actual.1, expected.1);
         }
-        let text = document
-            .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect::<String>();
+        let text = node_text(document.root());
         assert!(
             text.contains('q'),
             "A symbol script must not consume the next group"
@@ -1235,31 +1195,11 @@ The aligned expressions follow.
 The expressions end here.\end{document}";
         fs::write(project.path().join("main.tex"), source).unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let parts = |node: roxmltree::Node<'_, '_>| {
-            node.children()
-                .filter(|part| part.is_element())
-                .map(|part| {
-                    part.descendants()
-                        .filter(|text| text.is_text())
-                        .filter_map(|text| text.text())
-                        .collect::<String>()
-                        .split_whitespace()
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>()
-        };
+        let document = parse(&result.html);
         let fractions = document
             .descendants()
             .filter(|node| node.has_tag_name("mfrac"))
-            .map(parts)
+            .map(script_parts)
             .collect::<Vec<_>>();
         assert_eq!(
             fractions,
@@ -1278,7 +1218,7 @@ The expressions end here.\end{document}";
         let scripts = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "msup" | "msub" | "msubsup"))
-            .map(parts)
+            .map(script_parts)
             .collect::<Vec<_>>();
         assert_eq!(
             scripts,
@@ -1313,19 +1253,8 @@ u'^\mathrm{T}_\text{enc} &= v''^2 + w_k'
 La canci'on termina.\end{document}";
         fs::write(project.path().join("main.tex"), source).unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let text = document
-            .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect::<String>()
+        let document = parse(&result.html);
+        let text = node_text(document.root())
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -1335,19 +1264,7 @@ La canci'on termina.\end{document}";
         let scripts = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "msup" | "msub" | "msubsup"))
-            .map(|node| {
-                node.children()
-                    .filter(|part| part.is_element())
-                    .map(|part| {
-                        part.descendants()
-                            .filter(|text| text.is_text())
-                            .filter_map(|text| text.text())
-                            .collect::<String>()
-                            .split_whitespace()
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(script_parts)
             .collect::<Vec<_>>();
         assert_eq!(
             scripts,
@@ -1384,14 +1301,7 @@ The expression ends here.\end{document}",
         )
         .unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let document = parse(&result.html);
         let scripts = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "msup" | "msubsup"))
@@ -1407,19 +1317,7 @@ The expression ends here.\end{document}",
         let combined = scripts
             .iter()
             .filter(|node| node.has_tag_name("msubsup"))
-            .map(|node| {
-                node.children()
-                    .filter(|part| part.is_element())
-                    .map(|part| {
-                        part.descendants()
-                            .filter(|text| text.is_text())
-                            .filter_map(|text| text.text())
-                            .collect::<String>()
-                            .split_whitespace()
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(|node| script_parts(*node))
             .collect::<Vec<_>>();
         for expected in [
             vec!["U", "enc", "′(d,2)"],
@@ -1442,14 +1340,7 @@ $\bigl(\dfrac{\dfrac{a}{b}}{\dfrac{c}{d}}\bigr)$.
 $P(A\bigm|B)$. $a\Bigm|\dfrac{b}{c}$. $a\biggm|\dfrac{b}{c}$. $a\Biggm|\dfrac{b}{c}$.
 $\left(\dfrac{\dfrac{a}{b}}{\dfrac{c}{d}}\right)$.\end{document}").unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let document = parse(&result.html);
         let sized = document
             .descendants()
             .filter(|node| node.has_tag_name("mo") && node.attribute("mathsize").is_some())
@@ -1764,11 +1655,7 @@ $\left(\dfrac{\dfrac{a}{b}}{\dfrac{c}{d}}\right)$.\end{document}").unwrap();
             .unwrap()
             .parent_element()
             .unwrap();
-        let text: String = note
-            .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect();
+        let text = node_text(note);
         assert_eq!(
             text.split_whitespace().collect::<Vec<_>>().join(" "),
             "[2, p. 3]"
@@ -1822,14 +1709,7 @@ $\left(\dfrac{\dfrac{a}{b}}{\dfrac{c}{d}}\right)$.\end{document}").unwrap();
         let marks: Vec<_> = paragraph
             .descendants()
             .filter(|n| n.has_tag_name("math") || n.attribute("href") == Some("#Xa"))
-            .map(|n| {
-                n.descendants()
-                    .filter(|part| part.is_text())
-                    .filter_map(|part| part.text())
-                    .collect::<String>()
-                    .trim()
-                    .to_owned()
-            })
+            .map(|node| node_text(node).trim().to_owned())
             .collect();
         assert_eq!(marks, ["1", "S1", "1"]);
         assert_eq!(
@@ -2061,41 +1941,12 @@ Back to Section~\ref{sec:intro}.
         )
         .unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let text = |node: roxmltree::Node| {
-            node.descendants()
-                .filter(|part| part.is_text())
-                .filter_map(|part| part.text())
-                .collect::<String>()
-        };
+        let document = parse(&result.html);
         let headings = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "h3" | "h4"))
             .collect::<Vec<_>>();
-        let outline = headings
-            .iter()
-            .map(|heading| {
-                let mark = heading
-                    .children()
-                    .find(|part| part.attribute("class") == Some("titlemark"))
-                    .map(text)
-                    .unwrap_or_default();
-                let title = text(*heading).replacen(&mark, "", 1);
-                [
-                    heading.attribute("class").unwrap_or_default(),
-                    mark.trim(),
-                    title.trim(),
-                ]
-                .join("|")
-            })
-            .collect::<Vec<_>>();
+        let outline = heading_outline(&headings);
         assert_eq!(
             outline,
             [
@@ -2109,7 +1960,7 @@ Back to Section~\ref{sec:intro}.
         );
         let links = document
             .descendants()
-            .filter_map(|node| Some((node.attribute("href")?.to_owned(), text(node))))
+            .filter_map(|node| Some((node.attribute("href")?.to_owned(), node_text(node))))
             .collect::<Vec<_>>();
         for (heading, number) in [(1, "2"), (2, "2.1"), (0, "1")] {
             let id = headings[heading]
@@ -2131,7 +1982,7 @@ Back to Section~\ref{sec:intro}.
             .expect("AASTeX's title page is marked for the reader");
         assert!(title_page.descendants().any(|node| {
             node.attribute("class") == Some("abstract")
-                && text(node).contains("Required abstract with")
+                && node_text(node).contains("Required abstract with")
                 && node.descendants().any(|part| part.has_tag_name("math"))
         }));
         let outside = body
@@ -2176,41 +2027,12 @@ Back to Section~\ref{sec:intro}.
         )
         .unwrap();
         let result = convert(project.path(), "main.tex").unwrap();
-        let document = roxmltree::Document::parse_with_options(
-            &result.html,
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let text = |node: roxmltree::Node| {
-            node.descendants()
-                .filter(|part| part.is_text())
-                .filter_map(|part| part.text())
-                .collect::<String>()
-        };
+        let document = parse(&result.html);
         let headings = document
             .descendants()
             .filter(|node| matches!(node.tag_name().name(), "h3" | "h4" | "h5"))
             .collect::<Vec<_>>();
-        let outline = headings
-            .iter()
-            .map(|heading| {
-                let mark = heading
-                    .children()
-                    .find(|part| part.attribute("class") == Some("titlemark"))
-                    .map(text)
-                    .unwrap_or_default();
-                let title = text(*heading).replacen(&mark, "", 1);
-                [
-                    heading.attribute("class").unwrap_or_default(),
-                    mark.trim(),
-                    title.trim(),
-                ]
-                .join("|")
-            })
-            .collect::<Vec<_>>();
+        let outline = heading_outline(&headings);
         assert_eq!(
             outline,
             [
@@ -2226,7 +2048,9 @@ Back to Section~\ref{sec:intro}.
         let paragraph = |start: &str| {
             document
                 .descendants()
-                .find(|node| node.has_tag_name("p") && text(*node).trim_start().starts_with(start))
+                .find(|node| {
+                    node.has_tag_name("p") && node_text(*node).trim_start().starts_with(start)
+                })
                 .unwrap_or_else(|| panic!("{start}: {}", result.html))
         };
         assert!(paragraph("Supongamos que")
@@ -2238,7 +2062,7 @@ Back to Section~\ref{sec:intro}.
             .find_map(|part| part.attribute("id"))
             .unwrap();
         assert!(paragraph("See Subsection").descendants().any(|link| {
-            link.attribute("href") == Some(&format!("#{numbered}")) && text(link) == "1.1"
+            link.attribute("href") == Some(&format!("#{numbered}")) && node_text(link) == "1.1"
         }));
         // A paragraph title stays at the start of its paragraph, as arXiv's HTML sets it.
         assert!(paragraph("Remark.").children().any(|part| {
@@ -2522,11 +2346,41 @@ Original note\footnote{{Scientific footnote.}} and inline $x^2$.
         .unwrap()
     }
 
+    fn node_text(node: roxmltree::Node<'_, '_>) -> String {
+        node.descendants()
+            .filter(|part| part.is_text())
+            .filter_map(|part| part.text())
+            .collect()
+    }
+
     fn page_text(html: &str) -> String {
-        parse(html)
-            .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
+        node_text(parse(html).root())
+    }
+
+    fn script_parts(node: roxmltree::Node<'_, '_>) -> Vec<String> {
+        node.children()
+            .filter(|part| part.is_element())
+            .map(|part| node_text(part).split_whitespace().collect())
+            .collect()
+    }
+
+    fn heading_outline(headings: &[roxmltree::Node<'_, '_>]) -> Vec<String> {
+        headings
+            .iter()
+            .map(|heading| {
+                let mark = heading
+                    .children()
+                    .find(|part| part.attribute("class") == Some("titlemark"))
+                    .map(node_text)
+                    .unwrap_or_default();
+                let title = node_text(*heading).replacen(&mark, "", 1);
+                [
+                    heading.attribute("class").unwrap_or_default(),
+                    mark.trim(),
+                    title.trim(),
+                ]
+                .join("|")
+            })
             .collect()
     }
 
@@ -2595,12 +2449,7 @@ See Table~\ref{f}.
             .descendants()
             .rfind(|node| node.has_tag_name("p"))
             .unwrap();
-        assert!(last
-            .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect::<String>()
-            .contains("Closing words."));
+        assert!(node_text(last).contains("Closing words."));
     }
 
     #[test]
