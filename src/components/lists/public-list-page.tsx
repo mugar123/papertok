@@ -174,22 +174,13 @@ export default function PublicListPage({ shareId: shareIdProp, onAuthRequired }:
     [locale, publicList?.updatedAt],
   );
 
-  const metadata = useMemo(() => {
-    const fallbackDescription = {
-      en: 'Explore a public scientific reading list curated on PaperTok.',
-    };
-    return {
-      route: getPublicListPath(shareId),
-      title: publicList ? {
-        en: `${publicList.title} | PaperTok public list`,
-      } : {
-        en: 'Public reading list | PaperTok',
-      },
-      description: publicList?.description || fallbackDescription,
-      image: getShareImage('list'),
-      noIndex: status !== 'ready',
-    };
-  }, [publicList, shareId, status]);
+  const metadata = useMemo(() => ({
+    route: getPublicListPath(shareId),
+    title: publicList ? `${publicList.title} | PaperTok public list` : 'Public reading list | PaperTok',
+    description: publicList?.description || 'Explore a public scientific reading list curated on PaperTok.',
+    image: getShareImage('list'),
+    noIndex: status !== 'ready',
+  }), [publicList, shareId, status]);
   usePublicPageMetadata(metadata);
 
   const copy = {

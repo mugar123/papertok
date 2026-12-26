@@ -35,30 +35,14 @@ import PrivacyPopover from './privacy-popover.tsx';
 import './public-paper-page.css';
 
 const COPY = {
-  loading: {
-    en: 'Loading paper...',
-  },
-  notFoundTitle: {
-    en: 'We could not find this paper',
-  },
-  notFoundDescription: {
-    en: 'The link may no longer be available or may not be valid.',
-  },
-  errorTitle: {
-    en: 'The paper could not be loaded',
-  },
-  errorDescription: {
-    en: 'Check your connection and try again.',
-  },
-  retry: {
-    en: 'Retry',
-  },
-  back: {
-    en: 'Back',
-  },
-  home: {
-    en: 'Home',
-  },
+  loading: 'Loading paper...',
+  notFoundTitle: 'We could not find this paper',
+  notFoundDescription: 'The link may no longer be available or may not be valid.',
+  errorTitle: 'The paper could not be loaded',
+  errorDescription: 'Check your connection and try again.',
+  retry: 'Retry',
+  back: 'Back',
+  home: 'Home',
 };
 
 export default function PublicPaperPage({
@@ -189,7 +173,6 @@ export default function PublicPaperPage({
   const status = hasCurrentResult
     ? result.status
     : (seedPainted || sharePainted ? 'ready' : (identity ? 'loading' : 'not-found'));
-  const text = useCallback((entry: { en: string }) => entry.en, []);
 
   // The card enters once. The providers' answer to a copy already on screen
   // fills in the parts that changed: fading the whole card for it blinked a
@@ -301,14 +284,14 @@ export default function PublicPaperPage({
           size="icon"
           className="public-paper-back-floating paper-back"
           onClick={goBack}
-          aria-label={text(COPY.back)}
-          title={text(COPY.back)}
+          aria-label={COPY.back}
+          title={COPY.back}
         >
           <ArrowLeft size={20} />
         </Button>
       ) : (
         <nav className="public-paper-nav" aria-label={'Paper navigation'}>
-          <button type="button" className="public-paper-nav-button" onClick={goBack} aria-label={text(COPY.back)} title={text(COPY.back)}>
+          <button type="button" className="public-paper-nav-button" onClick={goBack} aria-label={COPY.back} title={COPY.back}>
             <ArrowLeft size={20} />
           </button>
           <div className="public-paper-wordmark" aria-label="PaperTok">Paper<span>Tok</span></div>
@@ -318,7 +301,7 @@ export default function PublicPaperPage({
                 welcome. Only here, in the visitor's chrome: a session has
                 Settings, and the switch's own words say "without an account". */}
             <PrivacyPopover className="public-paper-nav-button" />
-            <button type="button" className="public-paper-nav-button" onClick={() => { void navigate('/feed'); }} aria-label={text(COPY.home)} title={text(COPY.home)}>
+            <button type="button" className="public-paper-nav-button" onClick={() => { void navigate('/feed'); }} aria-label={COPY.home} title={COPY.home}>
               <House size={19} />
             </button>
           </div>
@@ -344,7 +327,7 @@ export default function PublicPaperPage({
           >
             {/* Real text, not just an aria-label: an empty region whose only
                 text is its own label is never announced as a status change. */}
-            <span className="visually-hidden">{text(COPY.loading)}</span>
+            <span className="visually-hidden">{COPY.loading}</span>
             <SkeletonCard />
           </motion.div>
         )}
@@ -386,25 +369,25 @@ export default function PublicPaperPage({
           className="public-paper-state"
           aria-live="polite"
           art={<Petri pose={status === 'not-found' ? 'blankPage' : 'upset'} />}
-          title={text(status === 'not-found' ? COPY.notFoundTitle : COPY.errorTitle)}
+          title={status === 'not-found' ? COPY.notFoundTitle : COPY.errorTitle}
           actions={(
             <>
               {/* A key that names no paper made no request, so a retry has nothing to repeat. */}
               {identity && (
                 <Button onClick={retry}>
-                  <ArrowClockwise size={16} aria-hidden="true" /> {text(COPY.retry)}
+                  <ArrowClockwise size={16} aria-hidden="true" /> {COPY.retry}
                 </Button>
               )}
               {!titlebarBack && <Button variant="outline" onClick={goBack}>
-                <ArrowLeft size={16} aria-hidden="true" /> {text(COPY.back)}
+                <ArrowLeft size={16} aria-hidden="true" /> {COPY.back}
               </Button>}
               <Button variant="outline" onClick={() => { void navigate('/feed'); }}>
-                <House size={16} aria-hidden="true" /> {text(COPY.home)}
+                <House size={16} aria-hidden="true" /> {COPY.home}
               </Button>
             </>
           )}
         >
-          {text(status === 'not-found' ? COPY.notFoundDescription : COPY.errorDescription)}
+          {status === 'not-found' ? COPY.notFoundDescription : COPY.errorDescription}
         </EmptyState>
       )}
     </main>
