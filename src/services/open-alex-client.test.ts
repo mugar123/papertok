@@ -457,7 +457,7 @@ test('still goes direct when no Worker is configured, as it did before', () => {
   assert.equal(url.searchParams.get('mailto'), 'app@papertok.io');
 });
 
-test('cuts a response whose headers arrive and whose body never finishes', async () => {
+test('cuts a response whose headers arrive and whose body never finishes', async t => {
   // `json()` reads the body far from `fetchOnce`, and the response is cached and
   // cloned on the way there. A timer cleared when `fetch` resolved therefore
   // stopped covering the one part of the exchange that stalls.
@@ -478,7 +478,10 @@ test('cuts a response whose headers arrive and whose body never finishes', async
   const outcome = await Promise.race([
     client.json('https://api.openalex.org/works/W1', { timeoutMs: 25, retries: 0 })
       .then(() => 'resolved', error => error.code),
-    new Promise(resolve => setTimeout(() => resolve(hung), 2_000)),
+    new Promise(resolve => {
+      const timer = setTimeout(() => resolve(hung), 2_000);
+      t.after(() => clearTimeout(timer));
+    }),
   ]);
 
   assert.notEqual(outcome, hung, 'the request was still hanging after 2000ms');

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchInspireAbstracts } from './inspire-abstract-service.ts';
 import { dribblingFetch, settleWithin } from '../test-support/deadline-harness.ts';
@@ -89,10 +89,31 @@ test('errors and rate limits preserve absence, honor Retry-After, and recover la
   clock.mock.mockImplementation(() => 2_000_000_240_003);
 });
 
+function lookupClock(t: TestContext, now: number) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  // Node's native AbortSignal.timeout does not follow the mocked clock.
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  return async (...steps: number[]) => {
+    for (const ms of steps) {
+      // Let the next queued request start before advancing its clock.
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(ms);
+    }
+  };
+}
+
 test('the lookup deadline covers a response whose body stalls', { timeout: 8_000 }, async t => {
-  t.mock.method(Date, 'now', () => 2_000_001_000_000);
+  const advance = lookupClock(t, 2_000_001_000_000);
   t.mock.method(globalThis, 'fetch', dribblingFetch());
-  assert.equal(await settleWithin(7_000, () => fetchInspireAbstracts(['10.5555/stalled'])), 'TimeoutError');
+  const watchdog = 7_000;
+  const result = settleWithin(watchdog, () => fetchInspireAbstracts(['10.5555/stalled']));
+  // Give an abort before the watchdog one turn to settle the lookup.
+  await advance(watchdog - 1, 1);
+  assert.equal(await result, 'TimeoutError');
 });
 
 /** An INSPIRE that answers each query with its own DOI's abstract after `delayMs`, and drops the request if aborted. */
@@ -112,18 +133,20 @@ function inspireAnsweringAfter(delayMs: number, sent: string[]): typeof fetch {
 
 test('time spent queued behind another lookup does not count against the deadline or pause INSPIRE', { timeout: 10_000 }, async t => {
   // Each answer takes 3.5 s. The second lookup starts after 3.5 s and must still get a full 6 s.
-  t.mock.method(Date, 'now', () => 2_000_002_000_000);
+  const advance = lookupClock(t, 2_000_002_000_000);
   const sent: string[] = [];
-  const fetch = t.mock.method(globalThis, 'fetch', inspireAnsweringAfter(3_500, sent));
+  const delay = 3_500;
+  const fetch = t.mock.method(globalThis, 'fetch', inspireAnsweringAfter(delay, sent));
   const [first, second] = await Promise.all([
     fetchInspireAbstracts(['10.5555/queued-first']),
     fetchInspireAbstracts(['10.5555/queued-second']),
+    advance(delay, delay),
   ]);
   assert.deepEqual(first.map(record => record.doi), ['10.5555/queued-first']);
   assert.deepEqual(second.map(record => record.doi), ['10.5555/queued-second']);
   // INSPIRE is healthy, so a later lookup is sent, and answers at once here.
   fetch.mock.mockImplementation(inspireAnsweringAfter(0, sent));
-  const third = await fetchInspireAbstracts(['10.5555/queued-third']);
+  const [third] = await Promise.all([fetchInspireAbstracts(['10.5555/queued-third']), advance(0)]);
   assert.deepEqual(third.map(record => record.abstract), ['Abstract of 10.5555/queued-third.']);
   assert.deepEqual(sent, ['doi:"10.5555/queued-first"', 'doi:"10.5555/queued-second"', 'doi:"10.5555/queued-third"']);
 });
