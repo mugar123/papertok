@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stubLocalStorage } from '../../tests/dom/local-storage.ts';
 import { writeSourceCache } from '../utils/source-cache.ts';
 import assert from 'node:assert/strict';
 import {
@@ -591,22 +592,8 @@ test('distinct canonical grants sharing a title stay separate and unknown curren
   assert.equal(projects[1].currency, 'EUR');
 });
 
-function installProjectCache(t: import('node:test').TestContext) {
-  const storage = new Map<string, string>();
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  } });
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  });
-}
-
 test('project search ignores cached results from before amount normalization', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   const url = `https://api.openaire.eu/graph/v3/projects?${new URLSearchParams({ pageSize: '50', page: '1', search: '"human brain project"' })}`;
   writeSourceCache(url, { projects: [{ ...hbp, funder: 'EC', budget: 0 }], total: 1 });
   const result = await withStubbedFetch(async () => graphResponse([{ ...hbp, granted: { totalCost: 0, fundedAmount: 0 } }]), () => searchProjects('Human Brain Project'));
@@ -614,7 +601,7 @@ test('project search ignores cached results from before amount normalization', a
 });
 
 test('successful project search survives a later outage through persistent cache, then refreshes after expiry', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   let calls = 0;
   await withStubbedFetch(async () => { calls++; return graphResponse(); }, async () => {
     const result = await searchProjects('Human Brain Project');
@@ -638,7 +625,7 @@ test('successful project search survives a later outage through persistent cache
 });
 
 test('project errors and successful empty answers remain retryable', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   let calls = 0;
   await withStubbedFetch(async () => {
     calls++;

@@ -1,6 +1,7 @@
 import { markAppForcedReload, PRELOAD_RELOAD_KEY } from '../utils/app-reload.ts';
 import { getPublicPaperPath } from '../utils/public-navigation.ts';
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import type { PostHogConfig } from 'posthog-js';
 import {
@@ -26,15 +27,6 @@ import {
   trackPmfSurvey,
   trackProductEvent,
 } from './analytics-service.ts';
-
-function memoryStorage(initial: Record<string, string> = {}) {
-  const values = new Map(Object.entries(initial));
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
-    removeItem: (key: string) => values.delete(key),
-  };
-}
 
 test('enables persistent analytics by default without storing a preference', () => {
   const storage = memoryStorage();

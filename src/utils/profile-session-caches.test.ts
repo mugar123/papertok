@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 
 import {
@@ -109,14 +110,7 @@ test('list and favorite fields survive reload and thin responses without another
   const { listPaper, listPaperNeedsRead, listPaperNeedsFieldRead } = await import('./list-paper-copies.ts');
   const { getPaperFieldClassification } = await import('./paper-topic-tags.ts');
   const { clearUserScopedStorage } = await import('./user-scoped-storage.ts');
-  const data = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => data.get(key) ?? null,
-    setItem: (key: string, value: string) => { data.set(key, value); },
-    removeItem: (key: string) => { data.delete(key); },
-    key: (index: number) => [...data.keys()][index] ?? null,
-    get length() { return data.size; },
-  };
+  const storage = memoryStorage();
   const papers = {
     '2608.19175': { id: '2608.19175', title: 'State–Generator Geometry', primaryCategory: 'quant-ph', categories: [], classificationVersion: 1, year: 2026 },
     'openalex:W1': { id: 'openalex:W1', title: 'Biology paper', primaryTopic: { id: 'T1', field: { id: '11', display_name: 'Biology' } }, classificationVersion: 1 },
@@ -222,12 +216,7 @@ test('a saved switch does not make a Zotero check stale, nor a different account
 });
 
 test('desktop settings share a pending read and survive reopening for the same signed-in account', async t => {
-  const values = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
+  const storage = memoryStorage();
   for (const [key, value] of Object.entries({ window: { localStorage: storage }, paperTokDesktop: {} })) {
     const before = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });

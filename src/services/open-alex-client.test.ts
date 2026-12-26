@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import {
   OpenAlexClient,
@@ -8,14 +9,6 @@ import {
   isOpenAlexRateLimitError,
   parseRetryAfter,
 } from './open-alex-client.ts';
-
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
-  };
-}
 
 test('adds the PaperTok identity once to OpenAlex URLs', () => {
   const identified = identifyOpenAlexUrl('https://api.openalex.org/works?filter=doi:test');
@@ -228,7 +221,7 @@ test('cancels queued requests after an active request opens the circuit', async 
 
 test('returns stale persistent data while OpenAlex is unavailable', async () => {
   let now = 10000;
-  const storage = createStorage();
+  const storage = memoryStorage();
   const successfulClient = new OpenAlexClient({
     storage,
     now: () => now,
@@ -606,7 +599,7 @@ test('the store keeps to its caps: no entry over 150k characters, and the blob u
 });
 
 test('a persistentSlim response is what is kept, and what a cache hit returns', async () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   let fetches = 0;
   const client = new OpenAlexClient({
     storage,

@@ -1,18 +1,6 @@
 import type { TestContext } from 'node:test';
+import { memoryStorage } from '../../src/test-support/memory-storage.ts';
 import { restorePropertiesAfterTest } from './restore-properties.ts';
-
-function memoryStorage() {
-  const values = new Map<string, string>();
-  return {
-    values,
-    get length() { return values.size; },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, String(value)); },
-    removeItem: (key: string) => { values.delete(key); },
-    clear: () => { values.clear(); },
-  };
-}
 
 // Reject the public suffix `.app` so the SDK stores its cookie on `.papertok.app`.
 function cookieJar(hostname: string) {

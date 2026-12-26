@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 
 import {
@@ -45,16 +46,6 @@ import { profileReadOutcome, profileServerConfirmed } from '../context/profile-l
 import { FEED_DISPLAY_STATES, FEED_EMPTY, getFeedDisplayState } from './feed-loading-state.ts';
 import { PRIVACY_NOTICE_BASELINE_VERSION, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from '../legal/privacy-policy.ts';
 
-const fakeStorage = (seed: Record<string, string> = {}) => {
-  const map = new Map(Object.entries(seed));
-  return {
-    map,
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => map.set(key, String(value)),
-    removeItem: (key: string) => map.delete(key),
-  };
-};
-
 const brokenStorage = () => ({
   getItem() { throw new Error('storage disabled'); },
   setItem() { throw new Error('storage disabled'); },
@@ -62,16 +53,16 @@ const brokenStorage = () => ({
 });
 
 test('lo descartado se lee como una lista de ids, y la basura no rompe nada', () => {
-  assert.deepEqual(readDismissedNudges(fakeStorage()), []);
-  assert.deepEqual(readDismissedNudges(fakeStorage({ [NUDGE_DISMISSED_KEY]: '["open-source"]' })), ['open-source']);
-  assert.deepEqual(readDismissedNudges(fakeStorage({ [NUDGE_DISMISSED_KEY]: 'no soy json' })), []);
-  assert.deepEqual(readDismissedNudges(fakeStorage({ [NUDGE_DISMISSED_KEY]: '{"open-source":true}' })), [], 'un objeto no es una lista');
-  assert.deepEqual(readDismissedNudges(fakeStorage({ [NUDGE_DISMISSED_KEY]: '["ok", 7, null]' })), ['ok'], 'solo ids de texto');
+  assert.deepEqual(readDismissedNudges(memoryStorage()), []);
+  assert.deepEqual(readDismissedNudges(memoryStorage({ [NUDGE_DISMISSED_KEY]: '["open-source"]' })), ['open-source']);
+  assert.deepEqual(readDismissedNudges(memoryStorage({ [NUDGE_DISMISSED_KEY]: 'no soy json' })), []);
+  assert.deepEqual(readDismissedNudges(memoryStorage({ [NUDGE_DISMISSED_KEY]: '{"open-source":true}' })), [], 'un objeto no es una lista');
+  assert.deepEqual(readDismissedNudges(memoryStorage({ [NUDGE_DISMISSED_KEY]: '["ok", 7, null]' })), ['ok'], 'solo ids de texto');
   assert.deepEqual(readDismissedNudges(brokenStorage()), [], 'una ventana privada no puede tumbar el arranque');
 });
 
 test('descartar añade el id una sola vez y devuelve la lista que vale de ahora en adelante', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   assert.deepEqual(rememberNudgeDismissal('open-source', storage), ['open-source']);
   assert.deepEqual(rememberNudgeDismissal('open-source', storage), ['open-source'], 'sin duplicados');
   assert.deepEqual(rememberNudgeDismissal('email-down', storage), ['open-source', 'email-down']);
@@ -197,7 +188,7 @@ test('policy versions sort by day and then by numeric revision', () => {
 });
 
 test('a tab on an older bundle does not overwrite a newer version already shown', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('reader-a', '2026-11-05', storage);
   rememberPrivacyNotice('reader-a', '2026-10-25', storage);
   assert.equal(readPrivacyNoticeAck('reader-a', storage), '2026-11-05');
@@ -246,18 +237,18 @@ test('an account created after an earlier change on the same UTC day is still to
 });
 
 test('each account is told separately', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('reader-a', '2026-10-22', storage);
   assert.equal(readPrivacyNoticeAck('reader-a', storage), '2026-10-22');
   assert.equal(readPrivacyNoticeAck('reader-b', storage), null, 'another account on this device');
 });
 
 test('a deleted account leaves nothing of its uid behind, and no other account is touched', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('reader-a', '2026-10-22', storage);
   rememberPrivacyNotice('reader-b', '2026-10-22', storage);
   forgetPrivacyNotice('reader-a', storage);
-  assert.deepEqual([...storage.map.keys()], ['papertok_privacyNotice:reader-b']);
+  assert.deepEqual([...storage.values.keys()], ['papertok_privacyNotice:reader-b']);
   assert.doesNotThrow(() => forgetPrivacyNotice('reader-a', brokenStorage()));
 });
 
@@ -521,13 +512,13 @@ const NEXT_VERSION = '2026-12-01';
 const NEXT_EFFECTIVE_AT = '2026-12-01T09:00:00Z';
 const HOUR = 3_600_000;
 type NoticeUser = { uid: string; metadata?: { creationTime?: string | null } } | null;
-type NoticeStorage = ReturnType<typeof fakeStorage> | ReturnType<typeof brokenStorage>;
+type NoticeStorage = ReturnType<typeof memoryStorage> | ReturnType<typeof brokenStorage>;
 const createdBefore = (uid: string, offsetMs = -24 * HOUR, effectiveAt = NEXT_EFFECTIVE_AT) =>
   ({ uid, metadata: { creationTime: new Date(Date.parse(effectiveAt) + offsetMs).toUTCString() } });
 
 interface NoticeFacts { user: NoticeUser; storage?: NoticeStorage; account?: AccountNoticeRecord | null; signedIn?: boolean; version?: string; effectiveAt?: string }
 
-const statusOf = ({ user, storage = fakeStorage(), account = null, signedIn = true, version = NEXT_VERSION, effectiveAt = NEXT_EFFECTIVE_AT }: NoticeFacts) =>
+const statusOf = ({ user, storage = memoryStorage(), account = null, signedIn = true, version = NEXT_VERSION, effectiveAt = NEXT_EFFECTIVE_AT }: NoticeFacts) =>
   privacyNoticeStatus({ user, signedIn, version, effectiveAt, account, storage });
 
 // A visit's arrival on /feed with no other dialog open, from the parts NudgeHost calls in this order. The
@@ -560,17 +551,17 @@ test('the 2026-11-07 notice is shown to no account any more, on any browser, wit
   const readers = [createdBefore('a-month-old', -30 * 24 * HOUR, effectiveAt), createdBefore('an-hour-old', -HOUR, effectiveAt), { uid: 'unknown-start' }];
   for (const user of readers) {
     for (const account of [null, { uid: user.uid, version: null }]) {
-      const storage = fakeStorage();
+      const storage = memoryStorage();
       const visit = arrive({ user, storage, account, version, effectiveAt });
       const which = `${user.uid}, account record ${account ? 'empty' : 'not read'}`;
       assert.equal(visit.status, 'settled', `${which}: settled without asking the account`);
       assert.equal(visit.dialogOpen, false, `${which}: a new browser stays shut`);
-      assert.equal(storage.map.size, 0, `${which}: nothing is written to this browser`);
+      assert.equal(storage.values.size, 0, `${which}: nothing is written to this browser`);
       assert.deepEqual(visit.saved, [], `${which}: nor to the account`);
     }
   }
   const reader = createdBefore('reader', -HOUR, effectiveAt);
-  assert.equal(statusOf({ user: reader, storage: fakeStorage({ 'papertok_privacyNotice:reader': version }), version, effectiveAt }), 'settled', 'a browser that showed it');
+  assert.equal(statusOf({ user: reader, storage: memoryStorage({ 'papertok_privacyNotice:reader': version }), version, effectiveAt }), 'settled', 'a browser that showed it');
   assert.equal(statusOf({ user: reader, storage: brokenStorage(), version, effectiveAt }), 'settled', 'a browser that keeps nothing');
   assert.equal(statusOf({ user: reader, version: `${version}.2`, effectiveAt }), 'ask-account', 'a second change that day is not covered');
 });
@@ -579,7 +570,7 @@ test('an earlier notice record settles later revisions in this browser or on the
   const user = createdBefore('reader-a');
   for (const version of ['2026-11-20.9', '2026-11-20.10']) {
     for (const seen of ['2026-11-20', '2026-11-20.5']) {
-      const storage = fakeStorage();
+      const storage = memoryStorage();
       rememberPrivacyNotice(user.uid, seen, storage);
       assert.equal(statusOf({ user, version, storage }), 'settled', `local record ${seen} covers ${version}`);
       assert.equal(statusOf({ user, version, storage: brokenStorage(), account: { uid: user.uid, version: seen } }), 'settled', `account record ${seen} covers ${version}`);
@@ -589,17 +580,17 @@ test('an earlier notice record settles later revisions in this browser or on the
 
 test('a first notice waits for the account record and opens once across sign-ins and devices', async () => {
   const reader = createdBefore('reader-a');
-  const phone = fakeStorage();
+  const phone = memoryStorage();
   const pending = arrive({ user: reader, storage: phone });
   assert.equal(pending.status, 'ask-account', 'a browser with no copy asks the account');
   assert.equal(pending.dialogOpen, false, 'and nothing opens before it answers, so nothing has to be taken back');
-  assert.equal(phone.map.size, 0, 'nothing is recorded before it opens');
+  assert.equal(phone.values.size, 0, 'nothing is recorded before it opens');
 
   const account = await loadAccountNotice({ uid: reader.uid, read: () => Promise.resolve(null), signal: new AbortController().signal, storage: phone });
   assert.deepStrictEqual(account, { uid: reader.uid, version: null });
   assert.equal(arrive({ user: reader, storage: phone, account, cardsShown: false }).dialogOpen, false, 'a feed without cards yet');
   assert.equal(arrive({ user: reader, storage: phone, account, tabVisible: false }).dialogOpen, false, 'a tab in the background');
-  assert.equal(phone.map.size, 0, 'neither records anything');
+  assert.equal(phone.values.size, 0, 'neither records anything');
 
   const first = arrive({ user: reader, storage: phone, account });
   assert.equal(first.status, 'owed', 'the account has no record');
@@ -611,7 +602,7 @@ test('a first notice waits for the account record and opens once across sign-ins
   assert.equal(signedBackIn.status, 'settled', 'signing back in uses the browser copy without asking the account');
   assert.equal(signedBackIn.dialogOpen, false);
 
-  const laptop = fakeStorage();
+  const laptop = memoryStorage();
   const laptopRead = await loadAccountNotice({
     uid: reader.uid,
     read: uid => Promise.resolve(first.saved.find(([savedUid]) => savedUid === uid)?.[1] ?? null),
@@ -658,16 +649,16 @@ test('closing the dialog any way never brings it back: not this visit, not after
 
 test('a new account, one still onboarding and a guest are not told, and their account is not asked', () => {
   for (const offsetMs of [0, 1000, 10 * HOUR, 28 * HOUR]) {
-    const visit = arrive({ user: createdBefore('new', offsetMs), storage: fakeStorage() });
+    const visit = arrive({ user: createdBefore('new', offsetMs), storage: memoryStorage() });
     assert.equal(visit.status, 'settled', `created ${offsetMs} ms after the change took effect`);
     assert.deepEqual(visit.saved, []);
   }
   assert.equal(arrive({ user: createdBefore('onboarding'), signedIn: false }).status, 'settled', 'an older account still onboarding waits for it to finish');
   assert.equal(arrive({ user: createdBefore('onboarding') }).status, 'ask-account', 'and its account is asked once it has');
-  const guest = fakeStorage();
+  const guest = memoryStorage();
   assert.equal(arrive({ user: null, storage: guest, signedIn: false }).status, 'settled', 'a guest');
   recordPrivacyNoticeShown({ uid: null, dialogOpen: true, version: NEXT_VERSION, storage: guest, saveToAccount: () => assert.fail('a guest has no account') });
-  assert.equal(guest.map.size, 0, 'nothing is recorded without an account');
+  assert.equal(guest.values.size, 0, 'nothing is recorded without an account');
 });
 
 test('the visit keeps its choice while the account is asked, so a minute that passes first does not spend it', () => {
@@ -696,7 +687,7 @@ test('the visit keeps its choice while the account is asked, so a minute that pa
 });
 
 test('an account record read for one account never decides for the next', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const readerB = createdBefore('reader-b');
   assert.equal(statusOf({ user: readerB, storage, account: { uid: 'reader-a', version: NEXT_VERSION } }), 'ask-account', 'A having been shown it does not settle B');
   assert.equal(statusOf({ user: readerB, storage, account: { uid: 'reader-a', version: null } }), 'ask-account', 'nor does A lacking it make B owed');
@@ -707,7 +698,7 @@ test('an account record read for one account never decides for the next', () => 
 
 test('the account is asked once: a failed read is reported and gives nothing to go by, and an answer after an account change is dropped', async (t) => {
   const warn = t.mock.method(console, 'warn', () => undefined);
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const asked: string[] = [];
   const answers = (version: string | null) => (uid: string, signal: AbortSignal) => {
     asked.push(uid);
@@ -745,7 +736,7 @@ test('the account is asked once: a failed read is reported and gives nothing to 
 
 test('with storage blocked the account record decides, and a failed save is reported without breaking the visit', async (t) => {
   const reader = createdBefore('reader-a');
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   assert.equal(statusOf({ user: reader, storage: brokenStorage(), account: { uid: reader.uid, version: NEXT_VERSION } }), 'settled', 'with storage blocked, the account record settles it');
   assert.equal(statusOf({ user: reader, storage: brokenStorage(), account: { uid: reader.uid, version: null } }), 'owed', 'and tells it');
 
@@ -761,7 +752,7 @@ test('with storage blocked the account record decides, and a failed save is repo
 
 test('the privacy dialog, recorded as told on opening, stays open until it is closed or the reader leaves the feed', () => {
   const reader = createdBefore('reader-a');
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   recordPrivacyNoticeShown({ uid: reader.uid, dialogOpen: true, version: NEXT_VERSION, storage, saveToAccount: () => Promise.resolve() });
   const privacyOwed = statusOf({ user: reader, storage, account: { uid: reader.uid, version: null } }) === 'owed';
   assert.equal(privacyOwed, false, 'told once it opened, although the record read before it opened lacks it');
@@ -806,18 +797,18 @@ test('the survey dialog is shown on the feed while it is due, and once open stay
 test('a notice shown in another tab puts away the one this tab picked and has not opened', () => {
   const reader = createdBefore('reader-a');
   const account = { uid: reader.uid, version: null };
-  const shownIn = (storage: ReturnType<typeof fakeStorage>, pathname: string) => {
+  const shownIn = (storage: ReturnType<typeof memoryStorage>, pathname: string) => {
     const privacyOwed = statusOf({ user: reader, storage, account }) === 'owed';
     return noticeOnScreen({ picked: PRIVACY_NOTICE_ID, signedIn: true, pathname, privacyOwed }) === PRIVACY_NOTICE_ID;
   };
 
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   assert.equal(shownIn(storage, '/feed'), true, 'picked in this tab');
   assert.equal(shownIn(storage, '/settings'), false, 'waiting off the feed');
   rememberPrivacyNotice(reader.uid, NEXT_VERSION, storage);
   assert.equal(shownIn(storage, '/feed'), false, 'back on the feed after the other tab showed it');
 
-  const newer = fakeStorage();
+  const newer = memoryStorage();
   rememberPrivacyNotice(reader.uid, `${NEXT_VERSION}.2`, newer);
   assert.equal(shownIn(newer, '/feed'), false, 'a tab on a newer bundle settled a later version');
 
@@ -829,7 +820,7 @@ test('a notice shown in another tab puts away the one this tab picked and has no
 });
 
 test("who is told is decided from the account, its creation time, this browser's copy and the account's record", () => {
-  const status = (user: NoticeUser, { storage = fakeStorage(), signedIn = true, recorded = null }: { storage?: NoticeStorage; signedIn?: boolean; recorded?: string | null } = {}) =>
+  const status = (user: NoticeUser, { storage = memoryStorage(), signedIn = true, recorded = null }: { storage?: NoticeStorage; signedIn?: boolean; recorded?: string | null } = {}) =>
     statusOf({ user, storage, signedIn, account: user ? { uid: user.uid, version: recorded } : null });
   const createdAt = (offsetMs: number) => createdBefore('a', offsetMs);
   assert.equal(status(createdAt(-24 * HOUR)), 'owed', 'an older account');
@@ -845,7 +836,7 @@ test("who is told is decided from the account, its creation time, this browser's
   assert.equal(status(createdAt(-HOUR), { recorded: PRIVACY_NOTICE_BASELINE_VERSION }), 'settled', 'a record at the baseline counts');
   assert.equal(status(createdAt(-HOUR), { recorded: '2026-11-06' }), 'owed', 'a record before the baseline does not count');
   assert.equal(status(createdAt(-HOUR), { recorded: 'garbage' }), 'owed', 'a record that is no version covers nothing');
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   rememberPrivacyNotice('a', NEXT_VERSION, storage);
   assert.equal(status({ uid: 'a' }, { storage }), 'settled', 'shown to this account in this browser');
   assert.equal(status({ uid: 'b' }, { storage }), 'owed', 'another account on the same browser');
@@ -921,7 +912,7 @@ test('the ORCID notice is not on screen while the reader is not signed in and re
 });
 
 test('an ORCID answer in another tab hides an invitation already picked in this tab', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const on = () => noticeOnScreen({
     picked: ORCID_NUDGE_ID,
     signedIn: true,
@@ -935,7 +926,7 @@ test('an ORCID answer in another tab hides an invitation already picked in this 
 });
 
 test('the ORCID notice answer belongs to the account: one answering leaves the other asked, and it outlives a sign-out', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   assert.equal(orcidNudgeAnswered('uid-a', storage), false);
   rememberOrcidNudgeAnswer('uid-a', storage);
   assert.equal(orcidNudgeAnswered('uid-a', storage), true);

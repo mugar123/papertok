@@ -1,26 +1,17 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { readSourceCache, writeSourceCache } from './source-cache.ts';
 
-function fakeStorage() {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => { map.set(key, String(value)); },
-    removeItem: (key: string) => { map.delete(key); },
-    _map: map,
-  };
-}
-
 test('round-trips a value within its TTL', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   writeSourceCache('pubmed|q|1', { papers: [{ id: 'pmid:1' }], total: 1 }, storage);
   const hit = readSourceCache<{ papers: { id: string }[] }>('pubmed|q|1', 60_000, storage);
   assert.deepEqual(hit, { papers: [{ id: 'pmid:1' }], total: 1 });
 });
 
 test('an expired entry reads as a miss', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   writeSourceCache('k', { papers: [] }, storage);
   const raw = JSON.parse(storage.getItem('papertok_source_cache_v1')!);
   raw.k.t = Date.now() - 10 * 60 * 1000 - 1;
@@ -29,7 +20,7 @@ test('an expired entry reads as a miss', () => {
 });
 
 test('each read returns fresh objects, so callers may mutate results', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   writeSourceCache('k', { papers: [{ id: 'a' }] }, storage);
   const first = readSourceCache<{ papers: { id: string }[] }>('k', 60_000, storage);
   first!.papers[0].id = 'mutated';
@@ -38,7 +29,7 @@ test('each read returns fresh objects, so callers may mutate results', () => {
 });
 
 test('evicts the oldest entries beyond the cap', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   const realNow = Date.now;
   try {
     // Distinct, recent timestamps make eviction order deterministic without
@@ -61,7 +52,7 @@ test('evicts the oldest entries beyond the cap', () => {
 });
 
 test('corrupt storage contents read as a miss and never throw', () => {
-  const storage = fakeStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_source_cache_v1', '{not json');
   assert.equal(readSourceCache<{ papers: { id: string }[] }>('k', 60_000, storage), null);
   writeSourceCache('k', 1, storage);

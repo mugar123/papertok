@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { settleWithin } from '../test-support/deadline-harness.ts';
 import { clearAuthReturn, offerAuthReturn, peekAuthReturn } from '../utils/auth-return.ts';
@@ -166,21 +167,10 @@ test('F5: every other popup failure passes through untranslated', async () => {
 
 // --- a blocked window: the sign-in goes through this tab ------------------
 
-// This tab's sessionStorage: what survives the trip to the provider and back.
-function tabStorage() {
-  const items = new Map<string, string>();
-  return {
-    items,
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => { items.set(key, String(value)); },
-    removeItem: (key: string) => { items.delete(key); },
-  };
-}
-
 // A browser that refuses the popup window, as Mobile Safari does when the
 // window opens too long after the tap. Its redirect leaves the page, so the
 // promise Firebase returns never settles.
-function blockingBrowser(tab: ReturnType<typeof tabStorage> | null, overrides: IdentityApi = {}) {
+function blockingBrowser(tab: ReturnType<typeof memoryStorage> | null, overrides: IdentityApi = {}) {
   return fakeApi({
     popupSignIn: async () => { throw authError('auth/popup-blocked'); },
     redirectSignIn: async () => new Promise<never>(() => {}),
@@ -190,7 +180,7 @@ function blockingBrowser(tab: ReturnType<typeof tabStorage> | null, overrides: I
 }
 
 // The page the redirect comes back to, after Firebase has finished the sign-in.
-function returningPage(tab: ReturnType<typeof tabStorage>, redirectResult: IdentityApi['redirectResult'], overrides: IdentityApi = {}) {
+function returningPage(tab: ReturnType<typeof memoryStorage>, redirectResult: IdentityApi['redirectResult'], overrides: IdentityApi = {}) {
   const results: string[] = [];
   const { api } = fakeApi({
     tripStorage: tab,
@@ -205,7 +195,7 @@ function returningPage(tab: ReturnType<typeof tabStorage>, redirectResult: Ident
 
 test('a blocked popup window sends the sign-in through this tab, and the page leaves', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   const redirects: unknown[] = [];
   const { api } = blockingBrowser(tab, {
     redirectSignIn: async (_authentication, provider) => {
@@ -222,7 +212,7 @@ test('a blocked popup window sends the sign-in through this tab, and the page le
 
 test('the page the redirect comes back to learns the provider, the place and the destination once', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   // A guest bounced off /lists pressed GitHub in the sign-in dialog.
   offerAuthReturn('/lists');
   void signInWithProvider(GITHUB, blockingBrowser(tab).api, { surface: 'auth_prompt' });
@@ -243,7 +233,7 @@ test('the page the redirect comes back to learns the provider, the place and the
 
 test('a reader who backs out of the provider page comes back cancelled, not failed', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   void signInWithProvider(GOOGLE, blockingBrowser(tab).api, { surface: 'onboarding' });
   await settleWithin(50, () => undefined);
 
@@ -254,7 +244,7 @@ test('a reader who backs out of the provider page comes back cancelled, not fail
 
 test('a page shown again after Back, from Safari\'s cache, abandons its trip: a later load reports nothing', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   offerAuthReturn('/lists');
   void signInWithProvider(GITHUB, blockingBrowser(tab).api, { surface: 'auth_prompt' });
   await settleWithin(50, () => undefined);
@@ -272,13 +262,13 @@ test('a page shown again after Back, from Safari\'s cache, abandons its trip: a 
 });
 
 test('a page that left for no provider has no trip to abandon', () => {
-  assert.equal(abandonRedirectTrip({ tripStorage: tabStorage() }), null);
+  assert.equal(abandonRedirectTrip({ tripStorage: memoryStorage() }), null);
   assert.equal(abandonRedirectTrip({ tripStorage: null }), null);
 });
 
 test('a redirect refused for an address another door owns comes back as the collision', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   void signInWithProvider(GITHUB, blockingBrowser(tab).api, { surface: 'auth_prompt' });
   await settleWithin(50, () => undefined);
 
@@ -290,7 +280,7 @@ test('a redirect refused for an address another door owns comes back as the coll
 });
 
 test('a page that no redirect sign-in left reads nothing from Firebase', async () => {
-  const page = returningPage(tabStorage(), async () => null);
+  const page = returningPage(memoryStorage(), async () => null);
 
   assert.equal(await completeRedirectSignIn(page.api), null);
   assert.deepEqual(page.results, []);
@@ -298,7 +288,7 @@ test('a page that no redirect sign-in left reads nothing from Firebase', async (
 
 test('a redirect that cannot start reports its own error and leaves nothing to report later', async (t) => {
   t.after(clearAuthReturn);
-  const tab = tabStorage();
+  const tab = memoryStorage();
   const { api } = blockingBrowser(tab, {
     redirectSignIn: async () => { throw authError('auth/unauthorized-domain'); },
   });
@@ -325,7 +315,7 @@ test('without this tab\'s storage the blocked window is reported as blocked, wit
 });
 
 test('a popup that opens never goes through this tab', async () => {
-  const tab = tabStorage();
+  const tab = memoryStorage();
   const redirects: unknown[] = [];
   const { api } = fakeApi({
     redirectSignIn: async (_authentication, provider) => {
@@ -345,10 +335,10 @@ test('a stored trip is checked before it is trusted', async (t) => {
   t.after(clearAuthReturn);
   // Whatever the trip is stored under, a tampered or outdated value replaces it.
   const tamperedTrip = async (trip: unknown) => {
-    const tab = tabStorage();
+    const tab = memoryStorage();
     void signInWithProvider(GOOGLE, blockingBrowser(tab).api);
     await settleWithin(50, () => undefined);
-    for (const key of tab.items.keys()) tab.items.set(key, JSON.stringify(trip));
+    for (const key of tab.values.keys()) tab.values.set(key, JSON.stringify(trip));
     return completeRedirectSignIn(returningPage(tab, async () => null).api);
   };
 

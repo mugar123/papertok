@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import { readEditorDrafts, writeEditorDrafts } from '../components/editor/editor-drafts.ts';
 import assert from 'node:assert/strict';
 
@@ -22,19 +23,8 @@ import {
   saveStoredOnboarding,
 } from './user-scoped-storage.ts';
 
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    get length() { return values.size; },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
-    removeItem: (key: string) => values.delete(key),
-  };
-}
-
 test('seen-paper history is isolated by user id', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
 
   saveSeenPaperIds('user-a', new Set(['paper-a']), storage);
   saveSeenPaperIds('user-b', new Set(['paper-b']), storage);
@@ -45,7 +35,7 @@ test('seen-paper history is isolated by user id', () => {
 });
 
 test('seen-paper history is capped without mixing accounts', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
 
   saveSeenPaperIds('user-a', new Set(['one', 'two', 'three']), storage, 2);
 
@@ -54,7 +44,7 @@ test('seen-paper history is capped without mixing accounts', () => {
 });
 
 test('legacy shared history is removed without deleting scoped histories', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_seenIds', JSON.stringify(['shared-paper']));
   saveSeenPaperIds('user-a', new Set(['private-paper']), storage);
 
@@ -65,7 +55,7 @@ test('legacy shared history is removed without deleting scoped histories', () =>
 });
 
 test('sign-out forgets only this account’s folder and paper order on the Mac', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem(getListOrderKey('user-a', 'folder'), '["paper-a"]');
   storage.setItem(getListOrderKey('user-a:folder'), '["other"]');
   storage.setItem(getListOrderKey('user-b', 'folder'), '["paper-b"]');
@@ -82,7 +72,7 @@ test('sign-out forgets only this account’s folder and paper order on the Mac',
 });
 
 test('My lists restores the selected view per account across sign-out', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   assert.equal(readListRows('a/b', storage), false);
   saveListRows('a/b', true, storage);
   saveListRows('a%2Fb', false, storage);
@@ -101,7 +91,7 @@ test('My lists keeps its default view if the preference is unknown or unavailabl
 });
 
 test('sign-out retains each account’s saved Editor fold choice', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_sidebarEditorOpen:user-a', '0');
   storage.setItem('papertok_sidebarEditorOpen:user-b', '1');
 
@@ -112,7 +102,7 @@ test('sign-out retains each account’s saved Editor fold choice', () => {
 });
 
 test('logout removes only the current user personal caches', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_seenIds:user-a', '[]');
   storage.setItem('papertok_seenIds:user-b', '[]');
   storage.setItem('papertok_feed_snapshot_user-a_physics', '{}');
@@ -139,7 +129,7 @@ test('logout removes only the current user personal caches', () => {
  */
 
 test('signing out takes the legacy follow counters with everything else', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
 
   storage.setItem('papertok_followStats:user-g', JSON.stringify({ followers: { count: 43, capped: false } }));
   storage.setItem('papertok_followStats:user-h', JSON.stringify({ followers: { count: 2, capped: false } }));
@@ -158,7 +148,7 @@ test('signing out takes the legacy follow counters with everything else', () => 
  */
 
 test('signing out takes the legacy translation language with everything else', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
 
   storage.setItem('papertok:paper-translation-language:user-t', 'es');
   storage.setItem('papertok:paper-translation-language:user-u', 'ca');
@@ -175,7 +165,7 @@ test('signing out takes the legacy translation language with everything else', (
  */
 
 test('signing out takes the legacy stored profile with everything else', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
 
   storage.setItem('papertok_ownProfile:user-i', JSON.stringify({ uid: 'user-i', handle: 'alice', displayName: 'Alice' }));
   storage.setItem('papertok_ownProfile:user-j', JSON.stringify({ uid: 'user-j', handle: 'bob', displayName: 'Bob' }));
@@ -188,18 +178,6 @@ test('signing out takes the legacy stored profile with everything else', () => {
 
 /* --- The owner's lists, remembered across reloads ------------------------- */
 
-const listStore = () => {
-  const map = new Map<string, string>();
-  return {
-    map,
-    getItem: (key: string) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key: string, value: string) => map.set(key, String(value)),
-    removeItem: (key: string) => map.delete(key),
-    get length() { return map.size; },
-    key: (index: number) => [...map.keys()][index] ?? null,
-  };
-};
-
 const aList = (id: string, papers = 2) => ({
   id, name: `List ${id}`, emoji: 'Folder', color: 'teal',
   paperIds: Array.from({ length: papers }, (_, i) => `${id}_p${i}`),
@@ -209,7 +187,7 @@ const aList = (id: string, papers = 2) => ({
 });
 
 test('a stored list comes back whole, and nothing else comes back at all', () => {
-  const storage = listStore();
+  const storage = memoryStorage();
   saveStoredLists('uid-l1', [aList('a'), aList('b')], storage);
 
   const read = readStoredLists('uid-l1', storage);
@@ -225,7 +203,7 @@ test('a stored list comes back whole, and nothing else comes back at all', () =>
 });
 
 test('nothing stored, or nonsense stored, reads as "no answer" rather than "no lists"', () => {
-  const storage = listStore();
+  const storage = memoryStorage();
   assert.equal(readStoredLists('uid-l2', storage), null);
 
   storage.setItem(getOwnListsStorageKey('uid-l2')!, 'not json at all');
@@ -243,7 +221,7 @@ test('nothing stored, or nonsense stored, reads as "no answer" rather than "no l
 });
 
 test('the budget drops whole lists, never half of one', () => {
-  const storage = listStore();
+  const storage = memoryStorage();
   // Three lists that cannot all fit: the last is left out entirely rather than
   // stored without the ids that make it openable.
   const lists = [aList('a', 40), aList('b', 40), aList('c', 40)];
@@ -261,7 +239,7 @@ test('the budget drops whole lists, never half of one', () => {
 });
 
 test('deleting the final list clears its web seed and preserves confirmed emptiness on Mac', t => {
-  const storage = listStore();
+  const storage = memoryStorage();
   saveStoredLists('uid-l4', [aList('a')], storage);
   assert.ok(readStoredLists('uid-l4', storage));
 
@@ -293,7 +271,7 @@ test('storage that throws is survivable', () => {
 });
 
 test('signing out takes the lists with it', () => {
-  const storage = listStore();
+  const storage = memoryStorage();
   saveStoredLists('uid-l6', [aList('a')], storage);
   assert.ok(readStoredLists('uid-l6', storage));
 
@@ -303,7 +281,7 @@ test('signing out takes the lists with it', () => {
 });
 
 test('onboarding completion survives a reload, per account', () => {
-  const storage = listStore();
+  const storage = memoryStorage();
   saveStoredOnboarding('uid-o1', { complete: true, preferences: ['astro'] }, storage);
   assert.deepEqual(readStoredOnboarding('uid-o1', storage), {
     complete: true,
@@ -323,7 +301,7 @@ test('onboarding completion survives a reload, per account', () => {
    per-account cache clears this one too. */
 
 test('clearUserScopedStorage drops the hidden-comments list', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem(getLocalHiddenStorageKey('alice')!, '["c1"]');
   storage.setItem(getLocalHiddenStorageKey('bob')!, '["c2"]');
   storage.setItem('papertok:locallyHiddenComments', '["legacy"]');
@@ -348,7 +326,7 @@ test('the hidden-comments key is namespaced by uid, and refuses to exist without
 // paper the reader viewed before, so the account's first viewed list starts
 // from it once; a viewed list that already exists is not replaced.
 test('the list written when it held every loaded paper starts the viewed list once, and is swept', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_seenIds:user-a', JSON.stringify(['viewed-before-release', 'loaded-never-viewed']));
   storage.setItem('papertok_seenIds:user-b', JSON.stringify(['b-loaded']));
 
@@ -361,7 +339,7 @@ test('the list written when it held every loaded paper starts the viewed list on
 });
 
 test('an existing viewed list is kept when an old list is swept', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_seenIds:user-a', JSON.stringify(['loaded-never-viewed']));
   saveSeenPaperIds('user-a', new Set(['viewed']), storage);
   removeLegacySeenPaperIds(storage, 'user-a');
@@ -371,7 +349,7 @@ test('an existing viewed list is kept when an old list is swept', () => {
 });
 
 test('a corrupt old list is swept and starts nothing', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   storage.setItem('papertok_seenIds:user-a', '{not json');
   removeLegacySeenPaperIds(storage, 'user-a');
 
@@ -381,7 +359,7 @@ test('a corrupt old list is swept and starts nothing', () => {
 
 test('paper cache is bounded, account-scoped and cleared on sign-out', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   const papers = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`p${i}`, {
     id: `p${i}`, title: `Paper ${i}`, summary: 'Abstract '.repeat(50), categories: ['quant-ph'], primaryCategory: 'quant-ph',
   }]));
@@ -398,7 +376,7 @@ test('paper cache is bounded, account-scoped and cleared on sign-out', async () 
 
 test('malformed or unavailable paper storage cannot break lists', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   const key = 'papertok_listPapers:corrupt';
   for (const raw of ['{', '{}', JSON.stringify({ version: 1, papers: [{ id: 'p', title: 'T', categories: {}, authors: [] }] })]) {
     storage.setItem(key, raw);
@@ -411,7 +389,7 @@ test('malformed or unavailable paper storage cannot break lists', async () => {
 
 test('an old cached classification is checked before receiving a current version stamp', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveStoredListPapers('legacy-cache', { p: { id: 'openalex:W1', title: 'Old requested category', primaryCategory: 'quant-ph', categories: ['quant-ph'] } }, storage);
   const key = 'papertok_listPapers:legacy-cache';
   const data = JSON.parse(storage.getItem(key)!);
@@ -424,14 +402,14 @@ test('an old cached classification is checked before receiving a current version
 
 test('paper metadata keeps its journal across device storage', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveStoredListPapers('journal-cache', { p: { title: 'Paper', journal: 'Nature' } }, storage);
   assert.equal(readStoredListPapers('journal-cache', storage).p.journal, 'Nature');
 });
 
 test('paper cache retains work institutions and rejects malformed institution entries', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   const institutions = [{ id: 'https://openalex.org/I123', displayName: 'University', ror: null }, { display_name: 'NASA' }];
   saveStoredListPapers('institutions-cache', { p: { title: 'Paper', institutions } }, storage);
   assert.deepEqual(readStoredListPapers('institutions-cache', storage).p.institutions, institutions);
@@ -446,7 +424,7 @@ test('paper cache retains work institutions and rejects malformed institution en
 test('paper cache preserves canonical author identities across reload', async () => {
   const { saveStoredListPapers, readStoredListPapers } = await import('./user-scoped-storage.ts');
   const { authorExplorerPath } = await import('./explorer-paths.ts');
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveStoredListPapers('author-cache', { p: { id: 'openalex:W123', title: 'Paper', authors: [{ name: 'John Smith', id: 'https://openalex.org/A123', orcid: '0000-0002-1825-0097' }] } }, storage);
   const restored = readStoredListPapers('author-cache', storage).p;
   assert.deepEqual(restored.authors, [{ name: 'John Smith', id: 'https://openalex.org/A123', orcid: '0000-0002-1825-0097' }]);
@@ -455,7 +433,7 @@ test('paper cache preserves canonical author identities across reload', async ()
 
 
 test('stored custom feeds restore only their account and sign-out clears that account', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   saveStoredCustomFeeds('a', [{ id: 'feed0001', name: 'Physics', order: 'newest', ingredients: [] }], storage);
   saveStoredCustomFeeds('b', [{ id: 'feed0002', name: 'Biology', order: 'best', ingredients: [] }], storage);
   assert.deepEqual(readStoredCustomFeeds('a', storage)?.map(feed => feed.name), ['Physics']);
@@ -468,7 +446,7 @@ test('stored custom feeds restore only their account and sign-out clears that ac
 });
 
 test('invalid, oversized and inaccessible custom-feed snapshots wait for the real answer', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   for (const raw of ['{', '{}', '[{"id":"invalid"}]', ' '.repeat(140_000)]) {
     storage.setItem('papertok_customFeeds:a', raw);
     assert.equal(readStoredCustomFeeds('a', storage), null);
@@ -479,7 +457,7 @@ test('invalid, oversized and inaccessible custom-feed snapshots wait for the rea
 });
 
 test('sign-out keeps the account’s unsaved editor drafts for when it signs in again, readable by it alone', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   const drafts = { 'main.tex': { revision: 'r1', text: 'unsaved', asides: [] } };
   writeEditorDrafts('user-a', 'arxiv:1', 'p1', drafts, storage);
 

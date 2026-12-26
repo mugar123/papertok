@@ -1,5 +1,6 @@
 import type { ListSnapshot, OwnList } from '../utils/own-lists.ts';
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { adoptOnboardedProfile, closeAccountSession, openAccountSession } from './account-session.ts';
 import { resetAccountWarmup } from '../services/account-warmup.ts';
@@ -10,17 +11,6 @@ import { noteDraftsFor } from '../utils/note-drafts.ts';
 import { authorMetricsAnswer, ownListsCache, zoteroAnswer } from '../utils/profile-session-caches.ts';
 import { recentPagesCache, recentPagesKey, recentRunsCache } from '../utils/recent-feed-pages.ts';
 import { readSeenPaperIds, readStoredLists, readStoredOnboarding, saveSeenPaperIds, saveStoredLists, saveStoredOnboarding } from '../utils/user-scoped-storage.ts';
-
-function deviceStorage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    get length() { return values.size; },
-  };
-}
 
 /** A lists query snapshot the server answered. */
 function listsSnapshot(lists: OwnList[]): ListSnapshot {
@@ -40,7 +30,7 @@ function freshSession(t: import('node:test').TestContext) {
 
 test('signing in paints from what this device remembers and refreshes the lists behind it', async t => {
   freshSession(t);
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   saveStoredLists('account-a', [{ id: 'a-local', name: 'Notes', paperIds: ['p1'] }], storage);
   saveStoredOnboarding('account-a', { complete: true, preferences: ['cs.AI'] }, storage);
   let answer!: () => void;
@@ -63,7 +53,7 @@ test('signing in paints from what this device remembers and refreshes the lists 
 
 test('after A signs out, B signing in on the same device finds nothing of A\'s', async t => {
   freshSession(t);
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   let signedIn: string | null = 'account-a';
   saveStoredLists('account-a', [{ id: 'a-private', name: 'Private', paperIds: ['p1'] }], storage);
   saveStoredOnboarding('account-a', { complete: true, preferences: ['cs.AI'] }, storage);
@@ -104,14 +94,14 @@ test('a sign-out takes the pages of the account\'s custom feeds out of the sessi
   freshSession(t);
   const key = feedPagesKey('account-a', { id: 'abcd1234', name: 'Thesis', order: 'newest', ingredients: [{ kind: 'category', id: 'quant-ph' }] });
   customFeedPagesCache.set(key, { papers: [], page: 0, hasMore: false, loading: [] });
-  closeAccountSession('account-a', deviceStorage());
+  closeAccountSession('account-a', memoryStorage());
   assert.equal(customFeedPagesCache.get(key), undefined);
 });
 
 test('a sign-out takes the notes that account had not saved out of the session', t => {
   freshSession(t);
   noteDraftsFor('account-a', 'p1').type('h1', 'Only mine.', { sectionId: 's1', paragraphIndex: 0, quote: 'the words' }, '');
-  closeAccountSession('account-a', deviceStorage());
+  closeAccountSession('account-a', memoryStorage());
   assert.deepEqual(noteDraftsFor('account-a', 'p1').list(), []);
 });
 
@@ -121,9 +111,9 @@ test('a sign-out takes the settings answers of that account, and only that accou
   authorMetricsAnswer.startChange('account-a')(false);
   zoteroAnswer.startChange('account-b')({ connected: false, username: null, sentAt: null });
   authorMetricsAnswer.startChange('account-b')(true);
-  t.after(() => { closeAccountSession('account-b', deviceStorage()); });
+  t.after(() => { closeAccountSession('account-b', memoryStorage()); });
 
-  closeAccountSession('account-a', deviceStorage());
+  closeAccountSession('account-a', memoryStorage());
 
   assert.equal(zoteroAnswer.get('account-a'), undefined, 'A\'s Zotero name left the session');
   assert.equal(authorMetricsAnswer.get('account-a'), undefined);
@@ -136,23 +126,25 @@ test('a sign-out takes the account\'s Most recent pages and run out of the sessi
   const key = recentPagesKey('account-a', ['cs.AI']);
   recentPagesCache.set(key, { papers: [], page: 0, hasMore: false, loading: [] });
   recentRunsCache.set(key, { plan: { groups: [], unassignedPositiveIds: [], positiveIds: [], dormantCategories: [], interestProgress: {}, coldAdded: [] }, negativeIds: [], excludedIds: [], received: ['p1'], walk: 'run-1' });
-  closeAccountSession('account-a', deviceStorage());
+  closeAccountSession('account-a', memoryStorage());
   assert.equal(recentPagesCache.get(key), undefined);
   assert.equal(recentRunsCache.get(key), undefined);
 });
 
 test('a sign-out forgets the papers removed from a custom feed that storage could not keep', t => {
   freshSession(t);
-  const full = { ...deviceStorage(), setItem: () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); } };
-  changeDismissed('account-a', 'abcd1234', () => ['p1'], full);
-  assert.deepEqual(readDismissed('account-a', 'abcd1234', full), ['p1'], 'kept for the session');
-  closeAccountSession('account-a', full);
-  assert.deepEqual(readDismissed('account-a', 'abcd1234', full), [], 'the next account on this device does not get it');
+  const storage = memoryStorage();
+  storage.full = true;
+  changeDismissed('account-a', 'abcd1234', () => ['p1'], storage);
+  assert.equal(storage.length, 0);
+  assert.deepEqual(readDismissed('account-a', 'abcd1234', storage), ['p1'], 'kept for the session');
+  closeAccountSession('account-a', storage);
+  assert.deepEqual(readDismissed('account-a', 'abcd1234', storage), [], 'the next account on this device does not get it');
 });
 
 test('signing back in after a sign-out reads the account\'s lists again', async t => {
   freshSession(t);
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   let reads = 0;
   const devices = { storage, currentUid: () => 'account-a', readLists: async () => { reads += 1; return listsSnapshot([]); } };
   openAccountSession('account-a', devices);
@@ -164,7 +156,7 @@ test('signing back in after a sign-out reads the account\'s lists again', async 
 });
 
 test('a profile that already holds its interests spends the guest answer waiting on this device', () => {
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   saveGuestInterests({ areas: ['physics'], topics: [] }, storage);
 
   adoptOnboardedProfile('account-a', ['cs.AI', 'cs.LG'], storage);
