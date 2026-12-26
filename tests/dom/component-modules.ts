@@ -661,16 +661,18 @@ export async function loadPassageHandles() {
 }
 
 export async function loadPaperReader() {
-  const { modules: [reader, contexts, firebase, menu, navigation, agent, feeds], close } = await loadModules<[
+  const { modules: [reader, contexts, firebase, menu, navigation, agent, feeds, parts], close } = await loadModules<[
     { default: Component<{ paper: Partial<Paper>; card?: { paper: Paper; menu: { snapshot: () => { about: ReactNode; links: ReactNode; shareUrl: string }; subscribe: () => () => void } }; embedded?: boolean; onClose: () => void }> },
     Record<'AuthContext' | 'AnalyticsContext' | 'FeedContext' | 'LanguageContext', Context<unknown>>,
     import('./firebase-stub.ts').FirebaseStub,
     { default: Component<{ children?: ReactNode }> }, typeof import('../../src/context/desktop-navigation-context.ts'),
     { AgentSessionContext: Context<unknown> }, { CustomFeedsContext: Context<unknown> },
+    { AgentPanel: { preload: () => Promise<unknown> } },
   ]>('/src/components/reader/paper-reader.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts',
     '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts',
-    '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts');
-  return { Reader: reader.default, ...contexts, ...agent, ...feeds, DesktopPageMenu: menu.default, ...navigation, firebase, close };
+    '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts', '/src/components/pdf/desktop-reader-parts.ts');
+  return { Reader: reader.default, ...contexts, ...agent, ...feeds, DesktopPageMenu: menu.default, ...navigation,
+    firebase, AgentPanel: parts.AgentPanel, close };
 }
 
 export async function loadReaderInstitutions() {

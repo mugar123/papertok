@@ -420,6 +420,13 @@ async function summaryChat(t: TestContext, sections = [section]) {
   return { ...summary, sent, opened, view, paragraph, tree };
 }
 
+async function summaryWithComposer(t: TestContext, sections = [section]) {
+  const summary = await summaryChat(t, sections);
+  // Load the chat module before starting the timeouts for its controls.
+  await act(async () => { await summary.AgentPanel.preload(); });
+  return summary;
+}
+
 test('a summary attributes restored agent marks to AI until the reader adds a personal note', async t => {
   const { publish, changes } = await summaryChat(t);
   const passage = { ...saved, kind: 'agent', note: 'Check the result.', color: 'teal' };
@@ -486,7 +493,7 @@ test('a summary selection ending at the next paragraph break copies and explains
 test('Copy, Explain and Add note agree on a summary selection that keeps a literal font command', async t => {
   const quote = '\\textbf{$10}';
   const extra = 'cost $5 and ' + quote + ' rebate for every buyer';
-  const { sent, writes, view, tree, notes } = await summaryChat(t, [{ ...section, paragraphs: [...paragraphs, extra] }]);
+  const { sent, writes, view, tree, notes } = await summaryWithComposer(t, [{ ...section, paragraphs: [...paragraphs, extra] }]);
   const paragraph = document.querySelectorAll('.rd-p')[4];
   const run = [...paragraph.querySelectorAll('[data-start]')].find(node => node.textContent.includes(quote))!;
   const offset = run.textContent.indexOf(quote);
@@ -585,7 +592,7 @@ test('highlighting the first repeated phrase in a saved summary mark keeps its l
 });
 
 test('Ask AI on a summary passage opens the chat with it attached and waits for the question', async t => {
-  const { paragraph, sent, opened } = await summaryChat(t);
+  const { paragraph, sent, opened } = await summaryWithComposer(t);
   fireEvent.keyDown(paragraph, { key: 'Enter' });
   fireEvent.click(await screen.findByRole('button', { name: 'Ask AI' }));
   const input = await waitForAgentInput();
@@ -613,7 +620,7 @@ test('a question typed with the selection is sent as written', async t => {
 });
 
 async function answeredSummary(t: TestContext) {
-  const summary = await summaryChat(t);
+  const summary = await summaryWithComposer(t);
   const { sent, tree, view, paragraph } = summary;
   fireEvent.keyDown(paragraph, { key: 'Enter' });
   await explainFromChat(sent);
@@ -726,7 +733,7 @@ test('a queued Delete keeps an AI note edited elsewhere after the save committed
 });
 
 test('the Mac summary asks the local agent once for the selection and adds its answer beside that paragraph', async t => {
-  const { paragraph, sent, opened, tree, view, notes, changes, publish, requests } = await summaryChat(t);
+  const { paragraph, sent, opened, tree, view, notes, changes, publish, requests } = await summaryWithComposer(t);
   fireEvent.keyDown(paragraph, { key: 'Enter' });
   assert.ok(await screen.findByRole('button', { name: 'Ask AI' }));
   const pending = paragraph.querySelector('.rd-mark--pending')!;
