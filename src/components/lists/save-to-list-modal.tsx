@@ -93,6 +93,11 @@ const LISTS_WAITING = ['loading', 'slow', 'offline'];
  */
 const LISTS_STOPPED = ['stalled', 'unavailable'];
 
+const ORGANIZER_TITLE = 'Save and organize';
+const NEW_LIST_TITLE = 'New list';
+const DESTINATIONS_TITLE = 'Save to';
+const NOTES_TITLE = 'Note and tags';
+
 // The outgoing view can still be fading out when the next form receives focus.
 // Expose only the active view's actions to the keyboard and accessibility tree.
 function SaveView(props: ComponentProps<typeof motion.div>) {
@@ -824,37 +829,6 @@ export default function SaveToListModal({
     }
   };
 
-  const copy = {
-    title: 'Save and organize',
-    close: 'Close',
-    saveTo: 'Save to',
-    readLaterOn: 'Read later',
-    readLaterOff: 'Read later',
-    loadingLists: 'Loading lists...',
-    listsSlow: 'This is taking longer than usual. Still trying.',
-    listsOffline: 'There seems to be no connection. Still trying.',
-    listsStalled: 'Your lists are taking unusually long. We are still trying — your papers are safe.',
-    listsUnavailable: 'Your lists could not be loaded. They are still there.',
-    retry: 'Try again',
-    newListCta: 'Create a new list',
-    noteAndTags: 'Note and tags',
-    private: 'Private',
-    privateNote: 'Note',
-    notePlaceholder: 'Ideas, questions, or conclusions...',
-    tags: 'Tags',
-    tagPlaceholder: 'Type a tag and press Enter',
-    removeTagLabel: (tag: string) => `Remove ${tag}`,
-    back: 'Back',
-    newList: 'New list',
-    addTagLabel: (tag: string) => `Add tag ${tag}`,
-    suggestedTags: 'Suggested tags',
-    save: 'Save',
-    saving: 'Saving...',
-    discardTitle: 'You have unsaved changes.',
-    discard: 'Discard',
-    keepEditing: 'Keep editing',
-  };
-
   // Read later is a destination like any other: the first row of the same
   // ruled group as the lists, at the same size.
   const readLaterRow = (
@@ -870,9 +844,7 @@ export default function SaveToListModal({
       </span>
       <BookOpen className="save-modal-row-icon" size={18} aria-hidden="true" />
       <span className="save-modal-row-text">
-        <span className="save-modal-row-name">
-          {pendingReadLater ? copy.readLaterOn : copy.readLaterOff}
-        </span>
+        <span className="save-modal-row-name">Read later</span>
       </span>
     </Toggle>
   );
@@ -904,7 +876,7 @@ export default function SaveToListModal({
       }}
       overlayClassName="save-modal-scrim"
       showClose={notesOnly}
-      closeLabel={copy.close}
+      closeLabel="Close"
       finalFocus={finalFocusFromSheet}
     >
       {children}
@@ -925,10 +897,10 @@ export default function SaveToListModal({
   const createView = creatingList && !macDialog && (
     <>
       <div className="save-modal-view-head">
-        <Button variant="ghost" size="icon-sm" aria-label={copy.back} onClick={event => leaveCreateView(event.detail > 0)}>
+        <Button variant="ghost" size="icon-sm" aria-label="Back" onClick={event => leaveCreateView(event.detail > 0)}>
           <ArrowLeft size={16} aria-hidden="true" />
         </Button>
-        <p className="save-modal-view-title">{copy.newList}</p>
+        <p className="save-modal-view-title">{NEW_LIST_TITLE}</p>
       </div>
       <CreateListDialog plain open onClose={leaveCreateView} onCreate={handleCreateList} />
     </>
@@ -937,12 +909,12 @@ export default function SaveToListModal({
   const mainView = (!creatingList || macDialog) && (
     <>
       {notesOnly && <Title ref={titleRef} id={titleId} className="ml-note-title">
-        <Note size={18} aria-hidden />{copy.noteAndTags}<span><LockSimple size={13} aria-hidden />Private</span>
+        <Note size={18} aria-hidden />{NOTES_TITLE}<span><LockSimple size={13} aria-hidden />Private</span>
       </Title>}
       {!notesOnly && <div className="save-modal-header">
-        {macDialog && <p aria-hidden="true">{copy.title}</p>}
+        {macDialog && <p aria-hidden="true">{ORGANIZER_TITLE}</p>}
         <Close
-          render={<Button variant="ghost" size="icon-sm" aria-label={copy.close} />}
+          render={<Button variant="ghost" size="icon-sm" aria-label="Close" />}
         >
           <X size={16} aria-hidden="true" />
         </Close>
@@ -950,9 +922,9 @@ export default function SaveToListModal({
 
       {paperTitle}
       <div className="save-modal-body" inert={saving}>
-        {!notesOnly && <section className="save-modal-destinations" aria-label={copy.saveTo}>
+        {!notesOnly && <section className="save-modal-destinations" aria-label={DESTINATIONS_TITLE}>
           <div className="save-modal-section-head">
-            <p className="save-modal-section-title">{copy.saveTo}</p>
+            <p className="save-modal-section-title">{DESTINATIONS_TITLE}</p>
           </div>
 
           <div className="save-modal-rows save-modal-options">
@@ -975,12 +947,14 @@ export default function SaveToListModal({
             {organizer.status !== 'checking' && <Button size="sm" variant="outline" onClick={organizer.retry}>Retry</Button>}
           </div>}
           {LISTS_WAITING.includes(listsStatus) ? (
-            <div className="save-modal-rows" aria-busy="true" aria-label={copy.loadingLists}>
+            <div className="save-modal-rows" aria-busy="true" aria-label="Loading lists...">
               <div className="save-modal-skeleton" />
               <div className="save-modal-skeleton" />
               {listsStatus !== 'loading' && (
                 <p className="save-modal-notice" role="status">
-                  {listsStatus === 'offline' ? copy.listsOffline : copy.listsSlow}
+                  {listsStatus === 'offline'
+                    ? 'There seems to be no connection. Still trying.'
+                    : 'This is taking longer than usual. Still trying.'}
                 </p>
               )}
             </div>
@@ -990,13 +964,15 @@ export default function SaveToListModal({
             // 'unavailable' is the verdict, and there the button is the only
             // way forward.
             <div className="save-modal-notice" role="status" aria-busy={listsStatus === 'stalled'}>
-              <span>{listsStatus === 'stalled' ? copy.listsStalled : copy.listsUnavailable}</span>
+              <span>{listsStatus === 'stalled'
+                ? 'Your lists are taking unusually long. We are still trying — your papers are safe.'
+                : 'Your lists could not be loaded. They are still there.'}</span>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => { setListsStatus('loading'); setListsAttempt((n) => n + 1); }}
               >
-                {copy.retry}
+                Try again
               </Button>
             </div>
           ) : null}
@@ -1004,7 +980,7 @@ export default function SaveToListModal({
             <div className="save-modal-notice" role="status">
               Could not refresh your lists.
               <Button variant="outline" size="sm" onClick={() => { setListsStatus('cached'); setListsAttempt(n => n + 1); }}>
-                {copy.retry}
+                Try again
               </Button>
             </div>
           )}
@@ -1013,7 +989,7 @@ export default function SaveToListModal({
             <button type="button" className="save-modal-row save-modal-create-row" onClick={event => switchView(true, event.detail > 0)}>
               <ListPlus className="save-modal-row-icon" size={18} aria-hidden="true" />
               <span className="save-modal-row-text">
-                <span className="save-modal-row-name">{copy.newListCta}</span>
+                <span className="save-modal-row-name">Create a new list</span>
               </span>
             </button>
           </div>
@@ -1025,7 +1001,7 @@ export default function SaveToListModal({
             before anyone reads it. Words appear when it fails, or when it
             keeps the fields locked past the read budget; a known note
             being rechecked never speaks. */}
-        <section className="save-modal-personal" aria-label={copy.noteAndTags} aria-busy={checkingNote || undefined}>
+        <section className="save-modal-personal" aria-label={NOTES_TITLE} aria-busy={checkingNote || undefined}>
           {desktop && !checkingLists && (organizer.status === 'failed' || organizer.status === 'denied' || (organizer.status === 'slow' && checkingNote)) && (
             <div className="save-modal-notice" role="status">
               {organizer.status === 'slow' ? 'Still checking this paper’s note and tags…'
@@ -1040,10 +1016,10 @@ export default function SaveToListModal({
                 the note and tags are the reader's own. */}
             <div className="save-modal-field-head">
               <Label className="save-modal-field-label" htmlFor="save-modal-note">
-                <Note size={14} aria-hidden="true" /> {copy.privateNote}
+                <Note size={14} aria-hidden="true" /> Note
               </Label>
               <span className="save-modal-private">
-                <LockSimple size={12} aria-hidden="true" /> {copy.private}
+                <LockSimple size={12} aria-hidden="true" /> Private
               </span>
             </div>
             <Textarea
@@ -1053,13 +1029,13 @@ export default function SaveToListModal({
               value={note}
               onChange={(event) => editNote(event.target.value)}
               // An unknown note is not an empty one.
-              placeholder={checkingNote ? undefined : copy.notePlaceholder}
+              placeholder={checkingNote ? undefined : 'Ideas, questions, or conclusions...'}
               maxLength={3000}
             />
           </div>
           <div className="save-modal-field">
             <span id="save-modal-tags-label" className="save-modal-field-label">
-              <Tag size={14} aria-hidden="true" /> {copy.tags}
+              <Tag size={14} aria-hidden="true" /> Tags
             </span>
             <div className="save-modal-tag-editor">
               {tags.map((tag) => (
@@ -1070,7 +1046,7 @@ export default function SaveToListModal({
                   className="save-modal-tag-chip"
                   disabled={checkingNote}
                   onClick={() => removePendingTag(tag)}
-                  aria-label={copy.removeTagLabel(tag)}
+                  aria-label={`Remove ${tag}`}
                 >
                   {macDialog ? <span>{tag}</span> : tag}
                   <span className="save-modal-tag-remove" aria-hidden="true">
@@ -1083,7 +1059,7 @@ export default function SaveToListModal({
                 readOnly={checkingNote}
                 aria-labelledby="save-modal-tags-label"
                 value={tagInput}
-                placeholder={checkingNote ? undefined : notesOnly ? 'Add a tag…' : tags.length === 0 ? copy.tagPlaceholder : ''}
+                placeholder={checkingNote ? undefined : notesOnly ? 'Add a tag…' : tags.length === 0 ? 'Type a tag and press Enter' : ''}
                 onChange={(event) => { beginEdit(); rememberOriginal('tags'); setTagInput(event.target.value); }}
                 onKeyDown={onTagInputKeyDown}
                 onBlur={event => {
@@ -1093,7 +1069,7 @@ export default function SaveToListModal({
               />
             </div>
             {suggestedTags.length > 0 && (
-              <div className="save-modal-tag-suggestions" role="group" aria-label={copy.suggestedTags}>
+              <div className="save-modal-tag-suggestions" role="group" aria-label="Suggested tags">
                 {notesOnly && <span>Suggestions</span>}
                 {suggestedTags.map((tag) => (
                   <button
@@ -1102,7 +1078,7 @@ export default function SaveToListModal({
                     className="save-modal-tag-suggestion"
                     disabled={checkingNote}
                     onClick={() => addSuggestedTag(tag)}
-                    aria-label={copy.addTagLabel(tag)}
+                    aria-label={`Add tag ${tag}`}
                   >
                     <Plus size={11} weight="bold" aria-hidden="true" /> {tag}
                   </button>
@@ -1134,16 +1110,16 @@ export default function SaveToListModal({
         )}
         {confirmingDiscard && dirty ? (
           <div className="save-modal-discard" role="alert">
-            <p>{copy.discardTitle}</p>
+            <p>You have unsaved changes.</p>
             <div className="save-modal-discard-actions">
               <Button variant="outline" size="sm" onClick={closeDialog}>
-                {copy.discard}
+                Discard
               </Button>
               <Button ref={keepEditing} size="sm" onClick={() => {
                 setConfirmingDiscard(false);
                 if (macDialog) (returnToEditor.current?.isConnected ? returnToEditor.current : noteRef.current)?.focus();
               }}>
-                {copy.keepEditing}
+                Keep editing
               </Button>
             </div>
           </div>
@@ -1158,7 +1134,9 @@ export default function SaveToListModal({
             focusableWhenDisabled={saving}
             aria-busy={saving || undefined}
           >
-            {saving ? copy.saving : notesOnly || macDialog ? <>{notesOnly ? 'Save changes' : copy.save} <kbd aria-hidden>{desktopShortcut('⌘ ↵')}</kbd></> : copy.save}
+            {saving ? 'Saving...' : notesOnly || macDialog ? (
+              <>{notesOnly ? 'Save changes' : 'Save'} <kbd aria-hidden>{desktopShortcut('⌘ ↵')}</kbd></>
+            ) : 'Save'}
           </Button>
           </>
         )}
@@ -1169,7 +1147,7 @@ export default function SaveToListModal({
   const body = (
     <>
       {isPhone && !embedded && <DrawerHandle />}
-      {!notesOnly && <Title ref={titleRef} id={titleId} className="visually-hidden">{createView ? copy.newList : copy.title}</Title>}
+      {!notesOnly && <Title ref={titleRef} id={titleId} className="visually-hidden">{createView ? NEW_LIST_TITLE : ORGANIZER_TITLE}</Title>}
       {macDialog ? (
         <>
           <div className="save-modal-view">{mainView}</div>
