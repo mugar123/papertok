@@ -701,7 +701,8 @@ pub(crate) fn write_project_file(
     expected_revision: &str,
 ) -> Result<EditorFile> {
     let lease = session(uid)?;
-    write_file_with_reason(
+    let _guard = lease.lock()?;
+    write_file_locked(
         app,
         &lease,
         paper_key,
@@ -765,26 +766,6 @@ pub(crate) fn write_agent_file(
         content,
         expected_revision,
         "Agent edit",
-    )
-}
-fn write_file_with_reason(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-    path: &str,
-    content: &str,
-    expected_revision: &str,
-    reason: &str,
-) -> Result<EditorFile> {
-    let _guard = lease.lock()?;
-    write_file_locked(
-        app,
-        lease,
-        paper_key,
-        path,
-        content,
-        expected_revision,
-        reason,
     )
 }
 fn write_file_locked(
