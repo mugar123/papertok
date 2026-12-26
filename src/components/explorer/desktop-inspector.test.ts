@@ -7,12 +7,7 @@ import { act, cleanup, fireEvent, render, renderHook, waitFor, within } from '@t
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 import { useInspectorReady, type InspectorStep } from './use-inspector-ready.ts';
-
-function deferred() {
-  let answer!: (response: Response) => void;
-  const response = new Promise<Response>(resolve => { answer = resolve; });
-  return { answer, response };
-}
+import { deferred } from '../../test-support/deferred.ts';
 
 type Visits = ReturnType<typeof createSessionCache>;
 
@@ -58,8 +53,8 @@ const isPending = (container: HTMLElement) => Boolean(container.querySelector('.
 
 test('an author inspector keeps its skeleton until impact and career have both answered, and a return opens on the facts', async t => {
   onDesktop(t);
-  const orcid = deferred();
-  const impact = deferred();
+  const orcid = deferred<Response>();
+  const impact = deferred<Response>();
   // Synthetic records: a profile whose ORCID record and FWCI sample are answered by hand.
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -67,8 +62,8 @@ test('an author inspector keeps its skeleton until impact and career have both a
       id: 'https://openalex.org/A900000071', display_name: 'Ada Example', orcid: 'https://orcid.org/0000-0002-1825-0097',
       works_count: 48, cited_by_count: 389, summary_stats: { h_index: 10 },
     });
-    if (url.hostname === 'pub.orcid.org') return (await orcid.response).clone();
-    if (url.searchParams.get('select')?.includes('fwci')) return (await impact.response).clone();
+    if (url.hostname === 'pub.orcid.org') return (await orcid.promise).clone();
+    if (url.searchParams.get('select')?.includes('fwci')) return (await impact.promise).clone();
     return Response.json({ results: [], items: [], meta: { count: 0 } });
   });
   const loaded = await loadEntityExplorer();
@@ -80,18 +75,18 @@ test('an author inspector keeps its skeleton until impact and career have both a
   await waitFor(() => assert.equal(container.querySelector('h1')?.textContent, 'Ada Example'));
   assert.ok(isPending(container), 'the name is on screen while the facts wait');
   await act(async () => {
-    impact.answer(Response.json({ results: Array.from({ length: 30 }, (_, i) => ({ id: `W${i}`, fwci: 1.5, publication_year: 2026 })), meta: { count: 30 } }));
-    await impact.response;
+    impact.resolve(Response.json({ results: Array.from({ length: 30 }, (_, i) => ({ id: `W${i}`, fwci: 1.5, publication_year: 2026 })), meta: { count: 30 } }));
+    await impact.promise;
     await new Promise(resolve => { setTimeout(resolve, 50); });
   });
   assert.ok(isPending(container), 'one answer out of two does not open the panel');
   assert.equal(facts(container), null);
 
   await act(async () => {
-    orcid.answer(Response.json({ person: {}, 'activities-summary': { employments: { 'affiliation-group': [{ summaries: [{ 'employment-summary': {
+    orcid.resolve(Response.json({ person: {}, 'activities-summary': { employments: { 'affiliation-group': [{ summaries: [{ 'employment-summary': {
       organization: { name: 'Example Institute' }, 'role-title': 'Postdoctoral Scholar', 'start-date': { year: { value: '2026' } },
     } }] }] } } }));
-    await orcid.response;
+    await orcid.promise;
   });
   await waitFor(() => assert.ok(facts(container)), { timeout: 3_000 });
   assert.match(facts(container)!.textContent, /389.*Recent impact.*Postdoctoral Scholar/s);
@@ -133,18 +128,18 @@ function authorRecord(id: string) {
 
 test('Try again after a failed load waits for the facts too', async t => {
   onDesktop(t);
-  const impact = deferred();
+  const impact = deferred<Response>();
   let refuse = true;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname.endsWith('/institutions/I900000072') && refuse) throw new TypeError('offline');
     if (url.pathname.endsWith('/institutions/I900000072')) return Response.json({
       id: 'https://openalex.org/I900000072', display_name: 'Example University', works_count: 48, cited_by_count: 389 });
-    if (url.searchParams.get('select')?.includes('fwci')) return (await impact.response).clone();
+    if (url.searchParams.get('select')?.includes('fwci')) return (await impact.promise).clone();
     return Response.json({ results: [], items: [], meta: { count: 0 } });
   });
   const loaded = await loadEntityExplorer();
-  t.after(async () => { cleanup(); impact.answer(Response.json({ results: [], meta: { count: 0 } })); await loaded.close(); });
+  t.after(async () => { cleanup(); impact.resolve(Response.json({ results: [], meta: { count: 0 } })); await loaded.close(); });
   window.history.replaceState(null, '', '/explorer/institution/I900000072');
   const container = renderDesktopExplorer(loaded, createSessionCache());
   const retry = await waitFor(() => {
@@ -161,22 +156,22 @@ test('Try again after a failed load waits for the facts too', async t => {
 
 test('the same author opened again under another address waits for its own facts', async t => {
   onDesktop(t);
-  let orcid = deferred();
+  let orcid = deferred<Response>();
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname.endsWith('/authors/A900000073')) return Response.json(authorRecord('A900000073'));
-    if (url.hostname === 'pub.orcid.org') return (await orcid.response).clone();
+    if (url.hostname === 'pub.orcid.org') return (await orcid.promise).clone();
     return Response.json({ results: [], items: [], meta: { count: 0 } });
   });
   const loaded = await loadEntityExplorer();
-  t.after(async () => { cleanup(); orcid.answer(Response.json({})); await loaded.close(); });
+  t.after(async () => { cleanup(); orcid.resolve(Response.json({})); await loaded.close(); });
   window.history.replaceState(null, '', '/explorer/author/A900000073');
   const container = renderDesktopExplorer(loaded, createSessionCache());
   await waitFor(() => assert.ok(isPending(container)));
-  await act(async () => { orcid.answer(Response.json({ person: {}, 'activities-summary': {} })); });
+  await act(async () => { orcid.resolve(Response.json({ person: {}, 'activities-summary': {} })); });
   await waitFor(() => assert.ok(facts(container)), { timeout: 3_000 });
 
-  orcid = deferred();
+  orcid = deferred<Response>();
   await act(async () => {
     window.history.pushState(null, '', '/explorer/author/A900000073?name=Ada%20Example');
     window.dispatchEvent(new window.PopStateEvent('popstate', { state: null }));
@@ -238,16 +233,16 @@ test('an institution already read opens again with its Wikipedia text, without w
 
 test('a returned panel opened again before its refresh ends waits rather than losing its facts', async t => {
   onDesktop(t);
-  let orcid: ReturnType<typeof deferred> | null = null;
+  let orcid: ReturnType<typeof deferred<Response>> | null = null;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname.endsWith('/authors/A900000076')) return Response.json(authorRecord('A900000076'));
-    if (url.hostname === 'pub.orcid.org') return orcid ? (await orcid.response).clone() : Response.json({ person: {}, 'activities-summary': { employments: { 'affiliation-group': [{ summaries: [{ 'employment-summary': {
+    if (url.hostname === 'pub.orcid.org') return orcid ? (await orcid.promise).clone() : Response.json({ person: {}, 'activities-summary': { employments: { 'affiliation-group': [{ summaries: [{ 'employment-summary': {
       organization: { name: 'Example Institute' }, 'role-title': 'Postdoctoral Scholar', 'start-date': { year: { value: '2026' } } } }] }] } } });
     return Response.json({ results: [], items: [], meta: { count: 0 } });
   });
   const loaded = await loadEntityExplorer();
-  t.after(async () => { cleanup(); orcid?.answer(Response.json({})); await loaded.close(); });
+  t.after(async () => { cleanup(); orcid?.resolve(Response.json({})); await loaded.close(); });
   const visits = createSessionCache();
   const pages = createSessionCache();
   window.history.replaceState({ key: 'first' }, '', '/explorer/author/A900000076');
@@ -255,7 +250,7 @@ test('a returned panel opened again before its refresh ends waits rather than lo
   await waitFor(() => assert.match(facts(first)?.textContent ?? '', /Postdoctoral Scholar/), { timeout: 4_000 });
   cleanup();
 
-  orcid = deferred();
+  orcid = deferred<Response>();
   const returned = renderDesktopExplorer(loaded, visits, pages);
   assert.match(facts(returned)!.textContent, /Postdoctoral Scholar/);
   await openEntry('second', '/explorer/author/A900000076');
@@ -287,31 +282,31 @@ function watchArrivals(container: HTMLElement) {
 
 /** An author with papers in three of the last five years, whose profile, papers and ORCID record the test answers. */
 async function openAuthor(t: test.TestContext, id: string, address = `/explorer/author/${id}`) {
-  const profile = deferred();
-  const papers = deferred();
-  const orcid = deferred();
+  const profile = deferred<Response>();
+  const papers = deferred<Response>();
+  const orcid = deferred<Response>();
   const thisYear = new Date().getFullYear();
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.pathname.endsWith(`/authors/${id}`)) return (await profile.response).clone();
-    if (url.pathname.endsWith('/works') && !url.search.includes('fwci')) return (await papers.response).clone();
-    if (url.hostname === 'pub.orcid.org') return (await orcid.response).clone();
+    if (url.pathname.endsWith(`/authors/${id}`)) return (await profile.promise).clone();
+    if (url.pathname.endsWith('/works') && !url.search.includes('fwci')) return (await papers.promise).clone();
+    if (url.hostname === 'pub.orcid.org') return (await orcid.promise).clone();
     return Response.json({ results: [], items: [], meta: { count: 0 } });
   });
   const loaded = await loadEntityExplorer();
-  const answerPapers = () => act(async () => { papers.answer(Response.json({ results: [], meta: { count: 0 } })); await papers.response; });
-  t.after(async () => { cleanup(); profile.answer(Response.json({})); await answerPapers(); orcid.answer(Response.json({})); await loaded.close(); });
+  const answerPapers = () => act(async () => { papers.resolve(Response.json({ results: [], meta: { count: 0 } })); await papers.promise; });
+  t.after(async () => { cleanup(); profile.resolve(Response.json({})); await answerPapers(); orcid.resolve(Response.json({})); await loaded.close(); });
   window.history.replaceState({ key: 'first' }, '', address);
   return {
     loaded,
     answerPapers,
     answerProfile: () => act(async () => {
-      profile.answer(Response.json({ ...authorRecord(id), counts_by_year: [4, 1, 3].map((works_count, i) => ({ year: thisYear - 2 * i, works_count })) }));
-      await profile.response;
+      profile.resolve(Response.json({ ...authorRecord(id), counts_by_year: [4, 1, 3].map((works_count, i) => ({ year: thisYear - 2 * i, works_count })) }));
+      await profile.promise;
     }),
     answerCareer: () => act(async () => {
-      orcid.answer(Response.json({ person: {}, 'activities-summary': {} }));
-      await orcid.response;
+      orcid.resolve(Response.json({ person: {}, 'activities-summary': {} }));
+      await orcid.promise;
     }),
   };
 }

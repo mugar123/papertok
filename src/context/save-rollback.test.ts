@@ -4,18 +4,12 @@ import assert from 'node:assert/strict';
 import { saveRollbacks, takeBacksOnProfile } from './save-rollback.ts';
 import { markChanges } from './write-mark.ts';
 import { markThenConfirm } from '../hooks/quick-save-operation.ts';
+import { deferred } from '../test-support/deferred.ts';
 import {
   createEmptyInteractionProfile, curatedIds, deserializeInteractionProfile, readProfileSignals, recordInteractionEvent, serializeInteractionProfile,
 } from '../utils/interaction-profile.ts';
 
 const NOW = Date.parse('2026-08-19T12:00:00.000Z');
-
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
 
 // One paper's saved mark on the reading profile, as FeedContext keeps it:
 // markSaved marks an unsaved paper, tells the profile of a save on a notable
@@ -90,7 +84,7 @@ function quickSave(paper: ReturnType<typeof savedMarkOnProfile>) {
     onSaved: () => {},
   }).then(() => 'saved', () => 'refused');
   const refuse = (refused: typeof refusals[number]) => {
-    const answer = (write: ReturnType<typeof deferred>, refusedHere: boolean) => {
+    const answer = (write: ReturnType<typeof deferred<void>>, refusedHere: boolean) => {
       if (refusedHere) write.reject(new Error('permission-denied'));
       else write.resolve();
     };

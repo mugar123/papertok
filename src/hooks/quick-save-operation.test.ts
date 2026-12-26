@@ -1,13 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { markThenConfirm, saveRequests, unmarkThenConfirm, writeSaveDestinations } from './quick-save-operation.ts';
-
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
+import { deferred } from '../test-support/deferred.ts';
 
 test('a tap while a save waits for Firestore is kept, shown at once and run once the save settles', async () => {
   const requests = saveRequests();

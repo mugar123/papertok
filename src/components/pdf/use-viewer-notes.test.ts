@@ -16,13 +16,7 @@ import { buildHighlightId, MAX_NOTE_LENGTH } from '../../services/user-highlight
 import { paperLegacyAdapter } from '../../models/paper.ts';
 import { passageWords, usePaintedPassages, useViewerNotes, type SaveSteps } from './use-viewer-notes.ts';
 import { annotationRange, passageFromRange } from './passage-range.ts';
-
-function heldWrite() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
+import { deferred as heldWrite } from '../../test-support/deferred.ts';
 
 async function signedReader(t: TestContext, client: 'desktop' | 'web' = 'web') {
   if (client === 'desktop') {

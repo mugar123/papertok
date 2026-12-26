@@ -7,17 +7,13 @@ import { serializeLibraryPaper } from '../utils/reading-library.ts';
 import { latexEditor } from './latex-editor.ts';
 import { editorLibrary } from './editor-library.ts';
 import { mapUnpaywallResult } from './unpaywall-service.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const first: StoredEditorProjectEntry = {
   paperKey: 'cG1pZDoxMjM0NQ',
   paper: { ...serializeLibraryPaper({ id: 'local-paper', title: 'Untitled experiment', authors: [{ name: 'Test Author' }] }), pmid: '12345' },
   updatedAt: '2026-12-02T12:00:00Z',
 };
-function deferred<T>() {
-  let resolve: (value: T) => void = () => { throw new Error('Uninitialized promise'); };
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 afterEach(() => {
   editorLibrary.start(null)();
   mock.restoreAll();

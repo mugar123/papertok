@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { confirmOnboardingWrite, profileReadOutcome, readAccountProfile } from './profile-load.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 const snapshot = { id: 'account-a' };
 
@@ -45,11 +46,6 @@ test('a refused onboarding write is rethrown as itself', async () => {
 });
 
 const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(yes => { resolve = yes; });
-  return { promise, resolve };
-}
 
 test('the feed can use a server profile at 200ms even when the local cache takes its full 800ms', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
