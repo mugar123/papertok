@@ -1,6 +1,8 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { flushSync } from 'react-dom';
-import { CaretDown, CaretRight, Users } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { Users } from '@phosphor-icons/react/dist/csr/Users';
 import { Link } from 'react-router-dom';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import useClipTooltip from '../../hooks/use-clip-tooltip.ts';

@@ -1,6 +1,14 @@
 import type { MouseEvent, ReactNode, RefObject } from 'react';
 import { Component, memo, useId, useMemo, useState } from 'react';
-import { Bank, BookOpenText, Briefcase, CaretRight, FileText, Folder, Lightbulb, Stack, User } from '@phosphor-icons/react';
+import { Bank } from '@phosphor-icons/react/dist/csr/Bank';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
+import { User } from '@phosphor-icons/react/dist/csr/User';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useAuthorPortrait } from '../../hooks/use-author-portrait.ts';

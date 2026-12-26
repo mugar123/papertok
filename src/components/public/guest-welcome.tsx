@@ -3,17 +3,15 @@ import type { ReadingLevel } from '../../utils/user-settings.ts';
 
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  ArrowRight,
-  BookmarkSimple,
-  CaretDown,
-  CaretUp,
-  Heart,
-  Question,
-  SignIn,
-  Sparkle,
-  UserPlus,
-} from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
+import { Heart } from '@phosphor-icons/react/dist/csr/Heart';
+import { Question } from '@phosphor-icons/react/dist/csr/Question';
+import { SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { UserPlus } from '@phosphor-icons/react/dist/csr/UserPlus';
 import { isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { Button } from '../ui/button.tsx';

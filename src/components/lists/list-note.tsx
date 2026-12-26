@@ -1,4 +1,4 @@
-import { Note } from '@phosphor-icons/react';
+import { Note } from '@phosphor-icons/react/dist/csr/Note';
 import ScientificText from '../scientific-text.ts';
 import ListClampedText from './list-clamped-text.tsx';
 

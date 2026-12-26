@@ -1,6 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowsOut, CaretLeft, CaretRight, Images, Pause, Play } from '@phosphor-icons/react';
+import { ArrowsOut } from '@phosphor-icons/react/dist/csr/ArrowsOut';
+import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { Images } from '@phosphor-icons/react/dist/csr/Images';
+import { Pause } from '@phosphor-icons/react/dist/csr/Pause';
+import { Play } from '@phosphor-icons/react/dist/csr/Play';
 import useMediaQuery from '../../hooks/use-media-query.ts';
 import type { PaperFigure } from '../../services/paper-figure-service.ts';
 import { Button } from '../ui/button.tsx';

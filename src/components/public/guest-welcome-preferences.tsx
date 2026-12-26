@@ -1,7 +1,12 @@
 import type { FocusEvent, ReactNode, Ref } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
-import { BookOpen, Check, Flask, GraduationCap, LockSimple, LockSimpleOpen } from '@phosphor-icons/react';
+import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
+import { LockSimple } from '@phosphor-icons/react/dist/csr/LockSimple';
+import { LockSimpleOpen } from '@phosphor-icons/react/dist/csr/LockSimpleOpen';
 import { isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { Input } from '../ui/input.tsx';

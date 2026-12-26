@@ -1,6 +1,13 @@
 import type { ReactElement } from 'react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChatCircle, CloudSlash, FileText, Hourglass, ListBullets, MagnifyingGlass, SignIn, Warning } from '@phosphor-icons/react';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { CloudSlash } from '@phosphor-icons/react/dist/csr/CloudSlash';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Hourglass } from '@phosphor-icons/react/dist/csr/Hourglass';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import type { AgentChat, AgentSessionValue } from '../../context/agent-session-context.ts';
 import { AGENT_NAMES } from '../../context/agent-session-context.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';

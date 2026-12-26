@@ -1,6 +1,7 @@
 import type { RefObject } from 'react';
 import { useCallback } from 'react';
-import { ArrowClockwise, Plus } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { Button } from '../ui/button.tsx';
 import { Working } from '../ui/working.tsx';
 import './citation-index.css';

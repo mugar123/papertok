@@ -2,7 +2,9 @@ import type { StyledProps } from './props.ts';
 import type { ComponentProps } from 'react';
 
 import { Select as SelectPrimitive } from '@base-ui/react/select';
-import { CaretDown, CaretUp, Check } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { cn } from '../../lib/utils.ts';
 
 /**

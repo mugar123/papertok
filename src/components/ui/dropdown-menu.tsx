@@ -2,7 +2,8 @@ import type { StyledProps } from './props.ts';
 import type { ComponentProps } from 'react';
 
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
-import { CaretRight, Check } from '@phosphor-icons/react';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { menuShortcut } from './handle-menu-shortcut.ts';
 import { MenuShortcut } from './menu-shortcut.tsx';
 import { platformKeys } from '../../services/desktop.ts';

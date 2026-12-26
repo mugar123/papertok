@@ -32,7 +32,10 @@ import type { OwnList } from '../../utils/own-lists.ts';
  * its own window instead (`plain`).
  */
 import { useEffect, useId, useReducer, useRef, useState } from 'react';
-import { Check, GlobeSimple, LockSimple, X } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
+import { LockSimple } from '@phosphor-icons/react/dist/csr/LockSimple';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { AVAILABLE_ICONS, getIcon } from '../../utils/icons.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog.tsx';

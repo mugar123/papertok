@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { House } from '@phosphor-icons/react';
+import { House } from '@phosphor-icons/react/dist/csr/House';
 import { useAuth } from '../../context/auth-context.tsx';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import Petri from '../onboarding/petri.tsx';

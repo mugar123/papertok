@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type AnimationEvent, type Ref } from 'react';
-import { Highlighter, MapPin } from '@phosphor-icons/react';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { MapPin } from '@phosphor-icons/react/dist/csr/MapPin';
 import ScientificText from '../scientific-text.ts';
 import { Button } from '../ui/button.tsx';
 import { Working } from '../ui/working.tsx';

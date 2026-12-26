@@ -1,5 +1,10 @@
 import { useId } from 'react';
-import { ArrowUpRight, ChatCircle, Highlighter, Quotes, Translate, X } from '@phosphor-icons/react';
+import { ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { Quotes } from '@phosphor-icons/react/dist/csr/Quotes';
+import { Translate } from '@phosphor-icons/react/dist/csr/Translate';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { Button } from '../ui/button.tsx';
 import { SuggestionChips } from './orbui/suggestion-chips.tsx';
 

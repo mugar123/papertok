@@ -8,7 +8,7 @@ import type { MetadataRequest } from '../../utils/list-paper-metadata-plan.ts';
 import type { SyncState } from '../../services/public-list-sync.ts';
 import type { PublicPaperInput } from '../../services/public-list-payload.ts';
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactElement } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import type { SessionCache } from '../../utils/session-cache.ts';
 import { startTransition, useEffectEvent, useImperativeHandle, useState, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
@@ -60,7 +60,10 @@ import { FolderArt, FolderInfo, LibraryIndex, LibraryToolbar, ListGlyph, PaperAn
 import { FolderMenuItems } from './list-folder-menu.tsx';
 import { dropItems, filterPapers, initialFilter, initialListRowBatch, inSavedOrder, LIST_ROW_BATCH, moveItems, PRIVATE_LIST_IDS, type DropPosition } from './mac-library-model.ts';
 import { useLibraryDrag } from './use-library-drag.ts';
-import { ArrowSquareOut, BookmarkSimple, NotePencil, ClockCounterClockwise } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
 import ListAbstract from './list-abstract.tsx';
 import ListNote from './list-note.tsx';
 import { ListRowAuthors, PaperListRow } from './list-row.tsx';
@@ -91,26 +94,24 @@ import ScientificText from '../scientific-text.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
 import { isPlaceholderPaperTitle } from '../../utils/paper-display-title.ts';
 import { copyHoldsField, listPaper, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies, paperFromMetadataDoc } from '../../utils/list-paper-copies.ts';
-import {
-  ArrowUp,
-  ArrowDown,
-  Folder,
-  ArrowLeft,
-  ArrowRight,
-  CircleNotch,
-  DotsThree,
-  CaretDown,
-  Check,
-  DownloadSimple,
-  GlobeHemisphereWest,
-  LinkBreak,
-  Lock,
-  PencilSimple,
-  Plus,
-  ShareNetwork,
-  Trash,
-  Warning,
-} from '@phosphor-icons/react';
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { DotsThree } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { GlobeHemisphereWest } from '@phosphor-icons/react/dist/csr/GlobeHemisphereWest';
+import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
+import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { useListSharing } from './use-list-sharing.ts';
 import { timeAgo } from '../../utils/time-ago.ts';
 import { downloadCitationFile } from '../../utils/reading-library.ts';

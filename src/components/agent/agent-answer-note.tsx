@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { Swap } from './swap.tsx';
-import { NotePencil } from '@phosphor-icons/react';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
 import type { AgentNoteLocation } from '../../models/agent-bridge.ts';
 import type { PassageAnnotation } from '../../hooks/use-passage-annotations.ts';
 import { MAX_NOTE_LENGTH, type AgentPassage } from '../../models/reader-passage.ts';

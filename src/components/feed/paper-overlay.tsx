@@ -4,7 +4,7 @@ import { useIsPresent } from 'framer-motion';
 import { PausedRouteContext, ShellReaderContext, ToolbarSlotContext } from '../../context/contexts.ts';
 import { useKeepPage } from '../../hooks/use-keep-page.ts';
 import { shellTakesEscape, useCoveredHost, useUncoveredLayer } from '../../hooks/use-shell-layer.ts';
-import { ArrowLeft } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import './paper-overlay.css';

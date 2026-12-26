@@ -8,22 +8,20 @@
  * still comes from here.
  */
 
-import {
-  Atom,
-  Brain,
-  Building,
-  Calculator,
-  ChartBar,
-  CurrencyCircleDollar,
-  Dna,
-  Flask,
-  Gear,
-  Heartbeat,
-  Lightning,
-  Monitor,
-  TestTube,
-  TrendUp,
-} from '@phosphor-icons/react';
+import { Atom } from '@phosphor-icons/react/dist/csr/Atom';
+import { Brain } from '@phosphor-icons/react/dist/csr/Brain';
+import { Building } from '@phosphor-icons/react/dist/csr/Building';
+import { Calculator } from '@phosphor-icons/react/dist/csr/Calculator';
+import { ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
+import { CurrencyCircleDollar } from '@phosphor-icons/react/dist/csr/CurrencyCircleDollar';
+import { Dna } from '@phosphor-icons/react/dist/csr/Dna';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { Gear } from '@phosphor-icons/react/dist/csr/Gear';
+import { Heartbeat } from '@phosphor-icons/react/dist/csr/Heartbeat';
+import { Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
+import { Monitor } from '@phosphor-icons/react/dist/csr/Monitor';
+import { TestTube } from '@phosphor-icons/react/dist/csr/TestTube';
+import { TrendUp } from '@phosphor-icons/react/dist/csr/TrendUp';
 import { CATEGORIES as AREAS } from './category-taxonomy.ts';
 
 const AREA_ICONS: Record<string, typeof Atom> = {

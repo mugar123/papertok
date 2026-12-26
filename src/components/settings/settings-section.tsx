@@ -1,5 +1,5 @@
 import { useId, type ComponentProps, type ReactNode } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import { isDesktop } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { Label } from '../ui/label.tsx';

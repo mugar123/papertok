@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpenText } from '@phosphor-icons/react';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import { useInView } from 'framer-motion';
 import { useInstitutionImage } from '../../hooks/use-institution-image.ts';

@@ -4,28 +4,26 @@ import type { CitationGraph, GraphPage } from '../../services/citation-graph-ser
 import { useIsPresent } from 'framer-motion';
 import { PausedRouteContext, ShellReaderContext, TitlebarSlotContext } from '../../context/contexts.ts';
 import { Component, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowSquareOut,
-  BookmarkSimple,
-  CalendarDots,
-  CaretDown,
-  MagnifyingGlass,
-  CaretRight,
-  CornersOut,
-  Crosshair,
-  DownloadSimple,
-  FileText,
-  GitBranch,
-  Graph,
-  ListBullets,
-  Minus,
-  Plus,
-  Stack,
-  Warning,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { CalendarDots } from '@phosphor-icons/react/dist/csr/CalendarDots';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { CornersOut } from '@phosphor-icons/react/dist/csr/CornersOut';
+import { Crosshair } from '@phosphor-icons/react/dist/csr/Crosshair';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
+import { Graph } from '@phosphor-icons/react/dist/csr/Graph';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { Minus } from '@phosphor-icons/react/dist/csr/Minus';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';

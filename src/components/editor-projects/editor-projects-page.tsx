@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useIsPresent } from 'framer-motion';
-import { FolderOpen, MagnifyingGlass, PencilSimpleLine, X } from '@phosphor-icons/react';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { PencilSimpleLine } from '@phosphor-icons/react/dist/csr/PencilSimpleLine';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import type { Paper } from '../../models/paper.ts';
 import { editorLibrary } from '../../services/editor-library.ts';
 import { useAuth } from '../../context/auth-context.tsx';

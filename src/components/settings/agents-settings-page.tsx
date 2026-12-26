@@ -1,7 +1,13 @@
 import type { ReactNode } from 'react';
 import { useContext, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowClockwise, Copy, FolderOpen, PencilSimple, Plus, Trash, WarningCircle } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';

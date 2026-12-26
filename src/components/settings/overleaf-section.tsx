@@ -1,5 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { AppWindow, SignIn, SignOut, X } from '@phosphor-icons/react';
+import { AppWindow } from '@phosphor-icons/react/dist/csr/AppWindow';
+import { SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
+import { SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { useOverleafAccount } from '../../hooks/use-overleaf-account.ts';
 import { OverleafMark } from '../editor/overleaf-mark.tsx';
 import { toastError } from '../ui/toast.ts';

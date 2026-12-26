@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Ref } from 'react';
 import { ProfileMark } from './profile-mark.tsx';
 import { INSPECTOR_MARK_SIZE } from './use-inspector-ready.ts';
-import { CaretRight } from '@phosphor-icons/react';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { isDesktop } from '../../services/desktop.ts';
 import { AnimatePresence, MotionConfig, animate, motion, useIsPresent, usePresenceData, useReducedMotion } from 'framer-motion';
 import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S, MOTION_SHEET_S } from '../../utils/motion-curves.ts';

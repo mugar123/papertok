@@ -9,7 +9,11 @@ interface WelcomeShellProps extends PropsWithChildren {
   barAction?: ReactNode; backdrop?: ReactNode; landing?: boolean;
 }
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import { ArrowLeft, ArrowRight, CaretDown, Check, SkipForward } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { SkipForward } from '@phosphor-icons/react/dist/csr/SkipForward';
 import { isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { MOTION_BASE_S } from '../../utils/motion-curves.ts';

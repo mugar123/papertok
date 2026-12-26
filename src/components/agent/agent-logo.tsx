@@ -1,4 +1,4 @@
-import { OpenAiLogo } from '@phosphor-icons/react';
+import { OpenAiLogo } from '@phosphor-icons/react/dist/csr/OpenAiLogo';
 import type { AgentId } from '../../models/agent-bridge.ts';
 
 // The mark of each agent, drawn in the ink like a Phosphor icon so it follows

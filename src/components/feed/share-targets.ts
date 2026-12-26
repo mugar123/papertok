@@ -1,4 +1,8 @@
-import { InstagramLogo, LinkedinLogo, RedditLogo, WhatsappLogo, XLogo } from '@phosphor-icons/react';
+import { InstagramLogo } from '@phosphor-icons/react/dist/csr/InstagramLogo';
+import { LinkedinLogo } from '@phosphor-icons/react/dist/csr/LinkedinLogo';
+import { RedditLogo } from '@phosphor-icons/react/dist/csr/RedditLogo';
+import { WhatsappLogo } from '@phosphor-icons/react/dist/csr/WhatsappLogo';
+import { XLogo } from '@phosphor-icons/react/dist/csr/XLogo';
 import { toast } from 'sonner';
 import { copyText } from '../../utils/clipboard.ts';
 import { actionStart, afterOverlaysSince, confirmCopy, sameAccount, toastError, type ActionStart } from '../ui/toast.ts';

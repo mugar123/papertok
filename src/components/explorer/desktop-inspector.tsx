@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { CaretDown } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { useIsPageLeaving } from '../../hooks/use-page-arrival.ts';
 import { useSkeletonHandover } from '../../hooks/use-skeleton-handover.ts';
 

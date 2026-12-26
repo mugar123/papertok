@@ -3,7 +3,7 @@ import type { ComponentProps, CSSProperties, ReactNode } from 'react';
 
 import { useId } from 'react';
 import { Command as CommandPrimitive } from 'cmdk';
-import { MagnifyingGlass } from '@phosphor-icons/react';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { cn } from '../../lib/utils.ts';
 import { Dialog, DialogContent, DialogTitle } from './dialog.tsx';
 

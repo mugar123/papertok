@@ -1,5 +1,12 @@
 import { Fragment } from 'react';
-import { ArrowArcLeft, ArrowArcRight, Check, Clipboard, Copy, Images, Scissors, SelectionAll } from '@phosphor-icons/react';
+import { ArrowArcLeft } from '@phosphor-icons/react/dist/csr/ArrowArcLeft';
+import { ArrowArcRight } from '@phosphor-icons/react/dist/csr/ArrowArcRight';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Clipboard } from '@phosphor-icons/react/dist/csr/Clipboard';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { Images } from '@phosphor-icons/react/dist/csr/Images';
+import { Scissors } from '@phosphor-icons/react/dist/csr/Scissors';
+import { SelectionAll } from '@phosphor-icons/react/dist/csr/SelectionAll';
 import type { DesktopEditMenu, EditCommand } from '../../types/desktop.d.ts';
 import { invoke } from '../../services/desktop.ts';
 import { passageClipboardText } from '../pdf/passage-clipboard.ts';

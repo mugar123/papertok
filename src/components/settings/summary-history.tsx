@@ -1,7 +1,8 @@
 import { DesktopOverlayTarget } from '../../utils/desktop-navigation.ts';
 import type { SummaryHistoryCursor, SummaryHistoryPage, SummaryHistoryRow } from '../../services/saved-summary-service.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, CircleNotch } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { useLanguage } from '../../context/language-context.tsx';
 import { useOverlayHistory, useOverlayState } from '../../hooks/use-overlay-history.ts';
 import { knownSummaryHistory, listSummaryHistory, rememberSummaryHistory, summaryHistoryOnTheWay, summaryHistoryPaper } from '../../services/saved-summary-service.ts';

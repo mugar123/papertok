@@ -1,10 +1,22 @@
 import { useContext, useEffect, useState, type MouseEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import {
-  ArrowRight, Bank, Brain, Briefcase, CaretRight, ClockCounterClockwise, Code,
-  Database, Files, Lightbulb, LockKey, LockKeyOpen,
-  NotePencil, Package, SealCheck, Warning, type Icon,
-} from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { Bank } from '@phosphor-icons/react/dist/csr/Bank';
+import { Brain } from '@phosphor-icons/react/dist/csr/Brain';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { Code } from '@phosphor-icons/react/dist/csr/Code';
+import { Database } from '@phosphor-icons/react/dist/csr/Database';
+import { Files } from '@phosphor-icons/react/dist/csr/Files';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { LockKey } from '@phosphor-icons/react/dist/csr/LockKey';
+import { LockKeyOpen } from '@phosphor-icons/react/dist/csr/LockKeyOpen';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { Package } from '@phosphor-icons/react/dist/csr/Package';
+import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
+import type { Icon } from '@phosphor-icons/react/lib';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import type { EditorProjectEntry } from '../../models/latex-editor.ts';
 import type { Paper, PaperResearchResource } from '../../models/paper.ts';

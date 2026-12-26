@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { User } from '@phosphor-icons/react';
+import { User } from '@phosphor-icons/react/dist/csr/User';
 import { useAuthorPortrait } from '../../hooks/use-author-portrait.ts';
 import { recordPortraitImage } from '../../services/author-portrait-service.ts';
 import type { OpenAlexAuthor } from '../../services/adapters/open-alex-types.ts';

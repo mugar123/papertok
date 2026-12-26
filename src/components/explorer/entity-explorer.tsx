@@ -45,34 +45,32 @@ export interface ExplorerVisit {
 }
 import { createRef, startTransition, useId, useState, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
-import {
-  ArrowLeft,
-  Bank,
-  BookOpenText,
-  Info,
-  ArrowsClockwise,
-  Briefcase,
-  Buildings,
-  CaretDown,
-  CaretRight,
-  CircleNotch,
-  FileText,
-  Funnel,
-  Globe,
-  Lightbulb,
-  MagnifyingGlass,
-  MapPin,
-  Plus,
-  BookmarkSimple,
-  Check,
-  SealCheck,
-  ShareNetwork,
-  Export,
-  SortDescending,
-  SlidersHorizontal,
-  Users,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { Bank } from '@phosphor-icons/react/dist/csr/Bank';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { Buildings } from '@phosphor-icons/react/dist/csr/Buildings';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Funnel } from '@phosphor-icons/react/dist/csr/Funnel';
+import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { MapPin } from '@phosphor-icons/react/dist/csr/MapPin';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
+import { ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import { Export } from '@phosphor-icons/react/dist/csr/Export';
+import { SortDescending } from '@phosphor-icons/react/dist/csr/SortDescending';
+import { SlidersHorizontal } from '@phosphor-icons/react/dist/csr/SlidersHorizontal';
+import { Users } from '@phosphor-icons/react/dist/csr/Users';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { ENTITY_SCREEN_BUDGET_MS, getEntityById, peekEntity, getWorksByEntity, getAuthorsByEntity, enrichPapersBatch, fetchPapersByDois, getAuthorProfileExact, getAuthorProfileByOrcid, findInstitution, getEntityRecentImpact, getLocalTopicEntity, enrichAuthorInstitutionLocalization } from '../../services/open-alex-service.ts';
 import { isOpenAlexBudgetRefusal, isOpenAlexRateLimitError } from '../../services/open-alex-client.ts';

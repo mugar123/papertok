@@ -1,7 +1,9 @@
 import type { PaperAuthor } from '../../models/paper.ts';
 import type { FollowInput } from '../../utils/following.ts';
 import type { TopicTarget } from '../../utils/topic-navigation.ts';
-import { ArrowSquareOut, UserCircleMinus, UserCirclePlus } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { UserCircleMinus } from '@phosphor-icons/react/dist/csr/UserCircleMinus';
+import { UserCirclePlus } from '@phosphor-icons/react/dist/csr/UserCirclePlus';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
 import { getLocalTopicEntity } from '../../services/open-alex-service.ts';

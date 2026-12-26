@@ -282,8 +282,14 @@ Missing metadata stays optional. A zero citation count with
 The legacy adapter can return a partial stored record without normalizing it.
 
 Tailwind scans `.ts` and `.tsx` files in `src/` for utilities. It excludes
-`.test.ts` files so test fixtures cannot change the shipped CSS. Vite keeps
-its existing chunk strategy and required-backend guards.
+`.test.ts` files so test fixtures cannot change the shipped CSS.
+
+Import each Phosphor icon from its own module, for example
+`import { BellSimpleIcon } from '@phosphor-icons/react/dist/csr/BellSimple'`.
+Use `@phosphor-icons/react/lib` for shared types. Importing the package root
+loads thousands of modules in Node tests. Vite groups the icons needed at
+startup and leaves icons used only on lazy routes with those routes.
+The build still requires `VITE_PAPER_API_BASE_URL`.
 
 Remaining JavaScript has a separate execution or ownership boundary:
 `public/sw-html-warm.js` is copied directly into the service worker;

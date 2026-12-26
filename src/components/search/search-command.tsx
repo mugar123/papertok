@@ -3,22 +3,20 @@ import type { FollowInput } from '../../utils/following.ts';
 
 import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  ArrowRight,
-  ArrowSquareOut,
-  ClockCounterClockwise,
-  X,
-  BookOpenText,
-  Briefcase,
-  Check,
-  CircleNotch,
-  FileText,
-  Lightbulb,
-  Minus,
-  Plus,
-  Users,
-  WarningCircle,
-} from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { X } from '@phosphor-icons/react/dist/csr/X';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { Minus } from '@phosphor-icons/react/dist/csr/Minus';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Users } from '@phosphor-icons/react/dist/csr/Users';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import {
   CommandDialog,

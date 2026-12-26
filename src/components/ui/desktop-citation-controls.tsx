@@ -1,5 +1,5 @@
 import type { MouseEventHandler, ReactNode, Ref } from 'react';
-import { ArrowLeft } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import './desktop-citation-controls.css';
 
 type Step = { label: string; onClick: MouseEventHandler<HTMLButtonElement>; text?: ReactNode };

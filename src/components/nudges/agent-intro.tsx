@@ -1,5 +1,6 @@
 import { useCallback, useContext, useId, useRef, useState } from 'react';
-import { ArrowClockwise, Copy } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { AGENT_NAMES, AgentSessionContext } from '../../context/agent-session-context.ts';
 import { useAuth } from '../../context/auth-context.tsx';

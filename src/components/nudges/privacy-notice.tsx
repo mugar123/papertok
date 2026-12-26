@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { ShieldCheck } from '@phosphor-icons/react';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
 import { PRIVACY_POLICY_CHANGE } from '../../legal/privacy-policy.ts';

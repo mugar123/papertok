@@ -7,7 +7,10 @@ import { DesktopNavigationContext } from '../../context/desktop-navigation-conte
 import { DesktopMenuContext, type DesktopActions } from '../../context/desktop-menu-context.ts';
 import { routeFromLegacyHash } from '../../utils/legacy-hash-route.ts';
 import { DEFAULT_PUBLIC_ORIGIN, isPublicRoutePath } from '../../utils/public-navigation.ts';
-import { ArrowClockwise, ArrowLeft, ArrowRight, ArrowSquareOut } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { ContextMenu, ContextMenuContent, ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { menuSelection, observeDesktopTextSelection, type MenuSelection } from './desktop-text-selection.ts';
