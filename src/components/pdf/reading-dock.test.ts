@@ -7,6 +7,7 @@ import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { loadReadingDock } from '../../../tests/dom/component-modules.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
+import { restorePropertiesAfterTest } from '../../../tests/dom/restore-properties.ts';
 import { stubWorker } from '../../../tests/dom/worker-stub.ts';
 
 class Clip {
@@ -51,8 +52,8 @@ test('My version discovers local voices, restores retry focus and cancels change
     constructor(text: string) { this.text = text; }
   }
   const spoken: Utterance[] = [];
-  const originalSynthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
-  const originalUtterance = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance');
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
+  restorePropertiesAfterTest(t, globalThis, ['SpeechSynthesisUtterance']);
   let cancelled = 0;
   const synthesis = new window.EventTarget();
   Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: Object.assign(synthesis, {
@@ -134,10 +135,6 @@ test('My version discovers local voices, restores retry focus and cancels change
     t.mock.timers.reset();
     frame.remove();
     await close();
-    if (originalSynthesis) Object.defineProperty(window, 'speechSynthesis', originalSynthesis);
-    else Reflect.deleteProperty(window, 'speechSynthesis');
-    if (originalUtterance) Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', originalUtterance);
-    else Reflect.deleteProperty(globalThis, 'SpeechSynthesisUtterance');
   }
 });
 
@@ -145,7 +142,7 @@ test('keyboard Retry restores failed discovery focus and respects later focus ch
   const { ReadingDock, AuthContext, AnalyticsContext, close } = await loadReadingDock();
   const frame = viewerFrame();
   const voices: SpeechSynthesisVoice[] = [];
-  const originalSynthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
   const synthesis = new window.EventTarget();
   Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: Object.assign(synthesis, {
     getVoices: () => voices, cancel() {},
@@ -209,8 +206,6 @@ test('keyboard Retry restores failed discovery focus and respects later focus ch
     t.mock.timers.reset();
     frame.remove();
     await close();
-    if (originalSynthesis) Object.defineProperty(window, 'speechSynthesis', originalSynthesis);
-    else Reflect.deleteProperty(window, 'speechSynthesis');
   }
 });
 
@@ -340,14 +335,14 @@ test('the Mac reader connects in web settings and sends the open paper only on t
   }
 });
 
-test('shared reading tools: the Listen tab opens the podcast and prepares the voice, leaving it stops the voice, and it goes with the explanation', async () => {
+test('shared reading tools: the Listen tab opens the podcast and prepares the voice, leaving it stops the voice, and it goes with the explanation', async t => {
   const { ReadingDock, AuthContext, AnalyticsContext, firebase, close } = await loadReadingDock();
   const worker = stubWorker();
   const audioRoute = worker.hold('/tts/paragraph');
   const zoteroStatus = worker.hold('/zotero/status');
   const zoteroSend = worker.hold('/zotero/send');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
-  const originalAnimation = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
+  restorePropertiesAfterTest(t, HTMLElement.prototype, ['animate']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({ cancel() {} }) });
   let notesOpened = false;
@@ -402,21 +397,17 @@ test('shared reading tools: the Listen tab opens the podcast and prepares the vo
     frame.remove();
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
-    if (originalAnimation) Object.defineProperty(HTMLElement.prototype, 'animate', originalAnimation);
-    else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
     Clip.instances = [];
   }
 });
 
-test('the podcast tab says it is preparing the paper, then lists the chapters to jump to and the sentence being read', async () => {
+test('the podcast tab says it is preparing the paper, then lists the chapters to jump to and the sentence being read', async t => {
   const { ReadingDock, AuthContext, AnalyticsContext, firebase, close } = await loadReadingDock();
   const worker = stubWorker();
   const audioRoute = worker.hold('/tts/paragraph');
   worker.hold('/zotero/status');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
-  const originalAnimation = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
+  restorePropertiesAfterTest(t, HTMLElement.prototype, ['animate']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({ cancel() {} }) });
   const frame = viewerFrame();
@@ -470,10 +461,6 @@ test('the podcast tab says it is preparing the paper, then lists the chapters to
     frame.remove();
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
-    if (originalAnimation) Object.defineProperty(HTMLElement.prototype, 'animate', originalAnimation);
-    else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
     Clip.instances = [];
   }
 });
@@ -517,13 +504,13 @@ test('past the day\'s papers, a paper not started today prepares nothing until t
   }
 });
 
-test('reopening Listen rechecks a blocked paper after its allowance resets', async () => {
+test('reopening Listen rechecks a blocked paper after its allowance resets', async t => {
   const { ReadingDock, AuthContext, AnalyticsContext, firebase, close } = await loadReadingDock();
   const worker = stubWorker();
   const audioRoute = worker.hold('/tts/paragraph');
   const usageRoute = worker.hold('/tts/papers');
   worker.hold('/zotero/status');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   const frame = viewerFrame();
   try {
@@ -560,8 +547,6 @@ test('reopening Listen rechecks a blocked paper after its allowance resets', asy
     frame.remove();
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
