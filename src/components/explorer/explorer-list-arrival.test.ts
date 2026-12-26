@@ -25,7 +25,7 @@ function observePageEnds(t: TestContext) {
   return async () => {
     // The first row can paint before the effect observes the foot. A browser
     // only delivers the intersection after observation has started.
-    const { observer, target } = await waitFor(() => {
+    const { observer, target } = await t.waitFor(() => {
       for (const observer of observers) {
         for (const target of observer.targets) {
           if (target.isConnected && target.matches('.explorer-list-foot')) return { observer, target };
@@ -230,18 +230,21 @@ test('on desktop a further page and pointer sort cascade like the first, while B
   t.after(async () => { cleanup(); await loaded.close(); });
   window.history.replaceState({ usr: { entity, entityType: 'author' }, key: 'desktop-papers' }, '', '/explorer/author/A999918392');
   const session = { visits: createSessionCache(), publicationPages: createSessionCache() };
+  // The second page arrives while the first page's skeletons are still dissolving.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { container } = renderExplorer(loaded, session);
   const rows = () => arrivals(container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn');
-  await screen.findByRole('button', { name: 'Test Paper 1' });
+  await t.waitFor(() => screen.getByRole('button', { name: 'Test Paper 1' }));
   const first = [['Test Paper 1', '0'], ['Test Paper 2', '1']];
   assert.deepEqual(rows(), first);
 
   await enterPageEnd();
-  await screen.findByRole('button', { name: 'Test Paper 5' });
+  await t.waitFor(() => screen.getByRole('button', { name: 'Test Paper 5' }));
   const both = [...first, ['Test Paper 3', '0'], ['Test Paper 4', '1'], ['Test Paper 5', '2']];
   assert.deepEqual(rows(), both, 'the new rows start their own cascade and the shown ones keep their place');
 
   cleanup();
+  t.mock.timers.reset();
   const returned = renderExplorer(loaded, session);
   await within(returned.container).findByRole('button', { name: 'Test Paper 5' });
   assert.deepEqual(arrivals(returned.container, '.explorer-grid > .list-row:not(.ex-skel-row)', '.list-row-title-btn'),
