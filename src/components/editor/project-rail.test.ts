@@ -6,6 +6,7 @@ import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast, Toaster } from 'sonner';
 import { loadProjectRail } from '../../../tests/dom/component-modules.ts';
+import { readerAgentSession } from '../../../tests/dom/render-reader.ts';
 import type { AgentSessionValue } from '../../context/agent-session-context.ts';
 import type { AgentThreadSummary } from '../../models/agent-bridge.ts';
 import type { EditorProject } from '../../models/latex-editor.ts';
@@ -50,50 +51,24 @@ afterEach(() => {
 /** A session on the Thesis project, with nothing running; it records what the rail asks of it. */
 function fakeSession(patch: Partial<AgentSessionValue> = {}) {
   const calls: string[] = [];
+  const base = readerAgentSession();
   const session: AgentSessionValue = {
+    ...base,
     agents: { status: 'ready', list: [] },
-    settings: { panelWidth: 400, defaultAgent: null, enabledAgents: { claude: true, codex: true, antigravity: true }, models: {}, permissions: { readAccount: true, createLists: true, createFeeds: true, annotatePaper: true, editPaperSource: true }, binaryOverrides: {}, lastProjectId: 'thesis' },
-    agent: 'claude',
+    settings: { ...base.settings, lastProjectId: 'thesis' },
     projects: [
-      { id: 'none', name: 'No project', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', editable: false },
+      ...base.projects,
       { id: 'thesis', name: 'Thesis', createdAt: '2026-11-20T00:00:00Z', updatedAt: '2026-11-20T00:00:00Z', editable: true },
     ],
     projectId: 'thesis',
     threads: chats,
     chat: { id: 't1', title: 'Check the bound in Lemma 2', messages: [] },
-    running: false,
-    editingPaperKey: null,
-    runningElsewhere: null,
-    announcement: { text: '', n: 0 },
-    readerOffer: null,
-    answerReaderOffer() {},
-    askAgentAboutOffer() {},
-    cancelReaderOffer() {},
-    readerChanges: [],
-    reportReaderSelection() {},
-    reportReaderChange() {},
-    reportReaderShowFailure() {},
-    updateReaderChange() {},
-    attachReaderChanges: () => () => {},
-    readerOfferShown() {},
-    goToReaderChange() {},
-    undoReaderChange() {},
-    send() {},
-    stop() {},
     newChat() { calls.push('newChat'); },
     showBeside(paperKey) { calls.push(`showBeside ${paperKey}`); },
     openChat: (threadId) => { calls.push(`openChat ${threadId}`); return Promise.resolve(); },
     openChatIn: (projectId, threadId) => { calls.push(`openChatIn ${projectId} ${threadId}`); return Promise.resolve(); },
     readThreads: () => Promise.resolve(chats),
-    readChat: () => Promise.resolve(null),
-    renameChat: () => Promise.resolve(),
     chooseProject(projectId) { calls.push(`chooseProject ${projectId}`); },
-    createProject: () => Promise.reject(new Error('unused')),
-    renameProject: () => Promise.resolve(),
-    deleteProject: () => Promise.resolve(),
-    readProjectNotes: () => Promise.resolve(''),
-    saveProjectNotes: () => Promise.resolve(),
-    revealProject: () => Promise.resolve(),
     listProjectDocuments: (projectId) => {
       calls.push(`listProjectDocuments ${projectId}`);
       return Promise.resolve({ directory: '/Users/ada/projects/thesis', documents: [
@@ -101,18 +76,6 @@ function fakeSession(patch: Partial<AgentSessionValue> = {}) {
         { name: 'related-work', kind: 'folder', bytes: 4_100_000, files: 12, modifiedAt: '2026-11-25T10:00:00Z' },
       ] });
     },
-    addProjectDocuments: () => Promise.reject(new Error('unused')),
-    removeProjectDocument: () => Promise.reject(new Error('unused')),
-    chooseAgent() {},
-    chooseModel() {},
-    checkAgents() {},
-    markUndone() {},
-    markHighlightsUndone() {},
-    removeList: () => Promise.resolve({}), markRestored: () => {}, redoAnnotations: () => Promise.resolve(null), restoreList: () => Promise.resolve(),
-    setPanelWidth() {},
-    attachReader: () => () => {},
-    undoAnnotations: () => Promise.resolve({ removed: [] }),
-    revealAnnotation: () => null,
     ...patch,
   };
   return { session, calls };

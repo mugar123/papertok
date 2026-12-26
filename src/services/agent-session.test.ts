@@ -1697,12 +1697,23 @@ function readerOn(h: ReturnType<typeof harness>, paperKey = paper.key, displayed
   return { asked, reveals, undos, detach: h.session.attachReaderChanges(handlers) };
 }
 
-/**
- * A session beside `paper` whose first answer offered a version and ended as `end` says. `before`
- * runs just before it ends, to open the panel or a Reader; `attention` is what the window does.
- */
-async function offered(end: AgentTurnEvent = { type: 'completed', sessionId: 's1' }, events = offering(SPANISH), turnPaper = paper, { before, attention }: { before?: (h: ReturnType<typeof harness>) => void; attention?: () => void } = {}) {
+// Availability and the preview count exist from the start. The before callback
+// runs with the answer still streaming so the test can change the active reader.
+async function offered({
+  end = { type: 'completed', sessionId: 's1' }, events = offering(SPANISH),
+  turnPaper = paper, available, previewCount, before, attention,
+}: {
+  end?: AgentTurnEvent;
+  events?: AgentTurnEvent[];
+  turnPaper?: AgentTurnPaper;
+  available?: ReaderAvailability;
+  previewCount?: number | Error;
+  before?: (h: ReturnType<typeof harness>) => void;
+  attention?: () => void;
+} = {}) {
   const h = harness({ attention });
+  if (available) h.versions.available = available;
+  if (previewCount !== undefined) h.versions.previewCount = previewCount;
   h.session.start();
   await settle();
   h.session.showBeside(turnPaper.key);
@@ -2053,13 +2064,16 @@ test('a publication begins once its stages are listened for', async () => {
 
 test('ordinary, stopped and failed answers and refused offers ask nothing', async () => {
   // An answer that offered nothing: questions, summaries of tools, errors.
-  const plain = await offered({ type: 'completed' }, [{ type: 'started' }, { type: 'text_delta', text: 'The model drops recurrence.' }]);
+  const plain = await offered({
+    end: { type: 'completed' },
+    events: [{ type: 'started' }, { type: 'text_delta', text: 'The model drops recurrence.' }],
+  });
   assert.equal(plain.session.getState().readerOffer, null);
   assert.equal(plain.versions.checks.length, 0);
 
   // Stopped by the reader after the offer, or failed: the result is not ready.
   for (const end of [{ type: 'failed', code: 'stopped' }, { type: 'failed', code: 'usage_limit' }] satisfies AgentTurnEvent[]) {
-    const h = await offered(end);
+    const h = await offered({ end });
     assert.equal(h.session.getState().readerOffer, null, end.code);
     assert.equal(h.versions.checks.length, 0, end.code);
     assert.deepEqual(h.reply().parts.filter(part => part.type === 'text').map(part => part.text), [SPANISH, 'PaperTok will ask where it goes.']);
@@ -2083,28 +2097,25 @@ test('ordinary, stopped and failed answers and refused offers ask nothing', asyn
   assert.equal(late.session.getState().readerOffer, null);
 
   // An offer Rust refused (a second one, bad arguments), or one with missing content.
-  const refusedOffer = await offered({ type: 'completed' }, offering(SPANISH, { status: 'already_offered', message: 'One version per answer.' }));
+  const refusedOffer = await offered({
+    end: { type: 'completed' },
+    events: offering(SPANISH, { status: 'already_offered', message: 'One version per answer.' }),
+  });
   assert.equal(refusedOffer.session.getState().readerOffer, null);
   assert.deepEqual(refusedOffer.reply().parts.filter(part => part.type === 'text').map(part => part.text), ['PaperTok will ask where it goes.']);
-  const nothingWritten = await offered({ type: 'completed' }, offering(''));
+  const nothingWritten = await offered({ end: { type: 'completed' }, events: offering('') });
   assert.equal(nothingWritten.session.getState().readerOffer, null);
   assert.deepEqual(nothingWritten.reply().parts.filter(part => part.type === 'text').map(part => part.text), ['PaperTok will ask where it goes.']);
-  const untrusted = await offered({ type: 'completed' }, offering(SPANISH).map(event => event.type === 'tool_started' && event.id === 'offer-1' ? { ...event, server: 'other' } : event));
+  const untrusted = await offered({
+    end: { type: 'completed' },
+    events: offering(SPANISH).map(event => event.type === 'tool_started' && event.id === 'offer-1' ? { ...event, server: 'other' } : event),
+  });
   assert.equal(untrusted.session.getState().readerOffer, null);
   assert.deepEqual(untrusted.reply().parts.filter(part => part.type === 'text').map(part => part.text), ['PaperTok will ask where it goes.']);
 });
 
 test('a paper that cannot convert shows why and offers no Add to Reader', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: false, reason: 'source_unsupported' };
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: false, reason: 'source_unsupported' } });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   const replyId = h.reply().id;
@@ -2154,7 +2165,7 @@ test('a paper with no source to add it to is not asked about, and an arXiv id is
   assert.equal(h.versions.checks.length, 1);
   assert.equal(h.session.getState().readerOffer, null);
 
-  const arxiv = await offered(undefined, undefined, { ...paper, arxivId: '1706.03762' });
+  const arxiv = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' } });
   assert.deepEqual(arxiv.versions.checks, [{ scope: { uid: 'ada', paperKey: paper.key }, arxivId: '1706.03762' }]);
   const offer = arxiv.session.getState().readerOffer;
   assert.ok(offer);
@@ -2389,7 +2400,7 @@ test('when the session ends, an offer goes and an addition that answers afterwar
 
 test('an offer asked in a chat is asked again when that chat is reopened', async () => {
   // A paper with an arXiv id: the offer asked again still carries it, to fetch a source with.
-  const h = await offered(undefined, undefined, { ...paper, arxivId: '1706.03762' });
+  const h = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' } });
   const first = h.session.getState().readerOffer;
   assert.ok(first);
   assert.equal(first.arxivId, '1706.03762');
@@ -2657,16 +2668,7 @@ test('the next prompt tells the agent what happened to its offer', async () => {
 });
 
 test('a paper refused before it is asked keeps what LaTeX said, for the card and for its chat', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: false, reason: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' };
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: false, reason: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' } });
   const offer = h.session.getState().readerOffer;
   assert.deepEqual(offer?.failure, { code: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' });
   assert.ok(offer);
@@ -2679,16 +2681,7 @@ test('a paper refused before it is asked keeps what LaTeX said, for the card and
 });
 
 test('keeping a refused version in chat still tells the agent why it was refused', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: false, reason: 'source_unsupported' };
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: false, reason: 'source_unsupported' } });
   const offer = h.session.getState().readerOffer;
   assert.equal(offer?.status, 'failed');
   assert.ok(offer);
@@ -2875,7 +2868,7 @@ test('a new offer is announced with where to answer it', async () => {
   assert.equal(card.session.getState().announcement.n, 2);
 
   // Shown in a Reader's notice; a view showing a reply that is not the offer's says nothing.
-  const notice = await offered(undefined, undefined, undefined, { before: (h) => { readerOn(h); } });
+  const notice = await offered({ before: (h) => { readerOn(h); } });
   notice.session.readerOfferShown('another-reply', 'notice');
   assert.equal(notice.session.getState().announcement.text, 'Claude Code replied.');
   showOffer(notice);
@@ -2885,7 +2878,7 @@ test('a new offer is announced with where to answer it', async () => {
 test('an offer that ends while its Reader is parked is said when the Reader is back', async () => {
   let asked = 0;
   // The Reader open on the paper is parked under a page as the answer ends: it holds the offer, unseen.
-  const h = await offered(undefined, undefined, undefined, { before: (h) => { readerOn(h); }, attention: () => { asked += 1; } });
+  const h = await offered({ before: (h) => { readerOn(h); }, attention: () => { asked += 1; } });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   await settle();
@@ -2918,7 +2911,7 @@ test('the Dock is asked for attention once when the window is not focused', asyn
   const bounce = ['request_attention', {}];
 
   // Behind another app, the offer shown in the Reader bounces the Dock icon once.
-  const h = await offered(undefined, undefined, undefined, { attention });
+  const h = await offered({ attention });
   const offer = showOffer(h);
   await settle();
   assert.deepEqual(asked, [bounce]);
@@ -2934,13 +2927,13 @@ test('the Dock is asked for attention once when the window is not focused', asyn
 
   // In front, the window is not asked.
   focused = true;
-  showOffer(await offered(undefined, undefined, undefined, { attention }));
+  showOffer(await offered({ attention }));
   await settle();
   assert.deepEqual(asked, [bounce]);
 
   // A paper that cannot take the version is told, not asked: nothing bounces, and only the answer is said.
   focused = false;
-  const refused = await offered(undefined, undefined, undefined, { before: (h) => { h.versions.available = { canAdd: false, reason: 'source_unsupported' }; }, attention });
+  const refused = await offered({ before: (h) => { h.versions.available = { canAdd: false, reason: 'source_unsupported' }; }, attention });
   showOffer(refused);
   await settle();
   assert.equal(refused.session.getState().readerOffer?.status, 'failed');
@@ -2953,14 +2946,14 @@ test('the Dock is asked for attention once when the window is not focused', asyn
   process.on('unhandledRejection', record);
   t.after(() => { process.off('unhandledRejection', record); });
   mockDesktop(() => Promise.reject(new Error('window.request_user_attention not allowed')));
-  showOffer(await offered(undefined, undefined, undefined, { attention }));
+  showOffer(await offered({ attention }));
   await settle();
   assert.deepEqual(unhandled, []);
 });
 
 test('a restored offer asks for no attention', async () => {
   let asked = 0;
-  const h = await offered(undefined, undefined, undefined, { attention: () => { asked += 1; } });
+  const h = await offered({ attention: () => { asked += 1; } });
   const first = showOffer(h, 'card');
   assert.equal(asked, 1);
 
@@ -3112,7 +3105,7 @@ test('an offer the Reader holds waits while another chat is answered, and is ask
 
 /** A session whose offer was added and published as `buildId`, with the Reader open on its paper. */
 async function published(buildId = 'build-1', events = offering(SPANISH)) {
-  const h = await offered(undefined, events);
+  const h = await offered({ events });
   const reader = readerOn(h);
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
@@ -3315,16 +3308,7 @@ test('an added version the Reader has not shown says so in the same words when i
 });
 
 test('a paper that can only be added as a PDF is offered so, and its change is confirmed as PDF only', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: true, pdfOnly: true } });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   assert.deepEqual([offer.status, offer.pdfOnly], ['asking', true]);
@@ -3355,17 +3339,7 @@ test('a paper that can only be added as a PDF is offered so, and its change is c
 });
 
 test('a paper that can only be added as a PDF is offered as text when its passages can be placed', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.versions.previewCount = 0;
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: true, pdfOnly: true }, previewCount: 0 });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   assert.deepEqual([offer.status, offer.pdfOnly], ['asking', undefined]);
@@ -3396,32 +3370,15 @@ test('an offer for a paper that converts fetches the published text once, ahead 
 });
 
 test('a paper whose passages cannot be checked is offered as a PDF', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.versions.previewCount = new Error('The editor account changed. Reopen this paper.');
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({
+    available: { canAdd: true, pdfOnly: true },
+    previewCount: new Error('The editor account changed. Reopen this paper.'),
+  });
   assert.deepEqual([h.session.getState().readerOffer?.status, h.session.getState().readerOffer?.pdfOnly], ['asking', true]);
 });
 
 test('Add to Reader with passages is confirmed as added, not PDF only', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.versions.previewCount = 0;
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await settle();
+  const h = await offered({ available: { canAdd: true, pdfOnly: true }, previewCount: 0 });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   readerOn(h);
@@ -3465,7 +3422,7 @@ test('a version published as a PDF only is known so while it waits, and once its
 });
 
 test('an offer previews PDF passages and confirms the count from the plan used to publish', async () => {
-  const h = await offered(undefined, undefined, paper, { before: app => { app.versions.available = { canAdd: true, pdfOnly: true }; app.versions.previewCount = 2; } });
+  const h = await offered({ before: app => { app.versions.available = { canAdd: true, pdfOnly: true }; app.versions.previewCount = 2; } });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   assert.deepEqual([offer.status, offer.pdfOnly, offer.pdfOnlyPassages], ['asking', undefined, 2]);
@@ -4188,7 +4145,7 @@ test('a version prepared beside another paper of the chat continues beside that 
 
 test('a possible conversion defers the marker count until publication and uses only the offer’s arXiv id', async () => {
   for (const count of [0, 2]) {
-    const h = await offered(undefined, undefined, { ...paper, arxivId: '1706.03762' }, { before: app => {
+    const h = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' }, before: app => {
       app.versions.previewCount = count;
       app.session.attachReaderChanges({
         paperKey: paper.key,
