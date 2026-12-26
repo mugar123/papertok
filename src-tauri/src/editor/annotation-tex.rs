@@ -411,6 +411,10 @@ fn command(source: &str, start: usize) -> (&str, usize) {
     word(source, start, false)
 }
 
+fn char_at(source: &str, at: usize) -> char {
+    source[at..].chars().next().expect("source character")
+}
+
 fn spaces(source: &str, mut at: usize) -> usize {
     while let Some(character) = source[at..]
         .chars()
@@ -515,11 +519,7 @@ fn literal_mask(source: &str) -> Result<Vec<bool>> {
                 at = end;
             }
         } else {
-            at += source[at..]
-                .chars()
-                .next()
-                .expect("source character")
-                .len_utf8();
+            at += char_at(source, at).len_utf8();
         }
     }
     Ok(mask)
@@ -590,11 +590,7 @@ fn at_letter_block(
                 }
             }
             _ => {
-                at += source[at..]
-                    .chars()
-                    .next()
-                    .expect("source character")
-                    .len_utf8();
+                at += char_at(source, at).len_utf8();
             }
         }
     }
@@ -627,11 +623,7 @@ fn has_conditional_token(source: &str, start: usize, end: usize, mask: &[bool]) 
             }
             at = plain_next;
         } else {
-            at += source[at..]
-                .chars()
-                .next()
-                .expect("source character")
-                .len_utf8();
+            at += char_at(source, at).len_utf8();
         }
     }
     false
@@ -899,7 +891,7 @@ fn lexical_safety<'a>(
             return Err("TeX character-code escapes cannot be annotated safely.".into());
         }
         if source.as_bytes()[at] != b'\\' {
-            let character = source[at..].chars().next().expect("source character");
+            let character = char_at(source, at);
             if !character.is_whitespace() {
                 taker = None;
             }
@@ -1045,7 +1037,7 @@ fn safe_text(source: &str, start: usize, end: usize, mask: &[bool], depth: usize
         if mask[at] {
             return Err("The passage crosses a comment or literal region.".into());
         }
-        let character = source[at..].chars().next().expect("source character");
+        let character = char_at(source, at);
         if character == '{' || character == '\\' {
             let (name, next) = if character == '\\' {
                 command(source, at)
@@ -1123,11 +1115,7 @@ fn skip_math(source: &str, mut at: usize, closing: &str, mask: &[bool]) -> Resul
         if source.as_bytes()[at] == b'\\' {
             at = command(source, at).1;
         } else {
-            at += source[at..]
-                .chars()
-                .next()
-                .expect("source character")
-                .len_utf8();
+            at += char_at(source, at).len_utf8();
         }
     }
     Err("A mathematics region is not closed.".into())
@@ -1208,7 +1196,7 @@ fn skip_conditional<'a>(
                 at = next;
                 continue;
             }
-            let character = source[at..].chars().next().expect("source character");
+            let character = char_at(source, at);
             skip_tokens -= 1;
             if character == '\\' {
                 let (name, next) = command(source, at);
@@ -1294,11 +1282,7 @@ fn skip_conditional<'a>(
                     at = next;
                 }
                 _ => {
-                    at += source[at..]
-                        .chars()
-                        .next()
-                        .expect("source character")
-                        .len_utf8();
+                    at += char_at(source, at).len_utf8();
                 }
             }
             continue;
@@ -1330,11 +1314,7 @@ fn skip_conditional<'a>(
             }
             b'\\' => {}
             _ => {
-                at += source[at..]
-                    .chars()
-                    .next()
-                    .expect("source character")
-                    .len_utf8();
+                at += char_at(source, at).len_utf8();
                 continue;
             }
         }
@@ -1415,11 +1395,7 @@ fn skip_environment(source: &str, mut at: usize, name: &str, mask: &[bool]) -> R
             continue;
         }
         if source.as_bytes()[at] != b'\\' {
-            at += source[at..]
-                .chars()
-                .next()
-                .expect("source character")
-                .len_utf8();
+            at += char_at(source, at).len_utf8();
             continue;
         }
         let (command, next) = command(source, at);
@@ -1495,11 +1471,7 @@ fn definition_end(source: &str, name: &str, next: usize, mask: &[bool]) -> Resul
             } else if source.as_bytes()[body] == b'\\' {
                 body = command(source, body).1;
             } else {
-                body += source[body..]
-                    .chars()
-                    .next()
-                    .expect("source character")
-                    .len_utf8();
+                body += char_at(source, body).len_utf8();
             }
         }
         return group(source, body, mask, b'{', b'}').map(|value| value.2);
@@ -1672,7 +1644,7 @@ fn analyze_at(source: &str, root: bool, depth: usize) -> Result<Document> {
             }
             continue;
         }
-        let character = source[at..].chars().next().expect("source character");
+        let character = char_at(source, at);
         if character.is_whitespace() {
             let next = spaces(source, at);
             if line_breaks(&source[at..next]) > 1 {
@@ -1694,31 +1666,7 @@ fn analyze_at(source: &str, root: bool, depth: usize) -> Result<Document> {
             at = skip_math(source, at + closing.len(), closing, &mask)?;
             continue;
         }
-        if character == '{' {
-            let (inner, until, next) = group(source, at, &mask, b'{', b'}')?;
-            if body && suppressed.is_none() {
-                match safe_text(source, at, next, &mask, 0) {
-                    Ok(content) => text.append(content),
-                    Err(_) => {
-                        text.finish(&mut doc.prose);
-                        append_nested(
-                            &mut doc,
-                            analyze_at(&source[inner..until], false, depth + 1)?,
-                            inner,
-                            &mut tokens,
-                        )?;
-                        scopes.push(Scope {
-                            start: inner,
-                            end: until,
-                            kind: Kind::Analysed,
-                        });
-                    }
-                }
-            }
-            at = next;
-            continue;
-        }
-        if character != '\\' {
+        if !matches!(character, '{' | '\\') {
             if matches!(character, '}' | '#' | '&' | '_' | '^') {
                 text.finish(&mut doc.prose);
                 suppressed.get_or_insert(at);
@@ -1728,8 +1676,12 @@ fn analyze_at(source: &str, root: bool, depth: usize) -> Result<Document> {
             at += character.len_utf8();
             continue;
         }
-        let (name, next) = command(source, at);
-        if FONTS.contains(&name) {
+        let (name, next) = if character == '\\' {
+            command(source, at)
+        } else {
+            ("", at)
+        };
+        if character == '{' || FONTS.contains(&name) {
             let (inner, until, after) = argument(source, next, &mask)?;
             if body && suppressed.is_none() {
                 match safe_text(source, at, after, &mask, 0) {
@@ -1960,11 +1912,7 @@ fn analyze_at(source: &str, root: bool, depth: usize) -> Result<Document> {
             }
             at = next;
         } else {
-            at += source[at..]
-                .chars()
-                .next()
-                .expect("source character")
-                .len_utf8();
+            at += char_at(source, at).len_utf8();
         }
     }
     Ok(doc)
@@ -2003,7 +1951,7 @@ fn unformatted(source: &str, include_comments: bool) -> String {
     let mut plain = String::new();
     let mut at = 0;
     while at < source.len() {
-        let character = source[at..].chars().next().expect("source character");
+        let character = char_at(source, at);
         if character == '\\' {
             let (name, next) = command(source, at);
             if matches!(name, "%" | "#" | "&" | "_" | "{" | "}" | "$" | " ") {
