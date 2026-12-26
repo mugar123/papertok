@@ -19,7 +19,7 @@ export async function renderApp(address: string, routeState?: Record<string, unk
     worker.stop();
     await app.close();
   };
-  // A setup that throws still releases the Vite server and `fetch`.
+  // A setup that throws still releases the module runner and `fetch`.
   try {
     window.history.replaceState(routeState ? { usr: routeState } : null, '', address);
     const { default: App } = await app.load<{ default: () => ReactNode }>('/src/app.tsx');
