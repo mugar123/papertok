@@ -49,8 +49,8 @@ export function publicPaperMetadata(paper: Partial<Pick<Paper, 'title' | 'abstra
   const title = plainScientificText(paper.title) || String(paper.title || '');
   const description = plainScientificText(paper.abstract) || String(paper.abstract || '');
   return {
-    title: { en: title },
-    description: { en: description },
+    title,
+    description,
     route,
     ogType: 'article',
   };

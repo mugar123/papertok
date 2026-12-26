@@ -85,7 +85,7 @@ fn now_millis() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn identifier() -> Result<String> {
+pub(super) fn identifier() -> Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     Ok(digest(&random))
@@ -178,6 +178,10 @@ fn read_index(path: &Path) -> Result<Index> {
 
 pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", identifier()?));
+    write_then_rename(temporary, path, bytes)
+}
+
+pub(super) fn write_then_rename(temporary: PathBuf, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)

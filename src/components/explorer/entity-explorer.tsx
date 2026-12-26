@@ -427,13 +427,20 @@ const handleActivationKey = (event: KeyboardEvent, action: () => void) => {
 };
 
 const ROR_RELATION_LABELS = {
-  en: {
-    parent: 'Part of',
-    child: 'Includes',
-    related: 'Related',
-    predecessor: 'Predecessor',
-    successor: 'Successor',
-  },
+  parent: 'Part of',
+  child: 'Includes',
+  related: 'Related',
+  predecessor: 'Predecessor',
+  successor: 'Successor',
+};
+
+const ENTITY_TYPE_LABELS: Record<string, string> = {
+  author: 'Author',
+  institution: 'Institution',
+  project: 'Research project',
+  source: 'Scientific journal',
+  concept: 'Research topic',
+  topic: 'Research topic',
 };
 
 const pdfTarget = new DesktopOverlayTarget<{ paper: Paper; menu: ReaderMenu }>();
@@ -810,22 +817,11 @@ export default function EntityExplorer({
   const canShowOrcidProfile = !authorIdentityUnverified || Boolean(extractOrcid(id));
   const metadataConfig = useMemo(() => {
     if (!entity || !entityDisplayName || !publicEntityPath) return { noIndex: true };
-    const typeLabel = {
-      author: { en: 'Author' },
-      institution: { en: 'Institution' },
-      project: { en: 'Research project' },
-      source: { en: 'Scientific journal' },
-      concept: { en: 'Research topic' },
-      topic: { en: 'Research topic' },
-    }[type as 'author' | 'institution' | 'project' | 'source' | 'concept' | 'topic'] || { en: 'Scientific entity' };
+    const typeLabel = ENTITY_TYPE_LABELS[type] || 'Scientific entity';
 
     return {
-      title: {
-        en: `${entityDisplayName} - ${typeLabel.en} | PaperTok`,
-      },
-      description: {
-        en: `Explore scientific papers, citations, and research connected to ${entityDisplayName} on PaperTok.`,
-      },
+      title: `${entityDisplayName} - ${typeLabel} | PaperTok`,
+      description: `Explore scientific papers, citations, and research connected to ${entityDisplayName} on PaperTok.`,
       route: publicEntityPath,
       // An unconfirmed author has no Follow, so the author card's "Follow
       // them" would be false: it keeps the site's preview.
@@ -1060,14 +1056,14 @@ export default function EntityExplorer({
   }, [analyticsEntityType, onAuthRequired, trackEvent]);
   // What a guest's search button covers, in the placeholder's own words.
   const guestSearchScope = type === 'institution'
-    ? { en: 'this institution' }
+    ? 'this institution'
     : type === 'concept' || type === 'topic'
-      ? { en: 'this topic' }
+      ? 'this topic'
       : type === 'project'
-        ? { en: 'this project' }
+        ? 'this project'
         : type === 'source' && isDesktop()
-          ? { en: entity?.type === 'journal' ? 'this journal' : 'this source' }
-          : { en: 'this person' };
+          ? (entity?.type === 'journal' ? 'this journal' : 'this source')
+          : 'this person';
   const activeFilterCount = [filters?.category, filters?.peerReviewed, filters?.dateRange, filters?.year].filter(Boolean).length;
   const sortItems = [{ value: 'cited_by_count:desc', label: 'Most cited' }, { value: 'publication_date:desc', label: 'Most recent' }];
   // While the chart holds the list to one year, "Published" names that year
@@ -1134,7 +1130,7 @@ export default function EntityExplorer({
       toolbar.scrollIntoView({ block: 'start', behavior: prefersReducedMotion ? 'auto' : 'smooth' });
     }
   };
-  const guestSearchLabel = desktop ? `Search ${guestSearchScope.en}` : `Search ${guestSearchScope.en} · needs an account`;
+  const guestSearchLabel = desktop ? `Search ${guestSearchScope}` : `Search ${guestSearchScope} · needs an account`;
 
   const measureExpandableDescriptions = useCallback(() => {
     const measure = (element: HTMLElement | null, setHeight: (height: number) => void, setExpandable: (expandable: boolean) => void) => {
@@ -2822,7 +2818,7 @@ export default function EntityExplorer({
       {desktop ? <h2>Related institutions</h2> : <h4 className="project-section-title"><Buildings size={14} /> {'Related institutions'}</h4>}
       <div className="project-participants-grid">
         {entity.relationships!.slice(0, RELATIONS_SHOWN).map((relationship) => {
-          const label = ROR_RELATION_LABELS[language][relationship.type as keyof typeof ROR_RELATION_LABELS.en] || ROR_RELATION_LABELS[language].related;
+          const label = ROR_RELATION_LABELS[relationship.type as keyof typeof ROR_RELATION_LABELS] || ROR_RELATION_LABELS.related;
           return (
             <button
               key={`${relationship.type}-${relationship.rorId}`}
@@ -3456,7 +3452,7 @@ export default function EntityExplorer({
                   ref={searchInputRef}
                   type="text"
                   className="explorer-search-input"
-                  placeholder={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'papers' : type === 'source' ? 'top 200 authors' : 'authors'} from ${guestSearchScope.en}...`}
+                  placeholder={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'papers' : type === 'source' ? 'top 200 authors' : 'authors'} from ${guestSearchScope}...`}
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   aria-label={desktop ? (activeTab === 'papers' ? 'Search papers' : type === 'source' ? 'Search top 200 authors' : 'Search authors') : `Search ${activeTab === 'papers' ? 'publications' : type === 'source' ? 'top 200 authors' : 'authors'} in this entity`}

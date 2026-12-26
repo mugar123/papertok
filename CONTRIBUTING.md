@@ -17,6 +17,19 @@ Firebase values are required for authenticated flows. Protected scientific-provi
 email credentials belong in Cloudflare Worker secrets and must never be added to `.env.local`
 as `VITE_*` values.
 
+## Branches that need no web preview
+
+For changes limited to tests, documentation or Worker code, you can name the
+branch `<author-name>/no-web-preview-<feature>`, for example
+`nicolas/no-web-preview-worker-tests`. Use a regular branch name if you need a
+web preview or the change could affect the web build.
+
+[Vercel counts builds canceled by the Ignored Build Step](https://vercel.com/docs/builds/managing-builds)
+against the deployment limit. The [branch rule](vercel.json) prevents Vercel
+from creating that deployment. It matches the branch name alone, so if the
+work grows to include web changes, move it to a regular branch before review.
+GitHub checks still run. Merges to `main` still trigger the usual deployment.
+
 ## Before Opening a Pull Request
 
 ```bash
@@ -301,8 +314,9 @@ Missing metadata stays optional. A zero citation count with
 `citationCountKnown: false` is unknown; only a known zero is a confirmed count.
 The legacy adapter can return a partial stored record without normalizing it.
 
-Tailwind scans `.ts` and `.tsx` files in `src/` for utilities. It excludes
-`.test.ts` files so test fixtures cannot change the shipped CSS.
+Tailwind scans `.js`, `.jsx`, `.ts` and `.tsx` files in `src/` for utilities.
+It skips `.test.ts` files and `src/test-support/` so test fixtures cannot
+change the shipped CSS.
 
 Import each Phosphor icon from its own module, for example
 `import { BellSimpleIcon } from '@phosphor-icons/react/dist/csr/BellSimple'`.
@@ -478,9 +492,11 @@ npm run desktop:build:stable
 npm run desktop:build:preview
 ```
 
-Changes to `.test.ts` files under `src/` and `scripts/electron/` run in CI
-without triggering a desktop Preview. A push to `main` that also changes a
-desktop build input still triggers a Preview build.
+Changes confined to `.test.ts` files under `src/` and `scripts/electron/` or
+to helpers in `src/test-support/` run in CI without triggering a desktop
+Preview. A push to `main` that also changes a desktop build input still
+triggers a Preview build. Only test code should import modules from
+`src/test-support/`.
 
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` in web-only environments such as Vercel
 and CI jobs that do not launch Electron. `.github/workflows/desktop-release.yml`

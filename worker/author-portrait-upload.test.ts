@@ -98,13 +98,13 @@ function fixture(t: TestContext, admin = memoryAdmin()) {
     ORCID_ENVIRONMENT: 'production', ORCID_CLIENT_ID: 'test-client', ORCID_CLIENT_SECRET: 'test-secret',
     AUTHOR_PORTRAITS: storage, REQUEST_QUOTA_LEDGER: ledger.binding, PDF_RATE_LIMIT_SECRET: 'x'.repeat(32),
   };
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  const accountLookup = t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     assert.ok(String(input).includes('accounts:lookup'), `Unexpected provider request: ${String(input)}`);
     const body = JSON.parse(String(init?.body)) as { idToken: string };
     const token = JSON.parse(Buffer.from(body.idToken.split('.')[1], 'base64url').toString()) as { sub: string };
     return Response.json({ users: [{ localId: token.sub, emailVerified: true, providerUserInfo: [{ providerId: 'oidc.orcid', rawId: OTHER_ORCID }] }] });
   });
-  return { admin, storage, env, ledger };
+  return { admin, storage, env, ledger, accountLookup };
 }
 
 function chunk(name: string, bytes: Uint8Array) {
@@ -232,6 +232,7 @@ test('an optional OpenAlex author id must resolve to the authenticated ORCID bef
 });
 
 test('upload quota bounds replacements but never prevents removal', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { env, admin, storage } = fixture(t);
   for (let attempt = 0; attempt < 10; attempt++) assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 200);
   assert.equal((await handleAuthorPortraitUpload(request(), env, { admin })).status, 429);
@@ -567,13 +568,11 @@ test('ORCID replacement removes the old generation without allowing delayed clea
 });
 
 test('caller admission limits ownership requests before authentication and leaves a separate removal allowance', async t => {
-  const { env, admin, ledger } = fixture(t);
-  let lookups = 0;
-  const originalFetch = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', (input: RequestInfo | URL, init?: RequestInit) => { lookups++; return originalFetch(input, init); });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { env, admin, ledger, accountLookup } = fixture(t);
   for (let attempt = 0; attempt < 60; attempt++) assert.equal((await handleAuthorPortraitUpload(request('GET', { path: '/author-portrait/ownership' }), env, { admin })).status, 200);
   assert.equal((await handleAuthorPortraitUpload(request('GET', { path: '/author-portrait/ownership' }), env, { admin })).status, 429);
-  assert.equal(lookups, 60);
+  assert.equal(accountLookup.mock.callCount(), 60);
   assert.equal((await handleAuthorPortraitUpload(request('DELETE'), env, { admin })).status, 200);
   assert.ok(ledger.calls.some(key => key.startsWith('author-photo-remove:')));
 });

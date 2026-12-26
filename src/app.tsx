@@ -18,7 +18,7 @@ import { primeAIUses } from './services/paper-rewrite-service.ts'
 import PageTransition from './components/layout/page-transition.tsx'
 import RoutePages from './components/layout/route-pages.tsx'
 import { isReaderPageRoute } from './components/pdf/cited-paper-route.ts'
-import { settingsRouteKey } from './components/settings/settings-pages.ts'
+import { SETTINGS_PAGES, settingsPageAt, settingsPageHref, settingsRouteKey } from './components/settings/settings-pages.ts'
 import { ShellReaderContext, TitlebarSlotContext, ToolbarSlotContext } from './context/contexts.ts'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
 import { useOverlayHistory, useOverlayState } from './hooks/use-overlay-history.ts'
@@ -308,7 +308,11 @@ function AppContent() {
   const developer = useDesktopDeveloper()
   const canPublishReleases = developer?.developer.canPublishReleases === true
   const normalizedPathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '')
-  const navbarRoutes = ['/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings', '/help', '/settings/profile', '/settings/discovery', '/settings/reading', '/settings/notifications', '/settings/privacy', '/settings/following', ...(isDesktop() ? ['/settings/agents', '/editor'] : []), ...(canPublishReleases ? ['/developer/releases'] : [])]
+  const navbarRoutes = [
+    '/feed', '/lists', '/profile', '/recent', '/following', '/search', '/settings',
+    ...(isDesktop() ? ['/editor'] : []),
+    ...(canPublishReleases ? ['/developer/releases'] : []),
+  ]
   // The paper, list and entity pages keep the app chrome for a signed-in
   // user — reaching a paper from a list, a list from someone's shared link,
   // or an author from a card, must not feel like leaving the app. Measured
@@ -316,6 +320,7 @@ function AppContent() {
   // tap and left an empty band over the card while it dissolved. Signed-out
   // visitors still get the standalone page (`user` gates below).
   const showNavbar = (navbarRoutes.includes(normalizedPathname)
+    || settingsPageAt(normalizedPathname)
     || (isDesktop() && normalizedPathname.startsWith('/public/entity/'))
     || keepsNavbarPath(normalizedPathname))
     && Boolean(user)
@@ -674,38 +679,20 @@ function AppContent() {
               </ProtectedRoute>
             }
           />
-          {/* One route per settings page; the bare address opens the first. */}
           <Route path="/settings" element={<Navigate to="/settings/profile" replace />} />
-          <Route
-            path="/settings/profile"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <SettingsPage page="profile" />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/settings/discovery"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <SettingsPage page="discovery" />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/settings/reading"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <SettingsPage page="reading" />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
+          {SETTINGS_PAGES.map(entry => entry.to === undefined && (
+            <Route
+              key={entry.slug}
+              path={settingsPageHref(entry)}
+              element={
+                <ProtectedRoute>
+                  <PageTransition>
+                    <SettingsPage page={entry.slug} />
+                  </PageTransition>
+                </ProtectedRoute>
+              }
+            />
+          ))}
           {/* The papers edited in the Mac app's editor, kept on that Mac; on
               the web this address is an unknown one. */}
           {isDesktop() && (
@@ -734,40 +721,6 @@ function AppContent() {
               ) : <Navigate to="/feed" replace />}
             />
           )}
-          {/* The reader's own agents exist only in the Mac app; on the web
-              this address is an unknown one. */}
-          {isDesktop() && (
-            <Route
-              path="/settings/agents"
-              element={
-                <ProtectedRoute>
-                  <PageTransition>
-                    <SettingsPage page="agents" />
-                  </PageTransition>
-                </ProtectedRoute>
-              }
-            />
-          )}
-          <Route
-            path="/settings/notifications"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <SettingsPage page="notifications" />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/settings/privacy"
-            element={
-              <ProtectedRoute>
-                <PageTransition>
-                  <SettingsPage page="privacy" />
-                </PageTransition>
-              </ProtectedRoute>
-            }
-          />
           <Route
             path="/settings/following"
             element={

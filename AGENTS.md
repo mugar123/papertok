@@ -15,6 +15,10 @@ been loaded when the session started at the root. Worker configuration also foll
   name in lowercase ASCII (for example, `nicolas/feature-name` for Nicolas), unless
   the user requests another name. Resolve the author from the user's stated identity
   or Git author configuration; ask if neither identifies them.
+  For tests, documentation or Worker changes that cannot affect the web build, use
+  the [no-web-preview prefix](CONTRIBUTING.md#branches-that-need-no-web-preview)
+  unless the user requested a preview or a branch name. Vercel counts deployments
+  even when its Ignored Build Step cancels them.
 - Keep one objective per change. Preserve user-owned work; exclude unrelated formatting,
   lint fixes, refactors and imports. Findings outside the task are observations, not
   permission to repair the repository.

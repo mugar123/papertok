@@ -597,26 +597,9 @@ a.pc-citations {
   }
 }
 
-/* ── Citations that arrive late ──
-
-   The `N citations` chip comes from `citationCountKnown`, which arrives with
-   enrichment (OpenAlex, iCite, Europe PMC). A feed's first paint now waits
-   for all three under a 1200ms ceiling (utils/feed-citation-gate.ts), so the
-   chip is usually there from the start and this fade overlaps its row's
-   `appear`, which also starts at opacity 0: invisible and free.
-
-   It covers the case the ceiling lets through. Enrichment slower than 1200ms
-   puts the chip into a row already on screen, and no gap can be reserved for
-   it: its width depends on a number we do not have yet, and a fixed gap would
-   shift the row all the same, only earlier. So this fade makes that landing
-   read as one instead of snapping in a single frame.
-
-   The shared content duration, linear on purpose: an expo curve over opacity
-   is not a fade, it is a flash with a tail.
-
-   It also runs on the dot before the chip, which mounts in the same JSX
-   fragment. A chip fading in beside a `·` that appears at once leaves the
-   whole flicker on the separator. */
+/* A citation count can arrive after the card appears. Its width depends on
+   the count, so we can't reserve the space. Fade the dot and count together
+   at a constant rate so the separator doesn't flash on its own. */
 .pc-citations,
 .pc-meta-dot--citations {
   animation: appear var(--motion-base) linear;

@@ -842,20 +842,9 @@ pub(super) fn restore_material(root: &Path) -> Result<Vec<String>> {
         } else {
             conflicts.push(name.clone());
         }
-        let temporary = directory.join(format!("{}.restore", digest(name.as_bytes())));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|e| e.to_string())?;
-        let saved = file
-            .write_all(&original)
-            .and_then(|_| file.sync_all())
-            .and_then(|_| fs::rename(&temporary, &target));
-        if saved.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        saved.map_err(|e| e.to_string())?;
+        // Keep unfinished restorations in .research, outside ZIP exports and Overleaf sync.
+        let temporary = directory.join(format!("{}.restore", history::identifier()?));
+        history::write_then_rename(temporary, &target, &original)?;
     }
     Ok(conflicts)
 }
@@ -1183,12 +1172,18 @@ mod tests {
         let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
         let data = input();
         write_material(staged.path(), &data, &[]).unwrap();
+        let interrupted = staged
+            .path()
+            .join(".research/papertok-reconstruction")
+            .join(format!("{}.restore", digest(b"source-material.md")));
+        fs::write(&interrupted, b"partial restore").unwrap();
         fs::write(
             staged.path().join("source-material.md"),
             "A collaborator's edit",
         )
         .unwrap();
         let conflicts = restore_material(staged.path()).unwrap();
+        assert_eq!(fs::read(interrupted).unwrap(), b"partial restore");
         assert_eq!(conflicts.len(), 1);
         assert_eq!(
             fs::read_to_string(staged.path().join(&conflicts[0])).unwrap(),

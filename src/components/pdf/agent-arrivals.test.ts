@@ -1,6 +1,7 @@
 import '../../../tests/dom/dom-environment.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { createArrivals, followMove, glideAt, glidePlan, nextInOrder, strokeDuration, strokePlan } from './agent-arrivals.ts';
 
 test('one stroke follows reading order at constant ink speed with a pause between lines', () => {
@@ -85,11 +86,19 @@ Object.defineProperty(globalThis, 'ResizeObserver', {
     readonly entry: { targets: Set<Element>; changed: () => void };
     constructor(changed: () => void) {
       this.entry = { targets: new Set(), changed: () => changed() };
+    }
+    observe(target: Element) {
+      this.entry.targets.add(target);
       observers.add(this.entry);
     }
-    observe(target: Element) { this.entry.targets.add(target); }
-    unobserve(target: Element) { this.entry.targets.delete(target); }
-    disconnect() { this.entry.targets.clear(); }
+    unobserve(target: Element) {
+      this.entry.targets.delete(target);
+      if (!this.entry.targets.size) observers.delete(this.entry);
+    }
+    disconnect() {
+      this.entry.targets.clear();
+      observers.delete(this.entry);
+    }
   },
 });
 const watching = (scroller: Element) => [...observers].filter(({ targets }) => [...targets].some(target => scroller.contains(target)));
@@ -115,7 +124,7 @@ function paper(pixelRatio = 1, viewport = 800) {
       set(value: number) {
         top = Math.round(Math.min(Math.max(0, value), height - viewport) * pixelRatio) / pixelRatio;
         views.push(top);
-        setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')));
+        setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')), 1);
       },
     },
   });
@@ -147,7 +156,7 @@ function paper(pixelRatio = 1, viewport = 800) {
     }
     if (anchored && scrollFirst) scroller.dispatchEvent(new window.Event('scroll'));
     if (!resizeFirst) for (const { changed } of watching(scroller)) changed();
-    if (anchored && !scrollFirst) setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')));
+    if (anchored && !scrollFirst) setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')), 1);
   };
   const released: string[] = [];
   const painter = {
@@ -161,7 +170,7 @@ function paper(pixelRatio = 1, viewport = 800) {
   const reader = (y: number, { later = false } = {}) => {
     top = y;
     views.push(y);
-    if (later) setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')));
+    if (later) setTimeout(() => scroller.dispatchEvent(new window.Event('scroll')), 1);
     else scroller.dispatchEvent(new window.Event('scroll'));
   };
   return { scroller, at, painter, released, views, reader, grow, blocks };
@@ -169,9 +178,27 @@ function paper(pixelRatio = 1, viewport = 800) {
 
 /**
  * WAAPI as far as the strokes use it: a `finished` that settles after the duration, or rejects
- * when cancelled. Returns the blocks a stroke (not a fade) was drawn on.
+ * when cancelled. Track where strokes draw and let tests advance the tour’s clock.
  */
 function animations(t: TestContext) {
+  // The tour uses performance.now(), and jsdom schedules frames on an interval.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Math.ceil(performance.now()) });
+  t.mock.method(performance, 'now', Date.now);
+
+  // Advance in steps shorter than a frame, with a turn for scroll events and promises.
+  async function advance(ms: number) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 4) {
+      t.mock.timers.tick(Math.min(4, ms - elapsed));
+      await setImmediate();
+    }
+  }
+
+  async function until(done: () => boolean, ms = 12_000) {
+    for (const started = Date.now(); !done(); await advance(20)) {
+      if (Date.now() - started > ms) throw new Error('timed out');
+    }
+  }
+
   const prototype = window.HTMLElement.prototype;
   const original = Object.getOwnPropertyDescriptor(prototype, 'animate');
   const stroked: Element[] = [];
@@ -185,24 +212,21 @@ function animations(t: TestContext) {
         setTimeout(resolve, options.duration ?? 0);
       });
       finished.catch(() => {});
-      return { finished, cancel: () => reject(new Error('cancelled')) };
+      // Settle drying strokes so they release resize listeners before the clock resets.
+      const cancel = () => reject(new Error('cancelled'));
+      t.after(cancel);
+      return { finished, cancel };
     },
   });
   t.after(() => {
     if (original) Object.defineProperty(prototype, 'animate', original);
     else Reflect.deleteProperty(prototype, 'animate');
   });
-  return stroked;
+  return { stroked, until, advance };
 }
 
-const until = async (done: () => boolean, ms = 12_000) => {
-  for (const started = Date.now(); !done(); await new Promise(resolve => setTimeout(resolve, 20))) {
-    if (Date.now() - started > ms) throw new Error('timed out');
-  }
-};
-
 test('out-of-order highlights draw down the paper and leave the reader at the last passage', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, views } = paper();
   t.after(() => scroller.remove());
   at('results', 2400);
@@ -224,7 +248,7 @@ test('out-of-order highlights draw down the paper and leave the reader at the la
 });
 
 test('removing a destination during its glide does not finish travelling to the deleted mark', async t => {
-  const stroked = animations(t);
+  const { stroked, until } = animations(t);
   const { scroller, at, painter, released, views, blocks } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -251,7 +275,7 @@ test('removing a destination during its glide does not finish travelling to the 
 });
 
 test('the reader scrolling during a glide ends the tour at once: the rest is just there and the view stays put', async (t) => {
-  animations(t);
+  const { advance, until } = animations(t);
   const { scroller, at, painter, released, views, reader } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -279,13 +303,13 @@ test('the reader scrolling during a glide ends the tour at once: the rest is jus
   assert.deepEqual(tours, [true, false]);
   // Completing the answer must leave the reader in control.
   arrivals.close();
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await advance(1500);
   assert.equal(views.at(-1), taken);
   assert.equal(scroller.scrollTop, taken);
 });
 
 test('a figure that loads above the view during a glide moves the tour along with it, not off it', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, views, grow } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -309,7 +333,7 @@ test('a figure that loads above the view during a glide moves the tour along wit
 });
 
 test('a figure that loads between the view and the next highlight still brings it into view, drawn', async (t) => {
-  const stroked = animations(t);
+  const { stroked, until } = animations(t);
   const { scroller, at, painter, released, views, grow, blocks } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -329,7 +353,7 @@ test('a figure that loads between the view and the next highlight still brings i
 });
 
 test('a tour starting mid-paper never scrolls back for an earlier or already visible highlight', async t => {
-  const stroked = animations(t);
+  const { stroked, until } = animations(t);
   fastFrames(t);
   const { scroller, at, painter, released, views, reader, blocks } = paper();
   t.after(() => scroller.remove());
@@ -353,7 +377,7 @@ test('a tour starting mid-paper never scrolls back for an earlier or already vis
 });
 
 test('a late layout change bringing the destination into view does not reverse a glide', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   const { scroller, at, painter, released, views, reader, grow } = paper();
   t.after(() => scroller.remove());
@@ -379,7 +403,7 @@ test('a late layout change bringing the destination into view does not reverse a
 });
 
 test('a figure that loads above the view while the tour waits for the agent is not taken for the reader', async (t) => {
-  animations(t);
+  const { advance, until } = animations(t);
   const { scroller, at, painter, released, grow } = paper();
   t.after(() => scroller.remove());
   at('far', 3000);
@@ -390,13 +414,13 @@ test('a figure that loads above the view while the tour waits for the agent is n
   await until(() => released.includes('far'));
   // No glide runs now: only the observer can tell the tour that WebKit moved the view.
   grow(1000, 300);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await advance(50);
   assert.equal(lost, 0);
   assert.equal(scroller.scrollTop, 3060);
 });
 
 test('a highlight that leaves the page during the glide to it is not chased', async (t) => {
-  const stroked = animations(t);
+  const { stroked, until } = animations(t);
   const { scroller, at, painter, released, views, blocks } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -412,7 +436,7 @@ test('a highlight that leaves the page during the glide to it is not chased', as
 });
 
 test('a reader\'s jump is not taken for the text growing once the text has grown while the tour waited', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, grow, reader } = paper();
   t.after(() => scroller.remove());
   at('abstract', 400);
@@ -429,7 +453,7 @@ test('a reader\'s jump is not taken for the text growing once the text has grown
 });
 
 test('the text that came after the tour was set up is the text it watches', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, grow, reader } = paper();
   t.after(() => scroller.remove());
   let lost = 0;
@@ -445,7 +469,7 @@ test('the text that came after the tour was set up is the text it watches', asyn
 });
 
 test('the observer does not take a reader\'s move for the text growing when the two do not match', async (t) => {
-  animations(t);
+  const { advance, until } = animations(t);
   const { scroller, at, painter, released, grow, reader } = paper();
   t.after(() => scroller.remove());
   at('far', 3000);
@@ -457,12 +481,12 @@ test('the observer does not take a reader\'s move for the text growing when the 
   // A Go to moves the view up; before its scroll event, a figure far below loads.
   reader(1500, { later: true });
   grow(8000, 100);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await advance(50);
   assert.equal(lost, 1);
 });
 
 test('with reduced motion the view jumps straight to each new passage and stays on the last one', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, views } = paper();
   t.after(() => scroller.remove());
   at('results', 6000);
@@ -483,7 +507,7 @@ test('with reduced motion the view jumps straight to each new passage and stays 
 });
 
 test('a highlight that arrives while the tour waits for another to be painted is drawn before the answer ends', async (t) => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released } = paper();
   t.after(() => scroller.remove());
   at('first', 400);
@@ -511,7 +535,7 @@ test('a highlight that arrives while the tour waits for another to be painted is
 
 
 test('a distant highlight starts moving from the current view instead of cutting across the paper', async t => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, views, grow } = paper();
   t.after(() => scroller.remove());
   grow(10_000, 40_000);
@@ -525,7 +549,7 @@ test('a distant highlight starts moving from the current view instead of cutting
 });
 
 test('a resize delivered before WebKit anchors the view does not stop the tour', async t => {
-  animations(t);
+  const { advance, until } = animations(t);
   const { scroller, at, painter, released, grow } = paper();
   t.after(() => scroller.remove());
   at('far', 3000);
@@ -535,13 +559,13 @@ test('a resize delivered before WebKit anchors the view does not stop the tour',
   arrivals.add('far');
   await until(() => released.includes('far'));
   grow(1000, 300, { resizeFirst: true });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await advance(50);
   assert.equal(lost, 0);
   assert.equal(scroller.scrollTop, 3060);
 });
 
 test('Follow resumes from the readers current position even before another highlight arrives', async t => {
-  animations(t);
+  const { advance, until } = animations(t);
   const { scroller, at, painter, released, reader, views } = paper();
   t.after(() => scroller.remove());
   at('first', 400);
@@ -560,12 +584,12 @@ test('Follow resumes from the readers current position even before another highl
   await until(() => scroller.scrollTop === 2160);
   assert.ok(views.slice(resumed).every((top, index, list) => Math.abs(top - (index ? list[index - 1] : 800)) <= 160));
   arrivals.close();
-  await new Promise(resolve => setTimeout(resolve, 1200));
+  await advance(1200);
   assert.equal(scroller.scrollTop, 2160);
 });
 
 test('explicit Follow can glide back to the last saved mark and leaves it in sight', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   const { scroller, at, painter, views, reader, released } = paper();
   t.after(() => scroller.remove());
@@ -597,7 +621,7 @@ test('explicit Follow can glide back to the last saved mark and leaves it in sig
 });
 
 test('a long tour crosses the whole paper without skipping over a delayed frame', async t => {
-  animations(t);
+  const { until } = animations(t);
   const requestFrame = globalThis.requestAnimationFrame;
   let frames = 0;
   t.mock.method(globalThis, 'requestAnimationFrame', (callback: FrameRequestCallback) => requestFrame(now => {
@@ -628,7 +652,7 @@ function fastFrames(t: TestContext, stepMs = 16) {
       scheduled.delete(id);
       now += stepMs;
       callback(now);
-    }, 0));
+    }, 1));
     return id;
   });
   t.mock.method(globalThis, 'cancelAnimationFrame', (id: number) => {
@@ -639,7 +663,7 @@ function fastFrames(t: TestContext, stepMs = 16) {
 }
 
 test('fractional layout changes near the end of a glide never step up a pixel', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t, 1000 / 165);
   const { scroller, at, painter, views, blocks } = paper();
   t.after(() => scroller.remove());
@@ -669,7 +693,7 @@ test('fractional layout changes near the end of a glide never step up a pixel', 
 });
 
 test('the last scroll step settles at the nearest physical pixel even below 100% zoom', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   for (const zoom of [.8, .4]) {
     const { scroller, at, painter, views, released } = paper(zoom);
@@ -693,7 +717,7 @@ test('the last scroll step settles at the nearest physical pixel even below 100%
 });
 
 test('a hundred-screen glide slows down before reaching the last passage after its easing clock ends', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   const { scroller, at, painter, views, grow, reader } = paper();
   t.after(() => scroller.remove());
@@ -723,7 +747,7 @@ test('opening a document without a running annotation tour does not measure its 
 });
 
 test('the stroke stays in the text without a floating pointer while gathering, marking or scrolling', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   const { scroller, at, painter, released, views } = paper();
   t.after(() => scroller.remove());
@@ -752,7 +776,7 @@ test('the stroke stays in the text without a floating pointer while gathering, m
 });
 
 test('a passage taller than the viewport draws in view before releasing the full highlight', async t => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, views } = paper();
   t.after(() => scroller.remove());
   at('long', 140);
@@ -783,7 +807,7 @@ test('a passage taller than the viewport draws in view before releasing the full
 });
 
 test('a rewrap during a stroke releases the live band and removes stale ink', async t => {
-  animations(t);
+  const { until } = animations(t);
   const { scroller, at, painter, released, blocks, grow } = paper();
   t.after(() => scroller.remove());
   at('moving', 180);
@@ -801,7 +825,7 @@ test('a rewrap during a stroke releases the live band and removes stale ink', as
 });
 
 test('the ink clears a focused dock at 125% zoom in a short reader', async t => {
-  animations(t);
+  const { until } = animations(t);
   fastFrames(t);
   // A 1130 × 325 window leaves 233px for the paper. The focused dock is
   // 40px high with a 20px bottom inset, even when scrolling would hide it.
@@ -837,7 +861,7 @@ test('the ink clears a focused dock at 125% zoom in a short reader', async t => 
 
 for (const viewport of [52, 92, 108]) {
   test(`a ${viewport}px reader animates only if a full line fits above the dock`, async t => {
-    const strokes = animations(t);
+    const { stroked: strokes, until } = animations(t);
     fastFrames(t);
     // At 2×, a 188 × 170 window leaves 92px for the paper, or 52px
     // when the tools are open. At 108px one line fits with a tighter inset.

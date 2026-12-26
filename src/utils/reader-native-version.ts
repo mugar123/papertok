@@ -97,15 +97,19 @@ function sanitizeInline(value: unknown, assetBase: string | undefined, depth = 0
   }
 }
 
-function sanitizeInlines(value: unknown, assetBase: string | undefined, depth = 0): Inline[] | null {
-  if (!Array.isArray(value)) return null;
-  const out: Inline[] = [];
-  for (const item of value) {
-    const clean = sanitizeInline(item, assetBase, depth);
-    if (!clean) return null;
+function sanitizeItems<T>(items: readonly unknown[], sanitize: (item: unknown) => T | null): T[] | null {
+  const out: T[] = [];
+  for (const item of items) {
+    const clean = sanitize(item);
+    if (clean === null) return null;
     out.push(clean);
   }
   return out;
+}
+
+function sanitizeInlines(value: unknown, assetBase: string | undefined, depth = 0): Inline[] | null {
+  if (!Array.isArray(value)) return null;
+  return sanitizeItems(value, item => sanitizeInline(item, assetBase, depth));
 }
 
 function sanitizeFigureImage(value: unknown, assetBase: string | undefined): FigureImage | null {
@@ -217,38 +221,25 @@ function sanitizeBlock(value: unknown, assetBase: string | undefined, depth = 0)
     }
     case 'list': {
       if (typeof value.ordered !== 'boolean' || !Array.isArray(value.items)) return null;
-      const items: Inline[][] = [];
-      for (const item of value.items) {
-        const clean = sanitizeInlines(item, assetBase);
-        if (!clean) return null;
-        items.push(clean);
-      }
+      const items = sanitizeItems(value.items, item => sanitizeInlines(item, assetBase));
+      if (!items) return null;
       let itemBlocks: Block[][] | undefined;
       if (value.itemBlocks !== undefined) {
         if (!Array.isArray(value.itemBlocks)) return null;
-        itemBlocks = [];
-        for (const group of value.itemBlocks) {
+        const groups = sanitizeItems(value.itemBlocks, group => {
           if (!Array.isArray(group)) return null;
-          const cleanGroup: Block[] = [];
-          for (const child of group) {
-            const cleanChild = sanitizeBlock(child, assetBase, depth + 1);
-            if (!cleanChild) return null;
-            cleanGroup.push(cleanChild);
-          }
-          itemBlocks.push(cleanGroup);
-        }
+          return sanitizeItems(group, child => sanitizeBlock(child, assetBase, depth + 1));
+        });
+        if (!groups) return null;
+        itemBlocks = groups;
       }
       return { t: 'list', ordered: value.ordered, items, ...(itemBlocks ? { itemBlocks } : {}), ...lang };
     }
     case 'figure': {
       if (!isOptionalString(value.id) || !isOptionalString(value.label) || !isOptionalString(value.passage)
         || !Array.isArray(value.images)) return null;
-      const images: FigureImage[] = [];
-      for (const img of value.images) {
-        const clean = sanitizeFigureImage(img, assetBase);
-        if (!clean) return null;
-        images.push(clean);
-      }
+      const images = sanitizeItems(value.images, image => sanitizeFigureImage(image, assetBase));
+      if (!images) return null;
       const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
       return {
@@ -265,17 +256,11 @@ function sanitizeBlock(value: unknown, assetBase: string | undefined, depth = 0)
       if (!isOptionalString(value.id) || !isOptionalString(value.label) || !Array.isArray(value.rows)) return null;
       const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
-      const rows: Cell[][] = [];
-      for (const row of value.rows) {
+      const rows = sanitizeItems(value.rows, row => {
         if (!Array.isArray(row)) return null;
-        const cleanRow: Cell[] = [];
-        for (const cell of row) {
-          const cleanCell = sanitizeCell(cell, assetBase);
-          if (!cleanCell) return null;
-          cleanRow.push(cleanCell);
-        }
-        rows.push(cleanRow);
-      }
+        return sanitizeItems(row, cell => sanitizeCell(cell, assetBase));
+      });
+      if (!rows) return null;
       return {
         t: 'table',
         ...(value.id !== undefined ? { id: value.id } : {}),
@@ -355,33 +340,18 @@ export function parseNativeFullText(value: unknown, buildId: string, assetBase?:
   if (!Array.isArray(value.abstract) || !Array.isArray(value.body) || value.body.length === 0) return null;
   if (!Array.isArray(value.references) || !Array.isArray(value.notes)) return null;
 
-  const references: Reference[] = [];
-  for (const ref of value.references) {
-    const clean = sanitizeReference(ref);
-    if (!clean) return null;
-    references.push(clean);
-  }
-  const abstract: Block[] = [];
-  for (const block of value.abstract) {
-    const clean = sanitizeBlock(block, assetBase);
-    if (!clean) return null;
-    abstract.push(clean);
-  }
-  const body: Block[] = [];
-  for (const block of value.body) {
-    const clean = sanitizeBlock(block, assetBase);
-    if (!clean) return null;
-    body.push(clean);
-  }
-  const notes: Note[] = [];
-  for (const note of value.notes) {
-    const clean = sanitizeNote(note, assetBase);
-    if (!clean) return null;
-    notes.push(clean);
-  }
+  const references = sanitizeItems(value.references, sanitizeReference);
+  if (!references) return null;
+  const readBlock = (block: unknown) => sanitizeBlock(block, assetBase);
+  const abstract = sanitizeItems(value.abstract, readBlock);
+  if (!abstract) return null;
+  const body = sanitizeItems(value.body, readBlock);
+  if (!body) return null;
+  const notes = sanitizeItems(value.notes, note => sanitizeNote(note, assetBase));
+  if (!notes) return null;
   let title: Extract<Block, { t: 'heading' }> | undefined;
   if (value.title !== undefined) {
-    const cleanTitle = sanitizeBlock(value.title, assetBase);
+    const cleanTitle = readBlock(value.title);
     if (!cleanTitle || cleanTitle.t !== 'heading') return null;
     title = cleanTitle;
   }

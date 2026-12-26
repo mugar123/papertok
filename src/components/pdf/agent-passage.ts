@@ -65,16 +65,24 @@ const firstChar = (text: string) => Array.from(text.normalize('NFKC'))[0] ?? '';
  * basic plane ("𝑥"), reads as the same letter. `before` and `after`: the text either side.
  */
 export function marksOf(text: string, before = '', after = '') {
-  const clusters = Array.from(text.matchAll(CLUSTER), match => ({ text: match[0].normalize('NFKC'), start: match.index, end: match.index + match[0].length }));
+  const clusters = text.match(CLUSTER) ?? [];
   const marks: Array<{ mark: string; start: number; end: number }> = [];
-  clusters.forEach(({ text: cluster, start, end }, index) => {
-    const previous = index > 0 ? lastChar(clusters[index - 1].text) : lastChar(before);
-    const next = index + 1 < clusters.length ? firstChar(clusters[index + 1].text) : firstChar(after);
-    for (const char of cluster) {
-      if (LETTER.test(char)) marks.push({ mark: char.toLowerCase(), start, end });
-      else if (SEPARATORS.has(char) && DIGIT.test(previous) && DIGIT.test(next)) marks.push({ mark: char, start, end });
-      else if (SIGNS.has(char) && DIGIT.test(next) && !LETTER.test(previous)) marks.push({ mark: SIGN, start, end });
+  let start = 0;
+  clusters.forEach((cluster, index) => {
+    const end = start + cluster.length;
+    const normalized = cluster.length === 1 && cluster.charCodeAt(0) < 128 ? cluster : cluster.normalize('NFKC');
+    for (const char of normalized) {
+      if (LETTER.test(char)) {
+        marks.push({ mark: char.toLowerCase(), start, end });
+      } else if (SEPARATORS.has(char) || SIGNS.has(char)) {
+        const previous = lastChar(clusters[index - 1] ?? before);
+        const next = firstChar(clusters[index + 1] ?? after);
+        if (!DIGIT.test(next)) continue;
+        if (SEPARATORS.has(char) && DIGIT.test(previous)) marks.push({ mark: char, start, end });
+        else if (SIGNS.has(char) && !LETTER.test(previous)) marks.push({ mark: SIGN, start, end });
+      }
     }
+    start = end;
   });
   return marks;
 }

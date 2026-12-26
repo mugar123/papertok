@@ -6,38 +6,19 @@
     <link rel="icon" type="image/png" sizes="192x192" href="%BASE_URL%icons/icon-192.png" />
     <link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon.png" />
     <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
-    <!-- iOS < 16.4 ignora display:standalone del manifest; estos meta son el equivalente legacy. -->
+    <!-- Older iOS versions need the first tag to open a Home Screen app in standalone mode. -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="PaperTok" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="PaperTok is an application for exploring and discovering scientific papers from multiple sources." />
     <meta name="theme-color" content="#fbf8f0" />
-    <!-- The address of the page never leaves in a request header.
-
-         Measured in a browser, not assumed: with the default policy,
-         `strict-origin-when-cross-origin`, a
-         SAME-ORIGIN subresource request carries the full URL as `Referer` — so
-         a reader on /paper/<key> made the app's own
-         `<script src="/_vercel/insights/script.js">` announce that key to
-         Vercel's edge, on every page view, in a header. The analytics payload
-         itself has always been normalized (`sanitizeAnalyticsEventUrl`), and
-         under HashRouter the header was harmless too: a fragment is stripped
-         from `Referer`, so it read `https://papertok.app/` whatever route you
-         were on. Real paths (src/main.tsx) put the identifier back in it.
-
-         /privacy.html promises the opposite in as many words: "Page
-         addresses have query strings, fragments and individual paper, list
-         and profile identifiers removed." `strict-origin` caps every request this document makes — the
-         analytics script and requests, the API calls, an outbound link to a publisher — at
-         the origin, so the promise does not depend on any one of them behaving.
-         Not `no-referrer`: an origin-restricted API key checks this header, and
-         `https://papertok.app/` still satisfies such a check. -->
+    <!-- The default referrer policy sends the full path to same-origin assets,
+         including the analytics script. Keep paper, list and profile IDs out
+         of those headers while sending the origin that API keys can require. -->
     <meta name="referrer" content="strict-origin" />
-    <!-- El tema, resuelto antes del primer pintado. Decidirlo en React es
-         decidirlo después de haber pintado la página en blanco: un fogonazo
-         blanco en cada carga para quien lee a oscuras. Es el espejo de
-         src/utils/theme.ts — si cambia uno, cambia el otro. -->
+    <!-- Apply the theme before React starts to avoid a white flash in dark mode.
+         Keep this in sync with src/utils/theme.ts. -->
     <script>
       (function () {
         try {
@@ -74,10 +55,7 @@
     <meta name="twitter:url" content="https://papertok.app/" />
     <meta name="twitter:image" content="https://papertok.app/og/papertok-share-0.3.png" />
     <meta name="twitter:image:alt" content="PaperTok: Scientific papers, in one feed. Like TikTok, but you come out smarter. Etchings of a microscope, a magnifying glass, test tubes and old scrolls." />
-    <!-- Just the name. This is the string a browser saves as the bookmark
-         title and prints under a Favourites tile, where a tagline only gets
-         truncated. The descriptive version still travels with shared links,
-         in `og:title` and `twitter:title` below. -->
+    <!-- Keep the bookmark title short. Shared links use the longer social titles. -->
     <title>PaperTok</title>
     <script id="papertok-jsonld" type="application/ld+json">
       {
@@ -86,15 +64,10 @@
         "name": "PaperTok",
         "url": "https://papertok.app/",
         "description": "PaperTok is an application for exploring and discovering scientific papers from multiple sources.",
-        "inLanguage": ["en-US", "es-ES"]
+        "inLanguage": "en-US"
       }
     </script>
-    <!-- Fonts are self-hosted (see src/main.tsx) — no more Google Fonts
-         preconnect or render-blocking cross-origin stylesheet here. -->
-    <!-- The first three requests of every session, in order: the auth gate
-         (identitytoolkit), the Firestore listens behind it, and the Worker.
-         Warming DNS+TLS here overlaps the handshakes with the JS download
-         instead of paying them serially once the bundle boots. -->
+    <!-- Start the auth, Firestore and API connections while the app downloads. -->
     <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://api.papertok.app" crossorigin>

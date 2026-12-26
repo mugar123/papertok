@@ -35,6 +35,11 @@ function macVisit(t: TestContext, start = '/feed') {
   };
 }
 
+async function waitForIntroModule() {
+  // Let Vite finish the host's lazy import before checking dialog visibility.
+  await act(async () => { await app.loadIntro(); });
+}
+
 test('after guest sign-up on Mac the agent introduction counts only once the dialog is on screen', async t => {
   const tree = macVisit(t, '/onboarding');
   const reads = t.mock.method(app.introRecords, 'get');
@@ -54,6 +59,7 @@ test('after guest sign-up on Mac the agent introduction counts only once the dia
     history.replaceState(null, '', '/feed');
     window.dispatchEvent(new window.PopStateEvent('popstate'));
   });
+  await waitForIntroModule();
   const dialog = await screen.findByRole('dialog', { name: 'Connect your agent' });
   assert.ok(atSave[0] === dialog, 'the account was marked before the dialog appeared');
   assert.equal(reads.mock.callCount(), 1);
@@ -74,13 +80,14 @@ test('a direct Mac sign-in waits for feed cards and other dialogs, then each acc
   const reads = t.mock.method(app.introRecords, 'get');
   const view = render(tree('one', true, []));
   await waitFor(() => assert.equal(reads.mock.callCount(), 1));
+  await waitForIntroModule();
   assert.equal(readAgentIntroShown('one'), null);
   const overlay = document.createElement('div');
   overlay.setAttribute('aria-modal', 'true');
   document.body.append(overlay);
   t.after(() => overlay.remove());
   view.rerender(tree('one', true));
-  assert.equal(screen.queryByRole('dialog'), null);
+  assert.ok(screen.queryByRole('dialog') === null, 'the introduction opened over another dialog');
   assert.equal(readAgentIntroShown('one'), null);
   overlay.remove();
   const first = await screen.findByRole('dialog', { name: 'Connect your agent' });
@@ -127,6 +134,7 @@ test('a minute spent waiting for the agent introduction does not add an email or
   mockDesktop(() => null);
   t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
   const { notifications } = visit(t, true);
+  await waitForIntroModule();
   const dialog = await screen.findByRole('dialog', { name: 'Connect your agent' });
   assert.equal(toast.getToasts().length, 0);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Not now' }));

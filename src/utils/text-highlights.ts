@@ -112,6 +112,7 @@ function drawsMark(formulas: [number, number][], start: number, end: number) {
  * highlight is invisible, whereas a mis-placed one is a lie about the text.
  */
 export function resolveHighlightRanges(text: unknown, highlights: HighlightInput[] = []) {
+  if (highlights.length === 0) return [];
   const space = savedHighlightSpace(text);
   if (!space.current) return [];
 
@@ -161,12 +162,13 @@ export function resolveHighlightRanges(text: unknown, highlights: HighlightInput
     // paragraph keeps resolves; then one that paints its words without the
     // cut brackets, because a quote that starts or ends on a brace can also
     // match a wrapper's brace earlier in the paragraph.
-    const words = paintedQuote(quote);
+    let words: string | undefined;
     const search = (
       saved: string, current: string, needle: string,
       savedOffset: (offset: number) => number, currentOffset: (offset: number) => number,
       comparable: (value: string) => string,
     ) => {
+      words ??= paintedQuote(quote);
       // A later mention counts all the words the reader saw. For the first
       // one, old notes rely on the saved formatting to distinguish mentions.
       if (highlight.occurrence) {
@@ -196,7 +198,11 @@ export function resolveHighlightRanges(text: unknown, highlights: HighlightInput
         ?? findFree(saved, needle, savedOffset)
         ?? (space.text === space.current ? null : findFree(current, needle, currentOffset));
     };
-    let found = search(space.text, space.current, quote, space.toCurrent, offset => offset, value => value);
+    // At identical offsets, every exact match has the same spelling.
+    // Keep the full search for later occurrences and expanded percent escapes.
+    let found = space.source === null && !highlight.occurrence
+      ? findFree(space.text, quote)
+      : search(space.text, space.current, quote, space.toCurrent, offset => offset, value => value);
     if (!found && quote.includes('%')) {
       const escapePercents = (value: string) => value.replace(/(?<!\\)%/g, '\\%');
       savedPercents ??= percentSearchSpace(space.text);
@@ -388,6 +394,7 @@ const QUOTE_TRIES = 8;
  * fail cannot stall the reader's selection handler.
  */
 function savedQuote({ text: saved, source }: ReturnType<typeof savedHighlightSpace>, from: number, to: number, words: string) {
+  if (source === null) return words;
   const start = source[from];
   const end = source[to - 1] + 1;
   const firsts = [start];

@@ -104,6 +104,13 @@ async function finishHistoryPageMotion() {
   });
 }
 
+// The heading stays hidden from role queries until the outgoing page and its modal leave.
+async function expectProfileOverReader(name: string) {
+  await waitFor(() => assert.ok(document.querySelector('.page-transition[data-over-reader][data-page-motion="enter"]')));
+  await finishHistoryPageMotion();
+  await screen.findByRole('heading', { name });
+}
+
 for (const entity of [
   { path: '/explorer/institution/I99098001', name: 'First University' },
   { path: '/explorer/author/A99098003', name: 'Third Author' },
@@ -175,10 +182,9 @@ test('an institution in About this paper opens over the reader and Back restores
   const institution = within(about).getByRole('button', { name: 'Second University' });
   act(() => { institution.focus(); });
   fireEvent.click(institution);
-  await screen.findByRole('heading', { name: 'Second University' });
+  await expectProfileOverReader('Second University');
   assert.equal(window.location.pathname, '/explorer/institution/I99098002');
   assert.equal(window.history.state.usr.fromReader, true);
-  await finishHistoryPageMotion();
   await expectParkedReader(text);
   assert.equal(screen.queryByRole('dialog', { name: /About this paper/ }), null);
 
@@ -215,8 +221,7 @@ for (const visit of [
   act(() => { link.focus(); });
   fireEvent.click(link);
   await waitFor(() => assert.equal(window.location.pathname, visit.path));
-  await screen.findByRole('heading', { name: visit.link });
-  await finishHistoryPageMotion();
+  await expectProfileOverReader(visit.link);
   await expectParkedReader(original);
   assert.equal(original.isConnected, true, 'the reader remains under the first entity');
 
@@ -253,16 +258,14 @@ test('Back through chained institutions, an author and three readers restores ea
   await renderReaderHistory(t, '/explorer/institution/I99098001');
   const firstText = await openHistoryPaper('First paper', 1);
   fireEvent.click(screen.getByRole('link', { name: 'Second University' }));
-  await screen.findByRole('heading', { name: 'Second University' });
-  await finishHistoryPageMotion();
+  await expectProfileOverReader('Second University');
   await expectParkedReader(firstText);
   assert.equal(firstText.isConnected, true, 'the first reader waits under its institution');
 
   const secondText = await openHistoryPaper('Second paper', 3);
   assert.equal(firstText.isConnected, false, 'opening another reader releases the old parked instance');
   fireEvent.click(screen.getByRole('link', { name: 'Third Author' }));
-  await screen.findByRole('heading', { name: 'Third Author' });
-  await finishHistoryPageMotion();
+  await expectProfileOverReader('Third Author');
   await expectParkedReader(secondText);
   assert.equal(secondText.isConnected, true);
 
@@ -428,8 +431,7 @@ test('the app keeps an explorer reader mounted across an institution visit and r
   await waitFor(() => assert.equal(window.history.state.idx, 1));
   fireEvent.click(screen.getByRole('link', { name: 'Destination University' }));
   await waitFor(() => assert.equal(window.location.pathname, '/explorer/institution/I99099002'));
-  await screen.findByRole('heading', { name: 'Destination University' });
-  await finishHistoryPageMotion();
+  await expectProfileOverReader('Destination University');
   assert.equal(original.isConnected, true, 'the full reader survives removal of its originating route');
   await expectParkedReader(original);
   act(() => { window.history.back(); });

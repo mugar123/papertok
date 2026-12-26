@@ -278,7 +278,7 @@ test('refuses an institution no provider can answer for, without asking anyone',
     const stub = upstreams();
     await assert.rejects(
       lookupInstitutionServices(params, { fetchImpl: stub.fetchImpl, env }),
-      error => (error as Error & { code?: string; status?: number }).code === 'INSTITUTION_NOT_SUPPORTED' && (error as Error & { code?: string; status?: number }).status === 404,
+      { code: 'INSTITUTION_NOT_SUPPORTED', status: 404 },
     );
     assert.equal(stub.calls.length, 0);
   }
@@ -293,7 +293,7 @@ test('the Hawaiʻi system is refused rather than listed from Mānoa\'s library',
   const stub = upstreams();
   await assert.rejects(
     lookupInstitutionServices({ domain: 'hawaii.edu', rorId: HAWAII_SYSTEM_ROR }, { fetchImpl: stub.fetchImpl }),
-    error => (error as Error & { code?: string; status?: number }).code === 'INSTITUTION_NOT_SUPPORTED' && (error as Error & { code?: string; status?: number }).status === 404,
+    { code: 'INSTITUTION_NOT_SUPPORTED', status: 404 },
   );
   assert.equal(stub.calls.length, 0);
 });
@@ -386,7 +386,7 @@ test('a GetFTR outage with no resolver behind it is a failure, not an empty libr
   const stub = upstreams({ getftr: () => jsonResponse({}, 503) });
   await assert.rejects(
     lookupInstitutionServices({ domain: 'nowhere.example', entityId: ENTITY_ID }, { fetchImpl: stub.fetchImpl, env: GETFTR_ENV }),
-    error => (error as Error & { code?: string; status?: number }).code === 'ACCESS_LOOKUP_UNAVAILABLE' && (error as Error & { code?: string; status?: number }).status === 502,
+    { code: 'ACCESS_LOOKUP_UNAVAILABLE', status: 502 },
   );
 });
 

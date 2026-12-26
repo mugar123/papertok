@@ -202,20 +202,21 @@ export async function loadNudgeHost() {
     typeof import('./agent-intro-stub.ts'),
   ]>(app, '/src/components/nudges/nudge-host.tsx', '/src/components/ui/sonner.tsx', '/src/context/contexts.ts',
     '/src/components/ui/toast.ts', '/tests/dom/agent-intro-stub.ts');
-  return { NudgeHost: host.default, Toaster: sonner.Toaster, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, introRecords: intro.introRecords, close };
+  const loadIntro = () => app.load('/src/components/nudges/agent-intro.tsx');
+  return { NudgeHost: host.default, Toaster: sonner.Toaster, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, introRecords: intro.introRecords, loadIntro, close };
 }
 
-export async function loadAccountForms() {
-  type Preferences = import('../../src/services/email-notification-service.ts').NotificationPreferences;
-  const { modules: [email, institution, settings, contexts, notices, firebase, caches, emailService, notifications], close } = await loadModules<[
-    { default: Component<{ isOpen: boolean; onClose: () => void }> },
-    { default: Component<object> },
-    { default: Component<{ page: string }> },
-    Record<'AuthContext' | 'AnalyticsContext' | 'LanguageContext' | 'FollowingContext' | 'FollowingUpdatesContext' | 'EmailNotificationsContext', Context<unknown>>,
-    typeof import('../../src/components/ui/toast.ts'),
-    import('./firebase-stub.ts').FirebaseStub,
-    typeof import('../../src/utils/profile-session-caches.ts'),
+export async function loadEmailNotificationService() {
+  const { modules: [emailService, firebase], close } = await loadModules<[
     typeof import('../../src/services/email-notification-service.ts'),
+    import('./firebase-stub.ts').FirebaseStub,
+  ]>('/src/services/email-notification-service.ts', '/src/services/firebase.ts');
+  return { emailService, auth: firebase.auth, close };
+}
+
+export async function loadEmailNotifications() {
+  type Preferences = import('../../src/services/email-notification-service.ts').NotificationPreferences;
+  const { modules: [notifications, contexts, firebase], close } = await loadModules<[
     {
       EmailNotificationsProvider: Component<{ children?: ReactNode }>;
       useEmailNotifications: () => {
@@ -224,14 +225,42 @@ export async function loadAccountForms() {
         sendTest: (next?: Preferences) => Promise<unknown>;
       };
     },
-  ]>('/src/components/following/email-notification-modal.tsx', '/src/components/institution/institution-link.tsx',
-    '/src/components/settings/settings-page.tsx', '/src/context/contexts.ts', '/src/components/ui/toast.ts',
-    '/src/services/firebase.ts', '/src/utils/profile-session-caches.ts', '/src/services/email-notification-service.ts',
-    '/src/context/email-notifications-context.tsx');
-  return {
-    EmailNotificationModal: email.default, emailService, InstitutionLink: institution.default, SettingsPage: settings.default,
-    ...contexts, ...notifications, forgetAccountToasts: notices.forgetAccountToasts, auth: firebase.auth, authorMetricsAnswer: caches.authorMetricsAnswer, close,
-  };
+    Record<'AuthContext' | 'AnalyticsContext' | 'LanguageContext' | 'FollowingContext' | 'FollowingUpdatesContext', Context<unknown>>,
+    import('./firebase-stub.ts').FirebaseStub,
+  ]>('/src/context/email-notifications-context.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts');
+  return { ...notifications, ...contexts, auth: firebase.auth, close };
+}
+
+export async function loadEmailNotificationModal() {
+  const { modules: [email, contexts, notices, firebase, emailService], close } = await loadModules<[
+    { default: Component<{ isOpen: boolean; onClose: () => void }> },
+    Record<'AuthContext' | 'LanguageContext' | 'FollowingContext' | 'EmailNotificationsContext', Context<unknown>>,
+    typeof import('../../src/components/ui/toast.ts'),
+    import('./firebase-stub.ts').FirebaseStub,
+    typeof import('../../src/services/email-notification-service.ts'),
+  ]>('/src/components/following/email-notification-modal.tsx', '/src/context/contexts.ts', '/src/components/ui/toast.ts',
+    '/src/services/firebase.ts', '/src/services/email-notification-service.ts');
+  return { EmailNotificationModal: email.default, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, auth: firebase.auth, emailService, close };
+}
+
+export async function loadInstitutionLink() {
+  const { modules: [institution, contexts, notices, firebase], close } = await loadModules<[
+    { default: Component<object> },
+    { AuthContext: Context<unknown> },
+    typeof import('../../src/components/ui/toast.ts'),
+    import('./firebase-stub.ts').FirebaseStub,
+  ]>('/src/components/institution/institution-link.tsx', '/src/context/contexts.ts', '/src/components/ui/toast.ts', '/src/services/firebase.ts');
+  return { InstitutionLink: institution.default, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, auth: firebase.auth, close };
+}
+
+export async function loadSettingsPage() {
+  const { modules: [settings, contexts, notices, caches], close } = await loadModules<[
+    { default: Component<{ page: string }> },
+    Record<'AuthContext' | 'AnalyticsContext', Context<unknown>>,
+    typeof import('../../src/components/ui/toast.ts'),
+    typeof import('../../src/utils/profile-session-caches.ts'),
+  ]>('/src/components/settings/settings-page.tsx', '/src/context/contexts.ts', '/src/components/ui/toast.ts', '/src/utils/profile-session-caches.ts');
+  return { SettingsPage: settings.default, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, authorMetricsAnswer: caches.authorMetricsAnswer, close };
 }
 
 export async function loadFollowSurfaces() {
@@ -625,16 +654,18 @@ export async function loadPassageHandles() {
 }
 
 export async function loadPaperReader() {
-  const { modules: [reader, contexts, firebase, menu, navigation, agent, feeds], close } = await loadModules<[
+  const { modules: [reader, contexts, firebase, menu, navigation, agent, feeds, parts], close } = await loadModules<[
     { default: Component<{ paper: Partial<Paper>; card?: { paper: Paper; menu: { snapshot: () => { about: ReactNode; links: ReactNode; shareUrl: string }; subscribe: () => () => void } }; embedded?: boolean; onClose: () => void }> },
     Record<'AuthContext' | 'AnalyticsContext' | 'FeedContext' | 'LanguageContext', Context<unknown>>,
     import('./firebase-stub.ts').FirebaseStub,
     { default: Component<{ children?: ReactNode }> }, typeof import('../../src/context/desktop-navigation-context.ts'),
     { AgentSessionContext: Context<unknown> }, { CustomFeedsContext: Context<unknown> },
+    { AgentPanel: { preload: () => Promise<unknown> } },
   ]>('/src/components/reader/paper-reader.tsx', '/src/context/contexts.ts', '/src/services/firebase.ts',
     '/src/components/layout/desktop-page-menu.tsx', '/src/context/desktop-navigation-context.ts',
-    '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts');
-  return { Reader: reader.default, ...contexts, ...agent, ...feeds, DesktopPageMenu: menu.default, ...navigation, firebase, close };
+    '/src/context/agent-session-context.ts', '/src/context/custom-feeds-context.ts', '/src/components/pdf/desktop-reader-parts.ts');
+  return { Reader: reader.default, ...contexts, ...agent, ...feeds, DesktopPageMenu: menu.default, ...navigation,
+    firebase, AgentPanel: parts.AgentPanel, close };
 }
 
 export async function loadReaderInstitutions() {
