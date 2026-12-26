@@ -1387,6 +1387,10 @@ function interceptedStores(stores: WorkerEnv['EMAIL_SUBSCRIPTIONS'], when: (payl
   } as WorkerEnv['EMAIL_SUBSCRIPTIONS'] & { intercepted: boolean };
 }
 
+function interceptSubscriptionClose(env: WorkerEnv, before: () => Promise<void>) {
+  return interceptedStores(env.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, before);
+}
+
 test('a subscribe from another tab during an unsubscribe keeps the reader on the schedule', async () => {
   const kv = createMemoryKv();
   const env = { NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv) };
@@ -1474,6 +1478,20 @@ function twoPhases(kv: ReturnType<typeof createMemoryKv>) {
   const phase1 = { NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv), EMAIL_SUBSCRIPTION_SOURCE: 'kv' };
   return { phase1, phase2: { ...phase1, EMAIL_SUBSCRIPTION_SOURCE: 'object' } };
 }
+// Older Workers marked a subscription as open without recording its token in the object.
+async function reopenWithoutToken(kv: ReturnType<typeof createMemoryKv>) {
+  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
+  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+}
+
+async function resubscribeBeforeTokenTracking(kv: ReturnType<typeof createMemoryKv>, newToken: string) {
+  const off = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: false });
+  kv.values.delete(SYNC_READER_KEY);
+  const on = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: off.version });
+  kv.values.set(SYNC_READER_KEY, JSON.stringify({ ...digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: newToken }), version: on.version, revision: on.version }));
+  kv.values.set(`notification:unsubscribe:${newToken}`, SYNC_READER.uid);
+}
+
 const SUBSCRIBE_ONE_FOLLOW = { enabled: true, maxPapers: 5, follows: [digestFollow()], previewItems: [] };
 
 test('phase 1 keeps the subscription in KV and an unsubscribe stays cancelled when phase 2 reads a stale KV copy', async () => {
@@ -1894,7 +1912,7 @@ test('a Settings re-subscription between a link\'s check and its close is kept w
   const read = kv.get.bind(kv);
   kv.get = (async (name: string, options?: unknown) => (name === SYNC_READER_KEY ? null : read(name, options as never))) as typeof kv.get;
   let newToken = '';
-  const stores = interceptedStores(phase2.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, async () => {
+  const stores = interceptSubscriptionClose(phase2, async () => {
     await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, enabled: false }), phase2, SYNC_READER);
     await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase2, SYNC_READER);
     newToken = (await loadSubscriptionWithState(phase2, SYNC_READER_KEY))!.unsubscribeToken!;
@@ -2014,8 +2032,7 @@ test('a phase 2 Settings save whose KV read returns an older record writes nothi
   await unmovedInPhase2(kv, phase1, 'older');
   // A Worker from before ENG-193 reopened the object without a token, so
   // nothing shows that the older record is the subscription it reopened.
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   const before = await storedState(kv);
 
   await assert.rejects(
@@ -2540,9 +2557,7 @@ test('in phase 1 a link from before an earlier unsubscribe does not cancel a re-
   const kv = createMemoryKv();
   const { phase1 } = twoPhases(kv);
   const { current, token, oldToken, show } = await resubscribedOverStaleCopy(kv, phase1);
-  // The re-subscription's reopen came from a Worker from before tokens were recorded there.
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   const oldIndexKey = `notification:unsubscribe:${oldToken}`;
   const oldLink = `https://example.com/notifications/unsubscribe?token=${oldToken}`;
 
@@ -2567,11 +2582,9 @@ test('in phase 1 an earlier link over a cached miss changes nothing where the ob
   const { phase1 } = twoPhases(kv);
   const { current, token, oldToken, show } = await resubscribedOverStaleCopy(kv, phase1);
   show();
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   // This location still caches the old link's index and a miss of the record.
-  const read = kv.get.bind(kv);
-  kv.get = (async (name: string, options?: unknown) => (name === SYNC_READER_KEY ? null : read(name, options as never))) as typeof kv.get;
+  const miss = cachedMissOf(kv, SYNC_READER_KEY);
   const oldIndexKey = `notification:unsubscribe:${oldToken}`;
   const oldLink = `https://example.com/notifications/unsubscribe?token=${oldToken}`;
   kv.values.set(oldIndexKey, SYNC_READER.uid);
@@ -2583,7 +2596,7 @@ test('in phase 1 an earlier link over a cached miss changes nothing where the ob
   assert.deepEqual(new Map(kv.values), before, 'the link changed KV');
   assert.deepEqual(await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' }), object, 'the link changed the object');
 
-  kv.get = read;
+  miss.show();
   kv.values.delete(oldIndexKey);
   assert.equal((await handleEmailUnsubscribe(new Request(oldLink, { method: 'POST' }), phase1)).status, 400);
   assert.equal(kv.values.get(SYNC_READER_KEY), current);
@@ -2596,13 +2609,8 @@ test('in phase 1 a link whose object holds no token is left to a retry when the 
   const { phase1 } = twoPhases(kv);
   await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
   const token = (await loadSubscriptionWithState(phase1, SYNC_READER_KEY))!.unsubscribeToken!;
-  // The object's last reopen came from a Worker from before tokens were recorded there.
-  const reopenWithoutToken = async () => {
-    const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-    await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
-  };
-  await reopenWithoutToken();
-  const stores = interceptedStores(phase1.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, reopenWithoutToken);
+  await reopenWithoutToken(kv);
+  const stores = interceptSubscriptionClose(phase1, () => reopenWithoutToken(kv));
   const link = `https://example.com/notifications/unsubscribe?token=${token}`;
   const page = await handleEmailUnsubscribe(new Request(link, { method: 'POST' }), { ...phase1, EMAIL_SUBSCRIPTIONS: stores });
 
@@ -2619,9 +2627,7 @@ test('in phase 1 an earlier link is spent where the object holds no token and KV
   const { phase1 } = twoPhases(kv);
   const { current, token, oldToken, show } = await resubscribedOverStaleCopy(kv, phase1);
   show();
-  // The re-subscription's reopen came from a Worker from before tokens were recorded there.
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   const object = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
   const oldIndexKey = `notification:unsubscribe:${oldToken}`;
   const oldLink = `https://example.com/notifications/unsubscribe?token=${oldToken}`;
@@ -2642,14 +2648,7 @@ test('in phase 1 a link checked against its token is left to a retry when a Work
   await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
   const token = (await loadSubscriptionWithState(phase1, SYNC_READER_KEY))!.unsubscribeToken!;
   const newToken = 'beforeeng193resubscribe01';
-  const stores = interceptedStores(phase1.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, async () => {
-    // What such a Worker does for Settings off and on: marks that name no token, and a new record.
-    const off = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: false });
-    kv.values.delete(SYNC_READER_KEY);
-    const on = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: off.version });
-    kv.values.set(SYNC_READER_KEY, JSON.stringify({ ...digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: newToken }), version: on.version, revision: on.version }));
-    kv.values.set(`notification:unsubscribe:${newToken}`, SYNC_READER.uid);
-  });
+  const stores = interceptSubscriptionClose(phase1, () => resubscribeBeforeTokenTracking(kv, newToken));
   const link = `https://example.com/notifications/unsubscribe?token=${token}`;
   const page = await handleEmailUnsubscribe(new Request(link, { method: 'POST' }), { ...phase1, EMAIL_SUBSCRIPTIONS: stores });
 
@@ -2669,21 +2668,14 @@ test('a link of a reader phase 2 has not moved is left to a retry when a Worker 
   const token = (await loadSubscriptionWithState(phase1, SYNC_READER_KEY))!.unsubscribeToken!;
   const newToken = 'beforeeng193resubscribe02';
   // This location caches a miss of the record, so phase 2 does not move the reader.
-  const read = kv.get.bind(kv);
-  kv.get = (async (name: string, options?: unknown) => (name === SYNC_READER_KEY ? null : read(name, options as never))) as typeof kv.get;
-  const stores = interceptedStores(phase2.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, async () => {
-    const off = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: false });
-    kv.values.delete(SYNC_READER_KEY);
-    const on = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: off.version });
-    kv.values.set(SYNC_READER_KEY, JSON.stringify({ ...digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: newToken }), version: on.version, revision: on.version }));
-    kv.values.set(`notification:unsubscribe:${newToken}`, SYNC_READER.uid);
-  });
+  const miss = cachedMissOf(kv, SYNC_READER_KEY);
+  const stores = interceptSubscriptionClose(phase2, () => resubscribeBeforeTokenTracking(kv, newToken));
   const link = `https://example.com/notifications/unsubscribe?token=${token}`;
   const page = await handleEmailUnsubscribe(new Request(link, { method: 'POST' }), { ...phase2, EMAIL_SUBSCRIPTIONS: stores });
 
   assert.ok(stores.intercepted);
   assert.equal(page.status, 503);
-  kv.get = read;
+  miss.show();
   assert.equal((await loadSubscriptionWithState(phase2, SYNC_READER_KEY))?.unsubscribeToken, newToken, 'the link cancelled the new subscription');
 });
 
@@ -2692,8 +2684,7 @@ test('in phase 1 a link whose object holds no token is proved by the shortest KV
   const { phase1 } = twoPhases(kv);
   await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
   const token = (await loadSubscriptionWithState(phase1, SYNC_READER_KEY))!.unsubscribeToken!;
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   // Reads with the default cache still miss the record; reads with the shortest cache see it.
   const read = kv.get.bind(kv);
   kv.get = (async (name: string, options?: unknown) => (
@@ -2710,8 +2701,7 @@ test('in phase 1 a link whose object holds no token is proved by the shortest KV
   const { phase1 } = twoPhases(kv);
   const { current, token } = await resubscribedOverStaleCopy(kv, phase1);
   const before = JSON.parse(current) as Subscription;
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   // The helper's stale view answers every read; keep it for default reads only.
   const stale = kv.get.bind(kv);
   kv.get = (async (name: string, options?: unknown) => (
@@ -2728,7 +2718,7 @@ test('a one-click unsubscribe still lands when a save of the same subscription m
   const { phase1 } = twoPhases(kv);
   await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), phase1, SYNC_READER);
   const token = (await loadSubscriptionWithState(phase1, SYNC_READER_KEY))!.unsubscribeToken!;
-  const stores = interceptedStores(phase1.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, async () => {
+  const stores = interceptSubscriptionClose(phase1, async () => {
     await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 3 }), phase1, SYNC_READER);
   });
   const link = `https://example.com/notifications/unsubscribe?token=${token}`;
@@ -2749,13 +2739,7 @@ test('a link\'s second close, after a save of the same subscription, keeps a re-
   // second, a Worker from before ENG-193 turns the digest off and on.
   const before = [
     async () => { await saveSubscription(preferencesPut({ ...SUBSCRIBE_ONE_FOLLOW, maxPapers: 3 }), phase1, SYNC_READER); },
-    async () => {
-      const off = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: false });
-      kv.values.delete(SYNC_READER_KEY);
-      const on = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: off.version });
-      kv.values.set(SYNC_READER_KEY, JSON.stringify({ ...digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: newToken }), version: on.version, revision: on.version }));
-      kv.values.set(`notification:unsubscribe:${newToken}`, SYNC_READER.uid);
-    },
+    () => resubscribeBeforeTokenTracking(kv, newToken),
   ];
   const stores = phase1.EMAIL_SUBSCRIPTIONS!;
   const closes = {
@@ -2793,9 +2777,7 @@ test('in phase 1 the link of a subscription whose object never learned its token
   const kv = createMemoryKv();
   const { phase1 } = twoPhases(kv);
   const { current, token, show } = await resubscribedOverStaleCopy(kv, phase1);
-  // The object's last reopen came from a Worker from before tokens were recorded there.
-  const { version } = await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'read' });
-  await callSubscriptionObject(kv, SYNC_READER.uid, { action: 'mark', migratable: true, expectedVersion: version });
+  await reopenWithoutToken(kv);
   const link = `https://example.com/notifications/unsubscribe?token=${token}`;
 
   assert.equal((await handleEmailUnsubscribe(new Request(link), phase1)).status, 503);
@@ -3147,17 +3129,13 @@ test('keeps delivery state separate and intact when notification preferences cha
     }
     return basePut(key, value, options);
   };
-  const request = new Request('https://example.com/notifications/preferences', {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      enabled: true,
-      frequency: 'weekly',
-      maxPapers: 3,
-      language: 'en',
-      follows: [digestFollow()],
-      previewItems: [],
-    }),
+  const request = preferencesPut({
+    enabled: true,
+    frequency: 'weekly',
+    maxPapers: 3,
+    language: 'en',
+    follows: [digestFollow()],
+    previewItems: [],
   });
 
   await saveSubscription(request, { NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv) }, {
@@ -4639,11 +4617,7 @@ test('a preview or label sync keeps held papers, while changing followed IDs cle
   await run('2026-07-27T07:00:00Z');
 
   const save = (follows: Follow[], previewItems: DigestPaper[]) => saveSubscription(
-    new Request('https://example.com/notifications/preferences', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sync: true, enabled: true, follows, previewItems }),
-    }),
+    preferencesPut({ sync: true, enabled: true, follows, previewItems }),
     { NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv) },
     { uid: 'schedule-reader', email: 'reader@example.com', displayName: 'Reader' },
   );
@@ -4671,11 +4645,7 @@ test('a held digest follows an area by its current leaves, not by the ids the fo
   assert.ok((await storedSubscriptionWithState(kv, key))!.heldDigest, 'the outage holds the selection');
 
   const save = (follows: Follow[]) => saveSubscription(
-    new Request('https://example.com/notifications/preferences', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sync: true, enabled: true, follows, previewItems: [] }),
-    }),
+    preferencesPut({ sync: true, enabled: true, follows, previewItems: [] }),
     { NOTIFICATION_STORE: kv, EMAIL_SUBSCRIPTIONS: subscriptionsFor(kv) },
     { uid: 'schedule-reader', email: 'reader@example.com', displayName: 'Reader' },
   );
@@ -7287,7 +7257,7 @@ test('after a rollback, a phase 1 link POST that finds the object cancelled by a
   const kv = createMemoryKv();
   const { phase1, b, leftovers } = await readerWithLeftover(kv);
   // A Settings switch-off lands after the link's check and before its close, and loses its answer.
-  const stores = interceptedStores(phase1.EMAIL_SUBSCRIPTIONS, payload => payload.action === 'mark' && payload.migratable === false, async () => {
+  const stores = interceptSubscriptionClose(phase1, async () => {
     await assert.rejects(switchDigestOff({ ...phase1, EMAIL_SUBSCRIPTIONS: losingCloseAnswer(phase1.EMAIL_SUBSCRIPTIONS!) }), /answer lost/);
   });
 
@@ -9381,48 +9351,24 @@ test('cancellations retry a KV 429 on the schedule-key delete in deleteScheduleI
     return () => { kv.delete = remove; return refused; };
   };
 
-  // 1. Phase 2 Settings switch-off -> deleteScheduleIndex (~1486)
-  {
+  for (const [phase, action, journal] of [
+    ['phase2', 'off', true],
+    ['phase1', 'off', true],
+    ['phase2', 'purge', false],
+    ['phase2', 'purge', true],
+  ] as const) {
     const kv = createMemoryKv();
-    const { phase2 } = twoPhases(kv);
-    await subscribedReader(kv, phase2);
-    const finish = failFirstDelete(kv, SYNC_READER_KEY);
-    await settleTickingTimers(t, switchDigestOff(phase2));
-    assert.equal(finish(), 1);
-    assert.equal(kv.values.has(SYNC_READER_KEY), false);
-  }
+    const env = twoPhases(kv);
+    if (journal) await subscribedReader(kv, env.phase2);
+    else kv.values.set(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
 
-  // 2. Phase 1 Settings switch-off of a moved reader with cleanup journal -> deleteScheduleIndex indexKept (~1475)
-  {
-    const kv = createMemoryKv();
-    const { phase1, phase2 } = twoPhases(kv);
-    await subscribedReader(kv, phase2);
     const finish = failFirstDelete(kv, SYNC_READER_KEY);
-    await settleTickingTimers(t, switchDigestOff(phase1));
-    assert.equal(finish(), 1);
-    assert.equal(kv.values.has(SYNC_READER_KEY), false);
-  }
+    if (action === 'off') await settleTickingTimers(t, switchDigestOff(env[phase]));
+    else await settleTickingTimers(t, purgeEmailSubscription(env[phase], SYNC_READER.uid));
 
-  // 3. Phase 2 purgeEmailSubscription without journal (~1524)
-  {
-    const kv = createMemoryKv();
-    const { phase2 } = twoPhases(kv);
-    kv.values.set(SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid }));
-    const finish = failFirstDelete(kv, SYNC_READER_KEY);
-    await settleTickingTimers(t, purgeEmailSubscription(phase2, SYNC_READER.uid));
-    assert.equal(finish(), 1);
-    assert.equal(kv.values.has(SYNC_READER_KEY), false);
-  }
-
-  // 4. Phase 2 purgeEmailSubscription with cleanup journal (~1527)
-  {
-    const kv = createMemoryKv();
-    const { phase2 } = twoPhases(kv);
-    await subscribedReader(kv, phase2);
-    const finish = failFirstDelete(kv, SYNC_READER_KEY);
-    await settleTickingTimers(t, purgeEmailSubscription(phase2, SYNC_READER.uid));
-    assert.equal(finish(), 1);
-    assert.equal(kv.values.has(SYNC_READER_KEY), false);
+    const scenario = `${phase} ${action} ${journal ? 'with' : 'without'} cleanup journal`;
+    assert.equal(finish(), 1, scenario);
+    assert.equal(kv.values.has(SYNC_READER_KEY), false, scenario);
   }
 });
 

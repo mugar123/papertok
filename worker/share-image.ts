@@ -3,6 +3,7 @@ import type { ShareDependencies, ShareRoute } from './share-pages.ts';
 import type { WorkerGlobals } from './env.ts';
 
 import { DEFAULT_PUBLIC_ORIGIN, getShareImage } from '../src/utils/public-navigation.ts';
+import { readBoundedBytes } from './bounded-body.ts';
 import { entityShareCard, matchShareRoute, paperShareCard, readRecord } from './share-pages.ts';
 
 /**
@@ -99,7 +100,8 @@ export function createPhotoLoader({ fetchImpl = fetch, timeoutMs = PHOTO_TIMEOUT
           await response.body?.cancel();
           return null;
         }
-        const bytes = await readAtMost(response, PHOTO_MAX_BYTES);
+        if (!response.body) return null;
+        const bytes = await readBoundedBytes(response, PHOTO_MAX_BYTES);
         return bytes && bytes.byteLength > 0 ? `data:${type};base64,${base64(bytes)}` : null;
       }
     } catch (error) {
@@ -107,32 +109,6 @@ export function createPhotoLoader({ fetchImpl = fetch, timeoutMs = PHOTO_TIMEOUT
     }
     return null;
   };
-}
-
-// The body, or null as soon as it passes `limit` bytes: a missing or wrong
-// content-length does not make the Worker read a large file to the end.
-async function readAtMost(response: Response, limit: number) {
-  if (!response.body) return null;
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
 }
 
 // A response as the edge keeps it (`s-maxage`) and as a crawler gets it (`max-age`).

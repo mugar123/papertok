@@ -1229,10 +1229,6 @@
   padding: 0;
 }
 
-/* The two rows under the prose. Same line box, so the reservation stays one
-   rule rather than a stack of magic numbers. */
-.ehc-wiki-skeleton-toggle { width: 96px; }
-
 .ehc-wiki-skeleton span {
   position: relative;
   display: block;
@@ -1605,13 +1601,6 @@
 .explorer-toolbar,
 .explorer-content {
   padding-inline: max(var(--space-5), (100% - var(--page-width)) / 2 + var(--space-5));
-}
-
-.explorer-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--space-5);
-  scroll-behavior: smooth;
 }
 
 /* The rules span the whole content width, like the header and the tabs above
@@ -2592,8 +2581,7 @@
     white-space: nowrap;
   }
 
-  .explorer-content,
-  .explorer-list {
+  .explorer-content {
     padding: var(--space-4);
   }
 }

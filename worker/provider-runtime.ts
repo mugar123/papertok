@@ -332,6 +332,12 @@ function boundedLimit(value: unknown, fallback: number, maximum: number) {
   return Number.isInteger(parsed) ? Math.max(1, Math.min(maximum, parsed)) : fallback;
 }
 
+function quotaRefusal(env: WorkerEnv, origin: string, reading: QuotaReading, retryAfter: string) {
+  const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
+  if (reading.code) return json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, headers);
+  return json({ code: 'PROVIDER_RATE_LIMITED' }, 429, { ...headers, 'retry-after': retryAfter });
+}
+
 // Returns the ledger request it reserved with, not just a verdict: a later gate
 // may refuse this caller after this unit is spent, and the refund has to name
 // this unit -- this minute, this user -- rather than one recomputed later.
@@ -345,19 +351,7 @@ async function reserveProtectedProviderQuota(identity: CacheOptions['identity'],
     globalLimit: boundedLimit(env[quota.globalVariable], quota.globalFallback, 100_000),
   };
   const reservation = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, ledgerRequest);
-  if (!reservation.accepted && reservation.code) {
-    return { error: json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-    }) };
-  }
-  if (!reservation.accepted) {
-    return { error: json({ code: 'PROVIDER_RATE_LIMITED' }, 429, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-      'retry-after': '60',
-    }) };
-  }
+  if (!reservation.accepted) return { error: quotaRefusal(env, origin, reservation, '60') };
   return { reservation: ledgerRequest };
 }
 
@@ -388,19 +382,7 @@ export async function reserveSharedMinuteQuota(ceiling: MinuteCeiling, env: Work
     globalLimit: limit,
   };
   const reservation = await reserveRequestQuota(env.REQUEST_QUOTA_LEDGER, ledgerRequest);
-  if (!reservation.accepted && reservation.code) {
-    return { error: json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-    }) };
-  }
-  if (!reservation.accepted) {
-    return { error: json({ code: 'PROVIDER_RATE_LIMITED' }, 429, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-      'retry-after': '60',
-    }) };
-  }
+  if (!reservation.accepted) return { error: quotaRefusal(env, origin, reservation, '60') };
   return { reservation: ledgerRequest };
 }
 
@@ -411,17 +393,7 @@ async function reserveCallerGate(request: Request, quota: CacheOptions['callerMi
   if (!quota) return {};
   const caller = await reserveCallerMinute(request, env, quota.namespace, quota.limit);
   if (caller.reading.accepted) return { reservation: caller.reservation };
-  if (caller.reading.code) {
-    return { error: json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-    }) };
-  }
-  return { error: json({ code: 'PROVIDER_RATE_LIMITED' }, 429, {
-    ...corsHeaders(origin, env),
-    'cache-control': 'no-store',
-    'retry-after': caller.retryAfter,
-  }) };
+  return { error: quotaRefusal(env, origin, caller.reading, caller.retryAfter) };
 }
 
 // The beat under the ceiling, for the providers that count per second. It runs
@@ -447,18 +419,7 @@ async function awaitSharedPace(ceiling: MinuteCeiling | undefined, env: WorkerEn
   // Adjacent clock seconds can be milliseconds apart; keep send windows a second apart too.
   const slot = await awaitUpstreamSlot(env.REQUEST_QUOTA_LEDGER, { namespace: ceiling.namespace, spacingMs: 1000 });
   if (slot.accepted) return null;
-  if (slot.code) {
-    return json({ code: 'PROVIDER_QUOTA_NOT_CONFIGURED' }, 503, {
-      ...corsHeaders(origin, env),
-      'cache-control': 'no-store',
-    });
-  }
-  // The beat's own window, not a literal next to a comment that promised it.
-  return json({ code: 'PROVIDER_RATE_LIMITED' }, 429, {
-    ...corsHeaders(origin, env),
-    'cache-control': 'no-store',
-    'retry-after': PACE_RETRY_AFTER_SECONDS,
-  });
+  return quotaRefusal(env, origin, slot, PACE_RETRY_AFTER_SECONDS);
 }
 
 // Every unit an earlier gate took goes back when a later gate says no: the

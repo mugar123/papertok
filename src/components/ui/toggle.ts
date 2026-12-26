@@ -4,7 +4,6 @@ import type { VariantProps } from 'class-variance-authority';
 import { createElement } from 'react';
 import { Toggle as TogglePrimitive } from '@base-ui/react/toggle';
 import { cn } from '../../lib/utils.ts';
-import { pendingToggleProps } from './toggle-press.ts';
 import { toggleVariants } from './toggle-variants.ts';
 
 type ToggleProps = StyledProps<typeof TogglePrimitive> & VariantProps<typeof toggleVariants> & {
@@ -31,7 +30,16 @@ export function Toggle({ className, variant, size, pending = false, onClick, ...
   return createElement(TogglePrimitive, {
     ...SLOT,
     className: cn(toggleVariants({ variant, size }), className),
-    ...pendingToggleProps(pending, onClick),
+    'aria-disabled': pending || undefined,
+    onClick: (event) => {
+      if (pending) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.preventBaseUIHandler();
+        return;
+      }
+      onClick?.(event);
+    },
     ...props,
   });
 }
