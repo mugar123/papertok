@@ -264,8 +264,9 @@ Missing metadata stays optional. A zero citation count with
 `citationCountKnown: false` is unknown; only a known zero is a confirmed count.
 The legacy adapter can return a partial stored record without normalizing it.
 
-Tailwind's `@source` includes `.ts` and `.tsx`. Vite keeps its existing chunk
-strategy and required-backend guards.
+Tailwind scans `.ts` and `.tsx` files in `src/` for utilities. It excludes
+`.test.ts` files so test fixtures cannot change the shipped CSS. Vite keeps
+its existing chunk strategy and required-backend guards.
 
 Remaining JavaScript has a separate execution or ownership boundary:
 `public/sw-html-warm.js` is copied directly into the service worker;
@@ -432,6 +433,10 @@ npm run desktop:dev
 npm run desktop:build:stable
 npm run desktop:build:preview
 ```
+
+Changes to `.test.ts` files under `src/` and `scripts/electron/` run in CI
+without triggering a desktop Preview. A push to `main` that also changes a
+desktop build input still triggers a Preview build.
 
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` in web-only environments such as Vercel
 and CI jobs that do not launch Electron. `.github/workflows/desktop-release.yml`
