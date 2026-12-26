@@ -222,21 +222,7 @@ pub(super) fn write_annotations(
         return Err("Notes exceed the 8 MB limit.".into());
     }
     let path = annotation_path(root)?;
-    let temporary = root.join(".research/papertok-annotations.tmp");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|e| e.to_string())?;
-    use std::io::Write;
-    let saved = file
-        .write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::rename(&temporary, &path));
-    if saved.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    saved.map_err(|e| e.to_string())?;
+    history::atomic_write(&path, &bytes)?;
     Ok(AnnotationDocument {
         annotations,
         revision: digest(&bytes),
@@ -331,6 +317,8 @@ mod tests {
     fn notes_preserve_quotes_and_reject_stale_updates() {
         let root = fixture();
         let first = read_annotations(&root).unwrap();
+        let interrupted = root.join(".research/papertok-annotations.tmp");
+        fs::write(&interrupted, b"unfinished notes").unwrap();
         let note = EditorAnnotation {
             id: "n1".into(),
             path: "main.tex".into(),
@@ -339,6 +327,7 @@ mod tests {
             created_at: "2026-12-02T10:00:00Z".into(),
         };
         let saved = write_annotations(&root, vec![note], &first.revision).unwrap();
+        assert_eq!(fs::read(interrupted).unwrap(), b"unfinished notes");
         assert_eq!(saved.annotations[0].note, "Check this.");
         assert!(write_annotations(&root, vec![], &first.revision).is_err());
         assert_eq!(
