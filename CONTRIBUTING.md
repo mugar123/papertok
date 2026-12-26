@@ -17,6 +17,19 @@ Firebase values are required for authenticated flows. Protected scientific-provi
 email credentials belong in Cloudflare Worker secrets and must never be added to `.env.local`
 as `VITE_*` values.
 
+## Branches that need no web preview
+
+For changes limited to tests, documentation or Worker code, you can name the
+branch `<author-name>/no-web-preview-<feature>`, for example
+`nicolas/no-web-preview-worker-tests`. Use a regular branch name if you need a
+web preview or the change could affect the web build.
+
+[Vercel counts builds canceled by the Ignored Build Step](https://vercel.com/docs/builds/managing-builds)
+against the deployment limit. The [branch rule](vercel.json) prevents Vercel
+from creating that deployment. It matches the branch name alone, so if the
+work grows to include web changes, move it to a regular branch before review.
+GitHub checks still run. Merges to `main` still trigger the usual deployment.
+
 ## Before Opening a Pull Request
 
 ```bash
