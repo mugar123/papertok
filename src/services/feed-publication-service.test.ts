@@ -6,6 +6,7 @@ import { classifyFeedPublications, dropUnreachedPublications, withLateEuropePmcA
 import { mapEuropePmcResult } from './europe-pmc-records.ts';
 import { placeNotableCards } from '../utils/feed-enrichment.ts';
 import { isFeedPublication } from './feed-publication-rules.ts';
+import { stubLocalStorage } from '../../tests/dom/local-storage.ts';
 import { dribblingFetch } from '../test-support/deadline-harness.ts';
 
 // Reduced from the OpenAlex and Crossref responses captured on 2026-10-18
@@ -31,24 +32,6 @@ const typesResponse = (input: string | URL | Request, type: string) => response(
 // A separate instance of the module, as after a reload: its own cache, lane and pause.
 const freshSession = (name: string) => import(new URL(`./feed-publication-service.ts?${name}`, import.meta.url).href) as Promise<typeof import('./feed-publication-service.ts')>;
 const flush = () => new Promise(resolve => setImmediate(resolve));
-
-function withStorage(t: import('node:test').TestContext) {
-  const store = new Map<string, string>();
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => { store.set(key, String(value)); },
-      removeItem: (key: string) => { store.delete(key); },
-    },
-  });
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, 'localStorage', original);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-  });
-  return store;
-}
 
 test('the seven audited OpenAlex records exclude only confirmed books and bibliographic reviews', async t => {
   // Reduced from the 2026-10-18 live audit; Crossref calls all five DOIs journal-article.
@@ -262,7 +245,7 @@ test('a lookup queued behind another gets its own deadline, so Crossref answerin
 });
 
 test('types found before a reload exclude a book without asking Crossref again', async t => {
-  withStorage(t);
+  stubLocalStorage(t);
   const fetch = t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => typesResponse(input, 'book'));
   const records = [paper('10.5555/remembered-book')];
   assert.deepEqual((await (await freshSession('before-reload')).classifyFeedPublications(records)).filter(isFeedPublication), []);
@@ -273,7 +256,7 @@ test('types found before a reload exclude a book without asking Crossref again',
 });
 
 test('stored types that are not a valid DOI, type or lifetime are ignored', async t => {
-  const store = withStorage(t);
+  const store = stubLocalStorage(t);
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => typesResponse(input, 'journal-article'));
   const remembered = paper('10.5555/remembered-article');
   await (await freshSession('valid-store')).classifyFeedPublications([remembered]);

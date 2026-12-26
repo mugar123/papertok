@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPdfRenderQueue, renderPriority, type PdfRenderTicket } from './pdf-render-queue.ts';
+import { createPdfRenderQueue, renderPriority } from './pdf-render-queue.ts';
 
 test('one visible page starts before earlier prefetch requests and holds the raster permit', async () => {
   const queue = createPdfRenderQueue();
@@ -102,36 +102,26 @@ test('cancelling active work releases the permit once, even if its late completi
   last.finish();
 });
 
-test('synchronous yields and completions grant only one permit and start each job once', async () => {
+test('a synchronous yield and finish each pass the permit on the next turn', async () => {
   const queue = createPdfRenderQueue();
   const events: string[] = [];
-  let held: PdfRenderTicket | null = null;
   queue.request(() => 0, ticket => {
-    assert.equal(held, null);
-    held = ticket;
     events.push('first start');
-    held = null;
     ticket.yield(() => {
-      assert.equal(held, null);
-      held = ticket;
       events.push('first resume');
-      held = null;
       ticket.finish();
     });
   });
   queue.request(() => 0, ticket => {
-    assert.equal(held, null);
-    held = ticket;
     events.push('second start');
-    held = null;
     ticket.finish();
   });
-  // Each dispatch is a separate microtask, including a callback's synchronous yield.
   await Promise.resolve();
+  assert.deepEqual(events, ['first start']);
   await Promise.resolve();
+  assert.deepEqual(events, ['first start', 'second start']);
   await Promise.resolve();
   assert.deepEqual(events, ['first start', 'second start', 'first resume']);
-  assert.equal(held, null);
 });
 
 test('a held queue starts nothing, and work in progress waits at its next yield until the queue is let go', async () => {

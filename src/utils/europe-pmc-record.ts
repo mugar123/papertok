@@ -28,6 +28,7 @@ export interface EuropePmcRecord {
  * called open is open, a term either side kept is kept.
  */
 
+import { providerCitationCount } from '../models/paper.ts';
 import { safeCatalogUrl } from './external-url.ts';
 import { orderMeshDescriptors } from './mesh-check-tags.ts';
 import { isRetractedPublication, medlineStudyType } from './medline-record.ts';
@@ -159,7 +160,7 @@ export function mapEuropePmcRecord(raw: EuropePmcRecord | null | undefined) {
     htmlUrl,
     pdfUrl,
     europePmcUrl: htmlUrl || (pmcid ? `https://europepmc.org/articles/${encodeURIComponent(pmcid)}` : ''),
-    citationCount: Number(raw?.citedByCount) || 0,
+    citationCount: providerCitationCount(raw?.citedByCount),
     license: raw?.license || undefined,
     hasReferences: isYes(raw?.hasReferences),
     hasData: isYes(raw?.hasData),

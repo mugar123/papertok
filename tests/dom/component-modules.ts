@@ -468,7 +468,7 @@ export async function loadAuthorYearChart() {
   const { modules: [chart], close } = await loadModules<[{
     default: Component<{
       counts: Array<{ year: number; works_count: number }>; selectedYear: number | null;
-      onSelectYear: (year: number | null, byKeyboard: boolean) => void;
+      onSelectYear: (year: number | null, byKeyboard: boolean) => void; instant?: boolean;
     }>;
   }]>('/src/components/explorer/author-year-chart.tsx');
   return { AuthorYearChart: chart.default, close };
@@ -829,7 +829,7 @@ export async function loadExplorerListFoot() {
   const { modules: [foot], close } = await loadModules<[
     {
       ExplorerListFoot: Component<{ list: 'papers' | 'authors'; loading: boolean; ref: Ref<HTMLDivElement> }>;
-      ExplorerSkeletonRows: Component<{ opening?: boolean }>;
+      ExplorerSkeletonRows: Component<{ opening?: boolean; leaving?: boolean; count?: number }>;
     },
   ]>('/src/components/explorer/explorer-list-skeleton.tsx');
   return { ...foot, close };

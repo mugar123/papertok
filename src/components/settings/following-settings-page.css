@@ -694,38 +694,7 @@
   }
 }
 
-/* Leave the right inset to Sonner. Where its normal position overlaps the
-   sheet, keep Undo above the close button and the newly focused row. */
 @media (max-width: 88rem) and (max-height: 56rem) {
-  :root[data-platform]:has(.following-dialog, .following-sheet)
-    .toaster[data-sonner-toaster][data-x-position='right'] {
-    --notice-top: var(--space-1);
-    width: min(var(--width, 20rem), 100vw - var(--shell-controls) - var(--space-4));
-
-    /* A long project name must leave Close and Undo reachable together.
-       The text remains available to assistive technology and in Undo's
-       tooltip. Keep the same height when Sonner expands on focus or hover. */
-    @media (max-width: 74rem) {
-      /* Expand repeated confirmations inside the space above Close. Sonner
-         already scrolls this list. Avoid shifting Undo when its bar appears. */
-      &:has(> [data-expanded='true'][data-front='false']):not(:has(> [data-sonner-toast]:not([data-type='success']), [data-description])) {
-        max-height: 3.125rem;
-        scrollbar-width: none;
-        @media (width > 600px) and (height <= 30rem) {
-          max-height: 2.375rem;
-        }
-      }
-      [data-sonner-toast][data-type='success']:not(:has([data-description])) [data-title] {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        overflow: hidden;
-        @media (width > 600px) and (height <= 30rem) {
-          -webkit-line-clamp: 1;
-        }
-      }
-    }
-  }
   :root[data-platform] .following-dialog[data-slot='dialog-content'][role='dialog'] {
     max-height: calc(100dvh - 5.5rem);
   }

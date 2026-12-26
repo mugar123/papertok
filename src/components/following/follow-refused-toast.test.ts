@@ -75,7 +75,7 @@ test('a success waits behind a new dialog, and sign-out dismisses it', async () 
   assert.equal(shown().length, 0);
 });
 
-test('a later follow and unfollow retire an earlier Undo for the same author', async () => {
+test('a later follow and unfollow retire an earlier Undo while keeping prior confirmations stacked', async () => {
   let firstUndo!: () => boolean;
   await toggleFollowWithNotice(controls(async () => false, true), author, {
     undo: claim => { firstUndo = claim; return 'Undo'; },
@@ -84,7 +84,66 @@ test('a later follow and unfollow retire an earlier Undo for the same author', a
   await toggleFollowWithNotice(controls(async () => true), author);
   await toggleFollowWithNotice(controls(async () => false, true), author);
   assert.equal(firstUndo(), false);
-  assert.deepEqual(shown().map(item => [item.title, item.action]), [['Unfollowed Ada Lovelace', undefined]]);
+  assert.deepEqual(shown().map(item => [item.title, item.action]), [
+    ['Unfollowed Ada Lovelace', undefined],
+    ['Following Ada Lovelace', undefined],
+    ['Unfollowed Ada Lovelace', undefined],
+  ]);
+});
+
+test('repeated follow and unfollow confirmations stack up to three distinct notices per entity', async () => {
+  const gangLi = { type: 'author', id: 'A202', name: 'Gang Li' } as const;
+  await toggleFollowWithNotice(controls(async () => true), author);
+  await toggleFollowWithNotice(controls(async () => true), gangLi);
+  await toggleFollowWithNotice(controls(async () => false, true), gangLi);
+  assert.deepEqual(shown().map(item => item.title), [
+    'Following Ada Lovelace',
+    'Following Gang Li',
+    'Unfollowed Gang Li',
+  ]);
+  assert.equal(new Set(shown().map(item => item.id)).size, 3);
+
+  await toggleFollowWithNotice(controls(async () => true), gangLi);
+  await toggleFollowWithNotice(controls(async () => false, true), gangLi);
+  assert.deepEqual(shown().map(item => item.title), [
+    'Following Ada Lovelace',
+    'Unfollowed Gang Li',
+    'Following Gang Li',
+    'Unfollowed Gang Li',
+  ]);
+  assert.equal(new Set(shown().map(item => item.id)).size, 4);
+});
+
+test('an earlier confirmation dismissed while a new toggle is in flight does not count against the 2-prior cap', async () => {
+  await toggleFollowWithNotice(controls(async () => true), author);
+  await toggleFollowWithNotice(controls(async () => false, true), author);
+  await toggleFollowWithNotice(controls(async () => true), author);
+  const thirdId = shown()[2].id;
+  let finish!: (value: boolean) => void;
+  const fourth = toggleFollowWithNotice(controls(() => new Promise<boolean>(resolve => { finish = resolve; }), true), author);
+  toast.dismiss(thirdId);
+  finish(false);
+  await fourth;
+  assert.deepEqual(shown().map(item => item.title), [
+    'Following Ada Lovelace',
+    'Unfollowed Ada Lovelace',
+    'Unfollowed Ada Lovelace',
+  ]);
+});
+
+test('a follow error after a confirmation keeps the earlier confirmation stacked and clears only the error on retry', async () => {
+  await toggleFollowWithNotice(controls(async () => true), author);
+  await toggleFollowWithNotice(controls(refuse, true), author);
+  await toggleFollowWithNotice(controls(refuse, true), author);
+  assert.deepEqual(shown().map(item => item.title), [
+    'Following Ada Lovelace',
+    'Could not unfollow Ada Lovelace. Try again.',
+  ]);
+  await toggleFollowWithNotice(controls(async () => false, true), author);
+  assert.deepEqual(shown().map(item => item.title), [
+    'Following Ada Lovelace',
+    'Unfollowed Ada Lovelace',
+  ]);
 });
 
 test('an unchanged follow state from an unavailable account cannot produce a success', async () => {

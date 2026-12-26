@@ -44,8 +44,9 @@ const WIKIMEDIA_USER_AGENT = 'PaperTok/1.0 (https://papertok.app; mailto:app@pap
 type EntityRoute = Extract<ShareRoute, { kind: 'entity' }>;
 type PaperRoute = Extract<ShareRoute, { kind: 'paper' }>;
 
-// Cards being drawn in this isolate: a fan-out of crawlers for one link draws once.
-const drawsInFlight = new Map<string, Promise<Response>>();
+// workerd ties a Response body to one request. Share the drawing and let
+// each crawler build a response in its own request.
+const drawsInFlight = new Map<string, Promise<ReturnType<typeof answer>>>();
 
 /** The route a card address stands for, or null: only a paper or a looked-up entity has a card. */
 export function matchShareImageRoute(url: URL): EntityRoute | PaperRoute | null {
@@ -136,10 +137,10 @@ async function readAtMost(response: Response, limit: number) {
 
 // A response as the edge keeps it (`s-maxage`) and as a crawler gets it (`max-age`).
 function answer(body: Uint8Array | null, status: number, headers: Record<string, string>, seconds: number) {
-  return {
-    kept: new Response(body, { status, headers: { ...headers, 'cache-control': `public, s-maxage=${seconds}` } }),
-    sent: new Response(body, { status, headers: { ...headers, 'cache-control': `public, max-age=${seconds}` } }),
-  };
+  return (age: 'max-age' | 's-maxage') => new Response(body, {
+    status,
+    headers: { ...headers, 'cache-control': `public, ${age}=${seconds}` },
+  });
 }
 
 function fallback(type: string) {
@@ -200,18 +201,19 @@ export async function handleShareImage(request: Request, {
   if (!response) {
     let drawing = drawsInFlight.get(key.url);
     if (!drawing) {
-      drawing = drawCard(route, { ...deps, cache }).then(async ({ kept, sent }) => {
+      drawing = drawCard(route, { ...deps, cache }).then(async makeResponse => {
         try {
-          await cache?.put(key, kept);
+          await cache?.put(key, makeResponse('s-maxage'));
         } catch {
           // A card that cannot be kept is still a card.
         }
-        return sent;
+        return makeResponse;
       });
       drawsInFlight.set(key.url, drawing);
       void drawing.finally(() => drawsInFlight.delete(key.url)).catch(() => {});
     }
-    response = (await drawing).clone();
+    const makeResponse = await drawing;
+    response = makeResponse('max-age');
   }
   return request.method === 'HEAD' ? new Response(null, { status: response.status, headers: response.headers }) : response;
 }

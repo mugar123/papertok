@@ -56,15 +56,7 @@ function paperTerms(paper: Partial<Paper>) {
     .map(({ name, k }) => ({ name, k }));
 }
 
-/**
- * @param {object} paper
- * @param {object} options
- * @param {string[]} options.current   tags already on this paper (pending)
- * @param {string[]} options.userTags  every tag the reader has used, most used first
- * @param {string|null} options.area   the paper's area label, a fallback
- * @param {number} options.limit
- * @returns {string[]}
- */
+/** Pass the reader's tags in order of use, most frequent first. The area is a fallback. */
 export function suggestTags(paper: Partial<Paper>, { current = [], userTags = [], area = null, limit = 5 }: { current?: string[]; userTags?: string[]; area?: string | null; limit?: number } = {}) {
   const taken = new Set(current.map(key));
   const out: string[] = [];

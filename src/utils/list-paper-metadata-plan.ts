@@ -153,6 +153,35 @@ export function planLibraryBatches(ids: string[], size: number) {
 }
 
 /**
+ * Execution order of library batch indices: batches containing any visible
+ * preview id run first (in first-appearance order), followed by the remaining
+ * batches. Pair with `restoreBatchOrder` so DOI aliases keep their original
+ * precedence after concurrent reads settle.
+ */
+export function orderLibraryBatchIndices(batches: readonly (readonly string[])[], previewIds: readonly string[]) {
+  const order = batches.map((_, index) => index);
+  if (batches.length <= 1 || previewIds.length === 0) return order;
+  const priority: number[] = [];
+  for (const id of previewIds) {
+    if (!id) continue;
+    const index = batches.findIndex(batch => batch.includes(id));
+    if (index >= 0 && !priority.includes(index)) priority.push(index);
+  }
+  if (!priority.length) return order;
+  const prioritySet = new Set(priority);
+  return [...priority, ...order.filter(index => !prioritySet.has(index))];
+}
+
+/** Maps results collected in prioritized `order` back to original batch positions. */
+export function restoreBatchOrder<T>(order: readonly number[], results: readonly T[]): T[] {
+  const restored = new Array<T>(results.length);
+  results.forEach((result, runIndex) => {
+    restored[order[runIndex]] = result;
+  });
+  return restored;
+}
+
+/**
  * The requested ids a query snapshot answered for. A server snapshot answers
  * for every one: what it returned, and the absence of the rest. A snapshot
  * from the local cache can be acted on when it holds documents

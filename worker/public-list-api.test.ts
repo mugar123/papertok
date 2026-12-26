@@ -14,6 +14,7 @@ import {
 } from './public-list-api.ts';
 import { decodeFields, FirestoreAdminError } from './firestore-admin.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
+import { streamedRequest } from './test-support/streamed-request.ts';
 
 
 const UID = 'alice-uid';
@@ -117,25 +118,6 @@ function post(pathname: string, body: unknown, { token = TOKEN } = {}) {
   });
 }
 
-/**
- * A POST whose body arrives chunked, so no `content-length` rides along and the
- * only thing standing between the caller and the isolate is the size check.
- */
-function streamedPost(pathname: string, text: string) {
-  const bytes = new TextEncoder().encode(text);
-  return new Request(`https://worker.test${pathname}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-    body: new ReadableStream({
-      start(controller) {
-        controller.enqueue(bytes);
-        controller.close();
-      },
-    }),
-    duplex: 'half',
-  } as RequestInit & { duplex: 'half' });
-}
-
 const paper = (i: number, overrides: Record<string, unknown> = {}) => ({
   id: `arxiv:2608.${18000 + i}`,
   title: `Paper ${i}`,
@@ -208,27 +190,37 @@ test('identity is re-checked on every write, never served from the 60 s cache', 
   assert.equal(identityLookups, 2, 'a revoked token must not stay good for a minute');
 });
 
-test('the body ceiling counts bytes, not UTF-16 code units', async () => {
+test('publishing stops reading when the UTF-8 bytes cross the limit', async () => {
   stubIdentity();
-  // 400k three-byte characters: 400k code units and 1.2 MB. Measured as a
-  // string length it slipped under a limit that is written in bytes.
-  const oversized = `{"listId":"l1","title":"${'字'.repeat(400_000)}","papers":[]}`;
-  await assert.rejects(
-    () => run('/lists/publish', null, {
-      request: streamedPost('/lists/publish', oversized),
-    }),
-    error => (error as Error & { code?: string; status?: number }).code === 'PAYLOAD_TOO_LARGE' && (error as Error & { code?: string; status?: number }).status === 413,
+  const upload = streamedRequest(
+    post('/lists/publish', null),
+    '{"listId":"l1","title":"', '字'.repeat(300_000), '字'.repeat(100_000), '","papers":[]}',
   );
+  await assert.rejects(run('/lists/publish', null, { request: upload.request }), {
+    code: 'PAYLOAD_TOO_LARGE', status: 413,
+  });
+  assert.equal(upload.cancelled(), true);
 });
 
-test('a body that is merely large still gets through', async () => {
+test('malformed UTF-8 inside a list title is refused before publication', async () => {
   stubIdentity();
   const admin = fakeAdmin({ [`users/${UID}/lists/l1`]: { id: 'l1' } });
-  const padded = JSON.stringify({
-    listId: 'l1', title: 'T', papers: [], junk: 'a'.repeat(900_000),
+  const { request } = streamedRequest(
+    post('/lists/publish', null), '{"listId":"l1","title":"', Uint8Array.of(255), '","papers":[]}',
+  );
+  await assert.rejects(run('/lists/publish', null, { admin, request }), {
+    code: 'INVALID_BODY', status: 400,
   });
-  await run('/lists/publish', null, { admin, request: streamedPost('/lists/publish', padded) });
-  assert.equal(admin.commits.length, 1, '900 kB of ASCII is under the ceiling and must pass');
+  assert.equal(admin.commits.length, 0);
+});
+
+test('publishing accepts a body exactly at the byte limit', async () => {
+  stubIdentity();
+  const admin = fakeAdmin({ [`users/${UID}/lists/l1`]: { id: 'l1' } });
+  const body = JSON.stringify({ listId: 'l1', title: 'T', papers: [] }).padEnd(1_000_000);
+  const { request } = streamedRequest(post('/lists/publish', null), body);
+  await run('/lists/publish', null, { admin, request });
+  assert.equal(admin.commits.length, 1);
 });
 
 // ---------------------------------------------------------------------------

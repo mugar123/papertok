@@ -4,6 +4,9 @@
 @keyframes ee-fade {
   from { opacity: 0; }
 }
+@keyframes ee-surface-wait {
+  from { background-color: transparent; }
+}
 
 :root[data-platform] .page-transition:has(> .explorer-container) {
   container: profile-page / inline-size;
@@ -272,6 +275,19 @@
     color: var(--text-primary);
   }
   .ee-author-order svg, .ee-filters svg { color: var(--text-secondary); }
+  .ee-filters svg { transition: color var(--transition-fast); }
+  .ee-filters.has-active-filters svg { color: var(--text-primary); }
+  .ee-filters-count {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    transition: opacity 150ms var(--ease-out), scale 150ms var(--ease-out);
+    @starting-style { opacity: 0; scale: 0.92; }
+    @media (prefers-reduced-motion: reduce) {
+      transition: opacity 120ms linear;
+      @starting-style { opacity: 0; scale: 1; }
+    }
+  }
+  .ee-filters[data-instant] .ee-filters-count { transition: none; }
   .ee-author-order[data-popup-open], .ee-filters[data-popup-open] { background: var(--selected); }
   .ex-skel-filter { width: 4.1875rem; background: var(--row); }
   .ex-skel-filter + .ex-skel-filter { width: 7.1875rem; margin-inline-start: calc(-1 * var(--space-2)); }
@@ -492,15 +508,16 @@
   }
   &.explorer-skeleton .explorer-inspector { height: auto; }
   .ee-facts-list :is(.ehc-stat-box,.ehc-stat-value,.ehc-timeline,.project-links-menu,.project-summary-box,.ehc-about,.project-participants) { animation: none; }
-  &:not([data-skip-entrance]) .ee-facts-list, :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
+  &:not([data-skip-entrance]) .ee-facts-list, :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving=''] {
     animation: ee-enter 200ms var(--ease-out) backwards;
     @media (prefers-reduced-motion: reduce) { animation-name: ee-fade; }
   }
-  /* A list's first rows and those of each further page take the skeleton's
-     place in the same cascade. Restored rows do not carry the attribute, so a
-     page come back to needs no exception. */
-  :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
+  /* A list's first rows, further pages, and cached year/filter/sort reloads
+     cascade cleanly. Restored rows do not carry the attribute, so Back and
+     returning to a tab stay still. */
+  :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving=''] {
     animation-delay: calc(min(var(--arrival-step, 0), 8) * 30ms);
+    @media (prefers-reduced-motion: reduce) { animation-delay: 0ms; }
     &[data-arrival-held] { animation-play-state: paused; }
   }
   .ee-facts-list:is(.ee-facts-wait, [data-revealed]) { animation: none; }
@@ -547,6 +564,15 @@
   .explorer-hero[data-arriving='named'] [data-leaving] .ehc-name { visibility: hidden; }
   .explorer-toolbar[data-leaving] { height: 0; }
   .explorer-inspector { isolation: isolate; }
+  .explorer-grid { position: relative; }
+  /* The five paper-loading skeleton rows stay mounted over their slots while dissolving
+     top-to-bottom on initial load and year/filter/sort fetches, matching Search and Connections. */
+  .explorer-grid > .ex-skel-row[data-leaving] {
+    position: absolute;
+    inset: calc(var(--step, 0) * (4.375rem + var(--space-2))) 0 auto;
+    z-index: 1;
+    pointer-events: none;
+  }
   .ee-facts-wait[data-leaving] {
     grid-area: 2 / 1;
     position: absolute;
@@ -577,6 +603,29 @@
     .ex-skel[data-leaving], [data-leaving] :is(.ex-skel, .ehc-name, .ehc-wiki-skeleton span) {
       animation: vanish 160ms var(--ease-out) calc(var(--step, 0) * 32ms) forwards;
     }
+    /* Avoid double-fading inner bars when the entire paper skeleton row dissolves. */
+    .explorer-grid > .ex-skel-row[data-leaving] {
+      animation: vanish 160ms var(--ease-out) calc(var(--step, 0) * 32ms) forwards;
+      .ex-skel { animation: none; }
+    }
+    .explorer-grid > .list-row[data-arriving='handover'] {
+      animation: ee-surface-wait 1ms step-end calc(min(var(--arrival-step, 0), 8) * 32ms) backwards;
+    }
+    /* `.list-row-content` and `.list-row-head` use `display: contents` on desktop, so animate their actual grid boxes. */
+    .explorer-grid > .list-row[data-arriving='handover'] :is(.list-row-lead, .list-row-meta, .list-row-title, .list-row-authors, .list-row-aside, .list-row-actions) {
+      --rise-from-opacity: 1;
+      animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+      animation-delay: calc(40ms + min(var(--arrival-step, 0), 8) * 32ms);
+    }
+    /* Rows below the five dissolving skeleton rows enter whole on the same cadence. */
+    .explorer-grid > .list-row[data-arriving='handover']:nth-child(n + 6) {
+      --rise-from-opacity: 1;
+      animation: rise 320ms var(--ease-out-expo) backwards, appear 200ms linear backwards;
+      animation-delay: calc(40ms + min(var(--arrival-step, 0), 8) * 32ms);
+    }
+    .explorer-grid > .list-row[data-arriving='handover']:nth-child(n + 6) :is(.list-row-lead, .list-row-meta, .list-row-title, .list-row-authors, .list-row-aside, .list-row-actions) {
+      animation: none;
+    }
     .ee-facts-wait[data-leaving] > *::before { animation: vanish 160ms var(--ease-out) calc(240ms + var(--step, 0) * 32ms) forwards; }
     .ee-facts-list[data-arriving] > * { animation: appear 200ms linear calc(var(--step, 0) * 32ms) backwards; }
     .explorer-hero[data-arriving] :is(.ehc-title-row ~ *, .ehc-actions),
@@ -598,7 +647,9 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    :is(.ehc-main, .ee-skel-toggle, .explorer-toolbar, .ee-facts-list)[data-leaving] { animation: vanish 120ms linear forwards; }
+    :is(.ehc-main, .ee-skel-toggle, .explorer-toolbar, .ee-facts-list)[data-leaving],
+    .explorer-grid > .ex-skel-row[data-leaving] { animation: vanish 120ms linear forwards; }
+    .explorer-grid > .list-row[data-arriving='handover'] { animation: none; }
     .explorer-hero[data-arriving] .ehc-actions, .ee-facts-list[data-arriving] > :nth-child(n + 3) { animation: appear 120ms linear; }
   }
 }
@@ -847,6 +898,13 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-3);
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-side='bottom'][data-starting-style] { translate: 0 -4px; }
+    &[data-side='bottom'][data-ending-style] { translate: 0 -2px; }
+    &[data-side='top'][data-starting-style] { translate: 0 4px; }
+    &[data-side='top'][data-ending-style] { translate: 0 2px; }
+  }
+  &[data-instant] { transition: none; }
   .ee-filter-heading, .ee-toggle-label {
     display: flex;
     align-items: center;
@@ -888,3 +946,7 @@
   gap: var(--space-2);
 }
 :root[data-platform] .list-row + .explorer-list-foot > .ex-skel-row:first-child::before { content: none; }
+
+:root[data-platform][data-keyboard] .explorer-container .ee-filters-count {
+  transition: none;
+}

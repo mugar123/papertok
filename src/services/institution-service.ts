@@ -153,12 +153,16 @@ async function postJson(api: ReturnType<typeof operations>, path: string, body: 
       body: JSON.stringify(body),
       ...(path === '/institution/verification' ? { signal: AbortSignal.timeout(30_000) } : {}),
     });
-    payload = await response.json().catch(() => ({})) as { code?: string; institution?: InstitutionInput };
+    const result = response.json();
+    payload = await (response.ok || response.status >= 500 ? result : result.catch(() => null)) as {
+      code?: string; sent?: boolean; institution?: InstitutionInput | null;
+    } | null;
   } catch (error) {
-    if ((error as { code?: string } | null)?.code === 'WORKER_AUTH_REQUIRED' || (error as { code?: string } | null)?.code === 'auth/user-token-expired') {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'WORKER_AUTH_REQUIRED' || code === 'auth/user-token-expired') {
       throw new InstitutionLinkError('AUTH_REQUIRED', 401);
     }
-    throw new InstitutionLinkError((error as { code?: string } | null)?.code || 'INSTITUTION_LINK_UNREACHABLE', 0);
+    throw new InstitutionLinkError(typeof code === 'string' && code ? code : 'INSTITUTION_LINK_UNREACHABLE', 0);
   }
   if (!response.ok) {
     throw new InstitutionLinkError(
@@ -185,8 +189,9 @@ export async function sendInstitutionVerification(email: string, overrides?: Ins
     throw new InstitutionLinkError('INSTITUTION_STORAGE_UNAVAILABLE', 400);
   }
   try {
-    await postJson(api, '/institution/verification', { email: pending.email, nonce: pending.nonce });
+    const payload = await postJson(api, '/institution/verification', { email: pending.email, nonce: pending.nonce });
     assertAccount(api, current.uid);
+    if (payload?.sent !== true) throw new InstitutionLinkError('INSTITUTION_VERIFICATION_UNCERTAIN', 503);
     if (pendingInstitutionVerification(api)?.nonce !== pending.nonce) {
       throw new InstitutionLinkError('INSTITUTION_VERIFICATION_CANCELED', 400);
     }
@@ -198,6 +203,14 @@ export async function sendInstitutionVerification(email: string, overrides?: Ins
     if (uncertain) throw new InstitutionLinkError('INSTITUTION_VERIFICATION_UNCERTAIN', 503);
     throw error;
   }
+}
+
+async function confirmLink(api: ReturnType<typeof operations>, uid: string, proof: { institutionToken?: string }) {
+  const payload = await postJson(api, '/institution/link', proof);
+  assertAccount(api, uid);
+  const institution = normalizeInstitution(payload?.institution);
+  if (!institution) throw new InstitutionLinkError();
+  return institution;
 }
 
 export async function completeInstitutionVerification(link: string, overrides?: InstitutionOperations) {
@@ -221,9 +234,7 @@ export async function completeInstitutionVerification(link: string, overrides?: 
       throw new InstitutionLinkError('INSTITUTION_VERIFICATION_CANCELED', 400);
     }
     cancelInstitutionVerification(api);
-    const payload = await postJson(api, '/institution/link', { institutionToken });
-    assertAccount(api, current.uid);
-    return normalizeInstitution(payload.institution);
+    return await confirmLink(api, current.uid, { institutionToken });
   } finally {
     try {
       if (isNewUser) await api.deleteUser(result.user);
@@ -242,16 +253,15 @@ export async function linkInstitution(email: string, overrides?: InstitutionOper
   if (!institutionDomainOf(email)) throw new InstitutionLinkError('INSTITUTION_EMAIL_INVALID', 400);
   if (needsUniversityProof(email, api)) throw new InstitutionLinkError('INSTITUTION_EMAIL_NOT_VERIFIED', 403);
   cancelInstitutionVerification(api);
-  const payload = await postJson(api, '/institution/link', {});
-  assertAccount(api, current.uid);
-  return normalizeInstitution(payload.institution);
+  return confirmLink(api, current.uid, {});
 }
 
 export async function unlinkInstitution(overrides?: InstitutionOperations) {
   const api = operations(overrides);
   const current = requireAccount(api);
   cancelInstitutionVerification(api);
-  await postJson(api, '/institution/unlink', {});
+  const payload = await postJson(api, '/institution/unlink', {});
   assertAccount(api, current.uid);
+  if (payload?.institution !== null) throw new InstitutionLinkError();
   return null;
 }

@@ -10,6 +10,7 @@ interface CrossrefWork {
 }
 interface CrossrefFilters { peerReviewed?: boolean; dateRange?: string; searchQuery?: string; }
 
+import { providerCitationCount } from '../models/paper.ts';
 import { openLicenseFromCrossref } from '../utils/crossref-license.ts';
 
 const CROSSREF_WORKS_LIMIT = 30;
@@ -66,6 +67,7 @@ export function mapCrossrefInstitutionWork(work: CrossrefWork): Paper | null {
   // Not the first licence with a URL: Elsevier lists its text-mining licence
   // first, and that read every subscription article as open access.
   const openLicense = openLicenseFromCrossref(work);
+  const citationCount = providerCitationCount(work['is-referenced-by-count']);
   const { publicationType, publicationStatus, peerReviewed } = publicationFactsForCrossrefType(work.type);
 
   return {
@@ -88,7 +90,8 @@ export function mapCrossrefInstitutionWork(work: CrossrefWork): Paper | null {
     openAccess: openLicense ? true : undefined,
     license: openLicense?.url,
     landingPageUrl: work.URL || `https://doi.org/${doi}`,
-    citationCount: Number(work['is-referenced-by-count']) || 0,
+    citationCount: citationCount ?? 0,
+    citationCountKnown: citationCount !== undefined,
     sourceType: work.type || 'article',
     provider: 'crossref',
     sources: { primary: 'crossref', enrichedBy: [] },

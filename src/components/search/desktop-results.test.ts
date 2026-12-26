@@ -143,7 +143,7 @@ test('a new account on the same search URL starts on its own landing', async () 
   const { switchAccount } = surface(createElement(AccountSearch), { path: '/search?scope=authors' });
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Ada Lovelace' } });
   await screen.findByRole('heading', { name: 'Best match' });
-  assert.deepEqual(readRecentSearches('reader'), ['Ada Lovelace']);
+  await waitFor(() => assert.deepEqual(readRecentSearches('reader'), ['Ada Lovelace']));
   await waitFor(() => assert.match(screen.getByLabelText('Page').dataset.search ?? '', /q=Ada\+Lovelace/));
   switchAccount('other');
   await waitFor(() => assert.equal(screen.getByLabelText('Page').dataset.search, ''));

@@ -1106,205 +1106,97 @@ test('new journal no-access, inconclusive and unavailable outcomes remain distin
   assert.ok(stub.calls.every(call => call.url.host === 'entitlements.prod.getft.io'));
 });
 
+const journalCases = [
+  {
+    title: 'sport, social policy, education and law journals preserve independent library access and publisher logos',
+    journals: [
+      { issn: '0736-5829', subscription: 'Human Kinetics Journals', name: 'Adapted Physical Activity Quarterly', platformId: 'humankinetics', monogram: 'HK', ownPlatform: true },
+      { issn: '0305-5736', subscription: 'ProQuest Social Science Collection', name: 'Policy & Politics', platformId: 'bristol', monogram: 'PP', ownPlatform: false },
+      { issn: '0002-8312', subscription: 'SAGE Journals', name: 'American Educational Research Journal', platformId: 'sage', monogram: 'SAGE', ownPlatform: true },
+      { issn: '0143-6503', subscription: 'Oxford University Press Journals', name: 'Oxford Journal of Legal Studies', platformId: 'oup', monogram: 'OUP', ownPlatform: true },
+    ],
+  },
+  {
+    title: 'agriculture, management and environmental journals retain paid access independently of their platform sample',
+    journals: [
+      { issn: '0021-8596', subscription: 'Cambridge University Press Journals', name: 'The Journal of Agricultural Science', platformId: 'cambridge', ownPlatform: true },
+      { issn: '1359-8546', subscription: 'ProQuest Business Collection', name: 'Supply Chain Management: An International Journal', platformId: 'emerald', ownPlatform: false },
+      { issn: '0045-5067', subscription: 'Canadian Science Publishing Journals', name: 'Canadian Journal of Forest Research', platformId: 'canscipub', ownPlatform: true },
+    ],
+  },
+  {
+    title: 'humanities journals retain their own access route without granting their publisher collection',
+    journals: [
+      { issn: '0011-3204', subscription: 'University of Chicago Press Journals', name: 'Current Anthropology', platformId: 'chicago', ownPlatform: true },
+      { issn: '0730-7829', subscription: 'EBSCOhost Academic Search Ultimate', name: 'Music Perception', platformId: 'ucpress', ownPlatform: false },
+      { issn: '0161-0775', subscription: 'Duke University Press Journals', name: 'Theater', platformId: 'dukeupress', ownPlatform: true },
+    ],
+  },
+  {
+    title: 'law, politics, economics, philosophy and literature journals use independent paid archive holdings',
+    journals: [
+      { issn: '0008-1973', subscription: 'Cambridge University Press Journals', name: 'The Cambridge Law Journal', platformId: 'cambridge', ownPlatform: true },
+      { issn: '0020-8183', subscription: 'ProQuest Political Science Database', name: 'International Organization', platformId: 'cambridge', ownPlatform: false },
+      { issn: '0045-5091', subscription: 'Cambridge University Press Journals', name: 'Canadian Journal of Philosophy', platformId: 'cambridge', ownPlatform: true },
+      { issn: '0734-306X', subscription: 'University of Chicago Press Journals', name: 'Journal of Labor Economics', platformId: 'chicago', ownPlatform: true },
+      { issn: '0009-837X', subscription: 'EBSCOhost Academic Search Ultimate', name: 'Classical Philology', platformId: 'chicago', ownPlatform: false },
+    ],
+  },
+  {
+    title: 'nursing, veterinary, geography and operations journals retain independent holdings and aggregator routes',
+    journals: [
+      { issn: '0309-2402', subscription: 'Wiley Online Library All Journals', name: 'Journal of Advanced Nursing', platformId: 'wiley', ownPlatform: true },
+      { issn: '0161-3499', subscription: 'ProQuest Central', name: 'Veterinary Surgery', platformId: 'wiley', ownPlatform: false },
+      { issn: '0272-3638', subscription: 'Taylor &amp; Francis Journals', name: 'Urban Geography', platformId: 'tandf', ownPlatform: true },
+      { issn: '0030-364X', subscription: 'EBSCOhost Business Source Complete', name: 'Operations Research', platformId: 'informs', ownPlatform: false },
+      { issn: '0732-2399', subscription: 'EBSCOhost Business Source Complete', name: 'Marketing Science', platformId: 'informs', ownPlatform: false },
+    ],
+  },
+  {
+    title: 'language, religion and archaeology journals keep title-specific routes and reuse stored verdicts',
+    checkCache: true,
+    journals: [
+      { issn: '1749-5032', subscription: 'Edinburgh University Press Journals', name: 'Corpora', platformId: 'edinburghup', ownPlatform: true },
+      { issn: '0968-1361', subscription: 'JSTOR Arts and Sciences', name: 'Translation and Literature', platformId: 'edinburghup', ownPlatform: false },
+      { issn: '0029-5973', subscription: 'Brill Online Journals', name: 'Numen', platformId: 'brill', ownPlatform: true },
+      { issn: '0570-5398', subscription: 'EBSCOhost Academic Search Premier', name: 'Arabica', platformId: 'brill', ownPlatform: false },
+      { issn: '1465-5187', subscription: 'Taylor &amp; Francis Journals', name: 'Public Archaeology', platformId: 'tandf', ownPlatform: true },
+    ],
+  },
+];
 
-test('sport, social policy, education and law journals preserve independent library access and publisher logos', async () => {
-  const packages: Record<string, string> = {
-    '0736-5829': 'Human Kinetics Journals',
-    '0305-5736': 'ProQuest Social Science Collection',
-    '0002-8312': 'SAGE Journals',
-    '0143-6503': 'Oxford University Press Journals',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const result = await lookupInstitutionServices({ domain }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result.services.map(({ id, name, platformId, monogram, ownPlatform }) => ({ id, name, platformId, monogram, ownPlatform })), [
-      { id: 'journal-0736-5829', name: 'Adapted Physical Activity Quarterly', platformId: 'humankinetics', monogram: 'HK', ownPlatform: true },
-      { id: 'journal-0305-5736', name: 'Policy & Politics', platformId: 'bristol', monogram: 'PP', ownPlatform: false },
-      { id: 'journal-0002-8312', name: 'American Educational Research Journal', platformId: 'sage', monogram: 'SAGE', ownPlatform: true },
-      { id: 'journal-0143-6503', name: 'Oxford Journal of Legal Studies', platformId: 'oup', monogram: 'OUP', ownPlatform: true },
-    ]);
-    assert.equal(result.services[1].collection, 'ProQuest Social Science Collection');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
+for (const { title, journals, checkCache } of journalCases) {
+  test(title, async () => {
+    const packages = Object.fromEntries(journals.map(({ issn, subscription }) => [issn, subscription]));
+    for (const domain of ['usal.es', 'tum.de']) {
+      const stub = upstreams({
+        resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
+        sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
+          : sfxWith(issn, ['FREE', 'Free E-Journals'])),
+      });
+      const options = checkCache ? { fetchImpl: stub.fetchImpl, store: memoryStore(), now: NOW } : { fetchImpl: stub.fetchImpl };
+      const result = await lookupInstitutionServices({ domain }, options);
+      assert.equal(result.partial, false);
+      assert.equal(result.unchecked, 0);
+      assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
+      assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
+      assert.equal(result.services.length, journals.length);
+      for (const [index, journal] of journals.entries()) {
+        const service = result.services[index];
+        assert.equal(service.id, `journal-${journal.issn}`);
+        assert.equal(service.name, journal.name);
+        assert.equal(service.platformId, journal.platformId);
+        assert.equal(service.ownPlatform, journal.ownPlatform);
+        if ('monogram' in journal) assert.equal(service.monogram, journal.monogram);
+        if (!journal.ownPlatform) assert.equal(service.collection, journal.subscription);
+        assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
+      }
+      if (checkCache) {
+        assert.equal(result.remaining, 0);
+        const cached = await lookupInstitutionServices({ domain }, options);
+        assert.deepEqual(cached, result);
+        assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
+      }
     }
-  }
-});
-
-
-test('agriculture, management and environmental journals retain paid access independently of their platform sample', async () => {
-  const packages: Record<string, string> = {
-    '0021-8596': 'Cambridge University Press Journals',
-    '1359-8546': 'ProQuest Business Collection',
-    '0045-5067': 'Canadian Science Publishing Journals',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const result = await lookupInstitutionServices({ domain }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result.services.map(({ id, name, platformId, ownPlatform }) => ({ id, name, platformId, ownPlatform })), [
-      { id: 'journal-0021-8596', name: 'The Journal of Agricultural Science', platformId: 'cambridge', ownPlatform: true },
-      { id: 'journal-1359-8546', name: 'Supply Chain Management: An International Journal', platformId: 'emerald', ownPlatform: false },
-      { id: 'journal-0045-5067', name: 'Canadian Journal of Forest Research', platformId: 'canscipub', ownPlatform: true },
-    ]);
-    assert.equal(result.services[1].collection, 'ProQuest Business Collection');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
-    }
-  }
-});
-
-
-test('humanities journals retain their own access route without granting their publisher collection', async () => {
-  const packages: Record<string, string> = {
-    '0011-3204': 'University of Chicago Press Journals',
-    '0730-7829': 'EBSCOhost Academic Search Ultimate',
-    '0161-0775': 'Duke University Press Journals',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const result = await lookupInstitutionServices({ domain }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result.services.map(({ id, name, platformId, ownPlatform }) => ({ id, name, platformId, ownPlatform })), [
-      { id: 'journal-0011-3204', name: 'Current Anthropology', platformId: 'chicago', ownPlatform: true },
-      { id: 'journal-0730-7829', name: 'Music Perception', platformId: 'ucpress', ownPlatform: false },
-      { id: 'journal-0161-0775', name: 'Theater', platformId: 'dukeupress', ownPlatform: true },
-    ]);
-    assert.equal(result.services[1].collection, 'EBSCOhost Academic Search Ultimate');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
-    }
-  }
-});
-
-
-test('law, politics, economics, philosophy and literature journals use independent paid archive holdings', async () => {
-  const packages: Record<string, string> = {
-    '0008-1973': 'Cambridge University Press Journals',
-    '0020-8183': 'ProQuest Political Science Database',
-    '0045-5091': 'Cambridge University Press Journals',
-    '0734-306X': 'University of Chicago Press Journals',
-    '0009-837X': 'EBSCOhost Academic Search Ultimate',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const result = await lookupInstitutionServices({ domain }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result.services.map(({ id, name, platformId, ownPlatform }) => ({ id, name, platformId, ownPlatform })), [
-      { id: 'journal-0008-1973', name: 'The Cambridge Law Journal', platformId: 'cambridge', ownPlatform: true },
-      { id: 'journal-0020-8183', name: 'International Organization', platformId: 'cambridge', ownPlatform: false },
-      { id: 'journal-0045-5091', name: 'Canadian Journal of Philosophy', platformId: 'cambridge', ownPlatform: true },
-      { id: 'journal-0734-306X', name: 'Journal of Labor Economics', platformId: 'chicago', ownPlatform: true },
-      { id: 'journal-0009-837X', name: 'Classical Philology', platformId: 'chicago', ownPlatform: false },
-    ]);
-    assert.equal(result.services[1].collection, 'ProQuest Political Science Database');
-    assert.equal(result.services[4].collection, 'EBSCOhost Academic Search Ultimate');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
-    }
-  }
-});
-
-
-test('nursing, veterinary, geography and operations journals retain independent holdings and aggregator routes', async () => {
-  const packages: Record<string, string> = {
-    '0309-2402': 'Wiley Online Library All Journals',
-    '0161-3499': 'ProQuest Central',
-    '0272-3638': 'Taylor &amp; Francis Journals',
-    '0030-364X': 'EBSCOhost Business Source Complete',
-    '0732-2399': 'EBSCOhost Business Source Complete',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const result = await lookupInstitutionServices({ domain }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result.services.map(({ id, name, platformId, ownPlatform }) => ({ id, name, platformId, ownPlatform })), [
-      { id: 'journal-0309-2402', name: 'Journal of Advanced Nursing', platformId: 'wiley', ownPlatform: true },
-      { id: 'journal-0161-3499', name: 'Veterinary Surgery', platformId: 'wiley', ownPlatform: false },
-      { id: 'journal-0272-3638', name: 'Urban Geography', platformId: 'tandf', ownPlatform: true },
-      { id: 'journal-0030-364X', name: 'Operations Research', platformId: 'informs', ownPlatform: false },
-      { id: 'journal-0732-2399', name: 'Marketing Science', platformId: 'informs', ownPlatform: false },
-    ]);
-    assert.equal(result.services[1].collection, 'ProQuest Central');
-    assert.equal(result.services[3].collection, 'EBSCOhost Business Source Complete');
-    assert.equal(result.services[4].collection, 'EBSCOhost Business Source Complete');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
-    }
-  }
-});
-
-test('language, religion and archaeology journals keep title-specific routes and reuse stored verdicts', async () => {
-  const packages: Record<string, string> = {
-    '1749-5032': 'Edinburgh University Press Journals',
-    '0968-1361': 'JSTOR Arts and Sciences',
-    '0029-5973': 'Brill Online Journals',
-    '0570-5398': 'EBSCOhost Academic Search Premier',
-    '1465-5187': 'Taylor &amp; Francis Journals',
-  };
-  for (const domain of ['usal.es', 'tum.de']) {
-    const stub = upstreams({
-      resolver: issn => xml(packages[issn] ? ctoWith(packages[issn]) : CTO_FREE_ONLY),
-      sfx: issn => xml(packages[issn] ? sfxWith(issn, ['SUBSCRIBED', packages[issn]])
-        : sfxWith(issn, ['FREE', 'Free E-Journals'])),
-    });
-    const store = memoryStore();
-    const options = { fetchImpl: stub.fetchImpl, store, now: NOW };
-    const result = await lookupInstitutionServices({ domain }, options);
-    assert.deepEqual(result.services.map(({ id, name, platformId, ownPlatform }) => ({ id, name, platformId, ownPlatform })), [
-      { id: 'journal-1749-5032', name: 'Corpora', platformId: 'edinburghup', ownPlatform: true },
-      { id: 'journal-0968-1361', name: 'Translation and Literature', platformId: 'edinburghup', ownPlatform: false },
-      { id: 'journal-0029-5973', name: 'Numen', platformId: 'brill', ownPlatform: true },
-      { id: 'journal-0570-5398', name: 'Arabica', platformId: 'brill', ownPlatform: false },
-      { id: 'journal-1465-5187', name: 'Public Archaeology', platformId: 'tandf', ownPlatform: true },
-    ]);
-    assert.equal(result.services[1].collection, 'JSTOR Arts and Sciences');
-    assert.equal(result.services[3].collection, 'EBSCOhost Academic Search Premier');
-    assert.equal(result.partial, false);
-    assert.equal(result.unchecked, 0);
-    assert.equal(result.remaining, 0);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-    assert.ok(stub.calls.filter(({ url }) => JOURNAL_ISSNS.has(url.searchParams.get('rft.issn')!)).every(({ url }) => url.searchParams.get('rft.date') === '2021'));
-    for (const service of result.services) {
-      assert.match(service.url, domain === 'tum.de' ? /^https:\/\/tum-eaccess\.de\/login\?qurl=/ : /^https:\/\/buc-usal\.alma\.exlibrisgroup\.com\//);
-    }
-    const cached = await lookupInstitutionServices({ domain }, options);
-    assert.deepEqual(cached, result);
-    assert.equal(stub.calls.length, SERVICE_CATALOGUE.length);
-  }
-});
+  });
+}
