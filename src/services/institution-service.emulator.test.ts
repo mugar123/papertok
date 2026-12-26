@@ -46,8 +46,9 @@ test('emulator: email proof preserves the primary UID, rejects reuse and invalid
         assert.equal(claims.email.endsWith('@mytum.de'), true);
         assert.notEqual(claims.sub, primary.currentUser!.uid);
       }
-      writes.push({ uid: primary.currentUser!.uid, path: new URL(url).pathname });
-      return Response.json({ institution: { domain: 'mytum.de', name: 'Technical University of Munich' } });
+      const path = new URL(url).pathname;
+      writes.push({ uid: primary.currentUser!.uid, path });
+      return Response.json({ institution: path === '/institution/unlink' ? null : { domain: 'mytum.de', name: 'Technical University of Munich' } });
     },
   };
   async function send() {

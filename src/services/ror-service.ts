@@ -32,7 +32,7 @@ const SEARCH_CACHE = new Map<string, { value: OpenAlexInstitution[]; timestamp: 
 const SEARCH_REQUESTS = new Map<string, Promise<OpenAlexInstitution[]>>();
 
 export function normalizeRorId(value: unknown) {
-  const match = String(value || '').trim().match(/(?:ror\.org\/)?(0[a-hj-km-np-tv-z0-9]{6}[0-9]{2})/i);
+  const match = String(value || '').trim().match(/^(?:(?:https?:\/\/)?ror\.org\/)?(0[a-hj-km-np-tv-z0-9]{6}[0-9]{2})\/?$/i);
   return match?.[1]?.toLowerCase() || '';
 }
 
