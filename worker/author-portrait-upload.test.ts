@@ -410,14 +410,14 @@ test('a stalled sublimit body is cancelled by the operation deadline before any 
   const deadline = new AbortController();
   t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
   let cancelled = false;
+  // Disable prefetch and fire the timer while the reader waits for the next chunk.
   const body = new ReadableStream<Uint8Array>({
     start(controller) { controller.enqueue(new Uint8Array([137, 80, 78, 71])); },
+    pull() { setTimeout(() => deadline.abort(new DOMException('Deadline reached', 'TimeoutError'))); },
     cancel() { cancelled = true; },
-  });
+  }, { highWaterMark: 0 });
   const init: RequestInit & { duplex: string } = { method: 'POST', headers: request().headers, body, duplex: 'half' };
   const response = handleAuthorPortraitUpload(new Request(request().url, init), env, { admin });
-  const timer = setTimeout(() => deadline.abort(new DOMException('Deadline reached', 'TimeoutError')), 20);
-  t.after(() => clearTimeout(timer));
   assert.equal((await response).status, 408);
   assert.equal(cancelled, true);
   assert.equal(storage.objects.size, 0);
@@ -427,14 +427,16 @@ test('a stalled sublimit body is cancelled by the operation deadline before any 
 test('client cancellation stops a stalled body without waiting for the operation deadline', async t => {
   const { env, admin, storage } = fixture(t);
   const caller = new AbortController();
-  let cancelled = false;
-  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });
+  const disconnected = new DOMException('Client disconnected', 'AbortError');
+  let cancelled: unknown;
+  const body = new ReadableStream<Uint8Array>({
+    pull() { setTimeout(() => caller.abort(disconnected)); },
+    cancel(reason) { cancelled = reason; },
+  }, { highWaterMark: 0 });
   const init: RequestInit & { duplex: string } = { method: 'POST', headers: request().headers, body, duplex: 'half', signal: caller.signal };
   const response = handleAuthorPortraitUpload(new Request(request().url, init), env, { admin });
-  const timer = setTimeout(() => caller.abort(), 20);
-  t.after(() => clearTimeout(timer));
   assert.equal((await response).status, 408);
-  assert.equal(cancelled, true);
+  assert.equal(cancelled, disconnected);
   assert.equal(storage.objects.size, 0);
 });
 
