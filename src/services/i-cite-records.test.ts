@@ -38,10 +38,6 @@ test('merges iCite metrics only into the matching PubMed paper', () => {
 });
 
 test('paper identity survives a late iCite merge that adds nothing new', () => {
-  // Same identity contract as mergeOpenAlexEnrichment (src/utils/feed-enrichment.ts):
-  // a record that exists but changes no field must still return the original
-  // object, or memo(PaperCard) and its IntersectionObserver (keyed on `paper`)
-  // get torn down for a card whose content never actually moved.
   const untouched = {
     id: 'arxiv:1', pmid: '', title: 'No pmid', sources: { primary: 'arxiv', enrichedBy: [] as string[] },
   };

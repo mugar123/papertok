@@ -192,8 +192,6 @@ import { isFeedPublication } from '../services/feed-publication-rules.ts';
 import { dedupeInteractionPapers, definedFields, selectSemanticProfilePositiveIds } from '../utils/feed-interactions.ts';
 import { MAIN_CATEGORIES, coldAddedInterests, dormantCategories, interestProgress } from '../utils/interest-memory.ts';
 import { FOLLOWED_PER_PAGE, awaitScreenSources, feedPlanFor, followedCorpusRequest, mainCorpusRequest, waitsAsFirstScreen, waitsForMainPage, type FeedPlan } from './feed-corpus-requests.ts';
-import { fetchICiteMetrics } from '../services/i-cite-service.ts';
-import { mergeICiteEnrichment } from '../services/i-cite-records.ts';
 import { enrichPubmedIds } from '../services/europe-pmc-service.ts';
 import { recoverFeedAbstracts } from '../services/feed-abstract-service.ts';
 import { abstractWaitIds, openAbstractWait, type AbstractWaits } from '../utils/feed-abstract-wait.ts';
@@ -549,16 +547,9 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     scheduleInteractionProfileFlush(userId, interactionProfile.current);
   }, [user?.uid]);
 
-  // The late-enrichment merges each call this once more (OpenAlex, then
-  // iCite) after the feed has already rendered, just to persist the enriched
-  // papers into the same snapshot key. Debounced: a 500ms setTimeout that a
-  // second call for the SAME (userId, signature) within the window replaces,
-  // so back-to-back merges from the same load pay for one serialisation of up
-  // to 30 papers instead of two. Keyed by a map rather than one slot: a mode
-  // switch or a preference edit can leave a previous load's late-enrichment
-  // still in flight when a new one starts, and those two target different
-  // storage keys — collapsing them into a single pending write would silently
-  // drop whichever one lost.
+  // Late answers for the same feed can share a snapshot write. A preference
+  // change can start another feed while the first is still waiting for answers,
+  // so each account and feed signature needs its own timer.
   const pendingSnapshotWritesRef = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>());
   const scheduleFeedSnapshotWrite = useCallback((userId: string | null, signature: string, snapshot: FeedSnapshot) => {
     const writeKey = `${userId}:${signature}`;
@@ -907,10 +898,9 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
   // settle. A confirmed book, or a card a late OpenAlex or Europe PMC answer
   // calls retracted, leaves only if the reader has not reached it. A null
   // request has nothing left to answer.
-  const followShownPapers = useCallback(({ mode, sessionId, signature, waiting, openAlex, iCite, europePmc, recovery, publications }: {
+  const followShownPapers = useCallback(({ mode, sessionId, signature, waiting, openAlex, europePmc, recovery, publications }: {
     mode: string; sessionId: number; signature: string; waiting: ReadonlySet<string>;
     openAlex: ReturnType<typeof enrichPapersBatch> | null;
-    iCite: ReturnType<typeof fetchICiteMetrics> | null;
     europePmc: ReturnType<typeof enrichPubmedIds> | null;
     recovery: ReturnType<typeof recoverFeedAbstracts> | null;
     publications: ReturnType<typeof classifyFeedPublications>;
@@ -939,10 +929,6 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
       if (feedSessionId.current !== sessionId) return;
       const shown = papersRef.current;
       keepLateTopicsRef.current(cardsGivenTopic(shown, mergeOpenAlexEnrichment(shown, records)));
-    });
-    void iCite?.then((metrics) => {
-      if (!metrics || Object.keys(metrics).length === 0) return;
-      update(current => mergeICiteEnrichment(current, metrics));
     });
     void europePmc?.then((records) => {
       if (!records || records.size === 0) return;
@@ -1387,7 +1373,6 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
           return {};
         })
         : null,
-      iCite: null,
       europePmc: pmids.length > 0
         ? enrichPubmedIds(pmids).catch((err) => {
           console.warn('Europe PMC feed enrichment failed', err);
