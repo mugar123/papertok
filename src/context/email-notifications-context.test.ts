@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { createElement, type PropsWithChildren } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { loadAccountForms } from '../../tests/dom/component-modules.ts';
+import { loadEmailNotifications } from '../../tests/dom/component-modules.ts';
 import { stubWorker } from '../../tests/dom/worker-stub.ts';
 import type { Paper } from '../models/paper.ts';
 import type { FollowEntity } from '../utils/following.ts';
@@ -34,7 +34,7 @@ async function notifications(t: TestContext) {
   const {
     auth, EmailNotificationsProvider, useEmailNotifications, AuthContext, LanguageContext,
     AnalyticsContext, FollowingContext, FollowingUpdatesContext, close,
-  } = await loadAccountForms();
+  } = await loadEmailNotifications();
   t.after(close);
   const trackEvent = t.mock.fn();
   const markActivation = t.mock.fn();

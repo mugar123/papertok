@@ -4,10 +4,10 @@ import { after, afterEach, before, test } from 'node:test';
 import { createElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
-import { loadAccountForms } from '../../../tests/dom/component-modules.ts';
+import { loadInstitutionLink } from '../../../tests/dom/component-modules.ts';
 
-let app: Awaited<ReturnType<typeof loadAccountForms>>;
-before(async () => { app = await loadAccountForms(); });
+let app: Awaited<ReturnType<typeof loadInstitutionLink>>;
+before(async () => { app = await loadInstitutionLink(); });
 after(async () => app.close());
 afterEach(() => { cleanup(); toast.dismiss(); localStorage.clear(); });
 
