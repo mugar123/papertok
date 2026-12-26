@@ -6,13 +6,13 @@ import { act, cleanup, render } from '@testing-library/react';
 import { Timestamp } from 'firebase/firestore';
 import { loadReaderAnnotationUndo } from '../../tests/dom/component-modules.ts';
 import type { SavedReaderAnnotations, UserHighlight } from '../services/user-highlight-service.ts';
-import type { EditorReaderPublicationEvent } from '../models/latex-editor.ts';
+import type { EditorReaderChange, EditorReaderPublicationEvent } from '../models/latex-editor.ts';
 import { deferred } from '../test-support/deferred.ts';
 
 const scope = { uid: 'reader', paperKey: 'paper-key' };
 const row = (note: string, stamp: number): UserHighlight => ({ id: 'h1', paperId: 'paper', paperTitle: 'A paper', kind: 'user', level: 'full-text', language: 'en', sectionId: 'b1', paragraphIndex: 0, quote: 'Selected words.', note, createdAt: new Timestamp(stamp, 0) });
 const saved = (...annotations: UserHighlight[]): SavedReaderAnnotations => ({ uid: scope.uid, paperId: 'paper', status: 'ready', annotations });
-const publication = (revision: string, kind: 'annotations' | 'source' | 'mixed' = 'annotations'): EditorReaderPublicationEvent => ({ publication: { changeId: `change-${revision}`, kind, canUndo: false }, buildId: `build-${revision}`, sourceRevision: `source-${revision}`, annotationsRevision: revision, undone: false });
+const publication = (revision: string, kind: EditorReaderChange['kind'] = 'annotations'): EditorReaderPublicationEvent => ({ publication: { changeId: `change-${revision}`, kind, canUndo: false }, buildId: `build-${revision}`, sourceRevision: `source-${revision}`, annotationsRevision: revision, undone: false });
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
 async function reader(t: TestContext, initial = saved(row('Before.', 10))) {
@@ -25,11 +25,20 @@ async function reader(t: TestContext, initial = saved(row('Before.', 10))) {
   let observed: ReturnType<typeof hook.useReaderAnnotationUndo>;
   function Reader() { observed = hook.useReaderAnnotationUndo(props); return null; }
   const view = render(createElement(Reader));
+  async function show(patch: Partial<typeof props>) {
+    await act(async () => { props = { ...props, ...patch }; view.rerender(createElement(Reader)); await flush(); });
+  }
+  async function register(revision: string, snapshot: SavedReaderAnnotations) {
+    await act(async () => { observed.registerSnapshot(revision, snapshot); await flush(); });
+  }
   return {
     state: () => observed,
-    restore: restored, rebuild,
-    show: async (patch: Partial<typeof props>) => { await act(async () => { props = { ...props, ...patch }; view.rerender(createElement(Reader)); await flush(); }); },
-    register: async (revision: string, snapshot: SavedReaderAnnotations) => { await act(async () => { observed.registerSnapshot(revision, snapshot); await flush(); }); },
+    restore: restored, rebuild, show, register,
+    async publish(revision: string, snapshot: SavedReaderAnnotations, kind?: EditorReaderChange['kind']) {
+      await show({ savedSnapshot: snapshot });
+      await register(revision, snapshot);
+      await show({ publication: publication(revision, kind) });
+    },
     observe: async (event: EditorReaderPublicationEvent) => { await act(async () => { observed.observePublication(event); await flush(); }); },
     startUndo: async (withPointer = false) => {
       let done: Promise<boolean> = Promise.resolve(false);
@@ -45,9 +54,7 @@ test('one publication coalesces confirmed changes and undo waits for fresh confi
   const final = saved(row('Final edit.', 21));
   await h.show({ savedSnapshot: first });
   await h.register('first', first);
-  await h.show({ savedSnapshot: final });
-  await h.register('final', final);
-  await h.show({ publication: publication('final') });
+  await h.publish('final', final);
   assert.equal(h.state().canUndo, true);
   assert.equal(h.state().annotationId, 'h1');
   assert.deepEqual(h.state().annotation, row('Final edit.', 21));
@@ -92,9 +99,7 @@ test('missing history and mixed changes never authorize canonical-only undo', as
   await h.show({ publication: publication('missing') });
   assert.equal(h.state().canUndo, false);
   const next = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: next });
-  await h.register('mixed', next);
-  await h.show({ publication: publication('mixed', 'mixed') });
+  await h.publish('mixed', next, 'mixed');
   assert.equal(h.state().canUndo, false);
   assert.match(h.state().reason ?? '', /cannot be undone together/);
   assert.equal(await h.state().undo(), false);
@@ -104,9 +109,7 @@ test('missing history and mixed changes never authorize canonical-only undo', as
 test('a watcher acknowledgement before CAS returns is used, and a rebuild retry never repeats CAS', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const canonical = deferred<'restored'>();
   h.restore.mock.mockImplementation(() => canonical.promise);
   h.rebuild.mock.mockImplementationOnce(async () => { throw new Error('The restored source did not compile.'); });
@@ -127,9 +130,7 @@ test('a watcher acknowledgement before CAS returns is used, and a rebuild retry 
 test('confirmation timeout can retry from the committed canonical stage', async t => {
   const h = await reader(t, saved());
   const added = saved(row('Added.', 20));
-  await h.show({ savedSnapshot: added });
-  await h.register('create', added);
-  await h.show({ publication: publication('create') });
+  await h.publish('create', added);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = await h.startUndo();
   await act(async () => { t.mock.timers.tick(10_000); assert.equal(await first.done, false); });
@@ -144,22 +145,16 @@ test('confirmation timeout can retry from the committed canonical stage', async 
 test('a deleted note is restored from fresh rows and its undo publication becomes the next baseline', async t => {
   const h = await reader(t);
   const removed = saved();
-  await h.show({ savedSnapshot: removed });
-  await h.register('deleted', removed);
-  await h.show({ publication: publication('deleted') });
+  await h.publish('deleted', removed);
   const built = deferred<void>();
   h.rebuild.mock.mockImplementation(() => built.promise);
   const undo = await h.startUndo();
   const restored = saved(row('Before.', 30));
-  await h.show({ savedSnapshot: restored });
-  await h.register('restored', restored);
-  await h.show({ publication: publication('restored') });
+  await h.publish('restored', restored);
   assert.equal(h.state().status, 'rebuilding', 'the rebuild event does not replace the operation in progress');
   await act(async () => { built.resolve(); assert.equal(await undo.done, true); });
   const edited = saved(row('A new edit after undo.', 40));
-  await h.show({ savedSnapshot: edited });
-  await h.register('next', edited);
-  await h.show({ publication: publication('next') });
+  await h.publish('next', edited);
   h.restore.mock.mockImplementation(async () => 'changed');
   const next = await h.startUndo();
   assert.equal(await next.done, false);
@@ -169,9 +164,7 @@ test('a deleted note is restored from fresh rows and its undo publication become
 test('only the confirmed restoration revision identifies an undo rebuild, including after a failed build', async t => {
   const h = await reader(t);
   const edited = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: edited });
-  await h.register('edited', edited);
-  await h.show({ publication: publication('edited') });
+  await h.publish('edited', edited);
   assert.equal(h.state().restorationRevision, undefined);
   const build = deferred<void>();
   h.rebuild.mock.mockImplementationOnce(() => build.promise);
@@ -193,9 +186,7 @@ test('only the confirmed restoration revision identifies an undo rebuild, includ
   assert.equal(h.state().restorationRevision, 'restored-full-row-revision');
   assert.equal(h.restore.mock.callCount(), 1);
   const later = saved(row('A different later note.', 40));
-  await h.show({ savedSnapshot: later });
-  await h.register('later', later);
-  await h.show({ publication: publication('later') });
+  await h.publish('later', later);
   assert.equal(h.state().restorationRevision, undefined, 'a newer binding cannot inherit the earlier restoration identity');
 });
 
@@ -215,9 +206,7 @@ test('evicted revision correlations do not borrow newer rows to authorize an old
 test('account or paper changes discard late undo callbacks', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const canonical = deferred<'restored'>();
   h.restore.mock.mockImplementation(() => canonical.promise);
   const undo = await h.startUndo();
@@ -231,9 +220,7 @@ test('account or paper changes discard late undo callbacks', async t => {
 test('an affected annotation changed during rebuild aborts the caller and never claims the Reader was restored', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const build = deferred<void>();
   h.rebuild.mock.mockImplementation(() => build.promise);
   const undo = await h.startUndo();
@@ -249,9 +236,7 @@ test('an affected annotation changed during rebuild aborts the caller and never 
 test('a later unrelated note aborts the full restored snapshot while retaining the committed canonical stage', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const build = deferred<void>();
   h.rebuild.mock.mockImplementation(() => build.promise);
   const undo = await h.startUndo();
@@ -270,9 +255,7 @@ for (const kind of ['source', 'mixed', 'annotations', 'annotations-legacy', 'und
   test(`a newer ${kind} publication aborts an annotation rebuild without claiming success`, async t => {
     const h = await reader(t);
     const changed = saved(row('Edited.', 20));
-    await h.show({ savedSnapshot: changed });
-    await h.register('edit', changed);
-    await h.show({ publication: publication('edit') });
+    await h.publish('edit', changed);
     const build = deferred<void>();
     h.rebuild.mock.mockImplementation(() => build.promise);
     const undo = await h.startUndo();
@@ -291,9 +274,7 @@ for (const kind of ['source', 'mixed', 'annotations', 'annotations-legacy', 'und
 test('superseding a pending CAS records its eventual canonical commit and never starts the old rebuild', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const canonical = deferred<'restored'>();
   h.restore.mock.mockImplementation(() => canonical.promise);
   const undo = await h.startUndo();
@@ -309,9 +290,7 @@ test('superseding a pending CAS records its eventual canonical commit and never 
 test('raw Undo-to-Original aborts before the displayed document changes and never binds an unparsed publication', async t => {
   const h = await reader(t);
   const changed = saved(row('Edited.', 20));
-  await h.show({ savedSnapshot: changed });
-  await h.register('edit', changed);
-  await h.show({ publication: publication('edit') });
+  await h.publish('edit', changed);
   const build = deferred<void>();
   h.rebuild.mock.mockImplementation(() => build.promise);
   const undo = await h.startUndo();
@@ -334,9 +313,7 @@ test('a conflicting correlation cannot replace an older build’s full canonical
   await h.show({ savedSnapshot: original });
   await h.register('shared', original);
   const rewritten = saved(row('Edited.', 30));
-  await h.show({ savedSnapshot: rewritten });
-  await h.register('shared', rewritten);
-  await h.show({ publication: publication('shared') });
+  await h.publish('shared', rewritten);
   assert.equal(h.state().canUndo, false);
   assert.equal(await h.state().undo(), false);
   assert.equal(h.restore.mock.callCount(), 0);
