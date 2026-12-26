@@ -1,4 +1,7 @@
-import { ArrowSquareOut, ArrowUpRight, LinkSimple, type IconProps } from '@phosphor-icons/react';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
+import type { IconProps } from '@phosphor-icons/react/lib';
 import { isDesktop } from '../../services/desktop.ts';
 import './external-link-icon.css';
 

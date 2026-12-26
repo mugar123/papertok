@@ -1,7 +1,15 @@
 import type { ComponentType, ReactNode, Ref } from 'react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowsClockwise, ArrowUp, CircleNotch, CloudSlash, PencilSimple, Plus, Trash, Tray } from '@phosphor-icons/react';
-import type { IconProps } from '@phosphor-icons/react';
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { CloudSlash } from '@phosphor-icons/react/dist/csr/CloudSlash';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { Tray } from '@phosphor-icons/react/dist/csr/Tray';
+import type { IconProps } from '@phosphor-icons/react/lib';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';

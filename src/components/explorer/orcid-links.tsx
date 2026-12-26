@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Globe } from '@phosphor-icons/react';
+import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { foldMotion } from './explorer-fold.ts';
 

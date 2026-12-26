@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Fire, Flask, Folder } from '@phosphor-icons/react';
+import { Fire } from '@phosphor-icons/react/dist/csr/Fire';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
 import { AVAILABLE_ICONS, getIcon } from './icons.ts';
 
 /**

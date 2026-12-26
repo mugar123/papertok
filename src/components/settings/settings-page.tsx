@@ -3,15 +3,13 @@ import { isDesktop } from '../../services/desktop.ts';
 import type { ReadingLevel } from '../../utils/user-settings.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  CircleNotch,
-  GearSix,
-  GraduationCap,
-  LinkBreak,
-  LinkSimple,
-  PencilSimple,
-  Trash,
-} from '@phosphor-icons/react';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
+import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { actionStart, toastError, toastForAccount, type ActionStart } from '../ui/toast.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';

@@ -7,7 +7,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExtern
 import type { PopoverChangeDetails } from '../ui/popover.tsx';
 import { Popover, PopoverPopup, PopoverPortal, PopoverPositioner, PopoverTitle, PopoverTrigger } from '../ui/popover.tsx';
 import { isDesktop } from '../../services/desktop.ts';
-import { DotsThree, ListBullets } from '@phosphor-icons/react';
+import { DotsThree } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
 import { Button } from '../ui/button.tsx';
 import { useScrollFrame } from './use-scroll-frame.ts';
 import { EASE_IN_OUT, EASE_OUT, MOTION_BASE_S } from '../../utils/motion-curves.ts';

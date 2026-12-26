@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ShieldCheck } from '@phosphor-icons/react';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { cn } from '../../lib/utils.ts';

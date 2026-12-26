@@ -1,4 +1,8 @@
-import { BookOpenText, Briefcase, FileText, Lightbulb, Users } from '@phosphor-icons/react';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { Users } from '@phosphor-icons/react/dist/csr/Users';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 
 export const SUGGESTIONS = [

@@ -1,5 +1,5 @@
 import type { KeyboardEvent, MouseEvent, SyntheticEvent, TransitionEvent } from 'react';
-import type { Icon, IconWeight } from '@phosphor-icons/react';
+import type { Icon, IconWeight } from '@phosphor-icons/react/lib';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { projectCopy, type EditorProjectEntry } from '../../models/latex-editor.ts';
 import type { Paper, PaperAuthor, PaperResearchResource } from '../../models/paper.ts';
@@ -62,39 +62,37 @@ import { useDesktopReaderMenu } from '../../hooks/use-desktop-reader-menu.ts';
 import { useState, useRef, useCallback, useLayoutEffect, useMemo, useEffect, useEffectEvent, useId, useSyncExternalStore, memo, Suspense } from 'react';
 import { askPaperVoiced, isPaperVoiced, subscribeVoicedPapers } from '../../services/read-aloud-service.ts';
 import { CATEGORIES } from '../../data/categories.ts';
-import {
-  ArrowLeft,
-  ArrowSquareOut,
-  Headphones,
-  BookmarkSimple,
-  Brain,
-  Building,
-  CaretDown,
-  ChartBar,
-  CircleNotch,
-  DotsThree,
-  Cpu,
-  CurrencyCircleDollar,
-  Dna,
-  FileText,
-  Flask,
-  Gear,
-  GraduationCap,
-  Graph,
-  Heart,
-  Heartbeat,
-  Lightning,
-  ListBullets,
-  Planet,
-  Presentation,
-  Quotes,
-  Sigma,
-  TestTube,
-  Intersect,
-  TrendUp,
-  UserCheck,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { Headphones } from '@phosphor-icons/react/dist/csr/Headphones';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { Brain } from '@phosphor-icons/react/dist/csr/Brain';
+import { Building } from '@phosphor-icons/react/dist/csr/Building';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { DotsThree } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
+import { CurrencyCircleDollar } from '@phosphor-icons/react/dist/csr/CurrencyCircleDollar';
+import { Dna } from '@phosphor-icons/react/dist/csr/Dna';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { Gear } from '@phosphor-icons/react/dist/csr/Gear';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
+import { Graph } from '@phosphor-icons/react/dist/csr/Graph';
+import { Heart } from '@phosphor-icons/react/dist/csr/Heart';
+import { Heartbeat } from '@phosphor-icons/react/dist/csr/Heartbeat';
+import { Lightning } from '@phosphor-icons/react/dist/csr/Lightning';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { Planet } from '@phosphor-icons/react/dist/csr/Planet';
+import { Presentation } from '@phosphor-icons/react/dist/csr/Presentation';
+import { Quotes } from '@phosphor-icons/react/dist/csr/Quotes';
+import { Sigma } from '@phosphor-icons/react/dist/csr/Sigma';
+import { TestTube } from '@phosphor-icons/react/dist/csr/TestTube';
+import { Intersect } from '@phosphor-icons/react/dist/csr/Intersect';
+import { TrendUp } from '@phosphor-icons/react/dist/csr/TrendUp';
+import { UserCheck } from '@phosphor-icons/react/dist/csr/UserCheck';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { useSimilarFeed } from '../../hooks/use-similar-feed.ts';
 import { useKeepPage } from '../../hooks/use-keep-page.ts';
 import { useIsPageArriving } from '../../hooks/use-page-arrival.ts';

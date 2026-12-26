@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ContextMenuItem } from '../ui/context-menu.tsx';
-import { ArrowsOutLineHorizontal, Minus, Plus } from '@phosphor-icons/react';
+import { ArrowsOutLineHorizontal } from '@phosphor-icons/react/dist/csr/ArrowsOutLineHorizontal';
+import { Minus } from '@phosphor-icons/react/dist/csr/Minus';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { usePdfZoomFactor, usePdfZoomSettled, type PdfZoom } from '../../hooks/use-pdf-zoom.ts';

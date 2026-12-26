@@ -1,6 +1,7 @@
 import type { StyledProps } from './props.ts';
 import { useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
-import { Copy, LinkSimple } from '@phosphor-icons/react';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
 import { copyText } from '../../utils/clipboard.ts';
 import { confirmCopy, toastError } from './toast.ts';
 import { isDesktop, platformKeys } from '../../services/desktop.ts';

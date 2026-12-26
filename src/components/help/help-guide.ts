@@ -1,47 +1,45 @@
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import { desktopShortcut, isDesktop } from '../../services/desktop.ts';
-import {
-  ArrowClockwise,
-  ArrowLeft,
-  ArrowSquareOut,
-  BookmarkSimple,
-  ChatCircle,
-  ClockCounterClockwise,
-  Copy,
-  DotsThree,
-  DownloadSimple,
-  Eye,
-  FileText,
-  Funnel,
-  GearSix,
-  GlobeHemisphereWest,
-  GraduationCap,
-  Graph,
-  Heart,
-  Highlighter,
-  Info,
-  Intersect,
-  LinkBreak,
-  LinkSimple,
-  ListBullets,
-  MagnifyingGlass,
-  NotePencil,
-  Pause,
-  PencilSimple,
-  Plant,
-  Plus,
-  Prohibit,
-  Quotes,
-  ShareNetwork,
-  ShieldCheck,
-  Sparkle,
-  Stack,
-  TextAlignLeft,
-  Trash,
-  UserCheck,
-  UserCirclePlus,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
+import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { DotsThree } from '@phosphor-icons/react/dist/csr/DotsThree';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { Eye } from '@phosphor-icons/react/dist/csr/Eye';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Funnel } from '@phosphor-icons/react/dist/csr/Funnel';
+import { GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
+import { GlobeHemisphereWest } from '@phosphor-icons/react/dist/csr/GlobeHemisphereWest';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
+import { Graph } from '@phosphor-icons/react/dist/csr/Graph';
+import { Heart } from '@phosphor-icons/react/dist/csr/Heart';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { Intersect } from '@phosphor-icons/react/dist/csr/Intersect';
+import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { Pause } from '@phosphor-icons/react/dist/csr/Pause';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Plant } from '@phosphor-icons/react/dist/csr/Plant';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
+import { Quotes } from '@phosphor-icons/react/dist/csr/Quotes';
+import { ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
+import { TextAlignLeft } from '@phosphor-icons/react/dist/csr/TextAlignLeft';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { UserCheck } from '@phosphor-icons/react/dist/csr/UserCheck';
+import { UserCirclePlus } from '@phosphor-icons/react/dist/csr/UserCirclePlus';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { MAX_ACCOUNT_ENTITIES, MAX_ACCOUNT_KEYWORDS, MAX_CUSTOM_FEEDS, MAX_FEED_INGREDIENTS } from '../../utils/custom-feeds.ts';
 import type { AIUses } from '../../services/paper-rewrite-service.ts';
 

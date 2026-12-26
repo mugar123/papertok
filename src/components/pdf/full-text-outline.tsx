@@ -1,6 +1,6 @@
 import { isDesktop } from '../../services/desktop.ts';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from 'react';
-import { X } from '@phosphor-icons/react';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { Button } from '../ui/button.tsx';
 import type { Outline } from './use-outline.ts';
 import { useOutlineIndex } from './use-outline.ts';

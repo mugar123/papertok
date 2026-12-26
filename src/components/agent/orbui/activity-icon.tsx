@@ -1,4 +1,4 @@
-import { Check } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import type { ReactNode } from 'react';
 
 export function ActivityIcon({ busy, done, children }: { busy: boolean; done?: boolean; children?: ReactNode }) {

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ListBullets, X } from '@phosphor-icons/react';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { isDesktop } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import type { SpokenPassage } from './read-aloud.ts';

@@ -1,7 +1,12 @@
 import type { MouseEvent } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import type { PaperMenuAction } from './paper-menu.tsx';
-import { CheckCircle, Copy, DownloadSimple, Eye, Info, Prohibit } from '@phosphor-icons/react';
+import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
+import { Eye } from '@phosphor-icons/react/dist/csr/Eye';
+import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
 import { toast } from 'sonner';
 import { confirmCopy, toastError } from '../ui/toast.ts';
 import { copyText } from '../../utils/clipboard.ts';

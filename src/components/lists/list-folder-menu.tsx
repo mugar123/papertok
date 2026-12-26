@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactElement, type MouseEvent } from 'react';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import { isDesktop } from '../../services/desktop.ts';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../ui/context-menu.tsx';
 import { DropdownMenuItem } from '../ui/dropdown-menu.tsx';

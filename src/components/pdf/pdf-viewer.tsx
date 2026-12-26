@@ -25,7 +25,14 @@ import { usePageTransitionCustomValue } from '../../hooks/use-page-transition-cu
 import { startOnFirstFrame } from '../../utils/start-on-first-frame.ts';
 import { EASE_OUT, MOTION_BASE_S } from '../../utils/motion-curves.ts';
 import { useFeed } from '../../context/feed-context.tsx';
-import { CaretLeft, ChatCircle, FilePdf, Highlighter, NotePencil, SidebarSimple, TextAlignLeft, X } from '@phosphor-icons/react';
+import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { FilePdf } from '@phosphor-icons/react/dist/csr/FilePdf';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
+import { SidebarSimple } from '@phosphor-icons/react/dist/csr/SidebarSimple';
+import { TextAlignLeft } from '@phosphor-icons/react/dist/csr/TextAlignLeft';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx';
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';

@@ -1,5 +1,10 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import { FileArchive, FolderOpen, FloppyDisk, MagnifyingGlass, UsersThree, WarningCircle } from '@phosphor-icons/react';
+import { FileArchive } from '@phosphor-icons/react/dist/csr/FileArchive';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
+import { FloppyDisk } from '@phosphor-icons/react/dist/csr/FloppyDisk';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import type { EditorFile, EditorOverleafStatus, EditorReaderAnnotationSnapshot, ReaderAnnotationsAvailability, EditorProject, EditorScope, EditorSync } from '../../models/latex-editor.ts';
 import type { EditorReaderAnnotationSync } from '../../hooks/use-editor-reader-annotations.ts';
 import type { HighlightReadProblem } from '../../services/user-highlight-service.ts';

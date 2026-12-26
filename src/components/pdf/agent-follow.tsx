@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { Highlighter } from '@phosphor-icons/react';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
 import { Button } from '../ui/button.tsx';
 import { EASE_OUT, MOTION_BASE_S, MOTION_FAST_S } from '../../utils/motion-curves.ts';
 import './agent-follow.css';

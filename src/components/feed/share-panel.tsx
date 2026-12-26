@@ -1,7 +1,8 @@
 import type { ComponentProps } from 'react';
 import type { Shared } from './share-targets.ts';
 
-import { Copy, LinkSimple } from '@phosphor-icons/react';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { Menu } from '@base-ui/react/menu';
 import { DrawerClose } from '../ui/drawer.tsx';

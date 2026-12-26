@@ -1,7 +1,8 @@
 import type { ReactElement } from 'react';
 import type { Paper } from '../../models/paper.ts';
 
-import { Check, ListBullets } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useOrganizerPaper } from '../../hooks/use-desktop-paper-notes.ts';

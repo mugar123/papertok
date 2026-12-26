@@ -1,4 +1,5 @@
-import { MagnifyingGlass, X } from '@phosphor-icons/react';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ContextMenuCopy, ContextMenuItem } from '../ui/context-menu.tsx';
 
 export function QueryMenuItems({ query, search, remove }: { query: string; search: () => void; remove?: () => void }) {

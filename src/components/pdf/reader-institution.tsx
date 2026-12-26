@@ -2,7 +2,8 @@ import type { OpenAlexInstitution } from '../../services/adapters/open-alex-type
 import { DESKTOP_READER_INSTITUTION_IMAGE_SIZE, READER_INSTITUTION_IMAGE_SIZE, sharpLogoSize, type InstitutionImageEntity } from '../../services/institution-image-service.ts';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Plus } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { getEntityById, peekEntity } from '../../services/open-alex-service.ts';
 import { isDesktop } from '../../services/desktop.ts';
 import { useInstitutionImage } from '../../hooks/use-institution-image.ts';

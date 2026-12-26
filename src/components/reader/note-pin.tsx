@@ -1,4 +1,5 @@
-import { Sparkle, User } from '@phosphor-icons/react';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { User } from '@phosphor-icons/react/dist/csr/User';
 import ScientificText from '../scientific-text.ts';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover.tsx';
 

@@ -4,7 +4,7 @@ type InstitutionLinkProps = {
   onBusyChange?: (busy: boolean) => void; linkedNote?: string;
 } & ({ email: string; onEmailChange: (email: string) => void } | { email?: undefined; onEmailChange?: undefined });
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight } from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { actionStart, sameAccount, toastError, toastForAccount } from '../ui/toast.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';

@@ -1,5 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, CaretRight, SelectionAll, X } from '@phosphor-icons/react';
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { SelectionAll } from '@phosphor-icons/react/dist/csr/SelectionAll';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import {
   closeSearchPanel, findNext, findPrevious, replaceAll, replaceNext, SearchQuery, selectMatches, setSearchQuery,
 } from '@codemirror/search';

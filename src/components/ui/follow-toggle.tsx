@@ -2,7 +2,9 @@ import type { StyledProps } from './props.ts';
 
 import { useRef } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { Check, UserCircleMinus, UserCirclePlus } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { UserCircleMinus } from '@phosphor-icons/react/dist/csr/UserCircleMinus';
+import { UserCirclePlus } from '@phosphor-icons/react/dist/csr/UserCirclePlus';
 import { isDesktop } from '../../services/desktop.ts';
 import { useUnfollowHover } from '../following/use-unfollow-hover.ts';
 import { cn } from '../../lib/utils.ts';

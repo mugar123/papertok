@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { CaretRight, FileText, Folder, Plus } from '@phosphor-icons/react';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { useRecentPapers } from './recent-papers.ts';
 import { libraryChanges, ownListsCache } from '../../utils/profile-session-caches.ts';
 import { getListOrderKey, readListOrder, readStoredLists } from '../../utils/user-scoped-storage.ts';

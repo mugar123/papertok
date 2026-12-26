@@ -1,6 +1,12 @@
 import type { ComponentProps } from 'react';
 
-import { Check, CheckCircle, CircleNotch, Info, Warning, WarningCircle, XCircle } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
+import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
 import { isDesktop } from '../../services/desktop.ts';
 import { useEffect } from 'react';
 import sonnerStyles from 'sonner/dist/styles.css?url';

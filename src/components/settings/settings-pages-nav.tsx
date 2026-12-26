@@ -1,6 +1,7 @@
 import { useState, type Ref } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { CaretDown, Check } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import { HELP_PAGE, SETTINGS_PAGES, isFollowsPath, settingsPageHref, type SettingsPageEntry } from './settings-pages.ts';
 

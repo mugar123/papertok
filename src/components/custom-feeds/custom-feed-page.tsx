@@ -1,7 +1,12 @@
 import type { ComponentProps } from 'react';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
-import { ArrowDown, ArrowsClockwise, CloudSlash, Hourglass, PencilSimple, Tray } from '@phosphor-icons/react';
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
+import { CloudSlash } from '@phosphor-icons/react/dist/csr/CloudSlash';
+import { Hourglass } from '@phosphor-icons/react/dist/csr/Hourglass';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Tray } from '@phosphor-icons/react/dist/csr/Tray';
 import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import { toastForAccount } from '../ui/toast.ts';

@@ -1,12 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
-import {
-  CircleNotch,
-  Clock,
-  Envelope,
-  PaperPlaneTilt,
-} from '@phosphor-icons/react';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
+import { Envelope } from '@phosphor-icons/react/dist/csr/Envelope';
+import { PaperPlaneTilt } from '@phosphor-icons/react/dist/csr/PaperPlaneTilt';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useEmailNotifications } from '../../context/email-notifications-context.tsx';
 import { useFollowing } from '../../context/following-context.tsx';

@@ -1,7 +1,13 @@
 import { doubleClickInterval } from '../../utils/double-click.ts';
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { CaretDown, ClockCounterClockwise, FileText, Folder, Folders, Plus, X } from '@phosphor-icons/react';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
+import { Folders } from '@phosphor-icons/react/dist/csr/Folders';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { toast } from 'sonner';
 import type { AgentSessionValue, AgentTurnPaper } from '../../context/agent-session-context.ts';
 import { AGENT_NAMES } from '../../context/agent-session-context.ts';

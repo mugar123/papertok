@@ -81,23 +81,13 @@ function verifyProductionEnv(mode: string) {
 // pay well over a megabyte to make the second one fast, which is exactly
 // the mobile cost this branch's audit calls dominant.
 //
-// But "the entry JS/CSS" undersold the boot set: dist/index.html also
-// modulepreloads ~24 further chunks (firebase, the Scopus proxy client,
-// every context provider, ...) that a first visit fetches unconditionally
-// too, before the service worker has even claimed the page -- so on visit 2
-// the CacheFirst runtime rule below found them, matched them, and MISSED,
-// paying the full network fetch anyway. Those chunks are the boot set as
-// much as the entry file is; they just don't share its filename pattern
-// (`firebase-DkzlGfZ-.js` doesn't glob the way `index-*.js` does), so listing
-// them by hand would silently rot the next time the chunk graph reshuffles.
-// `bootSetManifestTransform` below reads the actual <script>/modulepreload/
-// stylesheet references out of the built dist/index.html and adds whichever
-// of them the glob patterns here didn't already catch -- the boot set, by
-// construction, without re-admitting katex (it is not
-// referenced from index.html) and without hardcoding chunk names that
-// change on every content-hash rebuild.
+// A first visit also fetches the chunks preloaded by dist/index.html,
+// including Firebase and the icons used at startup. The entry glob misses
+// those files. Their names and number change with the module graph, so
+// bootSetManifestTransform reads the script, modulepreload and stylesheet
+// references from the built page instead of listing chunks by hand.
 //
-// The icons, the manifest, and just 7 of the ~49 font files (Inter 400/500/
+// The app's install icons, the manifest, and 7 of the ~49 font files (Inter 400/500/
 // 600/700 + IBM Plex Mono 400/500/600, latin subset) round out the glob
 // here; everything else -- katex, the other 42 font
 // files, every lazy route chunk -- is left to the CacheFirst runtime rule
@@ -123,9 +113,7 @@ const PRECACHE_GLOB_PATTERNS = [
 // so this can read the real, just-built dist/index.html instead of
 // re-deriving its reference list as a second glob. It adds whichever
 // script/modulepreload/stylesheet targets PRECACHE_GLOB_PATTERNS above
-// didn't already catch (the ~24 further boot-set chunks -- see the comment
-// above), and leaves everything else (katex, every lazy
-// route chunk: none of them referenced from index.html) alone.
+// missed. A lazy import alone does not add a page reference.
 function bootSetManifestTransform(distDir: string): ManifestTransform {
   // The one <script type="module"> is the entry chunk; used below only to
   // assert it survived into the final manifest, independent of whatever
@@ -355,6 +343,14 @@ export default defineConfig(({ command, mode }) => {
     ],
     build: {
       rollupOptions: {
+        output: {
+          // Group the icons already needed at startup so shared glyphs don't
+          // each add a preload. Keep route-only icons lazy and React separate.
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [{ name: 'icons', tags: ['$initial'], test: /[\\/]@phosphor-icons[\\/]/ }],
+          },
+        },
         // Two pages, one build: the app and the privacy policy (which stops
         // being a loose file in public/ so that it can share the app's tokens
         // and self-hosted faces instead of copying them).

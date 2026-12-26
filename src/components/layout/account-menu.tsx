@@ -3,17 +3,15 @@ import type { ThemeContextValue } from '../../context/theme-context.tsx';
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Menu } from '@base-ui/react/menu';
-import {
-  CaretUpDown,
-  Check,
-  Desktop,
-  FolderOpen,
-  GearSix,
-  Moon,
-  SignOut,
-  Sun,
-  UserCircle,
-} from '@phosphor-icons/react';
+import { CaretUpDown } from '@phosphor-icons/react/dist/csr/CaretUpDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Desktop } from '@phosphor-icons/react/dist/csr/Desktop';
+import { FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
+import { GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
+import { Moon } from '@phosphor-icons/react/dist/csr/Moon';
+import { SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
+import { Sun } from '@phosphor-icons/react/dist/csr/Sun';
+import { UserCircle } from '@phosphor-icons/react/dist/csr/UserCircle';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import Avatar from './account-avatar.tsx';
 import { useAuth } from '../../context/auth-context.tsx';

@@ -9,21 +9,19 @@ import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, 
 import { useActivePage } from '../../hooks/use-active-page.ts';
 import { createPortal, flushSync } from 'react-dom';
 import { isDesktop } from '../../services/desktop.ts';
-import {
-  ArrowClockwise,
-  BookOpenText,
-  CaretDown,
-  Funnel,
-  Briefcase,
-  Check,
-  FileText,
-  Lightbulb,
-  MagnifyingGlass,
-  TrendUp,
-  Users,
-  WarningCircle,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Funnel } from '@phosphor-icons/react/dist/csr/Funnel';
+import { Briefcase } from '@phosphor-icons/react/dist/csr/Briefcase';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Lightbulb } from '@phosphor-icons/react/dist/csr/Lightbulb';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { TrendUp } from '@phosphor-icons/react/dist/csr/TrendUp';
+import { Users } from '@phosphor-icons/react/dist/csr/Users';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
 import { Navigate, type NavigationType, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {

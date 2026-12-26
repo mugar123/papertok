@@ -1,5 +1,10 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import { CaretRight, File, FileImage, FilePdf, FileText, Folder } from '@phosphor-icons/react';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { File } from '@phosphor-icons/react/dist/csr/File';
+import { FileImage } from '@phosphor-icons/react/dist/csr/FileImage';
+import { FilePdf } from '@phosphor-icons/react/dist/csr/FilePdf';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import type { EditorProject, EditorScope } from '../../models/latex-editor.ts';
 import { ContextMenuReveal } from '../editor-projects/context-menu-reveal.tsx';

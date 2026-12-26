@@ -1,7 +1,10 @@
 import { type ComponentProps, useLayoutEffect, useRef, useState } from 'react';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group.tsx';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.tsx';
-import { BookOpen, Headphones, PencilSimple, Sparkle } from '@phosphor-icons/react';
+import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
+import { Headphones } from '@phosphor-icons/react/dist/csr/Headphones';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { isDesktop } from '../../services/desktop.ts';
 import './reading-tabs.css';
 

@@ -1,5 +1,5 @@
 import type { Ref } from 'react';
-import { ChatCircle } from '@phosphor-icons/react';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
 import { desktopShortcut, platformKeys } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 

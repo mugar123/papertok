@@ -24,16 +24,14 @@ import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { useReaderMotion } from '../../hooks/use-reader-motion.ts';
 import { useReaderInstitutions } from '../../hooks/use-reader-institutions.ts';
 import { ReaderCloseContext, useReaderClose } from '../../context/reader-close-context.ts';
-import {
-  ArrowClockwise,
-  ChatCircle,
-  Flask,
-  GraduationCap,
-  Highlighter,
-  Plant,
-  Sparkle,
-  X,
-} from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
+import { Highlighter } from '@phosphor-icons/react/dist/csr/Highlighter';
+import { Plant } from '@phosphor-icons/react/dist/csr/Plant';
+import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import {
   canRewritePaper,

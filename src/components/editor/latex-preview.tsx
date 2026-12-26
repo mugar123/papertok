@@ -1,5 +1,10 @@
 import { Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
-import { ArrowsOut, BookOpen, Copy, FilePdf, FileText, WarningCircle } from '@phosphor-icons/react';
+import { ArrowsOut } from '@phosphor-icons/react/dist/csr/ArrowsOut';
+import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { FilePdf } from '@phosphor-icons/react/dist/csr/FilePdf';
+import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
+import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { thisComputer } from '../../services/desktop.ts';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.tsx';

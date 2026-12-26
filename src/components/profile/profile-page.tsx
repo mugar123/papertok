@@ -5,7 +5,15 @@ import type { Coauthor, OrcidCandidate, OrcidListedWork, OrcidPublicationsLoad, 
 import type { OrcidWorkDecision, OrcidWorkDecisions } from '../../services/orcid-work-decisions-service.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowClockwise, ArrowCounterClockwise, CaretDown, Check, CircleNotch, IdentificationBadge, LinkBreak, LinkSimple, X } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { IdentificationBadge } from '@phosphor-icons/react/dist/csr/IdentificationBadge';
+import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
+import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
