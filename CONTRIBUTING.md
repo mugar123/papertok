@@ -241,6 +241,11 @@ Node 22.23.3 and Node 24.21.0 run the `.ts` tests without a stripping flag.
 The rules suite runs separately through `npm run test:rules`.
 ESLint loads `eslint.config.ts` with `unstable_native_nodejs_ts_config`, using
 the same Node runtime without a separate TypeScript loader.
+To keep type information within Node’s default heap, `npm run lint` checks
+the repository in two passes. The second covers every `.test.ts` file the
+first leaves out. Both report findings. Supplying extra ESLint options
+runs one pass so a formatter or fix sees the whole repository. That mode
+can need more memory.
 
 Use explicit relative extensions such as `./helper.ts` and `import type` for
 types. Enums, value namespaces and parameter properties are rejected. Node does
