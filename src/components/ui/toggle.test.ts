@@ -53,5 +53,7 @@ test('a press on a pending toggle reaches neither its handler nor the row around
 });
 
 test('a press on a toggle that is not pending reaches its handler', () => {
-  assert.equal(press(false).handled, 1);
+  const { handled, calls } = press(false);
+  assert.equal(handled, 1);
+  assert.deepEqual(calls, [], 'the press is left to the handler');
 });
