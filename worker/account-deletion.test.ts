@@ -3,6 +3,7 @@ import type { TestGlobals } from './test-types.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
+import { streamedRequest } from './test-support/streamed-request.ts';
 import {
   ACCOUNT_DELETE_PATH,
   AccountDeletionError,
@@ -144,24 +145,31 @@ function deletionRequest(token = TOKEN) {
   });
 }
 
-test('refuses a body that does not confirm', async () => {
-  const restore = stubIdentityLookup();
-  try {
-    await assert.rejects(
-      () => handleAccountDeletionRequest(
-        new Request(`https://worker.test${ACCOUNT_DELETE_PATH}`, {
-          method: 'POST',
-          headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ confirm: false }),
-        }),
-        SERVICE,
-        { admin: memoryAdmin() },
-      ),
-      error => error instanceof AccountDeletionError && error.code === 'CONFIRMATION_REQUIRED',
-    );
-  } finally {
-    restore();
-  }
+test('account deletion stops reading once the upload exceeds 4096 bytes', async t => {
+  t.after(stubIdentityLookup());
+  const upload = streamedRequest(deletionRequest(), ' '.repeat(4096), '{', '"confirm":false}');
+  await assert.rejects(handleAccountDeletionRequest(upload.request, SERVICE), {
+    code: 'PAYLOAD_TOO_LARGE', status: 413,
+  });
+  assert.equal(upload.cancelled(), true);
+});
+
+test('account deletion rejects malformed UTF-8 even within a JSON string', async t => {
+  t.after(stubIdentityLookup());
+  const { request } = streamedRequest(
+    deletionRequest(), '{"confirm":false,"extra":"', Uint8Array.of(255), '"}',
+  );
+  await assert.rejects(handleAccountDeletionRequest(request, SERVICE), {
+    code: 'INVALID_BODY', status: 400,
+  });
+});
+
+test('a 4096-byte body still needs explicit confirmation', async t => {
+  t.after(stubIdentityLookup());
+  const { request } = streamedRequest(deletionRequest(), '{"confirm":false}'.padEnd(4096));
+  await assert.rejects(handleAccountDeletionRequest(request, SERVICE), {
+    code: 'CONFIRMATION_REQUIRED', status: 400,
+  });
 });
 
 test('deletes its comments and the reports naming it, then finishes the tree', async () => {
