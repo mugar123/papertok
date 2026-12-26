@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { loadAccountForms } from '../../tests/dom/component-modules.ts';
 import {
   buildNotificationPreferencesPayload,
   hasDigestFollows,
@@ -8,7 +9,6 @@ import {
 } from './email-notification-service.ts';
 
 test('a successful email response must confirm complete weekly preferences, including when a sync finds an unsubscribe', async t => {
-  const { loadAccountForms } = await import('../../tests/dom/component-modules.ts');
   const { emailService: service, auth, close } = await loadAccountForms();
   t.after(close);
   auth.currentUser = { uid: 'reader', getIdToken: async () => 'test' };
