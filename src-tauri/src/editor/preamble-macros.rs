@@ -1,10 +1,9 @@
-//! Bounded extraction of LaTeX preamble macro definitions for Reader passage conversion.
+//! Bounded extraction of LaTeX preamble macro definitions for the Reader's converter.
 //!
 //! The extractor is a static reader of untrusted text, not TeX. Whatever it cannot read with
-//! certainty ends up as an opaque name or as `complete: false`, which only make the Reader
-//! refuse a passage; a macro it returns must have the body the PDF uses.
+//! certainty it leaves out, and the converter keeps its own reading of it; a macro it returns
+//! must have the body the PDF uses.
 use super::*;
-use crate::agent::translation_units::ReaderNames;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Component;
@@ -13,7 +12,7 @@ use std::rc::Rc;
 const MAX_INCLUDE_DEPTH: usize = 8;
 const MAX_FILES: usize = 128;
 const MAX_TARGETS: usize = 512;
-/// `lstat` calls spent resolving include targets, per extraction (the command holds a lock).
+/// `lstat` calls spent resolving include targets, per extraction.
 const MAX_PATH_CHECKS: usize = 16 * 1024;
 const MAX_PREAMBLE_BYTES: usize = 512 * 1024;
 const MAX_TOTAL_BYTES: usize = TEXT_LIMIT;
@@ -167,24 +166,6 @@ pub(crate) struct PreambleMacro {
 
 pub(crate) type PreambleMacros = BTreeMap<String, PreambleMacro>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Preamble {
-    /// Definitions the app can expand: argument-less and simple-argument macros.
-    pub macros: PreambleMacros,
-    /// Names the paper defines somewhere in a form the app cannot expand. Sorted, unique.
-    pub opaque: Vec<String>,
-    /// False when a bound was reached or a file could not be read, so a definition may
-    /// have been missed.
-    pub complete: bool,
-    #[serde(default)]
-    pub name_references: bool,
-    /// True when completeness relies on private computed `\csname` definitions whose
-    /// prefix isolation must also be verified against the proposed edits by the unit scan.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub computed_names: bool,
-}
-
 pub(super) fn chosen_root(root: &Path, root_file: Option<&str>) -> Result<Option<String>> {
     match fs::symlink_metadata(root) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -222,7 +203,12 @@ pub(super) fn chosen_root(root: &Path, root_file: Option<&str>) -> Result<Option
     Ok(chosen)
 }
 
-pub(super) fn extract(root: &Path, root_file: Option<&str>) -> Result<Option<Preamble>> {
+/// The definitions the app can expand: argument-less and simple-argument macros.
+pub(super) fn extract(root: &Path, root_file: Option<&str>) -> Result<Option<PreambleMacros>> {
+    Ok(scan(root, root_file)?.map(|scanner| scanner.macros))
+}
+
+fn scan<'a>(root: &'a Path, root_file: Option<&str>) -> Result<Option<Scanner<'a>>> {
     let Some(chosen) = chosen_root(root, root_file)? else {
         return Ok(None);
     };
@@ -233,106 +219,15 @@ pub(super) fn extract(root: &Path, root_file: Option<&str>) -> Result<Option<Pre
         Err(error) => return Err(error),
     };
 
-    let scanner = scan_project(root, root_path, None);
-    let computed_names = scanner.complete && !scanner.prefixes.is_empty();
-    Ok(Some(Preamble {
-        macros: scanner.macros,
-        opaque: scanner.opaque.into_iter().collect(),
-        complete: scanner.complete,
-        name_references: scanner.name_references,
-        computed_names,
-    }))
+    Ok(Some(scan_project(root, root_path)))
 }
 
-pub(super) struct Dependencies {
-    pub(super) names: ReaderNames,
-    pub(super) literal: BTreeSet<PathBuf>,
-    pub(super) prefixes: ComputedPrefixes,
-    pub(super) root_preamble: String,
-    computed: Vec<(String, String)>,
-}
-
-impl Dependencies {
-    pub(super) fn may_compute(&self, path: &str) -> bool {
-        if self.computed.is_empty() {
-            return false;
-        }
-        let path = path.to_ascii_lowercase();
-        self.computed.iter().any(|(prefix, suffix)| {
-            if let Some((_, name)) = suffix.rsplit_once('/') {
-                let file = path.rsplit('/').next().unwrap_or(&path);
-                return name.is_empty() || file == name || file.strip_suffix(".tex") == Some(name);
-            }
-            let Some(rest) = path.strip_prefix(prefix) else {
-                return false;
-            };
-            rest.ends_with(suffix)
-                || rest
-                    .strip_suffix(".tex")
-                    .is_some_and(|stem| stem.ends_with(suffix))
-        })
-    }
-}
-
-/// Use the translation scanner's root boundary so a literal opener inside verbatim
-/// cannot hide a dependency. A partial macro scan cannot establish independence.
-pub(super) fn dependencies(root: &Path, document: &str, preamble: &str) -> Option<Dependencies> {
-    let path = files::safe_file(root, document).ok()?;
-    let mut scanner = scan_project(root, path.clone(), Some(preamble));
-    scanner.visited.remove(&path);
-    scanner.visited.extend(scanner.absent);
-    if !scanner.complete || scanner.in_body {
-        return None;
-    }
-    let mut dependencies = Dependencies {
-        names: scanner.names,
-        literal: scanner.visited,
-        root_preamble: if scanner.prefixes.is_empty() {
-            String::new()
-        } else {
-            preamble.to_owned()
-        },
-        prefixes: scanner.prefixes,
-        computed: scanner.computed,
-    };
-    if !dependencies.computed.is_empty() {
-        // A computed helper can itself define commands or load more files.
-        let mut budget = MAX_TOTAL_BYTES.checked_sub(scanner.total_bytes)?;
-        let mut remaining = MAX_FILES.checked_sub(scanner.files_read)?;
-        for (index, entry) in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-            .enumerate()
-        {
-            if index >= MAX_PATH_CHECKS {
-                return None;
-            }
-            let entry = entry.ok()?;
-            if entry.file_type().is_dir() {
-                continue;
-            }
-            let path = platform::slashed(entry.path().strip_prefix(root).ok()?)?;
-            if dependencies.may_compute(&path) {
-                remaining = remaining.checked_sub(1)?;
-                let file = files::read(root, &path).ok()?;
-                budget = budget.checked_sub(file.content.len())?;
-                if file.content.contains('\\')
-                    || !dependencies.prefixes.allows_source(&file.content, 0)
-                {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(dependencies)
-}
-
-fn scan_project<'a>(root: &'a Path, root_path: PathBuf, preamble: Option<&'a str>) -> Scanner<'a> {
-    let first = scan_once(root, root_path.clone(), preamble, false);
+fn scan_project(root: &Path, root_path: PathBuf) -> Scanner<'_> {
+    let first = scan_once(root, root_path.clone(), false);
     if !first.prefixes.is_empty() {
         // A failed proof must return precisely the partial answer at the first
         // unresolved definition, including any enclosing definition still open then.
-        let retried = scan_once(root, root_path, preamble, true);
+        let retried = scan_once(root, root_path, true);
         if retried.complete {
             return retried;
         }
@@ -340,23 +235,14 @@ fn scan_project<'a>(root: &'a Path, root_path: PathBuf, preamble: Option<&'a str
     first
 }
 
-fn scan_once<'a>(
-    root: &'a Path,
-    root_path: PathBuf,
-    preamble: Option<&'a str>,
-    prove_prefixes: bool,
-) -> Scanner<'a> {
+fn scan_once(root: &Path, root_path: PathBuf, prove_prefixes: bool) -> Scanner<'_> {
     let mut scanner = Scanner {
-        names: ReaderNames::default(),
         prove_prefixes,
         private_definitions: 0,
         prefixes: ComputedPrefixes::default(),
         sources: Vec::new(),
         root,
-        preamble,
         visited: BTreeSet::new(),
-        absent: BTreeSet::new(),
-        computed: Vec::new(),
         targets: Default::default(),
         target_count: 0,
         path_checks: 0,
@@ -381,7 +267,6 @@ fn scan_once<'a>(
         macros: PreambleMacros::new(),
         opaque: BTreeSet::new(),
         complete: true,
-        name_references: false,
     };
     let root_context = FileContext {
         depth: 0,
@@ -850,7 +735,7 @@ fn is_missing_relative_file(root: &Path, path: &str) -> bool {
     let mut checks = 0;
     is_valid_relative_path(path)
         && matches!(
-            check_candidate(root, path, &mut checks, false),
+            check_candidate(root, path, &mut checks),
             TargetFile::Missing | TargetFile::MissingDirectory
         )
 }
@@ -881,12 +766,7 @@ enum TargetKind {
 /// One walk from the root with `lstat` on each component; `files::safe_file` confirms a hit.
 /// Each `lstat`, including those of `files::safe_file`, is charged to `checks`; past
 /// `MAX_PATH_CHECKS` the target counts as unreadable.
-fn check_candidate(
-    root: &Path,
-    candidate: &str,
-    checks: &mut usize,
-    dependency: bool,
-) -> TargetFile {
+fn check_candidate(root: &Path, candidate: &str, checks: &mut usize) -> TargetFile {
     if !is_valid_relative_path(candidate) {
         return TargetFile::Unreadable;
     }
@@ -920,7 +800,7 @@ fn check_candidate(
             }
             files::safe_file(root, candidate).map_or(TargetFile::Unreadable, TargetFile::Found)
         }
-        Some(kind) if kind.is_dir() && !dependency => TargetFile::Missing,
+        Some(kind) if kind.is_dir() => TargetFile::Missing,
         _ => TargetFile::Unreadable,
     }
 }
@@ -1543,18 +1423,14 @@ fn parsed_definer(word: &str) -> Option<&'static str> {
 }
 
 struct Scanner<'a> {
-    names: ReaderNames,
     prove_prefixes: bool,
     private_definitions: usize,
     prefixes: ComputedPrefixes,
     /// A later input may define a computed name that collides with an earlier file.
     /// The file reader charges all of this text to MAX_TOTAL_BYTES.
     sources: Vec<String>,
-    preamble: Option<&'a str>,
     root: &'a Path,
     visited: BTreeSet<PathBuf>,
-    absent: BTreeSet<PathBuf>,
-    computed: Vec<(String, String)>,
     targets: [BTreeMap<String, Resolved>; 3],
     target_count: usize,
     path_checks: usize,
@@ -1593,9 +1469,11 @@ struct Scanner<'a> {
     total_bytes: usize,
     in_body: bool,
     macros: PreambleMacros,
+    /// Names the paper defines somewhere in a form the app cannot expand.
     opaque: BTreeSet<String>,
+    /// False when a bound was reached or a file could not be read, so a definition may
+    /// have been missed.
     complete: bool,
-    name_references: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -1614,53 +1492,35 @@ impl<'a> Scanner<'a> {
 
     fn read_stripped(&mut self, path: &Path) -> Option<String> {
         let remaining = MAX_TOTAL_BYTES.saturating_sub(self.total_bytes);
-        let source;
-        let raw = if let Some(prefix) = self.preamble.filter(|_| self.files_read == 1) {
-            prefix
-        } else {
-            let Ok(bytes) = files::read_bytes(path, remaining as u64) else {
-                self.complete = false;
-                return None;
-            };
-            let Ok(content) = String::from_utf8(bytes) else {
-                self.complete = false;
-                return None;
-            };
-            source = content;
-            &source
+        let Ok(bytes) = files::read_bytes(path, remaining as u64) else {
+            self.complete = false;
+            return None;
+        };
+        let Ok(raw) = String::from_utf8(bytes) else {
+            self.complete = false;
+            return None;
         };
         if raw.len() > remaining {
             self.complete = false;
             return None;
         }
-        let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let mut out = String::with_capacity(text.len());
         let mut stripper = CommentStripper::new();
         stripper.push_str(text, &mut out);
-        // A later bound can stop definition parsing before an opaque wrapper's body.
-        if self.preamble.is_none() && !self.name_references {
-            self.name_references = contains_name_reference(&out);
-        }
         if raw.contains('\0') {
             self.complete = false;
             return None;
         }
         self.total_bytes += raw.len();
         if self.prove_prefixes {
-            self.sources.push(raw.to_owned());
+            self.sources.push(raw);
         }
         Some(out)
     }
 
     /// Reads one include target; returns whether `@` is still a letter after it.
-    fn follow(
-        &mut self,
-        raw: &str,
-        kind: TargetKind,
-        child: FileContext,
-        at_letter: bool,
-        required: bool,
-    ) -> bool {
+    fn follow(&mut self, raw: &str, kind: TargetKind, child: FileContext, at_letter: bool) -> bool {
         let mut target = raw.trim();
         // `\input{"defs"}`: the quotes are not part of the name.
         if let Some(inner) = target
@@ -1679,17 +1539,9 @@ impl<'a> Scanner<'a> {
         if !self.complete || target.is_empty() {
             return at_letter;
         }
-        let required = required
-            && Path::new(target)
-                .extension()
-                .is_none_or(|ext| ext.eq_ignore_ascii_case("tex"));
         let memo = kind as usize;
         match self.targets[memo].get(target) {
-            Some(Resolved::Read) => return at_letter,
-            Some(Resolved::Missing) => {
-                self.complete &= !required;
-                return at_letter;
-            }
+            Some(Resolved::Read | Resolved::Missing) => return at_letter,
             Some(Resolved::Unreadable) => {
                 self.complete = false;
                 return at_letter;
@@ -1719,10 +1571,7 @@ impl<'a> Scanner<'a> {
                 }
                 self.scan_file(path, child, at_letter)
             }
-            TargetFile::Missing | TargetFile::MissingDirectory => {
-                self.complete &= !required;
-                at_letter
-            }
+            TargetFile::Missing | TargetFile::MissingDirectory => at_letter,
             TargetFile::Unreadable => {
                 self.complete = false;
                 at_letter
@@ -1742,21 +1591,9 @@ impl<'a> Scanner<'a> {
             if self.visited.contains(&joined) {
                 return TargetFile::Found(joined);
             }
-            match check_candidate(
-                self.root,
-                &candidate,
-                &mut self.path_checks,
-                self.preamble.is_some(),
-            ) {
-                TargetFile::MissingDirectory if self.preamble.is_none() => {
-                    return TargetFile::Missing
-                }
-                TargetFile::Missing | TargetFile::MissingDirectory => {
-                    // Recovery can see a dependency that existed at import and was deleted.
-                    if self.preamble.is_some() {
-                        self.absent.insert(joined);
-                    }
-                }
+            match check_candidate(self.root, &candidate, &mut self.path_checks) {
+                TargetFile::MissingDirectory => return TargetFile::Missing,
+                TargetFile::Missing => {}
                 other => return other,
             }
         }
@@ -1778,13 +1615,6 @@ impl<'a> Scanner<'a> {
             return at_letter;
         };
 
-        if ctx.depth > 0
-            && self.preamble.is_some()
-            && !crate::agent::translation_units::reader_dependency(&text, &mut self.names)
-        {
-            self.complete = false;
-            return at_letter;
-        }
         let mut state = FileState {
             at_letter: at_letter || package,
             ..FileState::default()
@@ -1864,13 +1694,6 @@ impl<'a> Scanner<'a> {
         if before.ends_with("\\string") && !before[..before.len() - 7].ends_with('\\') {
             return cmd_end;
         }
-        if cmd == "@nameuse"
-            && self.preamble.is_some()
-            && crate::agent::translation_units::named_read(text, cmd_end)
-        {
-            self.complete = false;
-            return cmd_end;
-        }
         if let Some(next) = self.named(text, i, cmd_end, ctx, state) {
             return next;
         }
@@ -1895,55 +1718,6 @@ impl<'a> Scanner<'a> {
             return self.definer(text, i, cmd_end, ctx, state);
         }
         cmd_end
-    }
-
-    fn computed_input(&mut self, target: &str, kind: TargetKind) {
-        if self.computed.len() >= MAX_TARGETS {
-            self.complete = false;
-            return;
-        }
-        let target = target.trim().trim_matches('"');
-        let target = target
-            .split('/')
-            .filter(|part| !matches!(*part, "." | ""))
-            .collect::<Vec<_>>()
-            .join("/");
-        let first = target.find(['#', '\\']).unwrap_or(target.len());
-        let mut suffix = match target.rfind(['#', '\\']) {
-            Some(i) if target.as_bytes()[i] == b'#' => {
-                target[i + 1..].trim_start_matches(|c: char| c.is_ascii_digit())
-            }
-            Some(i) => {
-                let end = scan_cmd_end(target.as_bytes(), i + 1);
-                let rest = &target[end..];
-                // A macro can consume the next token, even without braces.
-                match self.arities.get(&target[i + 1..end]) {
-                    Some(arity)
-                        if arity.simple && arity.mandatory == Some(0) && !arity.optional =>
-                    {
-                        rest
-                    }
-                    _ => "",
-                }
-            }
-            None => "",
-        };
-        suffix = suffix.trim_start();
-        if let Some((_, tail)) = suffix.rsplit_once('}') {
-            suffix = tail;
-        }
-        if suffix.contains('{') {
-            suffix = "";
-        }
-        let extension = match kind {
-            TargetKind::Tex => "",
-            TargetKind::Package => ".sty",
-            TargetKind::Class => ".cls",
-        };
-        self.computed.push((
-            target[..first].to_ascii_lowercase(),
-            format!("{suffix}{extension}").to_ascii_lowercase(),
-        ));
     }
 
     /// Follows every form that reads a file; returns `None` when the command at `i` reads
@@ -1991,28 +1765,6 @@ impl<'a> Scanner<'a> {
                     .find(|ch: char| ch.is_whitespace() || matches!(ch, '\\' | '{' | '}'))
                     .map_or(text.len(), |offset| at + offset)
             };
-            if package && self.preamble.is_some() && bytes.get(stop) == Some(&b'\\') {
-                let name_end = scan_cmd_end(bytes, stop + 1);
-                if &text[stop + 1..name_end] != "relax" {
-                    let tail = text[name_end..]
-                        .find(|ch: char| ch.is_whitespace() || matches!(ch, '\\' | '{' | '}'))
-                        .map_or(text.len(), |offset| name_end + offset);
-                    if tail - at > MAX_TARGET_ARG_BYTES {
-                        self.complete = false;
-                        return Some(cmd_end);
-                    }
-                    // Another expansion can replace the apparent suffix.
-                    let end = if bytes.get(tail) == Some(&b'\\')
-                        && !text[tail..].starts_with("\\relax")
-                    {
-                        name_end
-                    } else {
-                        tail
-                    };
-                    self.computed_input(&text[at..end], kind);
-                    return Some(stop);
-                }
-            }
             if stop > at {
                 (vec![text[at..stop].to_string()], stop)
             } else if bytes.get(at) == Some(&b'\\') {
@@ -2063,11 +1815,6 @@ impl<'a> Scanner<'a> {
         // A computed package target may name a body file even when the macro
         // extractor never needs to expand it. Only literal edges constrain it.
         if targets.iter().any(|target| target.contains(['#', '\\'])) {
-            if package && self.preamble.is_some() {
-                for target in &targets {
-                    self.computed_input(target, kind);
-                }
-            }
             if targets.iter().any(|target| target.contains('#')) {
                 self.unresolvable(package, Hazard::STRICT, state);
             } else if !package {
@@ -2093,16 +1840,7 @@ impl<'a> Scanner<'a> {
             package: false,
         };
         for target in &targets {
-            state.at_letter &= self.follow(
-                target,
-                kind,
-                child,
-                state.at_letter,
-                self.preamble.is_some()
-                    && ctx.depth == 0
-                    && kind == TargetKind::Tex
-                    && cmd != "InputIfFileExists",
-            );
+            state.at_letter &= self.follow(target, kind, child, state.at_letter);
             if !self.complete {
                 break;
             }
@@ -3104,34 +2842,6 @@ fn environment_name(text: &str, after: usize) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-fn contains_name_reference(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while let Some(offset) = bytes[at..].iter().position(|&b| b == b'\\') {
-        let start = at + offset + 1;
-        let end = scan_cmd_end(bytes, start);
-        let name = &bytes[start..end];
-        for key in ["nameref", "titleref"] {
-            if name
-                .windows(key.len())
-                .any(|s| s.eq_ignore_ascii_case(key.as_bytes()))
-            {
-                return true;
-            }
-        }
-        at = end + usize::from(bytes.get(start) == Some(&b'\\'));
-    }
-    false
-}
-
-pub(super) fn contains_definition(text: &str) -> bool {
-    text.match_indices('\\').any(|(i, _)| {
-        let start = i + 1;
-        let name = &text[start..scan_cmd_end(text.as_bytes(), start)];
-        is_definer(name) || is_let_definer(name)
-    })
-}
-
 fn is_definer(cmd: &str) -> bool {
     // `\ifdef`, `\ifcsdef`, … test a name; they define nothing.
     if NOT_DEFINERS.contains(&cmd) || cmd.starts_with("if") {
@@ -3776,6 +3486,22 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// What the scan of a project learnt.
+    #[derive(Debug, PartialEq)]
+    struct Preamble {
+        macros: PreambleMacros,
+        opaque: Vec<String>,
+        complete: bool,
+    }
+
+    fn extract(root: &Path, root_file: Option<&str>) -> Result<Option<Preamble>> {
+        Ok(scan(root, root_file)?.map(|scanner| Preamble {
+            macros: scanner.macros,
+            opaque: scanner.opaque.into_iter().collect(),
+            complete: scanner.complete,
+        }))
+    }
 
     struct TempDir(PathBuf);
 
@@ -4649,71 +4375,6 @@ Body.
         assert_eq!(result.macros, expected);
         assert_eq!(result.opaque, opaque);
         assert_eq!(result.complete, complete);
-    }
-
-    #[test]
-    fn name_references_include_opaque_and_expandable_definitions() {
-        for (definition, name) in [
-            (
-                r"\NewDocumentCommand{\hiddenref}{m}{\nameref{#1}}",
-                "hiddenref",
-            ),
-            (r"\let\myref\nameref", "myref"),
-        ] {
-            let result = project(&[
-                ("main.tex", &preamble(r"\input{defs}")),
-                ("defs.tex", definition),
-            ]);
-            assert_result(&result, &[], &[name], true);
-            assert!(result.name_references);
-        }
-        let wrapper = run_preamble(r"\newcommand{\myref}[1]{\Nameref{#1}}");
-        assert_result(&wrapper, &[("myref", 1, r"\Nameref{#1}")], &[], true);
-        let json = serde_json::to_value(&wrapper).unwrap();
-        assert_eq!(json["nameReferences"], true);
-    }
-
-    #[test]
-    fn name_references_cover_read_files_even_past_the_preamble_bound() {
-        for word in [r"\mynameref", r"\zTiTleRef", r"\titleref"] {
-            let result = project(&[
-                ("main.tex", &preamble(r"\usepackage{local}")),
-                ("local.sty", word),
-            ]);
-            assert!(result.name_references);
-        }
-        let large = format!(
-            r"\newcommand{{\bigref}}[1]{{{}\nameref{{#1}}}}",
-            "x".repeat(MAX_MACRO_BODY_BYTES)
-        );
-        let result = run_preamble(&large);
-        assert!(result.name_references);
-        assert_result(&result, &[], &["bigref"], true);
-        let long = format!("{}\\nameref", "x".repeat(MAX_PREAMBLE_BYTES + 1));
-        let result = run_preamble(&long);
-        assert!(!result.complete);
-        assert!(result.name_references);
-        let body = project(&[("main.tex", r"\begin{document}\titleref{x}\end{document}")]);
-        assert!(body.name_references);
-    }
-
-    #[test]
-    fn name_references_require_a_control_word_and_default_to_false() {
-        for line in [
-            "",
-            r"\usepackage{nameref}",
-            r"% \Nameref",
-            r"\\nameref",
-            r"\ref{x}",
-        ] {
-            assert!(!run_preamble(line).name_references, "{line}");
-        }
-        let old = r#"{"macros":{},"opaque":[],"complete":true}"#;
-        assert!(
-            !serde_json::from_str::<Preamble>(old)
-                .unwrap()
-                .name_references
-        );
     }
 
     #[test]
@@ -6316,26 +5977,5 @@ Body.
             ),
         ];
         assert_cases(&cases);
-    }
-
-    #[test]
-    fn computed_names_flag_marks_only_complete_computed_preambles() {
-        let computed = run_preamble(r"{\expandafter\xdef\csname shelf\piece\endcsname{entry}}");
-        assert!(computed.complete);
-        assert!(computed.computed_names);
-        assert!(serde_json::to_string(&computed)
-            .unwrap()
-            .contains(r#""computedNames":true"#));
-
-        let plain = run_preamble(r"\newcommand\Q{A}");
-        assert!(plain.complete);
-        assert!(!plain.computed_names);
-        assert!(!serde_json::to_string(&plain)
-            .unwrap()
-            .contains("computedNames"));
-
-        let incomplete = run_preamble(r"\expandafter\xdef\csname \piece\endcsname{entry}");
-        assert!(!incomplete.complete);
-        assert!(!incomplete.computed_names);
     }
 }

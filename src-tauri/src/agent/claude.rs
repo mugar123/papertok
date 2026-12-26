@@ -63,7 +63,7 @@ fn arguments(launch: &Launch) -> Vec<String> {
         "--verbose",
         "--include-partial-messages",
     ];
-    if !launch.is_translation() {
+    if !launch.is_worker() {
         arguments.extend(["--mcp-config", &servers]);
     }
     arguments.extend([
@@ -71,17 +71,13 @@ fn arguments(launch: &Launch) -> Vec<String> {
         // Confines the file tools to the working directory and ignores the reader's settings files.
         "--restricted",
         "--tools",
-        if launch.is_translation() {
-            ""
-        } else {
-            READ_TOOLS
-        },
+        if launch.is_worker() { "" } else { READ_TOOLS },
         "--permission-mode",
         "dontAsk",
         "--permission-prompts",
         "none",
     ]);
-    if launch.is_translation() {
+    if launch.is_worker() {
         arguments.push("--no-session-persistence");
     } else {
         arguments.extend(["--allowedTools", &allowed]);
@@ -646,7 +642,7 @@ mod tests {
     use crate::agent::testing::launch;
 
     #[test]
-    fn translation_job_has_no_tools_or_saved_session() {
+    fn a_worker_has_no_tools_or_saved_session() {
         let mut launch = launch();
         launch.mcp_url.clear();
         launch.mcp_token = None;
@@ -882,7 +878,8 @@ mod tests {
 
     #[test]
     fn a_reader_offer_relays_its_complete_markdown_input() {
-        let input = json!({"kind":"rewrite", "title":"Clearer", "expectedRootFile":"main.tex", "markdown":"é\\\n".repeat(100_000)});
+        let input =
+            json!({"kind":"rewrite", "title":"Clearer", "markdown":"é\\\n".repeat(100_000)});
         let message = assistant(
             json!([{"type":"tool_use", "id":"offer-1", "name":"mcp__papertok_reader__offer_reader_version", "input":input}]),
         );
@@ -945,10 +942,7 @@ mod tests {
         let input = partial(json!({"type": "content_block_delta", "index": 1,
             "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"ma"}}));
         for (line, writing) in [
-            (
-                start("mcp__papertok_reader__prepare_reader_edit"),
-                Some(true),
-            ),
+            (start("mcp__papertok_reader__transform_paper"), Some(true)),
             (
                 start("mcp__papertok_reader__editor_replace_text"),
                 Some(true),
@@ -1275,16 +1269,16 @@ mod tests {
     #[test]
     fn editor_tools_do_not_enable_filesystem_writes_or_reader_highlights() {
         let mut launch = launch();
-        let editor = crate::agent::editor_tools::Access::new(|_| Ok(json!({})));
-        launch.reader =
-            Some(annotations::open_for_paper(|_| true, false, Some(editor), None).unwrap());
+        let editor =
+            crate::agent::editor_tools::Access::new(crate::agent::editor_tools::tests::NoPaper);
+        launch.reader = Some(annotations::open_for_paper(|_| true, false, Some(editor)).unwrap());
         let arguments = arguments(&launch);
         let allowed = &arguments[arguments
             .iter()
             .position(|argument| argument == "--allowedTools")
             .unwrap()
             + 1];
-        assert_eq!(allowed, "mcp__papertok__*,Read,Glob,Grep,mcp__papertok_reader__editor_open,mcp__papertok_reader__editor_read_file,mcp__papertok_reader__editor_write_file,mcp__papertok_reader__editor_replace_text,mcp__papertok_reader__editor_build,mcp__papertok_reader__editor_show_in_reader,mcp__papertok_reader__prepare_reader_edit,mcp__papertok_reader__offer_reader_version");
+        assert_eq!(allowed, "mcp__papertok__*,Read,Glob,Grep,mcp__papertok_reader__editor_open,mcp__papertok_reader__editor_read_file,mcp__papertok_reader__editor_write_file,mcp__papertok_reader__editor_replace_text,mcp__papertok_reader__editor_replace_lines,mcp__papertok_reader__editor_build,mcp__papertok_reader__offer_reader_version");
         let files = &arguments[arguments
             .iter()
             .position(|argument| argument == "--tools")

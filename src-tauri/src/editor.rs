@@ -31,16 +31,12 @@ mod reader_language;
 mod reader_latex;
 #[path = "editor/reader-passages.rs"]
 mod reader_passages;
-#[path = "editor/reader-preflight.rs"]
-mod reader_preflight;
 #[path = "editor/reader-publication.rs"]
 mod reader_publication;
 #[path = "editor/reader-source.rs"]
 pub(crate) mod reader_source;
-#[path = "editor/reader-template.rs"]
-pub(crate) mod reader_template;
-#[path = "editor/reader-version-units.rs"]
-mod reader_version_units;
+#[path = "editor/reader-staging.rs"]
+pub(crate) mod reader_staging;
 mod realtime;
 mod reconstruction;
 mod source;
@@ -48,7 +44,7 @@ mod source;
 mod tex_tools;
 
 pub(crate) use commands::*;
-pub(crate) use reader_annotations::{note_candidate, NoteCandidate};
+pub(crate) use reader_annotations::{note_candidate, MarkProblem, NoteCandidate};
 
 use crate::{
     platform::{self, this_computer},
@@ -59,6 +55,7 @@ use lattice_core::project;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -79,6 +76,9 @@ pub(crate) struct EditorProject {
     pub root_file: Option<String>,
     pub files: Vec<EditorEntry>,
     pub source: String,
+    /// The figures of the Reader's text that this source says are unavailable, by name.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_figures: BTreeSet<String>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +125,9 @@ pub(super) struct Asset {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Build {
     pub success: bool,
+    /// The engine whose PDF and log these are; `None` when the PDF was saved earlier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<TexEngine>,
     pub pdf_base64: Option<String>,
     pub log: String,
     pub build_id: Option<String>,
@@ -145,7 +148,7 @@ pub(crate) struct ProjectBuild {
     pub unplaced_annotations: usize,
 }
 pub(crate) use reader::ReaderBuild;
-pub(crate) use reader_publication::PlannedReplacement;
+pub(crate) use tex_tools::TexEngine;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Export {
@@ -157,6 +160,24 @@ fn lock() -> Result<MutexGuard<'static, ()>> {
     OPERATIONS
         .lock()
         .map_err(|_| "An editor operation failed. Restart PaperTok before trying again.".into())
+}
+/// Waits for the compiler. `None` once `stop` says so: a build elsewhere can take minutes.
+fn compiler(stop: &dyn Fn() -> bool) -> Result<Option<MutexGuard<'static, ()>>> {
+    loop {
+        match COMPILES.try_lock() {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(
+                    "A prior build stopped unexpectedly. Restart PaperTok before compiling again."
+                        .into(),
+                );
+            }
+            Err(std::sync::TryLockError::WouldBlock) if stop() => return Ok(None),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 /// Papers being opened, by account and paper key. An open downloads arXiv source without
 /// OPERATIONS, so a second open of the same paper waits here for the first instead of
@@ -258,7 +279,6 @@ fn change_account(uid: Option<String>, expected: Option<&str>) -> Result<()> {
         current.1 = current.1.wrapping_add(1);
         library::invalidate();
         reader_annotations::invalidate();
-        reader_preflight::invalidate();
         reader_assets::clear();
         previous
     };
@@ -343,10 +363,13 @@ fn root(app: &AppHandle, uid: &str, paper_key: &str) -> Result<PathBuf> {
     Ok(root)
 }
 fn root_path(app: &AppHandle, uid: &str, paper_key: &str) -> Result<PathBuf> {
+    paper_root(&account_path(app, uid)?, paper_key)
+}
+fn paper_root(account: &Path, paper_key: &str) -> Result<PathBuf> {
     if paper_key.is_empty() || paper_key.len() > 2048 {
         return Err("The paper identifier is invalid.".into());
     }
-    Ok(account_path(app, uid)?.join(digest(paper_key.as_bytes())))
+    Ok(account.join(digest(paper_key.as_bytes())))
 }
 fn selected_root(manifest: &lattice_core::models::ProjectManifest) -> Option<String> {
     manifest
@@ -421,6 +444,7 @@ fn snapshot(root: &Path, paper_key: &str) -> Result<EditorProject> {
         root_file: selected_root(&opened.manifest),
         files,
         source,
+        missing_figures: BTreeSet::new(),
     })
 }
 fn finish_import(staged: &Path, destination: &Path, kind: &str, lease: &Session) -> Result<()> {
@@ -608,99 +632,6 @@ pub(crate) fn read_project_file_with_session(
     }
     lease.commit(|| files::read(&root, path))
 }
-/// Why a file cannot be read for a proposal. `code` names a refusal publication would also make
-/// (`linked_to_overleaf`, `protected_target`, `stale_revision` or `passage_marks`); other
-/// failures have none.
-#[derive(Debug)]
-pub(crate) struct ProposalRefusal {
-    pub code: Option<&'static str>,
-    pub message: String,
-}
-impl From<String> for ProposalRefusal {
-    fn from(message: String) -> Self {
-        Self {
-            code: None,
-            message,
-        }
-    }
-}
-fn refused(code: &'static str) -> impl FnOnce(String) -> ProposalRefusal {
-    move |message| ProposalRefusal {
-        code: Some(code),
-        message,
-    }
-}
-
-fn check_proposal_target(root: &Path, path: &str) -> std::result::Result<(), ProposalRefusal> {
-    reader_publication::unlinked(root).map_err(refused("linked_to_overleaf"))?;
-    reader_publication::check_target(root, path).map_err(refused("protected_target"))
-}
-
-pub(crate) fn read_translation_file_with_session(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-    path: &str,
-) -> std::result::Result<Option<EditorFile>, ProposalRefusal> {
-    let root = root_path(app, &lease.uid, paper_key)?;
-    read_translation_file(&root, lease, path)
-}
-
-fn read_translation_file(
-    root: &Path,
-    lease: &Session,
-    path: &str,
-) -> std::result::Result<Option<EditorFile>, ProposalRefusal> {
-    let _guard = lease.lock()?;
-    check_proposal_target(root, path)?;
-    Ok(lease.commit(|| files::read_if_present(root, path))?)
-}
-
-/// Reads `path` for a passage of a proposal. `proposed` answers the file's text with the
-/// passage replaced, or `None` when the passage does not match once; a replaced text that
-/// loses, repeats or adds a passage mark, or the line that loads the highlights, is refused
-/// as an agent's write would be.
-pub(crate) fn read_proposal_file_with_session(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-    path: &str,
-    expected_revision: &str,
-    proposed: impl FnOnce(&str) -> Option<String>,
-) -> std::result::Result<EditorFile, ProposalRefusal> {
-    let root = root_path(app, &lease.uid, paper_key)?;
-    read_proposal_file(&root, lease, path, expected_revision, proposed)
-}
-// Preparing an offer must not join an Overleaf document: joining can reconcile and send edits.
-fn read_proposal_file(
-    root: &Path,
-    lease: &Session,
-    path: &str,
-    expected_revision: &str,
-    proposed: impl FnOnce(&str) -> Option<String>,
-) -> std::result::Result<EditorFile, ProposalRefusal> {
-    let _guard = lease.lock()?;
-    check_proposal_target(root, path)?;
-    let file = lease.commit(|| files::read(root, path))?;
-    if file.revision != expected_revision {
-        return Err(refused("stale_revision")(
-            "The file changed. Read it again before preparing the proposal.".into(),
-        ));
-    }
-    if let Some(after) = proposed(&file.content) {
-        // Each passage is applied alone to the file as read; the passages of one version
-        // never overlap, so a mark each keeps is kept by all of them.
-        if let Some(change) =
-            reader_annotations::kept_marks(root, path, &file.content, &after, false)?
-        {
-            return Err(refused("passage_marks")(format!(
-                "Not prepared: {} Then prepare this passage again; the version cannot be offered until it is prepared.",
-                change.passage_message(path)
-            )));
-        }
-    }
-    Ok(file)
-}
 pub(crate) fn write_project_file(
     app: &AppHandle,
     uid: &str,
@@ -718,62 +649,6 @@ pub(crate) fn write_project_file(
         content,
         expected_revision,
         "Edit source",
-    )
-}
-/// The agent's writes keep every passage mark of the file; the reader's own edits in
-/// Editor are not checked.
-pub(crate) fn write_agent_file(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-    source_id: Option<&str>,
-    path: &str,
-    content: &str,
-    expected_revision: &str,
-) -> Result<EditorFile> {
-    if let Some(id) = source_id {
-        let saved = reader_source::write(
-            app,
-            lease,
-            paper_key,
-            id,
-            reader_source::Edit {
-                file: path,
-                content,
-                expected: expected_revision,
-                reason: "Agent edit",
-            },
-        )?;
-        app.emit(
-            "editor-project-changed",
-            serde_json::json!({
-                "uid": lease.uid, "paperKey": paper_key, "sourceId": id, "sourceWrite": true
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        return Ok(saved);
-    }
-    let _guard = lease.lock()?;
-    let root = root(app, &lease.uid, paper_key)?;
-    // A file that cannot be read, or the generated support file, is refused by the write.
-    if path != reader_annotations::SUPPORT {
-        // Live editing saves the draft rebased onto the live text: that text keeps the marks.
-        if let Some((live, saved)) =
-            realtime::draft_document(&lease.uid, paper_key, path, content, expected_revision)?
-        {
-            reader_annotations::require_kept_marks(&root, path, &live, &saved)?;
-        } else if let Ok(before) = files::read(&root, path) {
-            reader_annotations::require_kept_marks(&root, path, &before.content, content)?;
-        }
-    }
-    write_file_locked(
-        app,
-        lease,
-        paper_key,
-        path,
-        content,
-        expected_revision,
-        "Agent edit",
     )
 }
 fn write_file_with_reason(
@@ -1125,29 +1000,6 @@ fn save_export(archive: &Path, destination: &Path, lease: &Session) -> Result<Ex
     })
 }
 
-/// Finds out in the background whether the paper's current source converts to Reader
-/// text. Never blocks or fails the caller; the verdict is only remembered.
-pub(crate) fn spawn_preflight(app: &AppHandle, lease: &Session, paper_key: &str) {
-    let lease = Session {
-        uid: lease.uid.clone(),
-        generation: lease.generation,
-    };
-    reader_preflight::spawn(app.clone(), lease, paper_key.into());
-}
-
-/// The remembered conversion verdict for the paper's current source, if one was found:
-/// the reason it cannot convert, or `None` when it converts.
-pub(crate) fn preflight_known(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-) -> Option<Option<&'static str>> {
-    reader_preflight::current(app, lease, paper_key)
-        .ok()
-        .flatten()
-        .map(|preflight| preflight.reason)
-}
-
 pub(crate) fn reader_annotations_state_with_session(
     app: &AppHandle,
     lease: &Session,
@@ -1173,21 +1025,14 @@ mod session_tests {
     /// keeps the conversions of its projects.
     pub(super) struct Project {
         folder: source::Staging,
-        _account: Option<source::Staging>,
+        _account: source::Staging,
     }
     impl Project {
         pub(super) fn new() -> Self {
             let account = source::Staging::new(&std::env::temp_dir()).unwrap();
             Self {
                 folder: source::Staging::new(account.path()).unwrap(),
-                _account: Some(account),
-            }
-        }
-        /// The project in `account`, which stays when the project goes.
-        pub(super) fn within(account: &Path) -> Self {
-            Self {
-                folder: source::Staging::new(account).unwrap(),
-                _account: None,
+                _account: account,
             }
         }
         pub(super) fn path(&self) -> &Path {
@@ -1200,6 +1045,7 @@ mod session_tests {
         let saved = |reader_error: Option<&str>| {
             let mut result = Build {
                 success: true,
+                engine: None,
                 pdf_base64: None,
                 log: String::new(),
                 build_id: None,
@@ -1246,6 +1092,7 @@ mod session_tests {
         let answer = serde_json::to_value(ProjectBuild {
             build: Build {
                 success: true,
+                engine: None,
                 pdf_base64: None,
                 log: "Output written on main.pdf.".into(),
                 build_id: Some("a".repeat(64)),
@@ -1260,286 +1107,6 @@ mod session_tests {
         assert_eq!(answer["success"], true);
         assert_eq!(answer["buildId"], "a".repeat(64));
         assert!(answer.get("build").is_none());
-    }
-
-    #[test]
-    fn proposal_source_reads_leave_project_bytes_and_metadata_unchanged() {
-        use std::collections::BTreeMap;
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
-        let _account = ACCOUNTS.lock().unwrap();
-        let fixture = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = fixture.path().join("project");
-        fs::create_dir(&root).unwrap();
-        let source = "Original \\cite{paper}.\n";
-        fs::write(root.join("main.tex"), source).unwrap();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(
-            root.join(".research/overleaf.json"),
-            "{\"projectId\":\"remote\"}",
-        )
-        .unwrap();
-        fs::write(
-            root.join(".research/papertok-reader-annotations.json"),
-            "{\"annotations\":[]}",
-        )
-        .unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o750)).unwrap();
-        let tree = || -> BTreeMap<_, _> {
-            walkdir::WalkDir::new(fixture.path())
-                .into_iter()
-                .map(|entry| {
-                    let entry = entry.unwrap();
-                    let metadata = entry.metadata().unwrap();
-                    (
-                        entry.path().to_path_buf(),
-                        (
-                            metadata.permissions(),
-                            metadata.modified().unwrap(),
-                            entry
-                                .file_type()
-                                .is_file()
-                                .then(|| fs::read(entry.path()).unwrap()),
-                        ),
-                    )
-                })
-                .collect()
-        };
-        set_account(Some("proposal-read-test".into())).unwrap();
-        let lease = session("proposal-read-test").unwrap();
-        let revision = digest(source.as_bytes());
-        let linked = tree();
-        assert_eq!(
-            read_translation_file(&root, &lease, "main.tex")
-                .err()
-                .unwrap()
-                .code,
-            Some("linked_to_overleaf")
-        );
-        // Publication refuses a project linked to Overleaf, so preparing it is refused as well.
-        assert_eq!(
-            read_proposal_file(&root, &lease, "main.tex", &revision, |_| None)
-                .err()
-                .unwrap()
-                .code,
-            Some("linked_to_overleaf")
-        );
-        assert_eq!(tree(), linked);
-        fs::remove_file(root.join(".research/overleaf.json")).unwrap();
-        let before = tree();
-        assert_eq!(
-            read_translation_file(&root, &lease, reader_annotations::SUPPORT)
-                .err()
-                .unwrap()
-                .code,
-            Some("protected_target")
-        );
-        let file = read_proposal_file(&root, &lease, "main.tex", &revision, |_| None).unwrap();
-        assert_eq!(file.content, source);
-        assert_eq!(file.revision, digest(source.as_bytes()));
-        assert_eq!(tree(), before);
-        assert!(
-            read_proposal_file(&root, &lease, "main.tex", &"0".repeat(64), |_| None)
-                .err()
-                .unwrap()
-                .message
-                .contains("file changed")
-        );
-        assert_eq!(
-            tree(),
-            before,
-            "a stale preparation must leave the entire project untouched"
-        );
-        assert!(read_proposal_file(
-            &fixture.path().join("missing"),
-            &lease,
-            "main.tex",
-            &revision,
-            |_| None
-        )
-        .is_err());
-        assert_eq!(
-            tree(),
-            before,
-            "a missing project must not create directories"
-        );
-        set_account(None).unwrap();
-        set_account(Some("proposal-read-test".into())).unwrap();
-        assert!(
-            read_proposal_file(&root, &lease, "main.tex", &revision, |_| None)
-                .err()
-                .unwrap()
-                .message
-                .contains("account changed")
-        );
-        assert_eq!(tree(), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_proposal_read_refuses_what_publication_would_refuse() {
-        let _account = ACCOUNTS.lock().unwrap();
-        let fixture = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = fixture.path();
-        fs::write(root.join("main.tex"), "Original source").unwrap();
-        fs::write(root.join(reader_annotations::SUPPORT), "% generated").unwrap();
-        fs::write(root.join("source-material.md"), "Supplied text.").unwrap();
-        set_account(Some("proposal-refusal-test".into())).unwrap();
-        let lease = session("proposal-refusal-test").unwrap();
-        let code = |path: &str, content: &[u8]| {
-            read_proposal_file(root, &lease, path, &digest(content), |_| None)
-                .err()
-                .and_then(|refusal| refusal.code)
-        };
-        assert_eq!(code("main.tex", b"Original source"), None);
-        assert_eq!(code("main.tex", b"An older source"), Some("stale_revision"));
-        assert_eq!(
-            code(reader_annotations::SUPPORT, b"% generated"),
-            Some("protected_target")
-        );
-        assert_eq!(code("source-material.md", b"Supplied text."), None);
-        fs::create_dir_all(root.join(".research/papertok-reconstruction")).unwrap();
-        assert_eq!(
-            code("source-material.md", b"Supplied text."),
-            Some("protected_target")
-        );
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_proposal_passage_that_changes_a_passage_mark_is_refused_when_prepared() {
-        use reader_annotations::MarkChange;
-        let _account = ACCOUNTS.lock().unwrap();
-        let fixture = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = fixture.path();
-        fs::write(
-            root.join("main.tex"),
-            "\\documentclass{article}\n\\begin{document}\nA precise scientific observation.\n\nOther words here.\n\\end{document}\n",
-        )
-        .unwrap();
-        project::open(root).unwrap();
-        let row = serde_json::json!({
-            "id": "placed", "quote": "precise scientific observation", "color": "yellow",
-            "kind": "user", "level": "full-text", "language": "en", "sectionId": "body",
-            "paragraphIndex": 0,
-        });
-        assert_eq!(
-            reader_annotations::sync_for_tests(root, serde_json::json!([row])),
-            [("placed".to_string(), "applied".to_string())]
-        );
-        let file = files::read(root, "main.tex").unwrap();
-        let wrapper = annotation_tex::analyze(&file.content, true)
-            .unwrap()
-            .wrappers
-            .remove(0);
-        let token = wrapper.token.clone();
-        let mark = file.content[wrapper.start..wrapper.end].to_string();
-        let body = file.content[wrapper.body_start..wrapper.body_end].to_string();
-        let tree = || {
-            walkdir::WalkDir::new(root)
-                .sort_by_file_name()
-                .into_iter()
-                .map(|entry| {
-                    let entry = entry.unwrap();
-                    let bytes = entry
-                        .file_type()
-                        .is_file()
-                        .then(|| fs::read(entry.path()).unwrap());
-                    (entry.path().to_path_buf(), bytes)
-                })
-                .collect::<Vec<_>>()
-        };
-        let before = tree();
-        set_account(Some("proposal-marks-test".into())).unwrap();
-        let lease = session("proposal-marks-test").unwrap();
-        let prepare = |old: &str, new: &str| {
-            read_proposal_file(root, &lease, "main.tex", &file.revision, |content| {
-                (content.matches(old).count() == 1).then(|| content.replacen(old, new, 1))
-            })
-        };
-        let refused = |old: &str, new: &str, change: MarkChange| {
-            let refusal = prepare(old, new).err().unwrap();
-            assert_eq!(refusal.code, Some("passage_marks"), "{refusal:?}");
-            assert!(
-                refusal
-                    .message
-                    .contains(&change.passage_message("main.tex")),
-                "{refusal:?}"
-            );
-        };
-        // Translated without its mark.
-        refused(
-            &mark,
-            "una observación científica precisa",
-            MarkChange::Removed(token.clone()),
-        );
-        // The mark copied into another paragraph.
-        refused(
-            "Other words here.",
-            &format!("Other words here. {mark}"),
-            MarkChange::Repeated(token.clone()),
-        );
-        // The token altered.
-        refused(
-            &mark,
-            &mark.replace(&token, &"b".repeat(64)),
-            MarkChange::Removed(token.clone()),
-        );
-        // The line that loads the highlights replaced.
-        refused(
-            "\\input{papertok-reader-annotations.tex}",
-            "\\usepackage[spanish]{babel}",
-            MarkChange::SupportInput,
-        );
-        // Translated inside its mark.
-        let translated = prepare(
-            &mark,
-            &mark.replace(&body, "una observación científica precisa"),
-        )
-        .unwrap();
-        assert_eq!(translated.content, file.content);
-        assert_eq!(tree(), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_proposal_read_waiting_for_the_editor_lock_cannot_cross_account_epochs() {
-        let _account = ACCOUNTS.lock().unwrap();
-        let fixture = source::Staging::new(&std::env::temp_dir()).unwrap();
-        fs::write(fixture.path().join("main.tex"), "Original source").unwrap();
-        let uid = "proposal-queued-test";
-        set_account(Some(uid.into())).unwrap();
-        let lease = session(uid).unwrap();
-        let blocked = lock().unwrap();
-        let root = fixture.path().to_owned();
-        let (started, waiting) = mpsc::sync_channel(0);
-        let pending = thread::spawn(move || {
-            started.send(()).unwrap();
-            read_proposal_file(
-                &root,
-                &lease,
-                "main.tex",
-                &digest(b"Original source"),
-                |_| None,
-            )
-        });
-        waiting.recv().unwrap();
-        set_account(None).unwrap();
-        set_account(Some(uid.into())).unwrap();
-        drop(blocked);
-        assert!(pending
-            .join()
-            .unwrap()
-            .err()
-            .unwrap()
-            .message
-            .contains("account changed"));
-        assert_eq!(
-            fs::read_to_string(fixture.path().join("main.tex")).unwrap(),
-            "Original source"
-        );
-        set_account(None).unwrap();
     }
 
     #[test]
@@ -1784,12 +1351,10 @@ mod session_tests {
         let (done, finished) = mpsc::channel();
         let reader = thread::spawn(move || {
             let lease = session(uid).unwrap();
-            let read =
-                read_proposal_file(&other, &lease, "main.tex", &digest(b"Other source"), |_| {
-                    None
-                })
-                .map(|file| file.content)
-                .map_err(|refusal| refusal.message);
+            let read = lease
+                .lock()
+                .and_then(|_guard| lease.commit(|| files::read(&other, "main.tex")))
+                .map(|file| file.content);
             done.send(read).unwrap();
         });
         let read = finished.recv_timeout(Duration::from_secs(10));
@@ -1955,6 +1520,7 @@ mod session_tests {
         };
         for folder in folders("leaving").iter().chain(&folders("staying")) {
             fs::create_dir_all(folder.join("paper")).unwrap();
+            fs::create_dir_all(folder.join("staged/paper/version/tree")).unwrap();
         }
         delete_files(data.path(), "leaving").unwrap();
         delete_files(data.path(), "never-here").unwrap();
@@ -2018,7 +1584,7 @@ mod session_tests {
             "notes": [],
             "conversionErrors": 0
         });
-        let saved = reader::persist_native(&destination, &rev, native_doc.clone()).unwrap();
+        let saved = reader::earlier::native(&destination, &rev, native_doc.clone());
         reader::select(&destination, Some(&saved.build_id)).unwrap();
         assert!(!has_source_project(&destination));
 

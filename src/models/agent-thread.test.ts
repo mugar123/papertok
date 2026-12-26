@@ -118,12 +118,10 @@ test('stored messages are read back, and a turn cut off by closing the app reads
   ]);
 });
 
-/** An answer whose agent prepared one replacement and offered its translation for the Reader, as a turn streams it. */
+/** An answer whose agent offered the staged translation of a section for the Reader, as a turn streams it. */
 const offeringReply = () => play([
-  [{ type: 'tool_started', id: 'prepare-1', server: 'papertok_reader', tool: 'prepare_reader_edit', input: { path: 'results.tex', expectedRevision: 'a'.repeat(64), oldText: 'The model reaches 28.4 BLEU.', newText: 'El modelo alcanza 28.4 BLEU.' } }, 0],
-  [{ type: 'tool_completed', id: 'prepare-1', ok: true, result: { status: 'prepared', index: 1 } }, 10],
-  [{ type: 'tool_started', id: 'offer-1', server: 'papertok_reader', tool: 'mcp__papertok_reader__offer_reader_version', input: { kind: 'translation', title: 'Spanish translation of section 3', expectedRootFile: 'main.tex' } }, 20],
-  [{ type: 'tool_completed', id: 'offer-1', ok: true, result: [{ type: 'text', text: JSON.stringify({ status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', expectedRootFile: 'main.tex', preparedEdits: 1 }) }] }, 30],
+  [{ type: 'tool_started', id: 'offer-1', server: 'papertok_reader', tool: 'mcp__papertok_reader__offer_reader_version', input: { kind: 'translation', title: 'Spanish translation of section 3' } }, 20],
+  [{ type: 'tool_completed', id: 'offer-1', ok: true, result: [{ type: 'text', text: JSON.stringify({ status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', stagingId: 'c'.repeat(64), readerText: 'available' }) }] }, 30],
   [{ type: 'text_delta', text: 'PaperTok will ask where it goes.' }, 40],
   [{ type: 'completed' }, 50],
 ]);
@@ -139,12 +137,12 @@ test('a stored reply keeps the paper it was asked beside, when the key is one th
 test('a stored reply keeps the answers its offer needs', () => {
   const reply = offeringReply();
   const prompt = { role: 'user' as const, id: 'u1', text: 'Translate section 3 into Spanish', at: '2026-11-26T14:02:00.000Z' };
-  const version = offeredReaderVersion(reply, [prompt, reply]);
+  const version = offeredReaderVersion(reply);
   assert.ok(version);
   const stored = readStoredMessages(JSON.parse(JSON.stringify(storableMessages([prompt, reply]))) as unknown[]);
   const saved = stored.at(-1);
   assert.ok(saved?.role === 'agent');
-  assert.deepEqual(offeredReaderVersion(saved, stored), version);
+  assert.deepEqual(offeredReaderVersion(saved), version);
 });
 
 test('what became of an offer is read back with its reply, and only when it is well formed', () => {
@@ -156,8 +154,9 @@ test('what became of an offer is read back with its reply, and only when it is w
   // A refused version kept in the chat keeps why it was refused.
   const keptRefused = { state: 'kept', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg', code: 'template_unsupported', detail: 'revtex4-2.cls' };
   assert.deepEqual(read(keptRefused), { ...reply, readerOutcome: keptRefused });
-  const asking = { state: 'asking', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg', arxivId: '1706.03762' };
-  assert.deepEqual(read(asking), { ...reply, readerOutcome: asking });
+  const asking = { state: 'asking', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg' };
+  // Earlier versions of PaperTok also recorded the paper’s arXiv id.
+  assert.deepEqual(read({ ...asking, arxivId: '1706.03762' }), { ...reply, readerOutcome: asking });
   const partial = { ...failed, code: 'not_shown', pdfOnlyPassages: 3 };
   assert.deepEqual(read(partial), { ...reply, readerOutcome: partial });
   const complete = { ...partial, pdfOnlyPassages: 0 };
@@ -166,19 +165,23 @@ test('what became of an offer is read back with its reply, and only when it is w
     assert.deepEqual(read({ ...partial, pdfOnlyPassages }), reply);
   }
   assert.deepEqual(read({ ...partial, pdfOnly: true }), reply);
-  // A state, a reason or a field this app cannot read leaves the reply as if nothing had been recorded.
+  // A reason of an earlier or newer PaperTok keeps the rest of the record, so the refusal is still told.
+  for (const state of ['failed', 'kept']) {
+    assert.deepEqual(read({ ...failed, state, code: 'passages_refused' }), { ...reply, readerOutcome: { ...failed, state, code: 'other' } });
+  }
+  // A state or a field this app cannot read leaves the reply as if nothing had been recorded.
   for (const malformed of [
     'asking',
     { state: 'maybe' },
-    { ...failed, code: 'exploded' },
+    { ...failed, code: 7 },
+    { ...failed, code: '' },
+    { ...failed, code: 'x'.repeat(65) },
     { state: 'failed' },
     { ...failed, detail: 7 },
     { ...failed, detail: 'x'.repeat(2001) },
     { ...failed, paperKey: '' },
     { state: 'kept' },
     { ...failed, buildId: { id: 'b' } },
-    { ...asking, arxivId: 1706.03762 },
-    { ...asking, arxivId: 'x'.repeat(257) },
   ]) assert.deepEqual(read(malformed), reply, JSON.stringify(malformed).slice(0, 80));
 });
 

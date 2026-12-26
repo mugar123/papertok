@@ -1116,7 +1116,8 @@ mod tests {
     #[test]
     fn a_reader_offer_relays_its_complete_markdown_input() {
         let (_scratch, directory) = project();
-        let input = json!({"kind":"rewrite", "title":"Clearer", "expectedRootFile":"main.tex", "markdown":"é\\\n".repeat(100_000)});
+        let input =
+            json!({"kind":"rewrite", "title":"Clearer", "markdown":"é\\\n".repeat(100_000)});
         let message = update(
             json!({"sessionUpdate":"tool_call", "toolCallId":"offer-1", "name":"papertok_reader/offer_reader_version", "rawInput":input}),
         );

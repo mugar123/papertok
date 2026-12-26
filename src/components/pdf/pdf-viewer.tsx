@@ -64,6 +64,7 @@ import { OutlineList, OutlineRail } from './full-text-outline.tsx';
 import { useOutline } from './use-outline.ts';
 import { ReadingDock } from './reading-dock.tsx';
 import ViewerLoading from './viewer-loading.tsx';
+import { EditedPdfBuild } from './edited-pdf-build.tsx';
 import { NewTabHint } from './new-tab-hint.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { useAuth } from '../../context/auth-context.tsx';
@@ -257,12 +258,16 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
   }, view === 'pdf', (target, current) => {
     const doc = target ?? originalFullText;
     return doc ? readerDocument.current?.prepare(doc, current) : undefined;
-  }, paper.arxivId, paper.title, () => getFullText(paper).then(({ doc }) => doc));
+  }, paper.title, () => {
+    // Stopping the only thing the PDF view had to show goes back to the text.
+    setViewByPointer(false);
+    setView('text');
+  });
+  const editedPdfPanel = useRef<HTMLDivElement>(null);
   // My version is shown once a build of it is loaded, with its text or, without Reader text, as its
   // PDF. While a newer revision loads, the version already being read stays.
   const editedShowing = edited.showing && Boolean(edited.kept);
   const editedPdfOnly = editedShowing && Boolean(edited.kept?.pdfOnly);
-  const editedHasPdf = editedShowing && edited.kept?.hasPdf !== false;
   // The build without Reader text whose notice has been said (edited-reader.tsx): once while this
   // Reader is open, not at every return from Original.
   const [pdfOnlySaid, setPdfOnlySaid] = useState<string | null>(null);
@@ -1879,7 +1884,6 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
                   doc={agentDocument}
                   latestBuildId={edited.latestBuildId}
                   sourceId={sourceId}
-                  originalDoc={loadedFullText ?? null}
                   showingEditedSource={editedShowing}
                   editedPdfOnly={editedPdfOnly}
                   readerAnnotations={readerAnnotations}
@@ -2031,7 +2035,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
                     ...(offerNotice.status === 'adding' ? addingProgress(offerNotice) : {}),
                     failure: offerNotice.failure?.code ?? (offerNotice.status === 'failed' ? 'other' : undefined),
                     restored: offerNotice.restored,
-                    onAdd: withPointer => agentSession.answerReaderOffer(offerNotice.replyId, 'reader', withPointer, { paper, doc: loadedFullText }),
+                    onAdd: withPointer => agentSession.answerReaderOffer(offerNotice.replyId, 'reader', withPointer),
                     onKeep: () => {
                       if (offerNotice.failure?.code === 'not_shown' && failedBuild === offerNotice.buildId) edited.dismissError();
                       agentSession.answerReaderOffer(offerNotice.replyId, 'chat');
@@ -2198,19 +2202,21 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
             )}
 
             {edited.kept && (edited.pdf.url || showsEditedPdf) && (
-              <div className="pdf-view-layer" data-pdf="edited" {...pdfSelectionEvents} hidden={!showsEditedPdf || shown !== 'paper'} inert={!showsEditedPdf || shown !== 'paper'}>
-                {edited.pdf.error ? (
+              <div className="pdf-view-layer" data-pdf="edited" ref={editedPdfPanel} role="group" aria-label="PDF of My version" tabIndex={-1} {...pdfSelectionEvents} hidden={!showsEditedPdf || shown !== 'paper'} inert={!showsEditedPdf || shown !== 'paper'}>
+                {edited.pdf.build ? (
+                  <EditedPdfBuild error={edited.pdf.build.error} panel={editedPdfPanel} onCancel={edited.cancelPdf} onRetry={edited.retryPdf} />
+                ) : edited.pdf.error ? (
                   <EmptyState title="Your version’s PDF could not be opened" role="status" style={{ margin: 'auto' }} actions={
                     <Button variant="outline" onClick={edited.retryPdf}>Try again</Button>
                   }>{edited.pdf.error}</EmptyState>
                 ) : edited.pdf.url ? (
-                  <Suspense fallback={<ViewerLoading label="Loading your version’s PDF..." />}>
+                  <Suspense fallback={<ViewerLoading label="Loading your version’s PDF…" />}>
                     <PdfPages key={edited.pdf.url} readerActions={readerActions} src={edited.pdf.url} title={`${paper.title}: My version`}
                       onUnavailable={edited.pdfUnavailable} onUndrawable={edited.pdfUnavailable} onPages={setEditedPages}
                       arrive={!parked && (editedPdfOnly ? versionMotion !== 'instant' : desktop && viewByPointer)}
                       paused={!showsEditedPdf || shown !== 'paper'} zoom={desktop ? pdfZoom : null} />
                   </Suspense>
-                ) : <ViewerLoading label={editedHasPdf ? 'Loading your version’s PDF...' : 'Preparing your version’s PDF…'} />}
+                ) : <ViewerLoading label="Loading your version’s PDF…" />}
               </div>
             )}
 

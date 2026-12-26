@@ -1,12 +1,12 @@
 import type { AgentPart, AgentReplyMessage, AgentToolPart } from '../../models/agent-thread.ts';
-import { AGENT_READER_OFFER_TOOL, AGENT_READER_PREPARE_TOOL, AGENT_READER_SERVER } from '../../models/agent-bridge.ts';
+import { AGENT_READER_OFFER_TOOL, AGENT_READER_SERVER } from '../../models/agent-bridge.ts';
 import type { AgentWrite } from '../../utils/agent-tools.ts';
-import { agentAnnotation, agentWrite, bareToolName, editorSourceWrite, replyBlocks, toolAnswer, toolGroupKind, toolSummary } from '../../utils/agent-tools.ts';
+import { agentAnnotation, agentWrite, bareToolName, editorSourceWrite, isSourceEdit, replyBlocks, toolAnswer, toolGroupKind, toolSummary } from '../../utils/agent-tools.ts';
 
 // A reply as the panel draws it: its words, and between them each stretch of work as one line with
 // what that work left behind. A list made and then filled by three calls is one outcome.
 
-export type TranslationBlock = Extract<ReturnType<typeof replyBlocks>[number], { type: 'translation' }>;
+export type TransformBlock = Extract<ReturnType<typeof replyBlocks>[number], { type: 'transform' }>;
 export interface WriteOutcome {
   kind: 'list' | 'feed';
   name: string;
@@ -18,6 +18,7 @@ export interface WriteOutcome {
   /** What Undo deleted, when it can be made again. */
   removed?: Record<string, unknown>;
 }
+/** `changes` is empty when the calls kept only the sizes of what they wrote. */
 export interface SourceEdit { path: string; added: number; removed: number; changes: { id: string; before: string[]; after: string[] }[] }
 export interface WorkRun {
   type: 'work';
@@ -26,7 +27,7 @@ export interface WorkRun {
   writes: WriteOutcome[];
   marks: AgentToolPart[];
   edits: SourceEdit[];
-  translation?: TranslationBlock;
+  transform?: TransformBlock;
   /** The reader is asked about a version this run prepared: its card belongs here. */
   offers: boolean;
 }
@@ -66,7 +67,7 @@ function addEdit(run: WorkRun, part: AgentToolPart) {
   if (!edit) run.edits.push(edit = { path: saved.path, added: 0, removed: 0, changes: [] });
   edit.added += after.length;
   edit.removed += before.length;
-  edit.changes.push({ id: part.id, before, after });
+  if (before.length || after.length) edit.changes.push({ id: part.id, before, after });
 }
 
 export function replyRuns(parts: AgentPart[], status: AgentReplyMessage['status']): Run[] {
@@ -80,7 +81,7 @@ export function replyRuns(parts: AgentPart[], status: AgentReplyMessage['status'
   };
   for (const block of replyBlocks(parts, status)) {
     if (block.type === 'text') runs.push({ type: 'text', key: `run-${runs.length}`, index: block.index, text: block.part.text });
-    else if (block.type === 'translation') work().translation = block;
+    else if (block.type === 'transform') work().transform = block;
     else for (const part of block.type === 'group' ? block.parts : [block.part]) {
       const run = work();
       run.parts.push(part);
@@ -107,10 +108,10 @@ export function stepWords(part: AgentToolPart): { now: string; done: string; abo
     case 'editor_open': return { now: 'Opening the source', done: 'Opened the source' };
     case 'editor_read_file': return { now: `Reading ${file(part)}`, done: `Read ${file(part)}` };
     case 'editor_write_file':
-    case 'editor_replace_text': return { now: `Editing ${file(part)}`, done: `Edited ${file(part)}` };
+    case 'editor_replace_text':
+    case 'editor_replace_lines': return { now: `Editing ${file(part)}`, done: `Edited ${file(part)}` };
     case 'editor_build': return { now: 'Building the PDF', done: 'Built the PDF' };
     case 'editor_show_in_reader': return { now: 'Showing it in the Reader', done: 'Showed it in the Reader' };
-    case AGENT_READER_PREPARE_TOOL: return { now: 'Preparing the change', done: 'Prepared the change' };
     case AGENT_READER_OFFER_TOOL: return { now: 'Preparing the version', done: 'Prepared the version' };
   }
   if (part.server === 'papertok') switch (tool) {
@@ -133,22 +134,21 @@ export function stepWords(part: AgentToolPart): { now: string; done: string; abo
 export const stepResult = (part: AgentToolPart) => /^\d+ papers?(?= · |$)/.exec(toolSummary(part))?.[0] ?? '';
 
 /** One line for the finished stretch: what was done, each thing once, in order. */
-export function workSummary({ parts, marks, translation }: WorkRun): string {
+export function workSummary({ parts, marks, transform }: WorkRun): string {
   const said: string[] = [];
-  const isEdit = (part: AgentToolPart) => ['editor_write_file', 'editor_replace_text'].includes(bareToolName(part.tool));
-  const edited = new Set(parts.filter(part => isEdit(part) && part.state !== 'failed').map(part => field(part.input, 'path')));
+  const edited = new Set(parts.filter(part => isSourceEdit(part) && part.state !== 'failed').map(part => field(part.input, 'path')));
   for (const part of parts) {
     if (part.state === 'failed') continue;
     const tool = bareToolName(part.tool);
     const words = marks.includes(part) ? 'highlighted the paper'
-      : isEdit(part) ? `edited ${plural(edited.size, 'file')}`
+      : isSourceEdit(part) ? `edited ${plural(edited.size, 'file')}`
         : ['editor_open', 'editor_read_file'].includes(tool) ? 'read the source'
           : tool === 'add_papers_to_list' || tool === AGENT_READER_OFFER_TOOL ? ''
             : stepWords(part).done;
     const phrase = words && words[0].toLowerCase() + words.slice(1);
     if (phrase && !said.includes(phrase)) said.push(phrase);
   }
-  if (translation?.state === 'done') said.unshift('translated the paper');
+  if (transform?.state === 'done') said.unshift(transform.language ? 'translated the paper' : 'rewrote the paper');
   const line = said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0] ?? 'worked';
   return line[0].toUpperCase() + line.slice(1);
 }

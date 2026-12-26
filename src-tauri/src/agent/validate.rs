@@ -18,7 +18,6 @@ pub(crate) const INVALID_MCP_TOKEN: &str = "agent/invalid-mcp-token";
 pub(crate) const INVALID_MODEL: &str = "agent/invalid-model";
 pub(crate) const INVALID_SESSION: &str = "agent/invalid-session-id";
 pub(crate) const INVALID_ANNOTATIONS: &str = "agent/invalid-annotations";
-pub(crate) const INVALID_PLAN: &str = "agent/invalid-plan";
 pub(crate) const INVALID_ANSWER: &str = "agent/invalid-annotation-answer";
 
 pub(crate) const NO_PROJECT_ID: &str = "none";
@@ -26,8 +25,6 @@ pub(crate) const NO_PROJECT_ID: &str = "none";
 const PROMPT_CHARS: usize = 32_000;
 const INSTRUCTIONS_CHARS: usize = 16_000;
 const PAPER_MARKDOWN_CHARS: usize = 1_000_000;
-// This snapshot stays in the editor and can be read one passage at a time.
-const READER_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const PAPER_KEY_CHARS: usize = 300;
 const PAPER_TITLE_CHARS: usize = 1_000;
 const TOKEN_CHARS: usize = 2_048;
@@ -162,9 +159,10 @@ pub(crate) fn turn_request(
             || paper.source_id.as_ref().is_some_and(|id| {
                 !request.editor || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit())
             })
-            || paper.reader_text.as_ref().is_some_and(|text| {
-                text.is_empty() || text.len() > READER_TEXT_BYTES || text.contains('\0')
-            })
+            || paper
+                .reader_source
+                .as_ref()
+                .is_some_and(|source| !request.editor || source.check().is_err())
             || paper
                 .arxiv_id
                 .as_ref()
@@ -196,22 +194,14 @@ pub(crate) fn turn_request(
             || !within(quote, 10_000)
             || request.editor
             || request.annotations
-            || request.continue_plan.is_some()
             || request.resume_session_id.is_some()
             || request.mcp.token.is_some()
             || !request.paper.as_ref().is_some_and(|paper| {
-                paper.full_text && paper.source_id.is_none() && paper.reader_text.is_none()
+                paper.full_text && paper.source_id.is_none() && paper.reader_source.is_none()
             })
         {
             return Err(INVALID_ANNOTATIONS);
         }
-    }
-    // Only an editor turn prepares passages, at most as many as a version can publish.
-    if request
-        .continue_plan
-        .is_some_and(|passages| !request.editor || !(1..=1024).contains(&passages))
-    {
-        return Err(INVALID_PLAN);
     }
     Ok(())
 }
@@ -436,13 +426,12 @@ mod tests {
         for (path, value) in [
             ("/annotations", json!(true)),
             ("/editor", json!(true)),
-            ("/continuePlan", json!(1)),
             ("/resumeSessionId", json!("earlier")),
             ("/mcp/token", json!("ptka1.abc-DEF_1.sig_2")),
             ("/paper", Value::Null),
             ("/paper/fullText", json!(false)),
             ("/paper/sourceId", json!("a".repeat(64))),
-            ("/paper/readerText", json!("another version")),
+            ("/paper/readerSource", reader_source()),
         ] {
             let rejected = rejection(|v| {
                 question(v);
@@ -475,27 +464,6 @@ mod tests {
             }),
             Some(INVALID_PAPER)
         );
-    }
-
-    #[test]
-    fn only_an_editor_turn_continues_a_plan_of_at_most_a_versions_passages() {
-        for (editor, passages, refused) in [
-            (true, 1, false),
-            (true, 1024, false),
-            (true, 0, true),
-            (true, 1025, true),
-            (false, 1, true),
-        ] {
-            assert_eq!(
-                rejection(|value| {
-                    value["editor"] = json!(editor);
-                    value["continuePlan"] = json!(passages);
-                }),
-                refused.then_some(INVALID_PLAN),
-                "{editor} {passages}"
-            );
-        }
-        assert_eq!(request(|_| {}).continue_plan, None);
     }
 
     #[test]
@@ -635,21 +603,87 @@ mod tests {
         );
     }
 
+    fn reader_source() -> Value {
+        json!({
+            "tex": "Text",
+            "assets": [{"path": "figure-1.png", "src": "data:image/png;base64,iVBORw0KGgo="}],
+            "figures": [{"path": "figure-4", "url": "https://arxiv.org/html/2401.12345v1/x1.png"}],
+            "expectedBase": {"original": null},
+        })
+    }
+
     #[test]
-    fn reader_text_has_its_own_utf8_byte_limit() {
-        let accepted = |text: String| {
+    fn the_readers_latex_is_bounded_and_only_for_an_editor_turn() {
+        let refused = |editor: bool, change: &dyn Fn(&mut Value)| {
+            let mut source = reader_source();
+            change(&mut source);
             rejection(|value| {
-                value["editor"] = json!(true);
-                value["paper"]["readerText"] = Value::String(text);
+                value["editor"] = json!(editor);
+                value["paper"]["readerSource"] = source;
             })
         };
-        assert_eq!(accepted("é".repeat(4 * 1024 * 1024)), None);
+        let accepted: [&dyn Fn(&mut Value); 4] = [
+            &|_| {},
+            &|source| source["tex"] = json!("é".repeat(4 * 1024 * 1024)),
+            &|source| source["expectedBase"] = json!({"saved": "a".repeat(64)}),
+            // A newer webview can say more than this version of the app reads.
+            &|source| source["later"] = json!(true),
+        ];
+        for change in accepted {
+            assert_eq!(refused(true, change), None);
+            assert_eq!(refused(false, change), Some(INVALID_PAPER));
+        }
+        let asset = |path: &str, src: String| json!([{"path": path, "src": src}]);
+        let png = |data: &str| format!("data:image/png;base64,{data}");
+        for (field, value) in [
+            ("tex", json!("")),
+            ("tex", json!("a\0b")),
+            ("tex", json!("é".repeat(4 * 1024 * 1024) + "x")),
+            ("assets", asset("../figure-2.png", png("AAAA"))),
+            ("assets", asset("figure-4.png", png("AAAA"))),
+            ("assets", asset("figure-2.jpg", png("AAAA"))),
+            (
+                "assets",
+                asset("figure-2.svg", "data:image/svg+xml;base64,AAAA".into()),
+            ),
+            (
+                "assets",
+                asset("figure-2.png", "https://example.com/x.png".into()),
+            ),
+            (
+                "assets",
+                asset("figure-2.png", png(&"A".repeat(23 * 1024 * 1024))),
+            ),
+            (
+                "figures",
+                json!([{"path": "figure-4.png", "url": "https://example.com/x"}]),
+            ),
+            (
+                "figures",
+                json!([{"path": "figure-4", "url": "file:///etc/passwd"}]),
+            ),
+            (
+                "figures",
+                json!([{"path": "figure-4", "url": format!("https://e.com/{}", "x".repeat(8192))}]),
+            ),
+            ("expectedBase", json!({"saved": "../x"})),
+        ] {
+            assert_eq!(
+                refused(true, &|source| source[field] = value.clone()),
+                Some(INVALID_PAPER),
+                "{field}"
+            );
+        }
+        let many: Vec<Value> = (1..=5000)
+            .map(|n| json!({"path": format!("figure-{n}"), "url": "https://example.com/x"}))
+            .collect();
         assert_eq!(
-            accepted("é".repeat(4 * 1024 * 1024) + "x"),
+            refused(true, &|source| {
+                source["assets"] = json!([]);
+                source["figures"] = json!(many);
+            }),
             Some(INVALID_PAPER)
         );
-        assert_eq!(accepted(String::new()), Some(INVALID_PAPER));
-        assert_eq!(accepted("text\0more".into()), Some(INVALID_PAPER));
     }
 
     #[test]

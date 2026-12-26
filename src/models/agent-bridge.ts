@@ -10,7 +10,7 @@
  * together.
  */
 
-import type { EditorReaderAnnotationPlacement } from './latex-editor.ts';
+import type { EditorReaderAnnotationPlacement, EditorReaderSource } from './latex-editor.ts';
 
 /** A transient choice of source range. Only a confirmed Reader note supplies the remaining fields. */
 export type AgentNoteLocation = Omit<EditorReaderAnnotationPlacement, 'id' | 'expectedAnnotationsRevision'>;
@@ -87,10 +87,18 @@ export interface AgentPaperContext {
   fullText: boolean;
   /** The text as Markdown, with its section headings. */
   markdown: string;
-  /** Canonical unit-addressed Reader full text (`papertok-reader-text`), when the Reader has structured text. */
-  readerText?: string;
+  /**
+   * The LaTeX generated from the complete text of a paper shown as Original, which Rust stages when
+   * the agent opens the paper and it has no source of its own, or one the Reader cannot show as text.
+   */
+  readerSource?: AgentReaderSource;
   /** The local LaTeX project shown by Editor for this saved Reader build. */
   sourceId?: string;
+}
+
+/** `expectedBase` is the saved version the new one would replace. */
+export interface AgentReaderSource extends EditorReaderSource {
+  expectedBase: { saved: string } | { original: string | null };
 }
 
 /** PaperTok's MCP server for this turn. Rust accepts only PaperTok's own API origin. */
@@ -120,28 +128,21 @@ export interface AgentTurnRequest {
   annotations?: boolean;
   /** A passage question may request a location suggestion, with no permission to edit. */
   noteQuote?: string;
-  /** Bounded tools to edit this paper's local LaTeX project. */
+  /** Bounded tools to edit a private copy of this paper's LaTeX, which reaches the Reader only when the reader accepts it. */
   editor?: boolean;
-  /**
-   * With `editor`: the turn continues the version the chat's earlier answers left unfinished,
-   * which holds this many prepared passages (utils/reader-version.ts, `unfinishedPlan`). The Mac
-   * app keeps those passages for it, and refuses to prepare on top of them if it counts otherwise.
-   */
-  continuePlan?: number;
 }
 
 /** The reader's tools (src-tauri/src/agent/annotations.rs, SERVER). */
 export const AGENT_READER_SERVER = 'papertok_reader';
 export type AgentAnnotationTool = 'highlight_passage' | 'add_note';
 /**
- * Marks the text the agent wrote just before the call as a version of the open paper that the
- * reader may add to the Reader (annotations.rs, OFFER_TOOL). The call changes nothing: the panel
- * asks once the answer has ended (utils/reader-version.ts).
+ * Offers the staged source as a version of the open paper that the reader may add to the Reader.
+ * The call changes nothing: the panel asks once the answer has ended (utils/reader-version.ts).
  */
 export const AGENT_READER_OFFER_TOOL = 'offer_reader_version';
-export const AGENT_READER_PREPARE_TOOL = 'prepare_reader_edit';
-export const AGENT_READER_TRANSLATE_TOOL = 'translate_paper';
-export const AGENT_READER_TRANSLATION_STATUS_TOOL = 'translation_status';
+/** Rewrites the whole staged paper in parts; the second reports how many are done. */
+export const AGENT_READER_TRANSFORM_TOOL = 'transform_paper';
+export const AGENT_READER_TRANSFORM_STATUS_TOOL = 'transform_status';
 
 /** What the agent asked of the reader's tools: a passage of the open paper, by its words. */
 export interface AgentAnnotationRequest {

@@ -208,10 +208,24 @@ function localFigure(src: string) {
   return null;
 }
 
+/** The Mac app refuses the whole source when one address is longer (src-tauri/src/editor/reader-source.rs, URL_BYTES). */
+const FIGURE_URL_MAX_BYTES = 8 * 1024;
+
+/** The address of an image on the web, or '' for one the Mac app would not download. */
+function figureUrl(src: string) {
+  const url = safeExternalUrl(src);
+  // A parsed address is ASCII, so its length is its size in bytes.
+  return url.length <= FIGURE_URL_MAX_BYTES ? url : '';
+}
+
 /** A local LaTeX project for a saved Reader version. The print path uses the original
- * document when pdfLaTeX cannot reproduce a formula, image or character. */
-export function readerSource(doc: FullText, title: string) {
+ * document when pdfLaTeX cannot reproduce a formula, image or character. With `remoteFigures`,
+ * an image on the web is included as `figure-N`, without an extension, and listed in `figures`
+ * for the Mac app to download. `missingFormula`: a formula has no LaTeX here, so a version made
+ * from `tex` would lose it. */
+export function readerSource(doc: FullText, title: string, { remoteFigures = false } = {}) {
   const assets: { path: string; src: string }[] = [];
+  const figures: { path: string; url: string }[] = [];
   const originals: string[] = [];
   let needsPrint = doc.conversionErrors > 0 || Boolean(doc.readingIssues?.length);
   let multirow = false;
@@ -224,15 +238,23 @@ export function readerSource(doc: FullText, title: string) {
   }
 
   function attachImage(src: string, inline: boolean, alt?: string) {
+    const name = `figure-${assets.length + figures.length + 1}`;
+    if (assets.length + figures.length >= 4999) return null;
+    const include = (command: string, path: string) =>
+      `\\${command}[${inline ? 'height=1.5em' : 'width=\\linewidth,height=0.7\\textheight,keepaspectratio'}${alt ? `,alt={${text(alt)}}` : ''}]{${path}}`;
+    if (remoteFigures && /^https?:/.test(src)) {
+      const url = figureUrl(src);
+      if (!url) return null;
+      figures.push({ path: name, url });
+      return include('includegraphics', name);
+    }
     const file = localFigure(src);
-    if (!file || assets.length >= 4999 || figureBytes + file.size > 32 * 1024 * 1024) return null;
+    if (!file || figureBytes + file.size > 32 * 1024 * 1024) return null;
     const { extension } = file;
     figureBytes += file.size;
-    const path = `figure-${assets.length + 1}.${extension}`;
+    const path = `${name}.${extension}`;
     assets.push({ path, src });
-    const dimensions = inline ? 'height=1.5em' : 'width=\\linewidth,height=0.7\\textheight,keepaspectratio';
-    const command = extension === 'pdf' ? 'ReaderPDF' : 'includegraphics';
-    return `\\${command}[${dimensions}${alt ? `,alt={${text(alt)}}` : ''}]{${path}}`;
+    return include(extension === 'pdf' ? 'ReaderPDF' : 'includegraphics', path);
   }
 
   function unresolvedFormula(description: string) {
@@ -245,7 +267,7 @@ export function readerSource(doc: FullText, title: string) {
     if (picture) return picture;
     const description = alt || (inline ? 'Formula image' : 'Figure');
     const missing = inline ? unresolvedFormula : unavailable;
-    return missing(src.startsWith('https:') && safeExternalUrl(src) ? `${description} (${src})` : `${description} unavailable in LaTeX`);
+    return missing(src.startsWith('https:') && figureUrl(src) ? `${description} (${src})` : `${description} unavailable in LaTeX`);
   }
 
   function formula(value: Formula, display = false, tag?: string) {
@@ -415,5 +437,5 @@ export function readerSource(doc: FullText, title: string) {
   ].join('\n');
   // Keep the original characters editable even when this font encoding cannot print them.
   if (/[^\x20-\x7e\nÀ-ĥĨ-ķĹ-ľŁ-ňŊ-ťŨ-ž–—‘’“”…†‡§¶£€¡¿]/u.test(tex)) needsPrint = true;
-  return { tex, assets, needsPrint };
+  return { tex, assets, figures, needsPrint, missingFormula };
 }

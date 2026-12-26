@@ -94,7 +94,8 @@
 /* Source edits */
 .ag-files { grid-column: 1 / -1; display: grid; margin: 8px -12px -11px; }
 .ag-files > li { padding-inline: 12px; border-top: var(--seam); }
-.ag-file { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 11px; align-items: center; gap: 10px; width: 100%; min-height: 34px; font: var(--caption); color: var(--text-primary); text-align: start; cursor: pointer; }
+.ag-file { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 11px; align-items: center; gap: 10px; width: 100%; min-height: 34px; font: var(--caption); color: var(--text-primary); text-align: start; }
+button.ag-file { cursor: pointer; }
 .ag-file > svg { color: var(--text-secondary); }
 .ag-file > svg:last-child { transition: rotate 160ms var(--ease-out); }
 /* The file row spans its frame, so its ring sits on the frame's inside edge. */

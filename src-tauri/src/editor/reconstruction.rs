@@ -9,7 +9,7 @@ use std::{
 
 const MARKDOWN_LIMIT: usize = 1024 * 1024;
 const FIGURE_LIMIT: usize = 8 * 1024 * 1024;
-const TOTAL_FIGURE_LIMIT: usize = 64 * 1024 * 1024;
+pub(super) const TOTAL_FIGURE_LIMIT: usize = 64 * 1024 * 1024;
 const NOTICE: &str = "This is a reconstruction from the full text loaded in PaperTok, not the authors' original LaTeX. Review the text, equations, references and figures against the paper before using it.";
 const PROTECTED: [&str; 3] = [
     "reconstruction.json",
@@ -108,6 +108,30 @@ impl Source {
             }
         }
         Err("Reconstruction requires the full paper from the arXiv or Europe PMC reader.".into())
+    }
+    /// The paper an image address belongs to, for a figure that arrives without its paper's
+    /// address: the hosts and paths stay the ones `image` accepts.
+    fn of_image(value: &str) -> Result<Self> {
+        let url = https_url(value)?;
+        if arxiv_host(&url) {
+            let mut parts = url.path().strip_prefix("/html/").unwrap_or("").split('/');
+            let first = parts.next().unwrap_or("");
+            let old_style = format!("{first}/{}", parts.next().unwrap_or(""));
+            for id in [first, &old_style] {
+                if source::valid_arxiv_id(id) {
+                    return Ok(Self::Arxiv(id.into()));
+                }
+            }
+        }
+        match url.host_str() {
+            Some("cdn.ncbi.nlm.nih.gov") => Ok(Self::EuropePmc("PMC".into())),
+            Some("europepmc.org") => url
+                .query_pairs()
+                .find(|(name, _)| name == "pprId")
+                .map(|(_, id)| Self::EuropePmc(id.into_owned()))
+                .ok_or_else(|| "The image URL does not name its paper.".into()),
+            _ => Err("The image URL does not belong to a supported paper source.".into()),
+        }
     }
     fn image(&self, value: &str) -> Result<Url> {
         let url = https_url(value)?;
@@ -257,6 +281,54 @@ fn public_address(address: IpAddr) -> bool {
         }
     }
 }
+/// Why an image could not be downloaded.
+#[derive(Debug, PartialEq)]
+pub(super) enum FigureError {
+    /// The image's server answered that it cannot give it now.
+    Retry(String),
+    /// The network gave no complete answer, which says nothing about the image.
+    Unanswered(String),
+    /// The image itself is refused or is not there.
+    Refused(String),
+    /// What asked for the image ended, which says nothing about the image.
+    Stopped(String),
+}
+impl From<String> for FigureError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+impl From<&str> for FigureError {
+    fn from(message: &str) -> Self {
+        Self::Refused(message.into())
+    }
+}
+impl From<FigureError> for String {
+    fn from(error: FigureError) -> Self {
+        match error {
+            FigureError::Retry(message)
+            | FigureError::Unanswered(message)
+            | FigureError::Refused(message)
+            | FigureError::Stopped(message) => message,
+        }
+    }
+}
+type Fetched<T> = std::result::Result<T, FigureError>;
+/// A figure's extension and bytes, for LaTeX to include.
+pub(super) type LatexFigure = Fetched<(&'static str, Vec<u8>)>;
+
+fn unanswered(message: &str) -> FigureError {
+    FigureError::Unanswered(message.into())
+}
+fn refused_status(status: reqwest::StatusCode) -> FigureError {
+    let message = format!("The image server returned HTTP {}.", status.as_u16());
+    // Request Timeout, Too Early and Too Many Requests are about the moment, not the image.
+    if status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429) {
+        FigureError::Retry(message)
+    } else {
+        FigureError::Refused(message)
+    }
+}
 struct Fetcher {
     clients: HashMap<String, Client>,
     deadline: Instant,
@@ -270,12 +342,12 @@ impl Fetcher {
             received: 0,
         }
     }
-    fn remaining(&self) -> Result<Duration> {
+    fn remaining(&self) -> Fetched<Duration> {
         self.deadline
             .checked_duration_since(Instant::now())
-            .ok_or_else(|| "The 30-second image download limit was reached.".into())
+            .ok_or_else(|| unanswered("The 30-second image download limit was reached."))
     }
-    fn client(&mut self, url: &Url) -> Result<Client> {
+    fn client(&mut self, url: &Url) -> Fetched<Client> {
         let remaining = self.remaining()?;
         let host = url
             .host_str()
@@ -295,14 +367,17 @@ impl Fetcher {
         });
         let addresses = receive
             .recv_timeout(remaining.min(Duration::from_secs(5)))
-            .map_err(|_| "The image host could not be resolved before the deadline.")?
-            .map_err(|_| "The image host could not be resolved.")?;
+            .map_err(|_| unanswered("The image host could not be resolved before the deadline."))?
+            .map_err(|_| unanswered("The image host could not be resolved."))?;
         if addresses.is_empty()
             || addresses
                 .iter()
                 .any(|address| !public_address(address.ip()))
         {
-            return Err("The image host did not resolve to a public address.".into());
+            // Only the papers' own hosts are resolved, so this network answers for them.
+            return Err(unanswered(
+                "The image host did not resolve to a public address.",
+            ));
         }
         let client = Client::builder()
             .no_proxy()
@@ -320,7 +395,8 @@ impl Fetcher {
         source: &Source,
         value: &str,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<Vec<u8>> {
+    ) -> Fetched<Vec<u8>> {
+        let check = || check().map_err(FigureError::Stopped);
         if self.received >= TOTAL_FIGURE_LIMIT {
             return Err("The 64 MB total image download limit was reached.".into());
         }
@@ -332,7 +408,9 @@ impl Fetcher {
                 .get(url.clone())
                 .timeout(self.remaining()?)
                 .send()
-                .map_err(|_| "The image could not be downloaded before the deadline.")?;
+                .map_err(|_| {
+                    unanswered("The image could not be downloaded before the deadline.")
+                })?;
             check()?;
             if response.status().is_redirection() {
                 if redirect == 3 {
@@ -351,10 +429,7 @@ impl Fetcher {
                 continue;
             }
             if !response.status().is_success() {
-                return Err(format!(
-                    "The image server returned HTTP {}.",
-                    response.status().as_u16()
-                ));
+                return Err(refused_status(response.status()));
             }
             let capacity = FIGURE_LIMIT.min(TOTAL_FIGURE_LIMIT.saturating_sub(self.received));
             if capacity == 0
@@ -373,7 +448,7 @@ impl Fetcher {
                 self.remaining()?;
                 let count = response
                     .read(&mut buffer)
-                    .map_err(|_| "The image download was interrupted.")?;
+                    .map_err(|_| unanswered("The image download was interrupted."))?;
                 if count == 0 {
                     break;
                 }
@@ -436,6 +511,25 @@ fn reader_image_data(bytes: &[u8]) -> Result<String> {
         "data:image/{mime};base64,{}",
         STANDARD.encode(bytes)
     ))
+}
+
+/// Downloads the figures of one document, all within `Fetcher`'s limits. Each answers its bytes
+/// and extension; an image LaTeX cannot include is refused.
+pub(super) fn latex_figures<'a>(
+    check: &'a dyn Fn() -> Result<()>,
+) -> impl FnMut(&str) -> LatexFigure + 'a {
+    let mut fetcher = Fetcher::new();
+    move |url| {
+        let bytes = fetcher.fetch(&Source::of_image(url)?, url, check)?;
+        Ok(latex_figure(bytes)?)
+    }
+}
+
+fn latex_figure(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>)> {
+    match image_format(&bytes)? {
+        (extension, true) => Ok((extension, bytes)),
+        (extension, false) => Err(format!("LaTeX cannot include a {extension} image.")),
+    }
 }
 
 // ar5iv sometimes omits the version. An unversioned record identifies the
@@ -591,10 +685,15 @@ fn absent(destination: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn is_reconstruction(root: &Path) -> bool {
+    root.join(".research/papertok-reconstruction").exists()
+}
+/// Whether `path` is original material in a reconstructed project.
+pub(super) fn is_material(path: &str) -> bool {
+    PROTECTED.contains(&path) || path.starts_with("figures/")
+}
 pub(super) fn require_editable(root: &Path, path: &str) -> Result<()> {
-    if root.join(".research/papertok-reconstruction").exists()
-        && (PROTECTED.contains(&path) || path.starts_with("figures/"))
-    {
+    if is_reconstruction(root) && is_material(path) {
         return Err(
             "This file preserves the reconstruction's original source. Edit main.tex instead."
                 .into(),
@@ -775,7 +874,7 @@ pub(super) fn prepare(
     let staged = source::Staging::new(destination.parent().ok_or("Missing account folder")?)?;
     let mut fetcher = Fetcher::new();
     let figures = save_figures(staged.path(), &input.figures, |url| {
-        fetcher.fetch(&source, url, &|| lease.check())
+        Ok(fetcher.fetch(&source, url, &|| lease.check())?)
     })?;
     lease.check()?;
     write_material(staged.path(), &input, &figures)?;
@@ -871,6 +970,70 @@ mod tests {
         assert!(unversioned
             .image("https://ar5iv.org/html/hep-th/9901001v3/f.png")
             .is_ok());
+    }
+    #[test]
+    fn a_figure_without_its_paper_still_stays_on_the_paper_hosts() {
+        for url in [
+            "https://arxiv.org/html/2312.00752v2/x1.png",
+            "https://ar5iv.labs.arxiv.org/html/hep-th/9901001v3/f.png",
+            "https://cdn.ncbi.nlm.nih.gov/pmc/blobs/123/abc/figure.jpg",
+            "https://europepmc.org/api/fulltextRepo?pprId=PPR5678&type=FILE&fileName=fig1.jpg&mimeType=image/jpeg",
+        ] {
+            let source = Source::of_image(url).unwrap();
+            assert!(source.image(url).is_ok(), "{url}");
+        }
+        for url in [
+            "https://example.com/figure.png",
+            "https://127.0.0.1/image.png",
+            "http://arxiv.org/html/2312.00752v2/x1.png",
+            "https://arxiv.org/html/not-a-paper/x1.png",
+            "https://arxiv.org/pdf/2312.00752v2",
+            "https://cdn.ncbi.nlm.nih.gov/other/figure.jpg",
+            "https://europepmc.org/api/fulltextRepo?type=FILE",
+            "file:///etc/passwd",
+        ] {
+            let accepted = Source::of_image(url).and_then(|source| source.image(url));
+            assert!(accepted.is_err(), "{url}");
+        }
+        assert_eq!(latex_figure(b"%PDF-1.7".to_vec()).unwrap().0, "pdf");
+        for bytes in [&b"GIF89a"[..], b"<svg></svg>", b"<html></html>"] {
+            assert!(latex_figure(bytes.to_vec()).is_err());
+        }
+    }
+    #[test]
+    fn only_a_failure_of_the_moment_can_be_tried_again() {
+        let image = "https://arxiv.org/html/2312.00752v2/x1.png";
+        let source = Source::of_image(image).unwrap();
+        let signed_in = || Ok(());
+        // Without time left, nothing is resolved nor downloaded.
+        let mut late = Fetcher::new();
+        late.deadline = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let is_retry = |error| matches!(error, FigureError::Retry(_));
+        assert!(matches!(
+            late.fetch(&source, image, &signed_in),
+            Err(FigureError::Unanswered(_))
+        ));
+        let signed_out = || Err("Signed out".into());
+        assert_eq!(
+            Fetcher::new().fetch(&source, image, &signed_out),
+            Err(FigureError::Stopped("Signed out".into()))
+        );
+        let elsewhere = "https://example.com/x1.png";
+        let refused = Fetcher::new().fetch(&source, elsewhere, &signed_in);
+        assert!(!is_retry(refused.unwrap_err()));
+        for (status, expected) in [
+            (404, false),
+            (403, false),
+            (410, false),
+            (408, true),
+            (429, true),
+            (500, true),
+            (503, true),
+        ] {
+            let status = reqwest::StatusCode::from_u16(status).unwrap();
+            assert_eq!(is_retry(refused_status(status)), expected, "{status}");
+        }
     }
     #[test]
     fn europe_pmc_limits_images_to_its_article_provider() {

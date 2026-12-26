@@ -146,37 +146,45 @@ pub(crate) async fn editor_build(
 ) -> Result<ProjectBuild> {
     run(move || build_project(&app, &uid, &paper_key, root_file.as_deref())).await
 }
-pub(crate) async fn editor_publish_reader_version(
+pub(crate) async fn editor_publish_reader_staged(
     app: AppHandle,
     uid: String,
     paper_key: String,
-    request: reader_publication::ProjectRequest,
+    request: reader_publication::StagedRequest,
 ) -> std::result::Result<reader_publication::ReaderPublication, reader_publication::PublicationError>
 {
     let lease = session(&uid)?;
     run(move || {
-        Ok(reader_publication::publish(
+        Ok(reader_publication::publish_staged(
             &app, &lease, &paper_key, request,
         ))
     })
     .await
     .map_err(reader_publication::PublicationError::from)?
 }
-pub(crate) async fn editor_publish_reader_native(
+pub(crate) async fn editor_discard_reader_staged(
     app: AppHandle,
     uid: String,
     paper_key: String,
-    request: reader_publication::NativeRequest,
-) -> std::result::Result<reader_publication::ReaderPublication, reader_publication::PublicationError>
-{
+    staging_id: String,
+) -> Result<()> {
+    let lease = session(&uid)?;
+    run(move || reader_staging::discard(&app, &lease, &paper_key, &staging_id)).await
+}
+pub(crate) async fn editor_build_reader_pdf(
+    app: AppHandle,
+    uid: String,
+    paper_key: String,
+    build_id: String,
+    request_id: String,
+) -> Result<reader_source::PdfBuild> {
     let lease = session(&uid)?;
     run(move || {
-        Ok(reader_publication::publish_native(
-            &app, &lease, &paper_key, request,
-        ))
+        let built = reader_source::build_pdf(&app, &lease, &paper_key, &build_id, &request_id)?;
+        paper_folder::refresh(&app, &lease, &paper_key);
+        Ok(built)
     })
     .await
-    .map_err(reader_publication::PublicationError::from)?
 }
 pub(crate) async fn editor_prepare_reader_source(
     app: AppHandle,
@@ -193,35 +201,10 @@ pub(crate) async fn editor_build_reader_source(
     uid: String,
     paper_key: String,
     build_id: String,
-    background: bool,
 ) -> Result<Option<Build>> {
     let lease = session(&uid)?;
     run(move || {
-        let built = reader_source::build(&app, &lease, &paper_key, &build_id, background)?;
-        paper_folder::refresh(&app, &lease, &paper_key);
-        Ok(built)
-    })
-    .await
-}
-pub(crate) async fn editor_reader_template(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    arxiv_id: String,
-) -> Result<Option<reader_template::Template>> {
-    let lease = session(&uid)?;
-    run(move || reader_template::original(&app, &lease, &paper_key, &arxiv_id)).await
-}
-pub(crate) async fn editor_build_reader_template(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    build_id: String,
-    files: Vec<reader_template::TemplateFile>,
-) -> Result<Option<Build>> {
-    let lease = session(&uid)?;
-    run(move || {
-        let built = reader_template::build(&app, &lease, &paper_key, &build_id, files)?;
+        let built = reader_source::build(&app, &lease, &paper_key, &build_id)?;
         paper_folder::refresh(&app, &lease, &paper_key);
         Ok(built)
     })
@@ -309,82 +292,6 @@ pub(crate) async fn editor_reader_document(
     })
     .await
 }
-pub(crate) async fn editor_reader_preamble_macros(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    root_file: Option<String>,
-) -> Result<Option<preamble_macros::Preamble>> {
-    let lease = session(&uid)?;
-    run(move || {
-        let _guard = lease.lock()?;
-        let result =
-            preamble_macros::extract(&root_path(&app, &uid, &paper_key)?, root_file.as_deref())?;
-        lease.check()?;
-        Ok(result)
-    })
-    .await
-}
-pub(crate) async fn editor_reader_version_units(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    root_file: Option<String>,
-    edits: Vec<PlannedReplacement>,
-) -> Result<Option<reader_version_units::VersionUnits>> {
-    let lease = session(&uid)?;
-    run(move || {
-        let _guard = lease.lock()?;
-        let result = reader_version_units::extract(
-            &root_path(&app, &uid, &paper_key)?,
-            root_file.as_deref(),
-            &edits,
-        )?;
-        lease.check()?;
-        Ok(result)
-    })
-    .await
-}
-pub(crate) async fn editor_reader_original_units(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    root_file: Option<String>,
-) -> Result<Option<reader_version_units::OriginalUnits>> {
-    let lease = session(&uid)?;
-    run(move || {
-        let _guard = lease.lock()?;
-        let result = reader_version_units::original(
-            &root_path(&app, &uid, &paper_key)?,
-            root_file.as_deref(),
-        )?;
-        lease.check()?;
-        Ok(result)
-    })
-    .await
-}
-pub(crate) async fn editor_reader_attach_passages(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    build_id: String,
-    source_revision: String,
-    passages: serde_json::Value,
-) -> std::result::Result<ReaderBuild, reader_publication::PublicationError> {
-    let lease = session(&uid)?;
-    run(move || {
-        let _guard = lease.lock()?;
-        Ok(reader_publication::attach(
-            &root_path(&app, &uid, &paper_key)?,
-            &lease,
-            &build_id,
-            &source_revision,
-            passages,
-        ))
-    })
-    .await
-    .map_err(reader_publication::PublicationError::from)?
-}
 pub(crate) async fn editor_detect_languages(
     app: AppHandle,
     uid: String,
@@ -452,17 +359,6 @@ pub(crate) async fn editor_reader_latest(
         Ok(result)
     })
     .await
-}
-/// The paper's preflight verdict. `cached_only` reads the remembered one and never starts a check:
-/// null when nothing is remembered for the current source.
-pub(crate) async fn editor_reader_preflight(
-    app: AppHandle,
-    uid: String,
-    paper_key: String,
-    cached_only: bool,
-) -> Result<Option<reader_preflight::Preflight>> {
-    let lease = session(&uid)?;
-    run(move || reader_preflight::verdict(&app, &lease, &paper_key, cached_only)).await
 }
 pub(crate) async fn editor_reader_original(
     app: AppHandle,

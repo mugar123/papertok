@@ -74,16 +74,15 @@ export interface AgentUserMessage {
  * record the chat asks again from, marks the history with and tells the agent on its next turn.
  * `asking` until the reader answers; `adding` once Add to Reader is pressed, `added` once the Reader
  * shows the build, `undone` after a successful Undo, `kept` in the chat (with why, when it had been refused), `withdrawn` by another
- * prompt in the chat, `failed` with why and, when LaTeX said something, what. `paperKey` and
- * `arxivId`: the paper the prompt was sent beside, whose source the version goes into, and the id
- * its source can be fetched by. `pdfOnly`: the build it records has no Reader text and is shown as its PDF.
+ * prompt in the chat, `failed` with why and, when LaTeX said something, what. `paperKey`: the paper
+ * the prompt was sent beside, whose source the version goes into. `pdfOnly`: the build it records
+ * has no Reader text and is shown as its PDF.
  * `unplacedHighlights`: how many of the reader's highlights that build left out for want of a place in
  * the source, present only above zero.
  */
 export interface ReaderOutcome {
   state: 'asking' | 'adding' | 'added' | 'undone' | 'kept' | 'withdrawn' | 'failed';
   paperKey: string;
-  arxivId?: string;
   code?: EditorPublicationCode;
   detail?: string;
   buildId?: string;
@@ -104,8 +103,6 @@ export interface AgentReplyMessage {
   /** The turn ran with PaperTok's public tools only: the account could not be reached. */
   accountActions?: 'unavailable';
   readerOutcome?: ReaderOutcome;
-  /** Which document the agent read. A null build identifies the published Original. */
-  readerBase?: { buildId: string | null; title: string; latestBuildId?: string };
   /** The paper the answer was asked beside: a version it prepared belongs to that paper. */
   paperKey?: string;
   /** The project the source tools could edit. Null means Original. Older replies may lack this record. */
@@ -127,10 +124,10 @@ const OUTCOME_STATES: readonly ReaderOutcome['state'][] = ['asking', 'adding', '
 const TITLE_LENGTH = 60;
 /** What a stored outcome keeps of what LaTeX said, in characters. */
 export const READER_OUTCOME_DETAIL_CHARS = 2000;
-/** The bridge refuses a longer paper key (src-tauri/src/agent/store.rs, PAPER_KEY_CHARS) or arXiv id (validate.rs). */
+/** The bridge refuses a longer paper key (src-tauri/src/agent/store.rs, PAPER_KEY_CHARS). */
 const PAPER_KEY_CHARS = 300;
-const ARXIV_ID_CHARS = 256;
 const BUILD_ID_CHARS = 128;
+const OUTCOME_CODE_CHARS = 64;
 
 /** A reply whose turn is about to start, beside the paper `paperKey` names when there is one. */
 export function startReply(id: string, agent: AgentId, at: string, paperKey?: string): AgentReplyMessage {
@@ -241,15 +238,17 @@ function readPart(value: unknown): AgentPart | null {
 
 const boundedText = (value: unknown, chars: number): value is string => typeof value === 'string' && value.length > 0 && Array.from(value).length <= chars;
 
-/** A stored outcome, whole or not at all: a state, reason or field this app cannot read is no record. */
+/**
+ * A stored outcome, whole or not at all: a state or field this app cannot read is no record. A
+ * reason another version of PaperTok gave and this one does not know is read as `other`.
+ */
 function readOutcome(value: unknown): ReaderOutcome | null {
   if (!isRecord(value)) return null;
   const state = OUTCOME_STATES.find(candidate => candidate === value.state);
-  const { paperKey, arxivId, code, detail, buildId, pdfOnly, pdfOnlyPassages, unplacedHighlights } = value;
+  const { paperKey, code, detail, buildId, pdfOnly, pdfOnlyPassages, unplacedHighlights } = value;
   if (!state
     || !boundedText(paperKey, PAPER_KEY_CHARS)
-    || (arxivId !== undefined && (!boundedText(arxivId, ARXIV_ID_CHARS) || arxivId.includes('\0')))
-    || (code !== undefined && !isEditorPublicationCode(code))
+    || (code !== undefined && !boundedText(code, OUTCOME_CODE_CHARS))
     || (code === undefined && state === 'failed')
     || (detail !== undefined && !boundedText(detail, READER_OUTCOME_DETAIL_CHARS))
     || (buildId !== undefined && !boundedText(buildId, BUILD_ID_CHARS))
@@ -259,8 +258,7 @@ function readOutcome(value: unknown): ReaderOutcome | null {
   return {
     state,
     paperKey,
-    ...(arxivId !== undefined ? { arxivId } : {}),
-    ...(code !== undefined ? { code } : {}),
+    ...(code !== undefined ? { code: isEditorPublicationCode(code) ? code : 'other' } : {}),
     ...(detail !== undefined ? { detail } : {}),
     ...(buildId !== undefined ? { buildId } : {}),
     ...(pdfOnly === true ? { pdfOnly } : {}),
@@ -330,13 +328,6 @@ function readMessage(value: unknown): AgentMessage | null {
   if (boundedText(value.paperKey, PAPER_KEY_CHARS)) reply.paperKey = value.paperKey;
   if (value.sourceId === null || (typeof value.sourceId === 'string' && /^[a-f0-9]{64}$/.test(value.sourceId))) reply.sourceId = value.sourceId;
   if (value.sourceWriteAttempted === true) reply.sourceWriteAttempted = true;
-  if (value.readerBase !== undefined) {
-    const base = value.readerBase;
-    if (!isRecord(base) || (base.buildId !== null && (typeof base.buildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.buildId)))
-      || (base.latestBuildId !== undefined && (base.buildId !== null || typeof base.latestBuildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.latestBuildId)))
-      || typeof base.title !== 'string' || Array.from(base.title).length > 1_000 || base.title.includes('\0')) return reply;
-    reply.readerBase = { buildId: base.buildId, title: base.title, ...(base.latestBuildId && { latestBuildId: base.latestBuildId }) };
-  }
   const outcome = readOutcome(value.readerOutcome);
   if (outcome) reply.readerOutcome = outcome;
   return reply;

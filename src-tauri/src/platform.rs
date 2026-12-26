@@ -80,6 +80,21 @@ pub(crate) fn open_resolved(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// `open_resolved` for a path whose folders another program can change too: macOS refuses a
+/// link at any step of it. `path` must be canonical when the program starts.
+pub(crate) fn open_unlinked(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    open_resolved(path)
+}
+
 /// `path` without links. Windows' own answer starts with `\\?\`, which `cmd.exe` refuses as a
 /// working folder and TeX and the agents do not read; a drive path means the same without it.
 pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {

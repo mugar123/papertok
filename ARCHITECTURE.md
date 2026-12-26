@@ -25,9 +25,9 @@ flowchart TD
     Corpus[("D1 · paper corpus")]
     Egress["Deno · Scopus egress"]
     Scopus["Elsevier Scopus"]
-    EditorFiles[("Mac · Reader versions, source projects and index")]
+    EditorFiles[("Mac · Reader versions, source projects, staged versions and index")]
     EditorDrafts[("Chromium · account-scoped drafts")]
-    TeX["Local PDFLaTeX"]
+    TeX["Local TeX engines"]
     ArxivSource["arXiv · original source"]
     Overleaf["Overleaf · projects and collaborators"]
 
@@ -391,8 +391,8 @@ file is known to be written, so a save that fails does not lose it: the reader
 opens it from the history and its next save writes it.
 
 The native turn runner keeps a ten-minute total limit for ordinary answers. A turn
-with editor permission enters a longer window only after a scoped source-write,
-prepared-edit or build tool starts. Nonempty assistant text, started tools and
+with editor permission enters a longer window only after a tool that edits, transforms
+or builds the staged version starts. Nonempty assistant text, started tools and
 successful tool completions reset its ten-minute idle deadline, capped at one hour
 from the turn's start. Claude Code also streams the input of a tool call while the
 agent writes it, which for a long passage takes minutes before the call starts: the
@@ -405,9 +405,10 @@ window does not raise the editor's 300-call cap or provider usage limits; no req
 replayed automatically.
 
 Failed chats retain confirmed source-write receipts (status, file path and revision)
-without saving source content from those results. Manual source recovery keeps the
-interrupted reply, requires its original paper and the existing edit permission,
-and asks the agent to inspect current source before completing remaining work.
+without saving source content from those results. After an answer that failed with
+confirmed edits, **Continue editing** keeps the interrupted reply, requires its
+original paper and the existing edit permission, and asks the agent to reopen the
+staged version, read the changed files and complete the remaining work.
 It does not assume a timed-out first turn has a resumable CLI session. A continuation
 that cannot fit the existing prompt bound asks for a shorter instruction instead of
 truncating the original request.
@@ -477,221 +478,220 @@ A regular chat turn beside a paper also receives the [editor tools](src-tauri/sr
 when the account's `editPaperSource` setting is on, even when only an abstract is
 available. This permission defaults on, is stored per account on this Mac, and is
 independent of highlighting and Worker token scopes. Changing it affects the next
-turn; Stop revokes tools already granted to the running turn.
-When My version comes from structured text, the session passes its build ID
-as `sourceId` to the editor tools. For explicit LaTeX requests, `editor_open`
-returns that local project with source kind `version`. Its text files are
-writable. If the project is still being prepared the tool asks the user
-to open Editor and retry. Otherwise, when the turn has no `sourceId`,
-`editor_open` uses the original project and can fetch available arXiv source.
-Only an explicit `showEditor: true` opens the Editor tab.
-`editor_read_file` returns bounded line ranges and a file
-revision. `editor_write_file` replaces a complete small file.
-`editor_replace_text` replaces one exact, unique passage in a larger file. Both
-require the revision of the latest read or write. New passage notes use the
-existing Reader `add_note` tool; there is no separate source-note tool.
-These tools share the loopback transport
-but do not grant permission to highlight the reader. They capture the account,
-paper and account-session generation when the turn starts, accept no alternate
-account or paper in their arguments, and stop accepting edits when revoked.
-The local editor reports how many of the turn’s 300 calls remain, how many minutes
-of its hour are left, counted from the answer's start, and how many UTF-8 bytes fit
-in each replacement field. Until the answer starts an edit, preparation or build, its
-ten-minute limit still applies. Requests rejected before they reach the editor can
-omit this receipt. For a whole-paper source edit, the agent groups adjacent
-paragraphs, checks the result and reserves calls to compile or show it when
-requested. With fewer than eight minutes left it stops editing and says what
-remains. Annotations have their own limit.
-For the original project, the session waits for pending Reader annotation
-publications before the turn starts. A failed publication leaves local source tools available and
-the instructions report that newer account annotations were not checked.
-`editor_open` also returns annotation placement status and whether a verified
-snapshot exists. Translation instructions preserve every
-`\PaperTokPassage{token}{body}` token and wrapper, changing only prose in the
-body; the generated `papertok-reader-annotations.tex` is protected from edits.
-`editor_build` uses the native compiler and returns success or failure plus the
-last 16 KiB of its log, with a truncation flag. Only success includes a saved
-build identifier; PDF bytes never enter the tool result. `editor_show_in_reader`
-requires that identifier and validates the saved build before asking the
-matching reader to show it. These operations use the same editor permission,
-captured account/paper scope and revocation boundary as source edits. They do
-not let the agent choose a command, filesystem root or another account.
+turn; Stop revokes tools already granted to the running turn. The tools share the
+loopback transport but do not grant permission to highlight the reader. They capture
+the account, paper and account-session generation when the turn starts, accept no
+alternate account or paper in their arguments, and stop accepting edits when revoked.
 
-The same turns get `prepare_reader_edit` and `offer_reader_version`.
-[The session](src/services/agent-session.ts) uses the displayed structured text
-when complete, or Original if the displayed document has PDF-only gaps.
-Sources include arXiv HTML, ar5iv HTML, Europe PMC JATS and edited versions.
+The agent edits a **staged version**: a private copy of the paper's LaTeX source tree.
+The reader's project, My version and Original stay as they are until the reader
+accepts the offer. `offer_reader_version` followed by that acceptance is the only way
+for the agent's work to reach the Reader. `editor_open` chooses the source to copy, in this order:
+
+1. `version`: the turn carries `sourceId`, the ID of a My version build whose source
+   is the project in `.research/papertok-reader/<buildId>.source/`, with
+   `my-version.tex` as its root. The session prepares that project before the turn.
+   While that project has LaTeX edits the reader has not built, `editor_open` refuses to
+   copy it. It never falls back to another source.
+2. `project`: the paper's source project, or the arXiv source when it can be
+   downloaded. A project linked to Overleaf is refused as this base, because publishing
+   a copy of the project never replaces a linked project.
+3. `generated`: LaTeX that [reader-source.ts](src/utils/reader-source.ts) writes from
+   the complete structured text of Original, sent with the turn as `readerSource`. The
+   root is `my-version.tex`. This base serves a paper with no project whose arXiv source
+   cannot be downloaded. It also replaces a project that has no main file, whose template
+   yields no Reader text or that exceeds a conversion limit. A project whose conversion
+   fails for another reason stays the base.
+
+With none of these, such as a paper with only an abstract or a PDF, `editor_open`
+answers that the paper has no editable source. The session sends `readerSource` only
+while the Reader shows Original with its complete text, without PDF markers or formulas
+PaperTok cannot write as LaTeX, and when the generated LaTeX fits in 8 MiB of UTF-8. It
+also records which saved version the new one would replace.
+
+Generated LaTeX names its remote figures by URL, and Rust downloads them before it
+installs the source. The bounded fetcher in
+[reconstruction.rs](src-tauri/src/editor/reconstruction.rs) accepts only the figure paths
+of `arxiv.org`, `ar5iv.org`, `ar5iv.labs.arxiv.org`, `europepmc.org` and
+`cdn.ncbi.nlm.nih.gov`, over HTTPS and at public addresses. It follows at most three
+redirects and checks each one. A document has 30 seconds and 64 MiB for all its figures,
+and each figure 8 MiB. LaTeX uses PNG, JPEG and PDF images. A figure in another format,
+over a limit or refused by its host leaves `[Figure unavailable in LaTeX]` in its place,
+and its name goes into `missingFigures`. When the network, a timeout or a temporary
+server error stops a download, nothing is installed and the error asks to try again; the
+figures already downloaded are kept for that attempt. A network failure never counts
+against a figure. A figure whose host answers with a temporary error (5xx, 408, 425 or
+429) in two attempts running is left out like a refused one.
+
+A staged version lives in
+`editor/<SHA-256(uid)>/staged/<SHA-256(paperKey)>/<stagingId>/`, outside the paper's
+project, so exports, Overleaf sync and publication copies never include it. `tree/`
+holds the source. `staging.json` holds the chat, the dates, the base with its revisions,
+the missing figures, the title of its offer and the build that published it. `base.json`
+holds the hash of each file as it was copied, and `base.tex` the first text of a
+`generated` base. The app keeps at most 4 staged versions per
+paper and 48 per account, and evicts the least recently updated. A tree has the
+editor's limits: 5,000 files, 128 MB and 8 MB per text file, without links, hidden
+paths or special files. Account deletion removes the folder.
+
+A chat keeps one unfinished staged version per paper. Its next answer beside the same
+paper continues that version while the base is current and is still the source that
+answer would copy. `editor_open` then answers `continued: true` with the files already
+changed. Otherwise it starts a new copy, removes the unfinished one and says so in
+`message`. `restart: true` always starts a new copy.
+
+An offered version can no longer be edited. When the reader answers the offer with a
+follow-up prompt, the next `editor_open` starts a new copy and gives the title of that
+offer in `previousOffer`. `continueOffered: true` goes on from the offered version
+instead, while its base is current. **Discard** or **Keep in chat** removes the version.
+A published version is never continued. It stays on disk until it is evicted, so after
+Undo the reader can add the same offer again while its base is current.
+
+| Tool | What it does |
+| --- | --- |
+| `editor_open` | Creates or continues the staged version. Returns its ID, its `base` (`project`, `version` or `generated`) with a description, its root file, files and changed files, `previousOffer`, `missingFigures` and, for a new copy of the project, the state of the Reader's annotations. `restart` and `continueOffered` choose the copy. `showEditor: true` also opens the Editor tab on the reader's own project, only at the reader's request. |
+| `editor_read_file` | Returns a page of lines with the file's revision, its total lines and whether more remain: 400 lines by default, at most 2,000 and about 32 KiB. |
+| `editor_write_file` | Creates a text file, or replaces one given its latest revision. |
+| `editor_replace_text` | Replaces one exact, unique passage. |
+| `editor_replace_lines` | Replaces an inclusive range of lines without repeating the old text. An `endLine` one below `startLine` inserts lines, and an empty text deletes them. |
+| `editor_build` | Compiles the staged version. Returns the engine, the last 16 KiB of the log, a hint for some failures and whether the source converts to Reader text (`readerText`, with `readerError` when it does not). |
+| `transform_paper`, `transform_status` | Rewrite the whole paper in parts and report progress. |
+| `offer_reader_version` | Checks the staged version and offers it to the reader. |
+
+Changing an existing file requires the revision of its latest read or write. Each edit
+replaces the file atomically. Each text field holds up to 64 KiB. The generated
+`papertok-reader-annotations.tex`, reconstruction material and files that are not text
+cannot be edited. The tools can create text files, but no images or PDFs, and cannot
+delete a file. After the offer, the same answer cannot open, edit, build or transform
+the version (`version_offered`). The events sent to the panel and the saved chat keep the
+path, line numbers and sizes of an edit instead of its text. `editor_build` runs at most
+four times per answer, counting builds stopped by the time or log limit, and never shows
+its result in the Reader. PDF bytes never enter a tool result.
+New passage notes use the Reader's `add_note` tool; there is no separate source-note
+tool. The tools do not let the agent choose a command, a filesystem root or another account.
+
+Every answer of these tools carries `editorBudget`: how many of the turn’s 300 calls and
+of its four builds remain, how many minutes
+of its hour are left, counted from the answer's start, and how many UTF-8 bytes fit
+in each text field. Offers do not count as calls. Until the answer starts an edit, a
+transformation or a build, its
+ten-minute limit still applies. Requests rejected before they reach the editor can
+omit this receipt. When a limit stops the work, the agent says what remains and asks
+the reader to reply "continue". Annotations have their own limit.
+
+For the original project, the session waits for pending Reader annotation
+publications before the turn starts. A failed publication leaves the editor tools available and
+the instructions report that newer account annotations were not checked.
+For a new copy of that project, `editor_open` also returns annotation placement status and
+whether a verified snapshot exists. When only the reader can settle the highlights it
+answers `reader_annotations` and gives the tools no copy to work on. When the paper's own LaTeX has the
+problem, it opens the copy with a warning so the agent can correct it. The agent must keep
+every `\PaperTokPassage{token}{body}` token and wrapper, changing only the body. An offer is
+refused (`passage_marks`) when a wrapper is lost, repeated, added, left without text or
+no longer printed.
+
+`transform_paper` handles a translation, given its `language`, a simplification or any
+other change to the whole paper. Claude Code and Codex have it; Antigravity edits file by
+file. [transform-job.rs](src-tauri/src/agent/transform-job.rs) runs the work:
+
+- One agent session first writes a short sheet of style and terminology from the
+  headings, the opening and samples of the paper. The glossary the agent sends wins over
+  it. A paper that fits in one part has no sheet. When the sheet fails twice, the work goes
+  on without it and reports `sheetFailure`.
+- The prose and captions are then rewritten in parts of up to 16,000 bytes, three at
+  a time and at most 115 (`partLimit`). Each part has two attempts, and those that fail
+  go through one more pass.
+- A paragraph over 32,000 bytes is kept. A paper with more than 900,000 bytes of prose
+  is refused as `too_long`.
+- The work stops after 30 minutes, when its first four parts fail or when more than half
+  of them do.
+
+Every part must keep its formulas, citations, references, links, labels, files and
+passage wrappers. A translation must also keep the commands, environments and paragraph
+breaks. Another rewrite can change wording, paragraphs, headings and formatting. Tables
+and drawings keep their content, and only their captions change. Code, the bibliography
+and the preamble's commands stay as they are. A part that breaks these rules keeps the
+text it had and is listed in `keptParts` with its lines. The changed files are written
+to the staged version together at the end, or none is. Ending the turn cancels the work
+and keeps the staged version. The final status reports the parts transformed and kept,
+and whether the result converts to Reader text, needs `editor_build` because it can only
+be a PDF, or cannot be offered yet.
+
+`offer_reader_version` checks that the staged version differs from its base, that its
+annotation marks are intact, that no `% !TEX root` line names another main file and that
+it converts to Reader text. A source whose template yields no Reader text can be offered
+once `editor_build` has compiled it as it is (`not_built` until then). A source that
+exceeds a conversion limit or still contains `\ReaderMissingFormula` cannot be offered.
+An offer is refused with `paper_changed` when the base moved while the agent worked, for
+example because the reader saved a highlight; `restart: true` then copies the current
+source. An answer can make
+one offer; a refused one can be corrected in the same answer, up to 8 refusals
+(`offer_limit`). An answer can start 4 copies (`open_limit`). The offer carries a
+kind (translation, explanation or rewrite), a title, an optional display-only section
+label and, as Markdown limited to 400,000 UTF-8 bytes, the text the chat shows. An
+explanation requires that text, a translation never has it, and a rewrite may have it,
+which the instructions allow only for one section or less. The session places the
+accepted Markdown in the chat as ordinary text and preserves it in saved history,
+including when the reader keeps it in chat. The Markdown is only for the chat: the
+version is the staged source. The local server authenticates request headers before
+allocating the body.
+
 When a request for the paper's text is pending, the chat keeps the prompt
 in the composer. The chat uses the selected Reader document even while
-Editor is open. An unpublished LaTeX edit stays out of that document.
-The local reply records the title used for serialization and the base build
-ID. Edits to Original also record which saved version they would replace,
-including the case where no version exists yet. Continuing a translation
-checks that identity even when two builds have the same prose. The native
-publisher verifies the build again under the editor lock before saving.
-
-The [article cache](src/services/full-text-service.ts) holds up to eight
-documents. The [publication cache](src/services/reader-version-publish.ts)
-holds up to six documents used as edit bases. Each cache also evicts the
-least recently used entries above 8,388,608 UTF-16 code units of source
-markup or serialized text respectively. A saved build with embedded images
-is read from disk when an edit is accepted. Sending a prompt does not
-copy those assets into the publication cache.
-
-If the serialized text fits in 8 MiB of UTF-8, the local tools receive a virtual
-document named `papertok-reader-text`, separate from the paper Markdown supplied to the chat
-([reader-native-version.ts](src/utils/reader-native-version.ts),
-[reader-units.rs](src-tauri/src/agent/reader-units.rs)). Each editable unit
-starts with a `<<<unitId>>>` header. Tokens preserve formulas (`⟪M#⟫`), citations
-and references (`⟪R#⟫`), formula images (`⟪I#⟫`), links (`⟪L#⟫`) and explicit
-line breaks (`⟪B#⟫`). Line wrapping in source text or translations leaves the
-paragraph free to reflow at the reader's column width.
-When this document is available, translations, explanations and rewrites for
-My version use it directly, even on a paper without LaTeX source.
-`editor_read_file` pages through it in chunks up to 24 KiB, splitting long
-passages without inserting newlines or breaking tokens. A replacement keeps
-unit headers and structural breaks intact, including when it starts or ends
-inside a line. A rewrite can omit a formula or reference. It cannot invent
-or duplicate a protected token. Parallel translation must
-keep every token. The instructions reserve `editor_open`, source writes,
-compilation and displaying a specific LaTeX build for explicit requests.
-Parallel translation (`translate_paper` / `translation_status`) checks tokens
-and retries individual passages when needed. Accepting an offer applies the
-changes to the matching `FullText` revision. The `editor_publish_reader_native`
-command saves the complete document, selects the build and
-records the previous selection for Undo. The publisher checks the saved
-build ID and revision under the project lock. **My version** opens in Text
-without waiting for [its LaTeX project or PDF](#the-editor-mac-app).
-
-Without usable Reader text, a request to translate, explain or rewrite a
-paper without a specified destination uses the LaTeX proposal path. A
-translation or rewrite prepares exact LaTeX replacements, each with a file path,
-source revision and unique old text. These read-only calls are limited to 24 KiB
-of arguments each, and the instructions ask for passages that large: several
-adjacent paragraphs or a whole section. A version holds at most 1,024 passages, the
-most a publication accepts, and 1,200,000 UTF-8 bytes of old and new text. Each
-answer keeps its 300 editor calls and its hour, and each prepared
-passage returns its index, the calls left and the minutes left. Near the end of
-either, the agent stops without offering and asks the reader to reply "continue".
-The passages stay prepared for that chat and paper
-(`PlanChat` in [annotations.rs](src-tauri/src/agent/annotations.rs)), in memory,
-for at most 16 of them, until the app quits. Each reply records the paper it was
-asked beside (`paperKey` in [agent-thread.ts](src/models/agent-thread.ts)), so the
-frontend counts only the passages prepared beside that paper. The next answer beside
-it, with source editing still allowed, sends that count (`continuePlan`); its
-instructions name the file and the last words of the text the last passage
-replaces, and its passages number on from there. While the app keeps a version, the
-first passage an answer prepares must pass `restart: false` to continue it or
-`restart: true` to start another, which drops it; a passage with neither is refused.
-When the count does not match what the app kept, the answer's first passage or its
-first translation or rewrite offer is refused once as `plan_lost`, and the agent
-prepares the whole version again; a first passage that passes `restart: true` starts
-that version without the refusal. An answer that only reads or talks
-keeps the version for the next one, and so does one that fails or runs out of calls;
-one that calls a source tool (write, replace, build or show in Reader) before it
-prepares a passage, offers a version, an explanation included, or meets a refusal
-that ends the version drops it. Once it has prepared one, such a call is refused. A source file that changes between answers,
-which a highlight or note added in the Reader can do when it is written into the
-source, also ends the version: the next passage of that file is refused as
-`stale_revision`, or adding the version fails as a conflict. After an answer that
-failed partway through a version, the retry button reads Continue and asks for what
-remains, as Continue editing does for source edits; it works only beside that
-version's paper.
-A passage that does not match exactly one place, has invalid arguments, overlaps
-one already prepared or arrives while another is being prepared can be prepared
-again in the same turn. The offer is refused until each such passage is covered by a
-later prepared passage of the same file that contains it or lies inside it; one whose
-path names no file of the project is not tracked, since nothing could cover it. A
-file changed since it was read, the preparation limit or any other refusal ends the
-version. Neither lets an offer use an incomplete plan. After a remembered template
-refusal, the offer response omits `readerText`. The
-amount of text the Reader can show is decided when the version is added.
-An explanation instead supplies one checked insertion anchor. The final offer carries the root file,
-kind and title, an optional display-only section label and, as Markdown limited to
-400,000 UTF-8 bytes, the text the chat shows: an explanation requires it, a
-translation never has it, and a rewrite may have it, which the instructions allow
-only for one section or less. A translation's prepared passages are the version, so the paper is not written
-out a second time. Missing or blank Markdown for an explanation, or Markdown on a
-translation, is rejected before the offer is recorded, so the agent can correct it in
-the same turn. The session places the accepted Markdown in the chat as ordinary text
-and preserves it in saved history, including when the reader keeps it in chat.
-Publication reads that exact accepted input; it does not infer content from nearby messages.
-Only this offer may use the larger bounded JSON envelope needed for escaped content;
-other requests and tool inputs retain their 64 KiB limit. The local server authenticates
-request headers before allocating the body. No section is located by matching its
-title. Preparation and offers
-change no source and cannot follow source mutation in the same turn. Once they
-start, live writes, builds and Reader selection in that turn are refused.
+Editor is open. An unpublished LaTeX edit stays out of that document. The
+[article cache](src/services/full-text-service.ts) holds up to eight
+documents. It also evicts the least recently used entries above 8,388,608 UTF-16
+code units of source markup.
 
 When the turn completes beside the same paper, the panel asks whether to publish
-the prepared result or keep it in chat, or, for a version whose answer shows no
+the staged version or keep it in chat, or, for a version whose answer shows no
 text, such as a translation, whether to publish or discard it
 ([reader-version.ts](src/utils/reader-version.ts)). When the panel does not show
 that chat, a Reader open on the paper asks in a notice instead (`offerPresentation`
-in [agent-session.ts](src/services/agent-session.ts)). The frontend requires every
-accepted preparation, in order, from the offering answer and the earlier answers it
-continues, and rejects incomplete or truncated tool input.
-Accepting a proposal starts no new agent turn. For a LaTeX proposal, a translation
-or rewrite uses the exact source replacements. An explanation converts the
-existing Markdown to an attributed LaTeX block at its anchor.
-The native `editor_publish_reader_version`
-command stages the changes and compiles the PDF before publishing source,
-history and Reader selection together. It rechecks the
-original account lease, root file, complete source snapshot, annotation ownership
-and absence of an Overleaf link before the atomic directory exchange. A failed
-PDF build or concurrent-change check leaves the live source unchanged.
+in [agent-session.ts](src/services/agent-session.ts)). The question says when the
+version has no Reader text and would be shown as a PDF. The frontend reads the offer from
+the accepted tool result and ignores one without a valid staged version. An unanswered
+offer saved by an earlier version of the app says that it can no longer be added.
 
-[Passage planning](src/services/reader-passages-plan.ts) starts with the HTML
-looked up by arXiv ID (arXiv or ar5iv), or extends the selected version's
-saved LaTeXML text and changes. `editor_reader_version_units` pairs the source
-with the proposed translation or rewrite in reading order. Only a complete
-scan lets the Reader place edits individually and hide uncertain ranges behind
-PDF markers. A marker replaces the affected blocks, including the old wording.
-When the scan is incomplete, Add to Reader uses the existing `planPassages`
-path to place the edits as given, without the checks that require source
-units. An edit in text TeX discards can then replace an identical visible
-passage. If the preamble scan passed only by isolating computed `\csname`
-definitions (`computedNames`), planning does not fall back to `planPassages`,
-and explanations skip passage planning. With the same incomplete scan, recovery
-leaves a PDF-only version alone. Without a passage record, publication follows
-the usual build and conversion rules.
+Accepting an offer starts no new agent turn. The native `editor_publish_reader_staged`
+command takes the request ID and the staged version, and:
 
-The Mac checks that `passages` adds one change to the text shown before the
-edit. With no build or selection, a first record requires the source on disk
-to match the selected document’s original arXiv checkpoint, apart from
-verified PaperTok highlights and notes. The Mac skips conversion if the plan has no gaps or preflight
-already found a template refusal.
-For other plans with gaps, `passagesFallback: true` gives conversion the first
-try. If it fails after the PDF builds, the Mac saves the checked record in
-the same transaction. Cancellation still stops publication. A rejected record
-returns `passages_refused` before any write. The frontend retries once without
-the record or flag. The result's `composed` is true when the saved build uses
-a passage record, including on replay.
+1. checks that the version was offered, that the account lease and the base are current and
+   that My version has no LaTeX edits left to build;
+2. converts the staged tree to Reader text, without TeX;
+3. saves the text as a new build without a PDF (`hasPdf: false`);
+4. only when the template yields no Reader text, compiles the source and saves a build with
+   a PDF and no text.
 
-A private receipt binds the chat/reply request ID to the plan and saved build;
+Source, history, Reader selection, the Undo checkpoint and the receipt are published
+together by preparing a candidate copy of the project and exchanging the two folders
+atomically. A failure or a concurrent change leaves the live project as it was. With
+the `project` base, the paper's project receives the staged files. With the `version`
+and `generated` bases, the new build has `source: "reader"` and the staged tree
+becomes its `.source` project.
+
+A private receipt binds the last chat/reply request ID to the saved build;
 retrying the same still-current publication selects that build without applying
 the edits again. The receipt is excluded from source exports and Overleaf sync.
-An unreadable receipt counts as none, because the expected source revisions also
-refuse a repeated edit. A repeated request whose build is no longer the latest, or
+A repeated request whose build is no longer the latest, or
 whose source has changed since, is refused as `already_added`.
 A refusal is a `PublicationError` with a `code` the frontend acts on, a `message`
 and, when TeX or the source check reported one, a `detail` with that error (TeX's
-first error line and the line after it, at most 400 characters):
-`passages_refused`, `source_unsupported`, `paper_does_not_build`, `build_failed`, `script_unsupported`
-(a build error about a Unicode character LaTeX is not set up for), `conflict`,
-`limit`, `cancelled`, `already_added` or `other`. Source analysis or compilation failures are
-attributed to the paper only when the unchanged source fails the same step.
-Without a passage record, a template that also fails to convert unchanged
-gives a PDF-only version. A conversion refusal caused by the edit gives
-`build_failed`. The preflight verdict (below) settles the source analysis and the
-conversion when it reached them. It never covers compilation, so a failed build
-always compiles the unchanged copy once to decide between `paper_does_not_build`
-and `build_failed`. Any other step without a verdict is checked once on the
-unchanged copy too, outside the operations lock, with Cancel honoured; a check
-that cannot decide blames the change.
+first error line and the line after it, at most 400 characters). The codes are:
+
+- `source_unsupported`: the source check that places highlights refuses the paper even
+  without the change;
+- `paper_does_not_build`: the PDF build failed, and the unchanged base fails too;
+- `build_failed`: only the change makes the PDF build or the source check fail;
+- `script_unsupported`: no installed engine could print a Unicode character of the change;
+- `conflict`: the base changed after the version was staged, its project was linked to
+  Overleaf or My version has LaTeX edits that are not built;
+- `limit`: the conversion or the PDF build passed one of its limits;
+- `already_added`, `cancelled` and `other`.
+
 The publication emits `editor-reader-publication-progress` as it starts
-`compiling`, `converting` (when needed) and `saving`. `editor_cancel_reader_publication` stops
-it while it compiles or converts, killing the running TeX tool; once saving has
+`converting`, `compiling` (only without Reader text) and `saving`. `editor_cancel_reader_publication` stops
+it while it converts or compiles, killing the running TeX tool; once saving has
 started it completes. When publication succeeds and display is pending, the
 reply records `not_shown` with the build ID and known format. The live card
 says “Showing it…” while it waits for the Reader to confirm that build.
@@ -699,16 +699,18 @@ If the Reader is unavailable, reports a failure or has yet to confirm
 after 20 seconds, the Reader offers Try again in its top-right notice,
 even with the chat open. When no Reader shows that paper, the chat card
 can offer the retry. Try again asks the Mac to open the saved build by ID,
-without preparing or publishing the version again. The reply keeps its
+without publishing the version again. The reply keeps its
 publication receipt during the retry and after a failure. The notice or
 card shows progress and errors without saving them on the reply. A late retry result cannot replace a display
 report or Undo. Before restoring a retry, the session checks for a
 report of that paper and build. A retained report can confirm the publication
 or record its reversal.
 The offering reply records the outcome (`readerOutcome`: state, failure code,
-error detail, build ID, paper key and arXiv ID) in its chat's thread file.
-It records `pdfOnly` for a PDF without text or `pdfOnlyPassages` for the
-number of passages behind markers when known. It records the number of
+error detail, build ID and paper key) in its chat's thread file.
+It records `pdfOnly` for a PDF without text. For a build with text, `pdfOnlyPassages`
+holds the number of passages behind markers when known. It is zero for a converted
+document, because only builds saved by earlier versions of the app have markers. It
+records the number of
 highlights left out of the build in `unplacedHighlights` when that count
 is positive. The thread carries `pendingReaderOffer`
 while a decision or publication is pending or a refusal still offers an
@@ -716,8 +718,8 @@ action. Waiting for display alone leaves the flag off.
 The session asks again from that record when the chat is on screen beside the
 paper or a Reader opens on it. The next turn with editor tools can report the last
 offer's recorded outcome only for the paper the reply belongs to. A follow-up
-sent instead of answering the offer withdraws it and reports no decision.
-If the change fails the source check, PDF build or Reader conversion, the
+sent instead of answering the offer withdraws it and reports that the version was not added.
+If the PDF build fails, the
 instructions can include up to 400 characters of the error with backticks
 removed ([agent-instructions.ts](src/utils/agent-instructions.ts)). The agent hears
 about `not_shown` and `already_added` as past publications when the Reader
@@ -760,9 +762,8 @@ stays on screen and the update can be retried.
 When the Reader shows a build with a retry still on offer, the session
 confirms it under the offering reply before updating the saved chat. It
 announces the confirmation once, even if another chat is open.
-If the Reader recovers text later, it recalculates the change destination and
-counts the passages behind markers in the abstract and body. The session
-updates the card and the matching reply when it knows which chat offered
+When a report changes the format or the marker count of a build, the session
+updates the card and the matching reply if it knows which chat offered
 that build.
 Reopening the chat beside the same paper uses the last report for that
 build, even on Original. Closing the Reader withdraws Go to change and Undo
@@ -770,7 +771,7 @@ until a new report supplies their destinations. The session remembers the projec
 chat and reply IDs for builds it publishes or finds in a chat it opens.
 A count update changes one reply, but the session cannot distinguish
 saved replies that share the same reply ID, paper and build.
-Recovered counts, Undo and renames share the chat's save queue. If a
+Count updates, Undo and renames share the chat's save queue. If a
 write joins the queue while the chat is opening, the session reads the
 file again after that write settles. It checks the paper and build before
 updating a closed reply. It remembers a
@@ -805,8 +806,8 @@ Reader does not show its offer over another page.
 For the original project, the live Reader captures a read-only
 `editor_source_state` at turn start. It
 compares saved revisions at turn end and listens for `editor-project-changed`
-with `sourceWrite: true` for actual agent edits. Opening source for inspection
-does not switch the selected version or compile an untouched project. Automatic
+with `sourceWrite: true`. The agent's edits stay in the staged version, so they
+neither change those revisions nor start a build. Automatic
 compilation waits for the turn to end. A completed current source build can be
 adopted during the turn if it would not replace a saved Reader text version.
 Editor **Build PDF** retries compilation and native-text conversion
@@ -814,7 +815,8 @@ without editing source; explicit Reader-open failures retain their own retry.
 When Reader shows edited native text, the panel sends that selected document
 with the turn and labels it as an edited local version. The instructions
 distinguish its build revision from the current source. A document with PDF
-markers keeps `fullText: true` for annotation access and scope `partial` even
+markers, which only builds saved by earlier versions of the app have, keeps
+`fullText: true` for annotation access and scope `partial` even
 if the file is cut for length. The panel labels it "My version". The file
 uses the article heading and marks each gap within the excerpt. When the
 article shows an edited title, the instructions distinguish that heading
@@ -894,59 +896,65 @@ files intact and is reported to the list.
 
 [Source generation](src/utils/reader-source.ts) reads the saved `FullText`
 with its embedded assets. It escapes prose for LaTeX, converts supported
-math and tables, and gives embedded PNG, JPEG and PDF figures local names.
+math and tables, gives embedded PNG, JPEG and PDF figures local names and names
+remote figures by URL.
 [`editor_prepare_reader_source`](src-tauri/src/editor/reader-source.rs) checks
-the current build ID and installs `my-version.tex` and its assets under
-`.research/papertok-reader/<buildId>.source/`. Rust reuses an existing
-directory so reopening the project preserves manual edits. This project
+the current build ID, downloads the remote figures within
+[the bounds above](#the-agent-bridge-mac-app) and installs `my-version.tex` and its
+assets under `.research/papertok-reader/<buildId>.source/`. While `my-version.tex` still
+says that a figure is unavailable, the opened project lists it in `missingFigures` and
+the Editor says how many are missing, once per version and session. Rust reuses an
+existing directory so reopening the project preserves manual edits. This project
 has its own saves, history and ZIP export. It never writes to the original
 source or its Overleaf project. An agent turn on that project does not start
-a post-turn build of Original. Compiler previews for the same unchanged
-source share the saved PDF or wait for its background job.
+a post-turn build of Original.
 
-A version first tries the paper's own LaTeX, so its PDF keeps the published
-class, macros and figures. [`editor_reader_template`](src-tauri/src/editor/reader-template.rs)
-returns the text files of the arXiv source, downloaded once and kept in
-`.research/papertok-reader/original/`. [`planTemplate`](src/utils/template-source.ts)
-finds each edited passage in those files by its words, in a
-[Web Worker](src/utils/template-worker.ts), and writes the new words in its place.
-Citations, formulas, labels and commands stay as the author typed them.
-[`buildFromTemplate`](src/services/reader-template.ts) compiles the result with
-`editor_build_reader_template`, which saves the project and its PDF only when TeX
-accepts it. A passage TeX refuses is written again without formatting. A version
-that changes 20 passages or more may leave up to 3% of them as published in the
-PDF; Text always has them all. Without a source, for the source of another
-revision, or when TeX still refuses it, the version uses the generated LaTeX
-described above and the reader sees no error. A version that already has a
-project or a PDF keeps it.
+A version added from an offer has Reader text and no PDF. [Its PDF](src/services/reader-latex-sync.ts)
+is prepared when the reader chooses **PDF** in the Reader
+([use-edited-version.ts](src/components/editor/use-edited-version.ts)). The same
+account, paper and build share one job across Reader tabs and with the Editor's
+preview. `editor_build_reader_pdf` compiles the build's own source and attaches the
+PDF to that build. A build that already has one answers at once. A failure has a reason:
 
-[Background PDF generation](src/services/reader-latex-sync.ts) starts from
-the saved text after publication. [Reopening the paper](src/components/editor/use-edited-version.ts)
-restarts missing work. The same account, paper and build share one job
-across Reader tabs. For compatible source, `editor_build_reader_source`
-compiles a snapshot of the unchanged generated project. If PDFLaTeX is
-unavailable, fails or cannot represent the text, the
+- `no_tex`: no installed TeX engine can build the source. A Mac without TeX gets this answer
+  before the source is checked.
+- `no_source`: the build has no LaTeX project on disk, as in older versions saved as
+  Reader text. The frontend prepares it with `editor_prepare_reader_source` and tries once more.
+- `stale_source`: the source changed after the build was saved. Saved highlights and notes
+  do not count as a change.
+- `build_failed`: TeX refused the source or passed its time or log limit; `detail` says
+  which error or limit.
+- `cancelled`: the reader pressed Cancel, or another build of the paper replaced the job.
+
+After any other reason than `cancelled`, the
 [print renderer](src/services/reader-print.ts) lays out the complete saved
-document with Unicode text, math, tables and embedded figures. It rasterizes
+document with Unicode text, math, tables and embedded figures, and
+`editor_store_reader_pdf` attaches the result. It rasterizes
 supported single-page PDF figures. Remote, damaged, oversized or multipage
-figures get an unavailable notice and keep any caption. If the generated
-LaTeX exceeds the editor's 8 MiB limit, the reader still prints the saved
-document. Editable source remains subject to that limit.
+figures get an unavailable notice and keep any caption. An older version whose
+generated LaTeX would lose content or exceed the editor's 8 MiB limit is printed
+without trying TeX. Editable source remains subject to that limit.
 
-Supported MathML becomes editable LaTeX. For an unresolved formula,
-the print renderer retains the saved expression. The generated source
-marks the position with `\ReaderMissingFormula` and keeps the original
-markup in a comment when available. Replace that marker with LaTeX before
-building a changed source. This prevents a prose edit from silently
-replacing the equation with its placeholder.
+An attached PDF is not made again. When the source of a version with remote figures
+cannot be prepared, as with no network, nothing is printed: the PDF view shows the reason
+and **Try again**. It shows the same when printing fails. Choosing **Text**, Original or
+another paper leaves the job running. **Cancel** and signing out stop it. A request for
+another version of the paper replaces it. A failed job starts again only from **Try again**.
+
+Supported MathML becomes editable LaTeX. A version with a formula that PaperTok cannot
+write as LaTeX has no source to edit: Editor and the agent refuse it, and its PDF is
+printed from the saved text, which keeps the original expression. A project already on disk
+from an earlier release still opens. Its source marks each such formula with
+`\ReaderMissingFormula`, with the original markup in a comment when available. Replace the
+marker with LaTeX before building or offering the source.
 
 [`reader_print_pdf`](scripts/electron/reader-print.ts) calls Electron's
 `printToPDF` in a sandboxed offscreen view with an in-memory session.
 The page has no script access, desktop bridge or network access.
-`editor_store_reader_pdf` and the compiler attach a PDF only to the matching
-build still awaiting it, then emit `editor-reader-pdf-attached`. Superseded
-jobs cannot replace a newer PDF. Failure leaves Text available for reading
-and PDF available for retry.
+A PDF attaches only to the build it was made for while that build has none, and
+`editor-reader-pdf-attached` announces it. Superseded
+jobs cannot replace a newer PDF. Text stays available while the PDF is prepared and
+after a failure.
 
 **Show in Finder** ([`paper-folder.rs`](src-tauri/src/editor/paper-folder.rs)) opens
 `papers/<account>/<paper title>/` in the app's data directory: the current PDF,
@@ -962,7 +970,7 @@ build ID, selection and source revision before storing a preview.
 **Open in Reader** checks the preview against the current files before selecting it.
 The project's `.research/papertok-version-source` stamp records the source
 revision behind the saved version. Unpublished changes block replacement by
-a new agent edit or an original-project preview, even after a restart.
+a new agent version or an original-project preview, even after a restart.
 
 The native project owner reuses Lattice's project parser, transactions, archive
 export, Overleaf synchronization and live operational transforms. CodeMirror's
@@ -996,7 +1004,7 @@ markdown loses scientific structure. Known gaps are explicit evidence to
 report, even when the generated PDF compiles. The current input has no separate
 paper-author list; missing authors must not be inferred from citations or
 invented. The complete UTF-8 material must fit the native bound, and every line
-must fit the agent's 24 KiB read limit; preparation refuses oversized material
+must be shorter than 24 KiB; preparation refuses oversized material
 instead of truncating it.
 The project has `source: 'reconstruction'`. The reader
 then sends a request through the existing connected agent session; there is no
@@ -1076,10 +1084,9 @@ Missing or malformed wrappers block compilation, with a kind the editor reads
 (`reconciliationErrorKind`: the source, the matching time limit, or live
 collaboration). A highlight that has no place does not: a build, the live build
 and Add to Reader leave it out and report how many (`unplacedAnnotations`). An
-agent write, or a passage an agent prepares for a Reader version, that would
-lose, repeat or add a wrapper, or the line that loads the support file, is
-refused before anything is saved; Add to Reader refuses a version that breaks a
-wrapper already placed in the current source.
+offer whose staged version loses, repeats, adds or empties a wrapper, stops printing it
+or changes the line that loads the support file is refused, and Add to Reader checks the
+wrappers again before it saves.
 
 `hasVerifiedSnapshot` records that a server-confirmed annotation snapshot
 was received; a confirmed empty or capped list counts. Only a complete list
@@ -1145,12 +1152,42 @@ sending edits. A save containing supplementary Unicode characters is refused
 while live because the current OT boundary cannot preserve them reliably.
 
 [The compiler](src-tauri/src/editor/compile.rs) builds a disposable source copy
-with the installed `/Library/TeX/texbin/pdflatex`, with a cleared environment,
+with the TeX installation found in `/Library/TeX/texbin`, `/usr/local/bin` or a
+`PATH` folder under `/Library/TeX` or `/usr`. It runs with a cleared environment,
 shell escape and first-line options disabled, and restricted TeX input/output
-paths. Because the agent can write the source, pdflatex runs under a
+paths. Because the agent can write the source, every engine runs under a
 `sandbox-exec` profile ([tex-tools.rs](src-tauri/src/editor/tex-tools.rs)) that denies network access and
-allows writes only inside that copy and to `/dev/null`. It runs two passes, each
+allows writes only inside that copy and to `/dev/null`. Font caches are written in the
+copy's private output folder. PaperTok reads the PDF, log and auxiliary files there without
+following links. Each engine runs two passes, each
 bounded to 60 seconds and 2 MB of log output.
+
+The root file decides the engine:
+
+- a `% !TEX program =` line among its first 20 names it;
+- a preamble that tests for the engine, as `\ifpdftex` does, uses PDFLaTeX;
+- `\directlua`, `luacode` and the `luatexja` packages and classes use LuaLaTeX;
+- `fontspec`, `xeCJK`, `polyglossia`, `unicode-math` and the `ctex` packages and
+  classes use XeLaTeX;
+- any other source uses PDFLaTeX.
+
+PDFLaTeX also builds a source whose engine is not installed. When PDFLaTeX fails on a
+Unicode character or a font encoding it is not set up for, or a package refuses the
+running engine, the compiler tries XeLaTeX and then LuaLaTeX, each only if installed
+and with an empty output folder. LuaLaTeX that cannot find a font by its name is also
+tried again, with XeLaTeX. When every engine fails, the result is the first failure and its
+log ends with the reason each other engine failed. If a package refused the first engine,
+the result is the failure of the engine it asks for.
+
+A XeLaTeX or LuaLaTeX build that leaves out a visible non-ASCII character fails, also
+when the root file names that engine. PaperTok looks for the missing character in the
+output and in the engine's `.log` file, and tries no further engine. A source that sets
+`\tracinglostchars` to zero hides these warnings from the check. XeLaTeX refuses a main
+file whose name has quotes, `$`, a backtick, a backslash or control characters, and a
+PostScript figure whose path has spaces, quotes or a leading hyphen.
+XeLaTeX and LuaLaTeX run only on macOS, where the sandbox confines them. `Build.engine`
+names the engine used.
+
 Before the first pass, Ghostscript at `/usr/local/bin/gs`, when installed, converts
 each EPS figure in the copy, whatever the case of its extension (at most 256, each
 up to 16 MiB), with `-dSAFER` under
@@ -1160,9 +1197,9 @@ These conversions share the first pass's 60 seconds; a figure that does not
 convert is left for the build to report. A publication's cancel kills the running
 tool and fails the build.
 After the first pass, a missing captured `.bbl` and auxiliary data containing
-both bibliography and citation entries trigger `/Library/TeX/texbin/bibtex`
+both bibliography and citation entries trigger BibTeX
 through the bounded, filesystem-confined Reader runner. A generated bibliography
-adds a third PDFLaTeX pass. Biber and other TeX engines are not invoked. A missing compiler,
+adds a third pass. Biber is not invoked. A missing compiler,
 package or failed build leaves the editable source and source export available.
 Compiled PDFs and image previews return through bounded native commands.
 
@@ -1176,20 +1213,30 @@ it can show the PDF already attached to the saved version.
 Choosing **Open in Reader** promotes the preview to the latest version and
 selects it. A new Reader text save or Undo drops the superseded preview.
 If the latest version changes during compilation, Rust refuses the late build.
-Each LaTeX build has a PDF (up to 64 MiB) and metadata. Its text can be a
-converted document (up to 64 MiB including encoded figures) or a passage
-record. Both direct publication from Reader and manual builds of the
-generated source use `source: "reader"`. A manual build stores converted
-text in `<buildId>.document.json` and keeps the source with the new build.
-Direct publication saves validated `FullText` in `<buildId>.native.json`
-(up to 32 MiB, refusing `pdf-only` blocks), with `hasPdf: false` until the
-background job attaches `<buildId>.pdf`. The saved document marks intentional breaks with
-`explicitBreaks: true`. When reopening older copies, the reader joins wrapped
-lines in prose paragraphs that kept their original passage IDs. Each former
-break leaves a space so saved highlights still match. This happens in memory.
-A later edit still checks the saved build's revision. Existing
-Reader-native builds are preserved if LaTeX source is imported later.
-Hashes bind those files to the build and its source revision. A build without
+A build has Reader text, a PDF (up to 64 MiB) or both, and metadata. Its text is a
+converted document stored in `<buildId>.document.json`. Versions added from an offer
+start with `hasPdf: false` until `<buildId>.pdf` is attached. Offers with the
+`version` or `generated` base and manual builds of a version's own source use
+`source: "reader"` and keep the source with the new build.
+
+Builds saved by earlier versions of the app stay readable, selectable and undoable.
+New versions do not use these formats:
+
+- `<buildId>.native.json` holds validated `FullText` (up to 32 MiB, refusing
+  `pdf-only` blocks) saved without a LaTeX build. It marks intentional breaks with
+  `explicitBreaks: true`. When reopening older copies, the reader joins wrapped
+  lines in prose paragraphs that kept their original passage IDs. Each former
+  break leaves a space so saved highlights still match. This happens in memory.
+- `<buildId>.passages.json` holds a [passage record](src-tauri/src/editor/reader-passages.rs):
+  the published document (up to 8 MiB) and up to 64 changes (32 MiB of JSON in total),
+  which the Reader [composes](src/utils/reader-passages.ts) into one text. A `pdfOnly`
+  operation stands for passages whose new wording is only in the PDF. The Reader shows
+  one marker for adjacent ones, with their added counts. When only highlights or notes
+  changed since such a build, building its project again carries the record over.
+- TeX4ht documents hold sanitized XHTML with embedded figures.
+
+Existing Reader-native builds are preserved if LaTeX source is imported later.
+Hashes bind a build's files to the build and its source revision. A build without
 text keeps its PDF and records `readerError`.
 Choosing Original clears the edited selection while retaining the latest build.
 The Reader defaults to the selected build's structured text. Its optional PDF
@@ -1198,211 +1245,6 @@ with the document's account-scoped resources. Without text, a supported PDF
 opens directly.
 The saved builds share the project's account retention and deletion rules.
 Source ZIPs and Overleaf sync exclude the Reader metadata and built PDFs.
-
-[A passage record](src-tauri/src/editor/reader-passages.rs) holds the published
-document (up to 8 MiB) and up to 64 changes (32 MiB of JSON in total).
-Each change allows 4,096 operations and 1,024 macros. A `pdfOnly` operation
-replaces whole blocks with a count of 1 to 4,096 passages and no replacement
-text. The Reader combines adjacent markers and adds their counts. Only a
-composed or Reader-native version can show a translated title in the article heading.
-If the planner cannot read a changed title, it keeps the paper's own title
-unless an earlier change replaced it. In that case the planner refuses to
-extend the record. PaperTok does not record the imported arXiv revision, so untouched
-passages use the current published HTML even if the LaTeX is older.
-
-Both unit commands use a bounded source scan that does not evaluate TeX.
-A preamble definition that builds a name from a literal prefix and loop words
-can pass when the scanner isolates that family of names (`computedNames`). The
-edit scan also checks the proposed source for conflicts with those prefixes, so
-a complete preamble can accompany an incomplete edit scan.
-The root preamble may change only in the prose arguments of a single
-top-level `\title` and of `\subtitle`, `\abstract` and `\keywords`, apart
-from verified PaperTok annotation support. The scan is incomplete when
-changed text overlaps a range the scanner cannot resolve, including a
-recognized `\loop` through its matching `\repeat`. Ambiguous test operands
-or delimiters and calls to aliases or macros that leave conditionals
-unbalanced in the body or its inputs can also prevent a complete scan.
-Brace-delimited tests such as `\ifthenelse`, unused aliases and balanced
-wrappers can pass.
-
-The scanner must account for required files and their reading order.
-Internal input commands such as `\@input@` count as reads. The scanner
-rejects a literal read command name in `\csname` or `\@nameuse`.
-It matches `\includeonly` entries with or without a final `.tex` on either
-side. Reads inside definitions, unresolved filters and changes hidden by
-those filters can make the scan incomplete. So can a computed name that
-could select a changed file, a body input or a local helper containing
-commands. A TeX distribution file missing from the project does not by
-itself make a preamble read fail.
-
-In the document body, the scanner recognizes `\ifthenelse`, `\IfFileExists`
-and a set of `etoolbox` tests by name. It ignores a test name just before
-its group closes or the file ends. It skips only spaces, tabs, line
-endings and comments when checking what follows a name or an operand.
-Each test takes a fixed number of operands followed by two branches.
-Each operand or branch can be a balanced braced group or one token,
-such as a control sequence, a comparison sign or a star. The scanner
-has no general option parser.
-
-When the scanner finds the full test, a recognized file read in either
-branch makes the scan incomplete, even inside another command. A read
-in the condition or after the second branch can still count as a visit.
-A file read also makes the scan incomplete in the argument of `\phantom`,
-`\hphantom` or `\vphantom`, the second argument of `\settowidth`,
-`\settoheight` or `\settodepth`, or either argument of `\texorpdfstring`.
-A blank line before a test operand, a branch or an argument of these
-seven commands makes the boundary ambiguous because TeX can supply
-a paragraph token.
-
-The scanner cannot tell where a branch ends if its single token is a
-read command, a recognized test or one of those seven commands. An
-ordinary Unicode engine can read a longer control word than the scanner
-does, even with default category codes. When a single token serves as
-a test operand, a branch or an argument of the seven commands, the
-scanner treats a control sequence as ambiguous if a non-ASCII character
-immediately follows the backslash or the control word. This includes
-combining marks and non-ASCII spaces. A bare non-ASCII character in
-any of these positions is ambiguous too, because pdfLaTeX can read its
-bytes as separate tokens. Non-ASCII text inside braces does not by
-itself make the argument boundary ambiguous.
-
-In the same positions, a control name containing `@`, including `\@`,
-is ambiguous unless it names a recognized internal read command.
-If a recognized test or one of the seven commands is immediately
-followed by `@`, its name is ambiguous too.
-
-If a boundary is ambiguous or the scanner cannot find all the required
-arguments, it treats reads from that command through the end of the
-enclosing group as uncertain. At top level, that uncertainty extends
-to the end of the file. A test name mentioned before punctuation can
-therefore rule out an independent read. A macro that supplies the
-branches can hide where the test ends. The scanner has no special rule
-for saved boxes or author-defined macros and environments. It can count
-a read in a discarded argument or a box TeX never typesets.
-
-The scanner rejects edits and reads it finds in environments configured
-by the `comment` package's declarations. It skips dependency checks only
-in environments it recognizes as literal. A local definition alone can
-pass, but the scan is incomplete if the scanner sees the document or a
-body file open that literal environment. The scanner can miss a read when a
-macro builds the command or environment name at run time, or when a
-listing escape defines a macro that later reads a file. It can also miss
-an environment opened inside a package macro the paper calls.
-
-A complete scan still needs a plan against the published text. The PDF uses the
-accepted source edits. Before placing complete source units, the Reader
-normalizes selected float barriers, group-opening font sizes and plain
-identifier boxes. An edit operation can store that normalized LaTeX. The planner
-accepts prose edits that preserve the sequence of LaTeX commands for
-numbering and reference targets. It refuses a changed unit if it detects
-a counter assignment with a nondecimal or computed operand.
-
-After a complete scan, evidence of a reference by name rules out a
-passage plan for every edit. New explanations skip the unit scan and
-follow the same rule, while an incomplete scan still allows direct
-placement of edits unless `computedNames` is set (as described above).
-Commands such as `\nameref` can print headings,
-theorem notes, captions and other names. The planner cannot tell which
-of those names an edit affects. If the template cannot convert, My
-version stays a PDF even for an edit that changes no name.
-
-The planner looks for a control word containing `nameref` or `titleref`,
-ignoring ASCII case. It checks both versions of every unit, the supplied
-macro bodies and the `nameReferences` flag in the Mac app's preamble
-answer. Numbered references such as `\ref` do not trigger this check.
-
-The Mac app checks the whole root file, including text after
-`\end{document}`. Within its scan limits, it follows local inputs and
-imports in the preamble and body, as well as local packages, classes
-and their dependencies loaded before the body. It sets `nameReferences`
-if it finds such a control word after stripping comments from any file
-it reads for definitions. The flag leaves `macros`, `opaque` and
-`complete` unchanged. PaperTok uses it only while planning and does
-not store it.
-
-An unused definition or a commented-out command in a source unit can
-block a safe edit. The check can miss names built at run time, package
-commands that print names under other spellings and definitions in files
-neither scan reads. The preamble extractor can mistake the percent
-sign in `\verb|%|` for a comment. If only the extractor reads that
-file, the planner can miss a command later on the same line. Older Mac
-builds omit the flag, so the planner can miss references found only
-in files the app reads for definitions.
-
-A preamble abstract reserves the entire published abstract even when
-unchanged. If the planner cannot place an edit to that abstract, a marker
-must cover it all or the plan fails. The planner never places keywords or
-subtitles. A template can include keywords in the published
-abstract. The planner can leave the original title in place when it
-cannot place the edit. It rejects a plan if it finds an unexplained copy of the old
-wording in the result.
-
-A complete scan for publication or recovery supplies units from every file
-the scanner visits as body text, including unchanged files. Preamble-only
-dependencies, non-prose files and generated annotation support supply no
-body units.
-
-When the planner places an edit whose old text meets the locator's
-minimum of 12 letters, it counts the edited prose unit and looks for
-another match among the supplied prose units. A match must contain the
-old text and leave fewer than 12 letters after removing one occurrence.
-Formula marks do not count as letters. The planner checks possible
-matches at letter boundaries, so extra formula marks at either end of
-a block do not multiply the lookups. It still checks how many marks the
-passage needs at each end. The planner skips color names and models in
-recognized source commands, even mid-sentence. It reads the optional
-argument of `\footnotemark` as part of the text.
-
-If two or more units match, the planner counts matching published blocks
-and individual list items. It counts a whole list for a passage only if
-no item matches that passage. If the publication has at least one match
-and fewer matches than the source, the planner refuses the plan. This
-can stop an edit in text TeX discards from replacing a visible copy,
-even when a color or font command surrounds it.
-
-This comparison skips short passages and frozen source. It can miss a
-visible copy absent from the supplied source, one with at least 12 extra
-letters or a passage split across units or blocks. A different accent,
-link, formula or footnote mark can also prevent a match. Equal counts
-cannot tell the planner which copy TeX printed.
-
-When PaperTok reads arXiv HTML, it flattens nested lists and multiple
-paragraphs within one item into a single run of text. The planner can
-then miss a separate copy and refuse an otherwise valid edit. If the
-HTML reader drops a footnote mark, a printed mark followed by bracketed
-text or a mark computed at run time can prevent a match.
-An edit in a copy that an author's macro discards can then replace the
-visible passage.
-
-For a short passage, the planner counts whole blocks of the original that
-still show the old wording after composition. Each needs its own matching
-block rendered from unchanged source. A unit the planner cannot render
-supplies no matches. The planner renders an unchanged list with its own
-opening and closing commands and counts each item in a flat list
-separately. A missing or mismatched closing command rules out the list.
-This check excludes the paper title, captions and notes. It can miss a
-short phrase inside a longer block. An unchanged unit can also supply a
-match even if TeX discards it.
-
-Even a long sentence can survive if the published text uses a
-cross-reference or inline formula for a word, differs by an accent, or
-splits the wording into short runs with formatting or math. If a macro
-fails to expand, the remaining fragments can be too short to check. A long name
-that stays the same can hide a change to a short word in another field.
-For longer passages, matching text in metadata, an unused definition or
-a replacement TeX never prints can account for old wording that still
-appears elsewhere.
-
-Opening a PDF-only My version with an arXiv ID starts recovery in the
-background. [`editor_reader_original_units`](src-tauri/src/editor/reader-version-units.rs)
-compares one staged copy of the source with the original arXiv checkpoint.
-Recovery requires a complete scan and the same source revision in the
-staged copy, the live project and the saved build.
-
-Only recovery uses `editor_reader_attach_passages`. It checks
-the original checkpoint, one change, the PDF and the current source before
-attaching the record to the same build without recompiling. Repeating the
-same attachment leaves the build unchanged.
 
 [Rich conversion](src-tauri/src/editor/reader-latex.rs) reads the same source
 snapshot before PDF compilation can mutate it, and does not run TeX. It turns the
@@ -1417,9 +1259,9 @@ document. A command PaperTok does not know keeps the text of its arguments.
 Mathematics is stored as TeX and typeset by the Reader. The source is untrusted:
 expansion, nesting, files read and output are bounded (2,000,000 macro expansions,
 400,000 nodes, 16 MB of text), and passing a bound fails the conversion with the
-limit message. A source that yields no body text is a template failure: the
-preflight records it as `template_unsupported`. Publication can still use a
-passage record or the PDF (above). A publication's cancel stops the conversion.
+limit message, which refuses an offer and stops Add to Reader as `limit`. A source that
+yields no body text does not convert either, and Add to
+Reader publishes that one as a PDF. A publication's cancel stops the conversion.
 
 Figures are the PNG, JPEG, GIF, WebP and PDF files the source includes,
 recognized by their first bytes. An SVG figure keeps its caption without an
@@ -1444,8 +1286,10 @@ a mark, the document is saved but not reused, so the next conversion of that
 source continues from the figures already settled.
 
 [One entry point](src-tauri/src/editor/reader-conversions.rs) serves every build:
-Build PDF, My version's generated source and Add to Reader. (Add to Reader's check of the
-unchanged copy converts without figures and keeps nothing.) It keeps the account's last conversions in `.reader-conversions`
+Build PDF, My version's own source, Add to Reader and the checks of `editor_build`,
+`transform_status` and `offer_reader_version`. `editor_open` converts a project only to
+learn whether it has text, without drawings and outside this cache. The entry point
+keeps the account's last conversions in `.reader-conversions`
 inside the account's editor folder, keyed by SHA-256 of the converter's format
 version and the source revision, which already covers every file of the tree. For
 a document with rendered figures the key also holds the TeX and Ghostscript
@@ -1476,27 +1320,9 @@ with embedded figures. They are still read and validated (XML nesting, attribute
 namespaces and character references, at most 400,000 nodes, no declared entities)
 and are never written again.
 
-[The Reader preflight](src-tauri/src/editor/reader-preflight.rs) finds out whether
-a paper's unmodified source can become Reader text before the reader is asked to
-add a version. For the original project, `editor_open` starts it in the background after
-annotation reconciliation; `editor_reader_preflight` returns the remembered verdict
-or runs the check, and with `cachedOnly` returns the remembered verdict or null,
-never starting one. On a copy of the source it runs the annotation source analysis
-and a conversion without drawings. It does not run TeX or build the PDF, so it
-cannot tell whether the paper compiles: that is found when a version is published.
-It keeps only the verdict (`source_unsupported` or `template_unsupported`, with the
-error behind it) in memory, per account and paper, for that source revision. The
-verdict is never written to disk, and changing accounts clears it. A first offer
-waits at most 5 seconds for source lookup, preflight and any preview of the
-PDF-only passage count. Only a known template refusal prompts a preview
-([agent-session.ts](src/services/agent-session.ts)). Without a verdict the
-offer goes ahead. An offer asked again from its chat reads only a remembered
-verdict. A refusal keeps the verdict's error for the card and the chat's
-record. Editor builds and publications
-take one TeX lock (`COMPILES`), which also keeps a second conversion of the account
-from replacing the figure files of the first before they are saved. When an account
-becomes active,
-`.import-` staging folders older than an hour that an interrupted operation left
+Editor builds and publications take one TeX lock (`COMPILES`), which also keeps a
+second conversion of the account from replacing the figure files of the first before
+they are saved. When an account becomes active, `.import-` staging folders older than an hour that an interrupted operation left
 in its editor folder are removed, only if neither that lock nor the editor's
 operations lock is held.
 
@@ -1520,7 +1346,7 @@ never enter the shared audio cache or the Worker audio endpoints.
 
 [Live Reader builds](src/services/editor-live-build.ts) group changes to
 the original project for the open paper and account, regardless of tab.
-Saved user or agent annotation changes enter the same queue after native
+Saved annotation changes, the reader's or the agent's, enter the same queue after native
 synchronization, even without an active agent turn. The first saved-list load
 alone does not publish a version. Annotation changes flush pending snapshots
 and check placements in an existing source project. They never create one.
@@ -1537,7 +1363,7 @@ the current document without a Reader notice; Editor owns compilation errors
 and manual retries.
 Hiding Reader, switching tabs or pausing for annotation undo retains the turn's
 starting revision and queued edits. This queue waits until Paper or Listen is
-visible again. The background PDF job for saved structured text runs across tabs.
+visible again. A PDF being prepared for My version continues across tabs.
 An in-flight build is checked against current source
 on return before it can replace the document. Changing paper or account, or
 unmounting the Reader, discards the queue and ignores late results.
@@ -1569,8 +1395,7 @@ header link with zero scroll offset. Other saved places, a scroller that has
 already moved or a hidden window require the full text at once. The outline's
 current section and the destinations of changed passages wait for `onFilled`.
 Going to an outline entry, an in-text link, a note or one of the agent's
-passages mounts the rest in one commit first. Preparing a version does the
-same. Scrolling triggers this only when three screens or less of mounted text
+passages mounts the rest in one commit first. Scrolling triggers this only when three screens or less of mounted text
 remain below the viewport. While the text is out of sight (the PDF,
 Editor or Listen is shown) the fill waits, and it resumes when the text is
 shown again. The highlight painter measures the text again once, when the last
@@ -1631,7 +1456,7 @@ generated source for My version. For a project predating history, it is the
 source when that project is first opened.
 Repeated saves of the same file within a 30-second group update one history
 entry with a new immutable identifier.
-Agent edits, builds and explicit Overleaf syncs close autosave groups with
+Agent versions, builds and explicit Overleaf syncs close autosave groups with
 checkpoints. The history list also captures source changed outside the editor.
 Restore saves the current source for recovery and validates stored files.
 If PaperTok quits during a restore, Editor recovers the draft from its
@@ -1645,15 +1470,15 @@ on sign-out, removed by account
 deletion on this Mac, and excluded from source exports and Overleaf sync.
 
 `editor-project-changed` carries the account and paper key after a saved source,
-notes or collaboration change. A write by the agent to `my-version.tex`
+notes or collaboration change. A write to a version's `my-version.tex`
 also carries `sourceId`, so it refreshes only the matching project.
 The editor reloads clean buffers and preserves
 dirty ones for resolution. After a successful open, `editor-project-opened`
 carries the account, paper key and source ID (`null` for Original). Editor
 opens only when `showEditor` is true and all three match the active project.
-After a partial source edit, Retry also requires the same project. A chat
+**Continue editing** also requires the same project. A chat
 without a reliable source ID requires a fresh request in that case. `editor-reader-opened` carries the account,
-paper key and validated build identifier when the reader or agent chooses the
+paper key and validated build identifier when the reader chooses the
 native document. A retained LaTeX editor also listens for PDF attachments
 and Undo. It refreshes the preview only for a matching build, clears a
 superseded preview and reports read failures with a retry action.

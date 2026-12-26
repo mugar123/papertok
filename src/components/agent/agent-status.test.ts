@@ -102,7 +102,7 @@ test('a timed-out source edit reports saved progress after the chat is reopened'
   const restored = readStoredMessages(storableMessages([reply]))[0];
   assert.ok(restored?.role === 'agent');
   const view = turnFailureView(restored, [claude], at);
-  assert.equal(view.body, 'Claude Code did not finish in time. Source edits were saved in Editor before it stopped.');
+  assert.equal(view.body, 'Claude Code did not finish in time. Its source edits were saved before it stopped.');
   assert.deepEqual(view.actions, [{ id: 'retry', label: 'Continue editing' }]);
 });
 
@@ -117,14 +117,13 @@ test('an interrupted source call offers inspection without claiming that it was 
   assert.deepEqual(view.actions, [{ id: 'retry', label: 'Continue editing' }]);
 });
 
-test('an answer that stopped partway through a version offers to continue it', () => {
-  const prepared = (status: string): AgentReplyMessage['parts'][number] => ({
-    type: 'tool', id: `prepare-${status}`, server: 'papertok_reader', tool: 'prepare_reader_edit',
-    state: 'done', startedAt: 0, result: { status, ...(status === 'prepared' ? { index: 1 } : {}) },
-  });
-  const view = turnFailureView(failed({ code: 'usage_limit' }, [prepared('prepared')]), [claude], at);
-  assert.deepEqual(view.actions, [{ id: 'retry', label: 'Continue' }]);
-  // A version that could not be prepared cannot be continued: trying again starts over.
-  const ended = turnFailureView(failed({ code: 'usage_limit' }, [prepared('prepared'), prepared('preparation_failed')]), [claude], at);
-  assert.deepEqual(ended.actions, [{ id: 'retry', label: 'Try again' }]);
+test('an answer that stopped after rewriting the whole paper offers to go on with it', () => {
+  const job = (id: string, tool: string, result: unknown): AgentReplyMessage['parts'][number] => ({ type: 'tool', id, server: 'papertok_reader', tool, state: 'done', startedAt: 0, result });
+  const start = job('start', 'transform_paper', { status: 'started', units: 4 });
+  const finished = turnFailureView(failed({ code: 'timed_out' }, [start, job('poll', 'transform_status', { status: 'done', units: 4, transformed: 4, kept: 0 })]), [claude], at);
+  assert.ok(finished.body.endsWith('Its source edits were saved before it stopped.'), finished.body);
+  assert.deepEqual(finished.actions, [{ id: 'retry', label: 'Continue editing' }]);
+  // The parts are written together at the end, so one cut short saved nothing.
+  const cutShort = turnFailureView(failed({ code: 'usage_limit' }, [start, job('poll', 'transform_status', { status: 'running', units: 4, unitsDone: 3 })]), [claude], at);
+  assert.deepEqual(cutShort.actions, [{ id: 'retry', label: 'Try again' }]);
 });

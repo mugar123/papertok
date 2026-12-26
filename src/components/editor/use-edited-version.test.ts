@@ -5,13 +5,10 @@ import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { loadEditedVersion } from '../../../tests/dom/component-modules.ts';
-import { stubWorker } from '../../../tests/dom/worker-stub.ts';
-import temml from 'temml';
 import type { FullText } from '../../utils/full-text.ts';
 import { plainText } from '../../utils/full-text.ts';
-import type { EditorBuild, EditorReaderBuild } from '../../models/latex-editor.ts';
-import { parseFullTextAnswer } from '../../services/full-text-service.ts';
-import { planPassages, type PassageBase, type ReaderPassages } from '../../utils/reader-passages.ts';
+import type { EditorBuild, EditorReaderBuild, EditorReaderPdfBuild } from '../../models/latex-editor.ts';
+import type { PassageBase, PassageChange, ReaderPassages } from '../../utils/reader-passages.ts';
 
 type Build = Pick<EditorReaderBuild, 'buildId' | 'builtAt' | 'sourceRevision' | 'publication' | 'annotationsRevision'> & Partial<Pick<EditorReaderBuild, 'textAvailable' | 'pdfOnly' | 'readerError' | 'source' | 'hasPdf'>>;
 
@@ -39,10 +36,11 @@ function figureUrl(doc: FullText | null | undefined) {
 async function macReader(t: TestContext, { builds, selected, hold = false, listenError }: { builds: Build[]; selected: string | null; hold?: boolean; listenError?: string }) {
   // `gates` hold a command for one paper until the test opens them: `latest:<paperKey>`, `document:<paperKey>`.
   const native = {
-    originalReads: [] as string[], preambleReads: [] as string[], attachments: [] as unknown[], refuseAttachment: false,
     builds, selected, revision: builds.at(-1)?.sourceRevision ?? 's0', documentReads: [] as string[], pdfReads: [] as string[], pdfErrors: new Map<string, Error>(), pdfBuildIds: new Map<string, string>(), kept: [] as (string | null)[],
     gates: new Map<string, Promise<void>>(), documents: new Map<string, ReturnType<typeof documentPayload> | { passages: ReaderPassages } | { native: unknown }>(), documentErrors: new Map<string, Error>(),
     compile: (): Promise<Pick<EditorBuild, 'success' | 'buildId'>> => Promise.reject(new Error('Unexpected build')),
+    // The PDFs asked of the compiler, answered in order by `pdfAnswers`; one with none waits for good.
+    pdfBuilds: [] as { buildId: string; requestId: string }[], pdfAnswers: [] as Promise<EditorReaderPdfBuild>[], cancelled: [] as string[],
     guardedSelections: [] as string[], publicationOnSelect: undefined as EditorReaderBuild['publication'],
     languageReads: [] as string[][], language: null as string | null, languageError: null as Error | null,
   };
@@ -66,27 +64,6 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
       }
       case 'editor_source_state': return { rootFile: 'main.tex', revision: native.revision };
       case 'editor_build': return native.compile();
-      case 'editor_reader_original_units': {
-        native.originalReads.push(String(args.paperKey));
-        await native.gates.get('units');
-        return { sourceRevision: native.revision, complete: true, units: [{
-          path: 'main.tex', kind: 'prose', oldText: 'The first test passed without trouble.', newText: 'La primera prueba pasó sin problemas.',
-        }] };
-      }
-      case 'editor_reader_preamble_macros':
-        native.preambleReads.push(String(args.paperKey));
-        return { complete: true, macros: {}, opaque: [] };
-      case 'editor_reader_attach_passages': {
-        native.attachments.push(args);
-        await native.gates.get('attach');
-        const found = build(args.buildId);
-        if (!found) throw { code: 'conflict', message: 'The build is no longer available.' };
-        if (native.refuseAttachment) throw { code: 'passages_refused', message: 'Attachment refused.' };
-        found.pdfOnly = false;
-        found.textAvailable = true;
-        native.documents.set(found.buildId, { passages: args.passages as ReaderPassages });
-        return meta(found);
-      }
       case 'editor_reader_latest': {
         await held;
         await native.gates.get(`latest:${String(args.paperKey)}`);
@@ -120,6 +97,11 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
         if (error) throw error;
         return found ? { ...meta(found), buildId: native.pdfBuildIds.get(found.buildId) ?? found.buildId, pdfBase64: btoa(`%PDF-1.7 ${found.buildId}`) } : null;
       }
+      case 'editor_build_reader_pdf': {
+        native.pdfBuilds.push({ buildId: String(args.buildId), requestId: String(args.requestId) });
+        return native.pdfAnswers.shift() ?? new Promise(() => {});
+      }
+      case 'editor_cancel_reader_publication': native.cancelled.push(String(args.requestId)); return undefined;
       case 'editor_show_in_reader': {
         await native.gates.get(`select:${String(args.buildId)}`);
         if (args.latestOnly && args.buildId !== native.builds.at(-1)?.buildId) throw new Error('The saved paper changed.');
@@ -147,7 +129,7 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
   const created: string[] = [];
   t.mock.method(URL, 'createObjectURL', () => { created.push(`blob:figure-${++urls}`); return created.at(-1)!; });
   t.mock.method(URL, 'revokeObjectURL', (url: string) => { revoked.push(url); });
-  const { useEditedVersion, latexEditor, close } = await loadEditedVersion();
+  const { useEditedVersion, latexEditor, prepareReaderPdf, close } = await loadEditedVersion();
   await latexEditor.setAccount('reader');
   t.after(async () => {
     cleanup();
@@ -160,7 +142,7 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
   let opened = 0;
   const openedWith: Array<boolean | undefined> = [];
   const openedTabs: string[] = [];
-  const open = (paperKey = scope.paperKey, prepare?: Parameters<typeof useEditedVersion>[3], ids?: Parameters<typeof useEditedVersion>[4]) => {
+  const open = (paperKey = scope.paperKey, prepare?: Parameters<typeof useEditedVersion>[3], pdfCancelled?: () => void) => {
     const seen: { current: ReturnType<typeof useEditedVersion> | null } = { current: null };
     // One scope object per paper, as PdfViewer memoizes it: a new one each render would read again.
     const scopes = new Map([[JSON.stringify([scope.uid, scope.paperKey]), scope]]);
@@ -168,7 +150,7 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
       const owner = JSON.stringify([uid, paper, revision]);
       if (!scopes.has(owner)) scopes.set(owner, { uid, paperKey: paper });
       const shown = scopes.get(owner)!;
-      seen.current = useEditedVersion(shown, withPointer => { opened++; openedWith.push(withPointer); openedTabs.push(tab === 'listen' ? 'listen' : 'paper'); }, pdf, prepare, ids);
+      seen.current = useEditedVersion(shown, withPointer => { opened++; openedWith.push(withPointer); openedTabs.push(tab === 'listen' ? 'listen' : 'paper'); }, pdf, prepare, 'Edited paper', pdfCancelled);
       return null;
     }
     const view = render(createElement(Reader, { paper: paperKey, uid: scope.uid }));
@@ -179,7 +161,7 @@ async function macReader(t: TestContext, { builds, selected, hold = false, liste
       refreshScope: () => view.rerender(createElement(Reader, { paper: paperKey, uid: scope.uid, revision: ++revision })),
     };
   };
-  return { native, emit, open, opened: () => opened, openedWith, openedTabs, release: () => release(), revoked, created, setAccount: latexEditor.setAccount };
+  return { native, emit, open, opened: () => opened, openedWith, openedTabs, release: () => release(), revoked, created, setAccount: latexEditor.setAccount, latexEditor, prepareReaderPdf };
 }
 
 
@@ -927,6 +909,146 @@ test('a PDF attached to a newer build stays out of the selected Reader text', as
   assert.deepEqual(native.pdfReads, []);
 });
 
+/** Two saved versions with Reader text and no PDF, `b1` on screen. */
+async function withoutPdf(t: TestContext) {
+  const saved: Build[] = [{ ...b1, source: 'reader', hasPdf: false }, { ...b2, source: 'reader', hasPdf: false }];
+  const mac = await macReader(t, { builds: saved, selected: 'b1' });
+  let cancellations = 0;
+  const reader = mac.open(undefined, undefined, () => { cancellations++; reader.showPdf(false); });
+  await waitFor(() => assert.ok(reader.seen().version?.doc));
+  /** What the Mac app does when a compile succeeds: the build has its PDF, and says so. */
+  const attach = (buildId: string) => {
+    saved.find(build => build.buildId === buildId)!.hasPdf = true;
+    mac.emit('editor-reader-pdf-attached', { buildId });
+  };
+  return { ...mac, saved, reader, attach, cancellations: () => cancellations };
+}
+const flush = () => act(async () => { await new Promise(resolve => { setTimeout(resolve, 0); }); });
+
+test('a version without a PDF has it prepared only when its PDF is chosen, once however often the view changes', async t => {
+  const { native, reader, attach } = await withoutPdf(t);
+  await flush();
+  assert.deepEqual(native.pdfBuilds, [], 'reading the text prepares nothing');
+  const compiling = gate();
+  native.pdfAnswers.push(compiling.promise.then(() => ({ status: 'attached' })));
+  act(() => reader.showPdf(true));
+  assert.deepEqual(reader.seen().pdf.build, { error: null });
+  act(() => reader.showPdf(false));
+  act(() => reader.showPdf(true));
+  act(() => reader.refreshScope());
+  await waitFor(() => assert.equal(native.pdfBuilds.length, 1));
+  await flush();
+  assert.equal(native.pdfBuilds.length, 1);
+  assert.deepEqual(native.cancelled, [], 'going back to the text does not stop it');
+  await act(async () => { attach('b1'); compiling.open(); await compiling.promise; });
+  assert.equal(reader.seen().pdf.build, null);
+  assert.deepEqual(native.pdfReads, [], 'attached while the text is read, it waits for the PDF view');
+  act(() => reader.showPdf(true));
+  await waitFor(() => assert.ok(reader.seen().pdf.url));
+  assert.equal(native.pdfBuilds.length, 1);
+});
+
+test('an answer without its event attaches the PDF, and a version with a PDF is never compiled', async t => {
+  const { native, saved, reader } = await withoutPdf(t);
+  native.pdfAnswers.push(Promise.resolve({ status: 'attached' }));
+  act(() => reader.showPdf(true));
+  await waitFor(() => assert.ok(reader.seen().pdf.url));
+  assert.equal(native.pdfBuilds.length, 1);
+  saved[1].hasPdf = true;
+  await act(async () => { reader.seen().showEdited('b2'); });
+  await waitFor(() => assert.equal(reader.seen().version?.buildId, 'b2'));
+  await waitFor(() => assert.ok(native.pdfReads.includes('b2')));
+  assert.equal(native.pdfBuilds.length, 1);
+});
+
+test('a PDF that cannot be prepared says why, stays failed until Try again, and then is prepared', async t => {
+  const { native, reader } = await withoutPdf(t);
+  // The saved text can no longer be read, so nothing is left to print.
+  native.documentErrors.set('b1', new Error('The saved document is incomplete.'));
+  native.pdfAnswers.push(Promise.resolve({ status: 'failed', reason: 'no_tex' }));
+  act(() => reader.showPdf(true));
+  await waitFor(() => assert.match(reader.seen().pdf.build?.error ?? '', /No LaTeX installation was found/));
+  act(() => reader.showPdf(false));
+  act(() => reader.showPdf(true));
+  await flush();
+  assert.equal(native.pdfBuilds.length, 1, 'opening the PDF again does not try by itself');
+  assert.match(reader.seen().pdf.build?.error ?? '', /No LaTeX installation was found/);
+  native.pdfAnswers.push(Promise.resolve({ status: 'attached' }));
+  act(() => reader.seen().retryPdf());
+  assert.deepEqual(reader.seen().pdf.build, { error: null });
+  await waitFor(() => assert.ok(reader.seen().pdf.url));
+  assert.equal(native.pdfBuilds.length, 2);
+});
+
+test('Cancel stops the compile and choosing PDF again starts another', async t => {
+  const { native, reader, cancellations } = await withoutPdf(t);
+  act(() => reader.showPdf(true));
+  await waitFor(() => assert.equal(native.pdfBuilds.length, 1));
+  await act(async () => { reader.seen().cancelPdf(); });
+  await waitFor(() => assert.equal(cancellations(), 1));
+  assert.deepEqual(native.cancelled, [native.pdfBuilds[0].requestId]);
+  await flush();
+  assert.equal(native.pdfBuilds.length, 1);
+  act(() => reader.showPdf(true));
+  await waitFor(() => assert.equal(native.pdfBuilds.length, 2));
+  assert.deepEqual(reader.seen().pdf.build, { error: null });
+});
+
+test('a PDF that gives way to another version’s is not taken for a cancel: it waits its turn, and Cancel still works', async t => {
+  for (const then of ['resumes', 'cancelled'] as const) await t.test(then, async t => {
+    const { native, reader, attach, cancellations, prepareReaderPdf, latexEditor } = await withoutPdf(t);
+    act(() => reader.showPdf(true));
+    await waitFor(() => assert.equal(native.pdfBuilds.length, 1));
+    const other = gate();
+    native.pdfAnswers.push(other.promise.then(() => ({ status: 'attached' })), Promise.resolve({ status: 'attached' }));
+    // What the Editor's Build does for the version it has open.
+    let editor!: ReturnType<typeof prepareReaderPdf>;
+    await act(async () => { editor = prepareReaderPdf(latexEditor, { uid: 'reader', paperKey: 'arxiv:1' }, 'b2', 'Edited paper'); });
+    await flush();
+    assert.deepEqual(native.pdfBuilds.map(({ buildId }) => buildId), ['b1', 'b2']);
+    assert.equal(cancellations(), 0, 'nobody pressed Cancel, so the PDF view stays');
+    assert.deepEqual(reader.seen().pdf.build, { error: null });
+    if (then === 'cancelled') {
+      await act(async () => { reader.seen().cancelPdf(); });
+      assert.equal(cancellations(), 1);
+      assert.deepEqual(native.cancelled, [native.pdfBuilds[0].requestId], 'the other version’s compile goes on');
+    }
+    await act(async () => { other.open(); await editor; });
+    await flush();
+    if (then === 'resumes') {
+      assert.deepEqual(native.pdfBuilds.map(({ buildId }) => buildId), ['b1', 'b2', 'b1']);
+      await act(async () => attach('b1'));
+      await waitFor(() => assert.ok(reader.seen().pdf.url));
+    } else assert.equal(native.pdfBuilds.length, 2);
+  });
+});
+
+test('a compile that ends after the reader has left its version says nothing about the one on screen', async t => {
+  for (const leave of ['version', 'original', 'paper'] as const) await t.test(leave, async t => {
+    const { native, reader, attach, cancellations } = await withoutPdf(t);
+    const compiling = gate();
+    native.documentErrors.set('b1', new Error('Nothing to print.'));
+    native.pdfAnswers.push(compiling.promise.then(() => ({ status: 'failed', reason: 'no_tex' })));
+    act(() => reader.showPdf(true));
+    await waitFor(() => assert.equal(native.pdfBuilds.length, 1));
+    act(() => reader.showPdf(false));
+    if (leave === 'version') {
+      await act(async () => { reader.seen().showEdited('b2'); });
+      await waitFor(() => assert.equal(reader.seen().version?.buildId, 'b2'));
+    }
+    if (leave === 'original') await act(async () => { reader.seen().showOriginal(); });
+    if (leave === 'paper') await act(async () => { reader.turnTo('arxiv:2'); });
+    await act(async () => { compiling.open(); await compiling.promise; });
+    await flush();
+    assert.equal(reader.seen().pdf.build?.error ?? null, null);
+    assert.equal(cancellations(), 0);
+    await act(async () => { attach('b1'); });
+    if (leave === 'version') assert.equal(reader.seen().kept?.hasPdf, false, 'the PDF belongs to the other version');
+    assert.equal(native.pdfBuilds.length, 1, 'nothing compiles while the text is read');
+    assert.deepEqual(native.pdfReads, []);
+  });
+});
+
 test('optional PDF reads only the displayed build and releases its URL with the document', async t => {
   const { native, open, created, revoked } = await macReader(t, { builds: [b1, b2], selected: 'b1' });
   const reader = open();
@@ -1477,21 +1599,16 @@ const publishedBase: PassageBase = {
 </section></article></body></html>`,
 };
 
-/** A translated first paragraph, planned over the published text; needs the DOMParser `macReader` installs. */
-function acceptedTranslation() {
-  const published = parseFullTextAnswer(publishedBase);
-  assert.ok(published);
-  const change = planPassages(published, {
-    title: 'Traducción', markdown: 'La primera prueba pasó sin problemas.', expectedRootFile: 'main.tex', kind: 'translation',
-    edits: [{ path: 'main.tex', expectedRevision: 'c'.repeat(64), oldText: 'The first test passed without trouble.', newText: 'La primera prueba pasó sin problemas.' }],
-  }, { id: '0123456789abcdef', author: 'Claude Code' });
-  assert.ok(change);
-  return change;
-}
+/** An accepted translation of the first paragraph, as the Mac app stored it. */
+const ACCEPTED_TRANSLATION: PassageChange = { id: '0123456789abcdef', operations: [{
+  from: 1, to: 1, head: 0, tail: 0, latex: 'La primera prueba pasó sin problemas.', citations: {}, labels: {},
+  was: { letters: 32, start: 'thefirsttestpassedwithou', end: 'testpassedwithouttrouble' },
+  shown: { letters: 31, start: 'laprimerapruebapasósinpr', end: 'rapruebapasósinproblemas' },
+}] };
 
 test('a composed version loads as Reader text, not PDF only', async t => {
   const { native, open } = await macReader(t, { builds: [b1], selected: 'b1' });
-  native.documents.set('b1', { passages: { base: publishedBase, changes: [acceptedTranslation()] } });
+  native.documents.set('b1', { passages: { base: publishedBase, changes: [ACCEPTED_TRANSLATION] } });
   native.language = 'es';
   const reader = open();
   await waitFor(() => assert.ok(reader.seen().version?.doc));
@@ -1512,7 +1629,7 @@ test('a composed version loads as Reader text, not PDF only', async t => {
 
 /** The accepted translation, with its place recorded as reading otherwise than the published text does. */
 function misplacedTranslation() {
-  const change = acceptedTranslation();
+  const change = ACCEPTED_TRANSLATION;
   const [operation] = change.operations;
   return { ...change, operations: [{ ...operation, was: { ...operation.was, start: 'somethingelse' } }] };
 }
@@ -1591,94 +1708,6 @@ test('a composed version whose PDF cannot be read when the paper opens can be re
   act(() => reader.seen().retryOpen?.(false));
   await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
   assert.equal(reader.seen().version?.doc, null);
-});
-
-function publishedText(t: TestContext) {
-  const worker = stubWorker();
-  t.after(worker.stop);
-  worker.hold('/resources/full-text').answer(publishedBase);
-  window.temml = temml;
-  t.after(() => { delete window.temml; });
-  const append = document.head.append.bind(document.head);
-  t.mock.method(document.head, 'append', (...nodes: (Node | string)[]) => {
-    append(...nodes);
-    for (const node of nodes) {
-      if (node instanceof window.HTMLScriptElement && node.src.includes('temml')) node.dispatchEvent(new window.Event('load'));
-    }
-  });
-}
-
-test('recovery shows the PDF immediately and loads attached text once without replacing its PDF', async t => {
-  const { native, open } = await macReader(t, { builds: [pdfOnly(b1)], selected: 'b1' });
-  publishedText(t);
-  const held = gate();
-  native.gates.set('units', held.promise);
-  const reader = open('arxiv:1', undefined, '2612.00003');
-  await waitFor(() => assert.deepEqual(native.originalReads, ['arxiv:1']));
-  const pdf = reader.seen().pdf.url;
-  assert.ok(pdf);
-  assert.equal(reader.seen().version?.pdfOnly, true);
-  assert.equal(reader.seen().version?.recovery, 'pending');
-  held.open();
-  await waitFor(() => assert.ok(reader.seen().version?.doc));
-  assert.equal(reader.seen().version?.recovery, 'recovered');
-  const body = reader.seen().version?.doc?.body ?? [];
-  assert.ok(body.some(block => block.t === 'p' && plainText(block.children) === 'La primera prueba pasó sin problemas.'));
-  assert.equal(reader.seen().pdf.url, pdf);
-  assert.deepEqual(native.pdfReads, ['b1']);
-  assert.equal(native.attachments.length, 1);
-});
-
-test('a refused attachment leaves the PDF readable and reopening it does not try again', async t => {
-  const { native, open } = await macReader(t, { builds: [pdfOnly(b1)], selected: 'b1' });
-  publishedText(t);
-  native.refuseAttachment = true;
-  const show = () => open('arxiv:1', undefined, '2612.00003');
-  const reader = show();
-  await waitFor(() => assert.equal(native.attachments.length, 1));
-  assert.ok(reader.seen().pdf.url);
-  assert.equal(reader.seen().error, null);
-  reader.view.unmount();
-  const again = show();
-  await waitFor(() => assert.ok(again.seen().pdf.url));
-  assert.deepEqual(native.originalReads, ['arxiv:1']);
-  assert.equal(native.attachments.length, 1);
-});
-
-test('leaving a paper cancels its pending recovery before it can attach anything', async t => {
-  const { native, open } = await macReader(t, { builds: [pdfOnly(b1)], selected: 'b1' });
-  publishedText(t);
-  const held = gate();
-  native.gates.set('units', held.promise);
-  const reader = open('arxiv:1', undefined, '2612.00003');
-  await waitFor(() => assert.deepEqual(native.originalReads, ['arxiv:1']));
-  native.selected = null;
-  reader.turnTo('arxiv:2');
-  await act(async () => { held.open(); await new Promise(setImmediate); });
-  assert.equal(reader.seen().version, null);
-  assert.deepEqual(native.preambleReads, []);
-  assert.deepEqual(native.attachments, []);
-  native.selected = 'b1';
-  reader.turnTo('arxiv:1');
-  await waitFor(() => assert.ok(reader.seen().version?.doc));
-  assert.deepEqual(native.originalReads, ['arxiv:1', 'arxiv:1']);
-  assert.deepEqual(native.preambleReads, ['arxiv:1']);
-  assert.equal(native.attachments.length, 1);
-});
-
-test('opening the same build during attachment still replaces its PDF with the recovered text', async t => {
-  const { native, open, emit } = await macReader(t, { builds: [pdfOnly(b1)], selected: 'b1' });
-  publishedText(t);
-  const held = gate();
-  native.gates.set('attach', held.promise);
-  const reader = open('arxiv:1', undefined, '2612.00003');
-  await waitFor(() => assert.equal(native.attachments.length, 1));
-  act(() => emit('editor-reader-opened', { buildId: 'b1' }));
-  assert.equal(reader.seen().version?.recovery, 'pending');
-  held.open();
-  await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, false));
-  assert.ok(reader.seen().version?.doc?.body.some(block => block.t === 'p' && plainText(block.children) === 'La primera prueba pasó sin problemas.'));
-  assert.equal(native.attachments.length, 1);
 });
 
 test('a late automatic selection leaves a newer version in Reader and refreshes the available build', async t => {

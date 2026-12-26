@@ -1,15 +1,10 @@
-//! Accepted agent versions compile off the live project. Source, history and the
+//! Accepted agent versions are prepared off the live project. Source, history and the
 //! selected Reader document become visible together only after every check succeeds.
 use super::*;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Write,
-};
+use std::{collections::BTreeSet, io::Write};
 
 const RECEIPT: &str = ".research/papertok-reader-publication.json";
 const CONFLICT: &str = "The paper changed after this version was prepared. Ask your agent to prepare it again from the current source; nothing was replaced.";
-/// Why a version has no Reader text when the preflight verdict gave no detail.
-const UNCONVERTIBLE: &str = "This paper's LaTeX template cannot be converted to Reader text.";
 
 /// Request ids the reader cancelled. Only the publication of that request reads its id.
 static CANCELLED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -17,9 +12,7 @@ static CANCELLED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Asks the running publication of `request_id` to stop. It stops while it builds or
 /// converts; once it is saving, it completes.
 pub(super) fn cancel(request_id: &str) -> Result<()> {
-    if request_id.is_empty() || request_id.len() > 256 || request_id.contains('\0') {
-        return Err("This Reader version has no valid request identifier.".into());
-    }
+    valid_request(request_id)?;
     CANCELLED
         .lock()
         .map_err(|_| "The Reader publication state is unavailable.")?
@@ -45,6 +38,24 @@ impl<'a> Watch<'a> {
             .lock()
             .is_ok_and(|cancelled| cancelled.contains(self.0))
     }
+}
+
+/// Runs a job of the reader's that `cancel` can stop by `request_id`, the same id as often as
+/// it is asked for again.
+pub(super) fn watched<T>(
+    request_id: &str,
+    job: impl FnOnce(&dyn Fn() -> bool) -> Result<T>,
+) -> Result<T> {
+    valid_request(request_id)?;
+    let watch = Watch::new(request_id);
+    job(&|| watch.cancelled())
+}
+
+fn valid_request(request_id: &str) -> Result<()> {
+    if request_id.is_empty() || request_id.len() > 256 || request_id.contains('\0') {
+        return Err("This Reader version has no valid request identifier.".into());
+    }
+    Ok(())
 }
 
 impl Drop for Watch<'_> {
@@ -141,12 +152,6 @@ impl PublicationError {
         )
     }
 
-    /// A passages record `reader_passages::validate` refused, with its message. Nothing has
-    /// been written, so the same version can be published without the record.
-    fn passages_refused(message: String) -> Self {
-        Self::new("passages_refused", message, None)
-    }
-
     /// A publication the reader stopped before it started saving.
     fn cancelled() -> Self {
         Self::new(
@@ -169,8 +174,8 @@ impl PublicationError {
         Self::new(code, message, None)
     }
 
-    /// A conversion that could not run to completion; one without readable text is blamed by
-    /// `blame`.
+    /// A conversion that could not run to completion; a version without readable text is
+    /// published as its PDF.
     fn conversion(failure: reader_document::ConversionFailure) -> Self {
         if failure.message == compile::CANCELLED {
             return Self::cancelled();
@@ -185,58 +190,22 @@ impl PublicationError {
 }
 
 /// A step of a publication that the edited copy of the source can fail.
-#[derive(Clone, Copy, PartialEq)]
 enum Step {
     /// The annotation source analysis, which refuses commands PaperTok cannot edit safely.
     Analysis,
-    /// The PDF build, which the preflight does not try.
+    /// The PDF build.
     Build,
-    /// The conversion to Reader text.
-    Conversion,
-}
-
-impl Step {
-    /// The step a preflight reason says the source failed.
-    fn failed(reason: Option<&str>) -> Option<Self> {
-        match reason? {
-            "source_unsupported" => Some(Self::Analysis),
-            "template_unsupported" => Some(Self::Conversion),
-            _ => None,
-        }
-    }
 }
 
 type Publication<T> = std::result::Result<T, PublicationError>;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProjectRequest {
-    request_id: String,
-    expected_root_file: String,
-    edits: Vec<PlannedReplacement>,
-    // Parse the record during publication so malformed passages return passages_refused.
-    passages: Option<serde_json::Value>,
-    passages_fallback: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct NativeRequest {
-    request_id: String,
-    expected_source_revision: String,
-    expected_base: Option<reader::NativeBase>,
-    next_revision: String,
-    document: serde_json::Value,
-}
-
-struct Record {
-    value: serde_json::Value,
-    fallback: bool,
-}
+#[path = "reader-staged-publication.rs"]
+mod staged;
+pub(super) use staged::publish_staged;
+pub(crate) use staged::StagedRequest;
 
 /// A publication either replayed an acknowledged request or saved a new version.
 struct Published {
-    composed: bool,
     metadata: ReaderBuild,
     replayed: bool,
     /// The reader's highlights the version leaves out because they have no place in it.
@@ -250,17 +219,7 @@ struct Published {
 pub(crate) struct ReaderPublication {
     #[serde(flatten)]
     pub build: ReaderBuild,
-    pub composed: bool,
     pub unplaced_annotations: usize,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct PlannedReplacement {
-    pub path: String,
-    pub expected_revision: String,
-    pub old_text: String,
-    pub new_text: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -276,51 +235,8 @@ struct Prepared {
     before: SourceState,
     revision: String,
     annotations_revision: Option<String>,
-    writes: Vec<EditorFile>,
-}
-
-/// The plan a request id stands for: its root file and replacements. A passages record only
-/// says how the Reader shows the result, so it takes no part: a repeat is answered with the
-/// first build whatever record it carries.
-fn request_hash(request_id: &str, document: &str, edits: &[PlannedReplacement]) -> Result<String> {
-    if request_id.is_empty() || request_id.len() > 256 || request_id.contains('\0') {
-        return Err("This Reader version has no valid request identifier.".into());
-    }
-    if document.is_empty() || document.len() > 1024 || document.contains('\0') {
-        return Err("This Reader version has no valid root source file.".into());
-    }
-    Ok(digest(&checked_plan(document, edits)?))
-}
-
-pub(super) fn checked_plan(document: &str, edits: &[PlannedReplacement]) -> Result<Vec<u8>> {
-    if edits.is_empty() || edits.len() > 1024 {
-        return Err("A Reader version needs between one and 1,024 source replacements.".into());
-    }
-    let size = edits.iter().try_fold(0usize, |total, edit| {
-        if edit.path.len() > 1024
-            || edit.expected_revision.len() != 64
-            || edit.old_text.len() > TEXT_LIMIT
-            || edit.new_text.len() > TEXT_LIMIT
-        {
-            return None;
-        }
-        let next = total
-            .saturating_add(edit.path.len())
-            .saturating_add(edit.expected_revision.len())
-            .saturating_add(edit.old_text.len())
-            .saturating_add(edit.new_text.len());
-        (next <= 2 * TEXT_LIMIT).then_some(next)
-    });
-    if size.is_none() {
-        return Err(
-            "This Reader version contains an invalid or oversized source replacement.".into(),
-        );
-    }
-    let bytes = serde_json::to_vec(&(document, edits)).map_err(|error| error.to_string())?;
-    if bytes.len() > 2 * TEXT_LIMIT {
-        return Err("This Reader version is too large to publish in one operation.".into());
-    }
-    Ok(bytes)
+    /// Files whose contents the version takes whole from `source`.
+    copied: Vec<String>,
 }
 
 pub(super) fn unlinked(root: &Path) -> Result<()> {
@@ -330,15 +246,16 @@ pub(super) fn unlinked(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn retry(root: &Path, request_id: &str, plan_hash: &str) -> Publication<Option<Published>> {
+/// The receipt of `request_id`, when it was the last one published.
+fn receipt(root: &Path, request_id: &str, plan_hash: &str) -> Publication<Option<Receipt>> {
     files::validate_tree(root)?;
     let path = root.join(RECEIPT);
     if !path.exists() {
         return Ok(None);
     }
-    // The receipt only stops one request from applying twice, and the expected source
-    // revisions refuse that too, so an unreadable receipt counts as none. A successful
-    // publication overwrites it.
+    // The receipt only stops one request from applying twice, and a version whose base moved
+    // is refused too, so an unreadable receipt counts as none. A successful publication
+    // overwrites it.
     let Some(receipt) = files::read_bytes(&path, 4096)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
@@ -353,6 +270,13 @@ fn retry(root: &Path, request_id: &str, plan_hash: &str) -> Publication<Option<P
             String::from("This Reader request was already used for a different version.").into(),
         );
     }
+    Ok(Some(receipt))
+}
+
+fn retry(root: &Path, request_id: &str, plan_hash: &str) -> Publication<Option<Published>> {
+    let Some(receipt) = receipt(root, request_id, plan_hash)? else {
+        return Ok(None);
+    };
     let latest = reader::latest(root)?.ok_or_else(PublicationError::already_added)?;
     let current = source_state(root)?.ok_or_else(PublicationError::already_added)?;
     if latest.build_id != receipt.build_id
@@ -363,121 +287,13 @@ fn retry(root: &Path, request_id: &str, plan_hash: &str) -> Publication<Option<P
         return Err(PublicationError::already_added());
     }
     let unplaced_annotations = reader_annotations::require_current(root, root, &current.root_file)?;
-    // Selection validates the saved PDF, and its text when it has any, with their hashes. Retrying
-    // an acknowledged write never reapplies its source replacements.
+    // Selection validates the saved PDF and text it has, with their hashes. Retrying an
+    // acknowledged write never copies its files again.
     Ok(Some(Published {
-        composed: latest.text_available && reader::passages(root, &receipt.build_id)??.is_some(),
         metadata: reader::select(root, Some(&receipt.build_id))?,
         replayed: true,
         unplaced_annotations,
     }))
-}
-
-/// Whether a replacement may target this file. Preparing a version checks it too, so the agent
-/// learns before offering what publication would refuse.
-pub(super) fn check_target(root: &Path, path: &str) -> Result<()> {
-    if path == reader_annotations::SUPPORT {
-        return Err("Edit personal notes in the Reader, not its generated support file.".into());
-    }
-    reconstruction::require_editable(root, path)
-}
-
-pub(super) fn replacements<T>(
-    root: &Path,
-    edits: &[PlannedReplacement],
-    mut collect: impl FnMut(EditorFile, &str, &[(usize, usize, &str)]) -> T,
-) -> Publication<Vec<T>> {
-    let mut by_path: BTreeMap<&str, Vec<&PlannedReplacement>> = BTreeMap::new();
-    for edit in edits {
-        if edit.old_text.is_empty()
-            || edit.old_text.len() > TEXT_LIMIT
-            || edit.new_text.len() > TEXT_LIMIT
-            || edit.old_text.contains('\0')
-            || edit.new_text.contains('\0')
-        {
-            return Err(String::from(
-                "A proposed source replacement is empty, binary or too large.",
-            )
-            .into());
-        }
-        check_target(root, &edit.path)?;
-        by_path.entry(&edit.path).or_default().push(edit);
-    }
-    let mut writes = Vec::new();
-    for (path, changes) in by_path {
-        let file = files::read(root, path)?;
-        let mut ranges = Vec::new();
-        for edit in changes {
-            if edit.expected_revision != file.revision {
-                return Err(PublicationError::conflict());
-            }
-            let start = file
-                .content
-                .find(&edit.old_text)
-                .ok_or_else(PublicationError::conflict)?;
-            // Search again one character after the first match, including overlap.
-            let after_first = start + file.content[start..].chars().next().unwrap().len_utf8();
-            if file.content[after_first..].contains(&edit.old_text) {
-                return Err(String::from("A proposed passage appears more than once. Ask your agent to identify its exact source context.").into());
-            }
-            ranges.push((start, start + edit.old_text.len(), edit.new_text.as_str()));
-        }
-        ranges.sort_by_key(|range| range.0);
-        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-            return Err(String::from(
-                "Proposed source replacements overlap. Ask your agent to prepare them again.",
-            )
-            .into());
-        }
-        let mut content = file.content.clone();
-        for &(start, end, replacement) in ranges.iter().rev() {
-            content.replace_range(start..end, replacement);
-        }
-        if content.len() > TEXT_LIMIT {
-            return Err(
-                String::from("The proposed source file exceeds the 8 MB editor limit.").into(),
-            );
-        }
-        writes.push(collect(
-            EditorFile {
-                path: path.into(),
-                content,
-                revision: file.revision,
-            },
-            &file.content,
-            &ranges,
-        ));
-    }
-    Ok(writes)
-}
-
-/// Stages a copy of the source with the replacements applied. Checking that copy against the
-/// saved Reader annotations is the caller's, so a refusal can be blamed with the lock released;
-/// `finish` checks it again before anything is saved.
-fn prepare(root: &Path, document: &str, edits: &[PlannedReplacement]) -> Publication<Prepared> {
-    unlinked(root)?;
-    let before = source_state(root)?.ok_or_else(PublicationError::conflict)?;
-    if before.root_file != document {
-        return Err(PublicationError::conflict());
-    }
-    let writes = replacements(root, edits, |file, _, _| file)?;
-    let source = source::Staging::new(
-        root.parent()
-            .ok_or_else(|| String::from("Missing account folder"))?,
-    )?;
-    source::copy_folder(root, source.path())?;
-    for file in &writes {
-        fs::write(files::safe_file(source.path(), &file.path)?, &file.content)
-            .map_err(|error| error.to_string())?;
-    }
-    let revision = reader::source_revision(source.path(), document)?;
-    Ok(Prepared {
-        source,
-        before,
-        revision,
-        annotations_revision: reader_annotations::snapshot_revision(root)?,
-        writes,
-    })
 }
 
 fn unchanged(root: &Path, prepared: &Prepared) -> Publication<()> {
@@ -543,13 +359,13 @@ pub(super) fn exchange(candidate: &Path, root: &Path) -> Result<()> {
     })
 }
 
-fn finish(
+fn finish<'a>(
     root: &Path,
     lease: &Session,
     prepared: &Prepared,
     request_id: &str,
     plan_hash: &str,
-    build: &Build,
+    build: impl Into<Option<&'a Build>>,
     text: reader::Text,
 ) -> Publication<ReaderBuild> {
     if let reader::Text::Converted(Ok(conversion)) = &text {
@@ -564,8 +380,13 @@ fn finish(
     copy_project(root, candidate.path())?;
     reader_change::begin_publication(candidate.path())?;
     history::capture(candidate.path(), "Before Reader version")?;
-    for file in &prepared.writes {
-        files::write(candidate.path(), &file.path, &file.content, &file.revision)?;
+    for path in &prepared.copied {
+        let target = candidate.path().join(path);
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        fs::copy(files::safe_file(prepared.source.path(), path)?, target)
+            .map_err(|error| error.to_string())?;
     }
     history::capture(candidate.path(), "Reader version")?;
     if reader::source_revision(candidate.path(), &prepared.before.root_file)? != prepared.revision {
@@ -620,86 +441,54 @@ fn finish(
     Ok(metadata)
 }
 
-pub(super) fn publish(
+/// Tells the app about a publication and answers it. `source_changed`: it wrote the paper's
+/// own project.
+fn announce(
     app: &AppHandle,
     lease: &Session,
     paper_key: &str,
-    request: ProjectRequest,
-) -> Publication<ReaderPublication> {
-    let request_id = request.request_id.as_str();
-    let passages = request.passages.map(|value| Record {
-        value,
-        fallback: request.passages_fallback.unwrap_or_default(),
-    });
-    let watch = Watch::new(request_id);
+    published: Published,
+    source_changed: bool,
+) -> ReaderPublication {
     let Published {
         metadata,
         replayed,
-        composed,
         unplaced_annotations,
-    } = publish_project(
-        lease,
-        || root(app, &lease.uid, paper_key),
-        |revision| reader_preflight::known(&lease.uid, paper_key, revision),
-        Proposal {
-            request_id,
-            document: &request.expected_root_file,
-            edits: &request.edits,
-        },
-        passages,
-        &|| watch.cancelled(),
-        &|stage| {
-            let _ = app.emit(
-                "editor-reader-publication-progress",
-                serde_json::json!({"uid":lease.uid,"paperKey":paper_key,"requestId":request_id,"stage":stage}),
-            );
-        },
-    )?;
+    } = published;
     if !replayed {
         library::record_activity(app, lease, paper_key);
-        let _ = app.emit(
-            "editor-project-changed",
-            serde_json::json!({"uid":lease.uid,"paperKey":paper_key,"sourceWrite":true}),
-        );
+        if source_changed {
+            let _ = app.emit(
+                "editor-project-changed",
+                serde_json::json!({"uid":lease.uid,"paperKey":paper_key,"sourceWrite":true}),
+            );
+        }
     }
     let _ = app.emit(
         "editor-reader-opened",
         serde_json::json!({"uid":lease.uid,"paperKey":paper_key,"buildId":metadata.build_id}),
     );
     reader_change::emit(app, lease, paper_key, &metadata, false);
-    Ok(ReaderPublication {
+    ReaderPublication {
         build: metadata,
-        composed,
         unplaced_annotations,
-    })
+    }
 }
 
 /// A step the edited copy failed is the paper's fault only when the paper fails it without the
 /// change: then this is `Some` with what TeX or the analysis said, and otherwise `None`, the
-/// change's fault. `known` is the preflight verdict for the source before the change, which
-/// settles the analysis and, when it reached it, the conversion. It says nothing of the PDF
-/// build. What it does not settle is checked once on that source. A check that cannot decide
-/// leaves the change to blame, and a cancel cancels.
+/// change's fault. A check that cannot decide leaves the change to blame, and a cancel cancels.
 fn blame(
     lease: &Session,
     root: &Path,
     prepared: &Prepared,
-    document: &str,
     step: Step,
-    known: Option<reader_preflight::Preflight>,
     stop: &dyn Fn() -> bool,
 ) -> Publication<Option<Option<String>>> {
     if stop() {
         return Err(PublicationError::cancelled());
     }
-    let failed = known.as_ref().and_then(|known| Step::failed(known.reason));
-    let paper = match known {
-        Some(known) if step != Step::Build && failed == Some(step) => Some(known.detail),
-        Some(known) if step != Step::Build && known.convertible => None,
-        // The conversion is only tried on a source the analysis accepted.
-        Some(_) if step == Step::Analysis && failed == Some(Step::Conversion) => None,
-        _ => base_fails(lease, root, prepared, document, step, stop),
-    };
+    let paper = base_fails(lease, root, prepared, step, stop);
     // A check stopped by the reader cannot tell which verdict applies.
     if stop() {
         return Err(PublicationError::cancelled());
@@ -715,10 +504,10 @@ fn base_fails(
     lease: &Session,
     root: &Path,
     prepared: &Prepared,
-    document: &str,
     step: Step,
     stop: &dyn Fn() -> bool,
 ) -> Option<Option<String>> {
+    let document = &prepared.before.root_file;
     let base = {
         let _guard = lease.lock().ok()?;
         let base = source::Staging::new(root.parent()?).ok()?;
@@ -726,280 +515,46 @@ fn base_fails(
         let revision = reader::source_revision(base.path(), document).ok()?;
         (revision == prepared.before.revision).then_some(base)?
     };
+    step_fails(base.path(), document, step, stop)
+}
+
+/// Whether the source in `base`, a copy, fails `step`, with what TeX or the analysis said when
+/// it does. `None` too when the check could not finish.
+fn step_fails(
+    base: &Path,
+    document: &str,
+    step: Step,
+    stop: &dyn Fn() -> bool,
+) -> Option<Option<String>> {
     match step {
-        Step::Analysis => match reader_annotations::check_source(base.path(), document) {
+        Step::Analysis => match reader_annotations::check_source(base, document) {
             Err(reader_annotations::Refusal::Source(detail)) => Some(Some(detail)),
             _ => None,
         },
-        Step::Build => compile::build(base.path(), document, stop)
+        Step::Build => compile::build(base, document, stop)
             .ok()
             .filter(|build| !build.success)
             .map(|build| compile::tex_error(&build.log)),
-        // Drawings take time and decide nothing: one that is missing never fails a conversion.
-        Step::Conversion => {
-            match reader_latex::convert(base.path(), document, &reader_latex::NoDrawings, stop) {
-                Err(failure) if failure.template => Some(Some(failure.message)),
-                _ => None,
-            }
-        }
     }
 }
 
-/// The edits a request makes to the project that `document` heads.
-struct Proposal<'a> {
-    request_id: &'a str,
-    document: &'a str,
-    edits: &'a [PlannedReplacement],
-}
-
-/// Publication without the app's events. `root` resolves the project folder and
-/// runs under the operations lock. `known` returns the remembered preflight verdict
-/// for a source revision. `progress` hears each stage as it begins: `compiling`,
-/// `converting`, then `saving`. `stop` cancels the publication until `saving` begins.
-/// A record must extend the selected text even when it is only a fallback. A repeated
-/// request is answered from its receipt whatever record it carries.
-fn publish_project(
-    lease: &Session,
-    root: impl FnOnce() -> Result<PathBuf>,
-    known: impl FnOnce(&str) -> Option<reader_preflight::Preflight>,
-    proposal: Proposal,
-    passages: Option<Record>,
-    stop: &dyn Fn() -> bool,
-    progress: &dyn Fn(&'static str),
-) -> Publication<Published> {
-    let Proposal {
-        request_id,
-        document,
-        edits,
-    } = proposal;
-    let plan_hash = request_hash(request_id, document, edits)?;
-    lease.check()?;
-    let _compile = COMPILES.lock().map_err(|_| {
-        String::from("A prior build stopped unexpectedly. Restart PaperTok before compiling again.")
-    })?;
-    let fallback = passages.as_ref().is_some_and(|record| record.fallback);
-    let (root, passages, prepared, analysis) = {
-        let _guard = lease.lock()?;
-        let root = root()?;
-        unlinked(&root)?;
-        if let Some(replayed) = lease.commit(|| Ok(retry(&root, request_id, &plan_hash)))?? {
-            return Ok(replayed);
-        }
-        let passages = passages
-            .map(|record| passages_record(record.value))
-            .transpose()?;
-        let prepared = prepare(&root, document, edits)?;
-        if let Some(passages) = &passages {
-            extends_shown(&root, &prepared.before, passages)?;
-        }
-        let analysis = reader_annotations::check_current(&root, prepared.source.path(), document);
-        (root, passages, prepared, analysis)
-    };
-    let unplaced_annotations = match analysis {
-        Ok(unplaced) => unplaced,
-        Err(reader_annotations::Refusal::Source(detail)) => {
-            let known = known(&prepared.before.revision);
-            let paper = blame(
-                lease,
-                &root,
-                &prepared,
-                document,
-                Step::Analysis,
-                known,
-                stop,
-            )?;
-            return Err(match paper {
-                Some(paper) => PublicationError::source_unsupported(paper),
-                None => PublicationError::change_failed(Some(detail)),
-            });
-        }
-        Err(reader_annotations::Refusal::Other(message)) => return Err(message.into()),
-    };
-    let compiler = source::Staging::new(
-        root.parent()
-            .ok_or_else(|| String::from("Missing account folder"))?,
-    )?;
-    source::copy_folder(prepared.source.path(), compiler.path())?;
-    if stop() {
-        return Err(PublicationError::cancelled());
-    }
-    progress("compiling");
-    let build =
-        compile::build(compiler.path(), document, stop).map_err(PublicationError::compiler)?;
-    lease.check()?;
-    if !build.success {
-        let known = known(&prepared.before.revision);
-        let paper = blame(lease, &root, &prepared, document, Step::Build, known, stop)?;
-        return Err(match paper {
-            Some(paper) => PublicationError::paper_does_not_build(paper),
-            None => PublicationError::build_failed(&build.log),
-        });
-    }
-    let text = match passages {
-        Some(record) if !fallback => reader::Text::Passages(record),
-        fallback => convert(lease, &root, &prepared, known, fallback, stop, progress)?,
-    };
-    let composed = matches!(text, reader::Text::Passages(_));
-    if stop() {
-        return Err(PublicationError::cancelled());
-    }
-    progress("saving");
-    let metadata = {
-        let _guard = lease.lock()?;
-        // Check that the source has not moved before checking the Reader selection, so a
-        // concurrent edit answers `conflict` rather than `passages_refused`.
-        if let reader::Text::Passages(passages) = &text {
-            unchanged(&root, &prepared)?;
-            extends_shown(&root, &prepared.before, passages)?;
-        }
-        finish(
-            &root, lease, &prepared, request_id, &plan_hash, &build, text,
-        )?
-    };
-    // `finish` checks the copy again against the same source and saved highlights, so the
-    // count from the first check still holds.
-    Ok(Published {
-        metadata,
-        composed,
-        replayed: false,
-        unplaced_annotations,
-    })
-}
-
-/// The passages record a publication carries, as the frontend sent it, parsed and checked.
-fn passages_record(value: serde_json::Value) -> Publication<reader_passages::Passages> {
-    let passages = serde_json::from_value(value).map_err(|error| {
-        PublicationError::passages_refused(format!("The accepted passages are malformed: {error}"))
-    })?;
-    reader_passages::validate(&passages).map_err(PublicationError::passages_refused)?;
-    Ok(passages)
-}
-
-/// A record may be a version's Reader text only when it extends the text the Reader shows
-/// over the source as it is before the publication's edits: with nothing selected, no build
-/// at all and only annotations since the original arXiv import, the Original with one change.
-/// With a composed build selected whose source only highlights and notes have changed since,
-/// it must extend that build's record by one change.
-/// Otherwise the Reader could show the record without a change the PDF has, and the
-/// publication is refused before anything is written.
-fn extends_shown(
-    root: &Path,
-    current: &SourceState,
-    passages: &reader_passages::Passages,
-) -> Publication<()> {
-    let document = &current.root_file;
-    let extends = carried_passages(root, document).and_then(|shown| match shown {
-        Some(shown) => Ok(reader_passages::extends(&shown, passages)),
-        None if passages.changes.len() == 1 && !reader::has_build(root)? => {
-            let Some(original) = history::original_reader_revision(root, document)? else {
-                return Ok(false);
-            };
-            reader_change::no_applied_change(root, current, &original)
-        }
-        None => Ok(false),
-    });
-    match extends {
-        Ok(true) => Ok(()),
-        Ok(false) | Err(_) => Err(PublicationError::passages_refused(
-            "The accepted passages do not extend the Reader text of the version shown.".into(),
-        )),
-    }
-}
-
-/// With a checked fallback, the cause of a conversion failure cannot change the
-/// result. Skip the extra conversion of the original that would assign blame.
-fn convert(
+/// Why a version that `refusal` rejects cannot be published: its own change or the paper.
+fn refused(
     lease: &Session,
     root: &Path,
     prepared: &Prepared,
-    known: impl FnOnce(&str) -> Option<reader_preflight::Preflight>,
-    fallback: Option<reader_passages::Passages>,
+    refusal: reader_annotations::Refusal,
     stop: &dyn Fn() -> bool,
-    progress: &dyn Fn(&'static str),
-) -> Publication<reader::Text> {
-    let document = &prepared.before.root_file;
-    let known = known(&prepared.before.revision);
-    let unconvertible = known
-        .as_ref()
-        .filter(|known| Step::failed(known.reason) == Some(Step::Conversion))
-        .map(|known| known.detail.clone().unwrap_or_else(|| UNCONVERTIBLE.into()));
-    let reason = if let Some(reason) = unconvertible {
-        reason
-    } else {
-        if stop() {
-            return Err(PublicationError::cancelled());
-        }
-        progress("converting");
-        let account = root
-            .parent()
-            .ok_or_else(|| String::from("Missing account folder"))?;
-        let source = prepared.source.path();
-        match reader_conversions::convert(account, source, document, &prepared.revision, stop) {
-            Ok(converted) => return Ok(reader::Text::Converted(Ok(converted))),
-            Err(failure) if failure.message == compile::CANCELLED => {
-                return Err(PublicationError::cancelled())
-            }
-            Err(failure) if fallback.is_some() => failure.message,
-            Err(failure) if failure.template => {
-                let paper = blame(
-                    lease,
-                    root,
-                    prepared,
-                    document,
-                    Step::Conversion,
-                    known,
-                    stop,
-                )?;
-                match paper {
-                    // The paper does not convert without the change either.
-                    Some(_) => failure.message,
-                    None => return Err(PublicationError::change_failed(Some(failure.message))),
-                }
-            }
-            Err(failure) => return Err(PublicationError::conversion(failure)),
-        }
+) -> Publication<PublicationError> {
+    let detail = match refusal {
+        reader_annotations::Refusal::Source(detail) => detail,
+        reader_annotations::Refusal::Other(message) => return Ok(message.into()),
     };
-    Ok(match fallback {
-        Some(record) => reader::Text::Passages(record),
-        None => reader::Text::Converted(Err(reader_document::ConversionFailure {
-            message: reason,
-            template: true,
-        })),
+    let paper = blame(lease, root, prepared, Step::Analysis, stop)?;
+    Ok(match paper {
+        Some(paper) => PublicationError::source_unsupported(paper),
+        None => PublicationError::change_failed(Some(detail)),
     })
-}
-
-/// Attaching text leaves the source transaction, its receipt and annotation placement intact.
-/// Recovery must cover every difference from the original checkpoint. The caller plans
-/// from complete editor_reader_original_units at this same sourceRevision. Attachment
-/// checks the revision and record shape but cannot prove that coverage.
-pub(super) fn attach(
-    root: &Path,
-    lease: &Session,
-    build_id: &str,
-    revision: &str,
-    value: serde_json::Value,
-) -> Publication<ReaderBuild> {
-    let passages = passages_record(value)?;
-    let before = reader_change::guard(root)?;
-    if passages.changes.len() != 1 || history::arxiv_original(root)?.is_none() {
-        return Err(PublicationError::passages_refused(
-            "Recovery needs one change from the original arXiv source.".into(),
-        ));
-    }
-    reader::require_current_build(root, Some(build_id), revision)
-        .map_err(|_| PublicationError::conflict())?;
-    let candidate = source::Staging::new(
-        root.parent()
-            .ok_or_else(|| "Missing account folder".to_string())?,
-    )?;
-    copy_project(root, candidate.path())?;
-    let (metadata, changed) = reader::attach(candidate.path(), build_id, passages)?;
-    if changed {
-        exchange_unchanged(root, lease, candidate.path(), &before)?;
-    } else {
-        lease.check()?;
-    }
-    Ok(metadata)
 }
 
 pub(super) fn select_with_change(
@@ -1052,156 +607,50 @@ pub(crate) struct Undo {
     project: Option<EditorProject>,
 }
 
-fn valid_hex_id(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn native_plan_hash(
-    request_id: &str,
-    expected_source_revision: &str,
-    expected_base: Option<&reader::NativeBase>,
-    next_revision: &str,
-) -> Result<String> {
-    if request_id.is_empty() || request_id.len() > 256 || request_id.contains('\0') {
-        return Err("This Reader version has no valid request identifier.".into());
-    }
-    if !valid_hex_id(expected_source_revision) || !valid_hex_id(next_revision) {
-        return Err("This Reader version has an invalid revision hash.".into());
-    }
-    let plan = (
-        reader::READER_NATIVE_ROOT,
-        expected_source_revision,
-        next_revision,
-    );
-    // Keep receipts from earlier versions valid for requests without a build ID.
-    let bytes = match expected_base {
-        Some(reader::NativeBase::Saved(id) | reader::NativeBase::Original(Some(id)))
-            if !valid_hex_id(id) =>
-        {
-            return Err("This Reader version has an invalid build ID.".into())
-        }
-        Some(base) => serde_json::to_vec(&(plan, base)),
-        None => serde_json::to_vec(&plan),
-    }
-    .map_err(|error| error.to_string())?;
-    Ok(digest(&bytes))
-}
-
-/// Persists and selects a complete Reader-native My version directly from structured FullText.
-/// Requires neither a LaTeX project nor compilation, and records an Undo checkpoint.
-pub(super) fn publish_native(
-    app: &AppHandle,
-    lease: &Session,
-    paper_key: &str,
-    request: NativeRequest,
-) -> Publication<ReaderPublication> {
-    let published = {
-        let _guard = lease.lock()?;
-        let root = root(app, &lease.uid, paper_key)?;
-        let published = publish_native_at(
-            &root,
-            lease,
-            &request.request_id,
-            &request.expected_source_revision,
-            request.expected_base.as_ref(),
-            &request.next_revision,
-            request.document,
-        )?;
-        if !published.replayed {
-            library::record_activity(app, lease, paper_key);
-        }
-        published
-    };
-    let metadata = published.metadata;
-    let _ = app.emit(
-        "editor-reader-opened",
-        serde_json::json!({"uid":lease.uid,"paperKey":paper_key,"buildId":metadata.build_id}),
-    );
-    reader_change::emit(app, lease, paper_key, &metadata, false);
-    Ok(ReaderPublication {
-        build: metadata,
-        composed: false,
-        unplaced_annotations: 0,
-    })
-}
-
-fn publish_native_at(
+/// `retry` for a version with its own source, which leaves the paper's project alone.
+fn retry_version(
     root: &Path,
     lease: &Session,
     request_id: &str,
-    expected_source_revision: &str,
-    expected_base: Option<&reader::NativeBase>,
-    next_revision: &str,
-    document: serde_json::Value,
-) -> Publication<Published> {
-    let plan_hash = native_plan_hash(
-        request_id,
-        expected_source_revision,
-        expected_base,
-        next_revision,
-    )?;
-    lease.commit(|| {
-        files::private_dir(root)?;
-        files::private_dir(&root.join(".research"))
-    })?;
-    files::validate_tree(root)?;
-    let receipt_path = root.join(RECEIPT);
-    if receipt_path.exists() {
-        if let Some(receipt) = files::read_bytes(&receipt_path, 4096)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
-        {
-            if receipt.request_id == request_id {
-                if receipt.plan_hash != plan_hash {
-                    return Err(String::from(
-                        "This Reader request was already used for a different version.",
-                    )
-                    .into());
-                }
-                let latest = reader::latest(root)?.ok_or_else(PublicationError::already_added)?;
-                if latest.build_id != receipt.build_id || latest.source != "reader" {
-                    return Err(PublicationError::already_added());
-                }
-                let selected = lease.commit(|| reader::select(root, Some(&receipt.build_id)))?;
-                return Ok(Published {
-                    composed: false,
-                    metadata: selected,
-                    replayed: true,
-                    unplaced_annotations: 0,
-                });
-            }
-        }
+    plan_hash: &str,
+) -> Publication<Option<Published>> {
+    let Some(receipt) = receipt(root, request_id, plan_hash)? else {
+        return Ok(None);
+    };
+    let latest = reader::latest(root)?.ok_or_else(PublicationError::already_added)?;
+    if latest.build_id != receipt.build_id || latest.source != "reader" {
+        return Err(PublicationError::already_added());
     }
-    reader_source::ensure_clean(root)
-        .map_err(|message| PublicationError::new("conflict", message, None))?;
-    let previous = reader::saved_selection(root)?;
-    if !previous.matches_native_base(expected_source_revision, expected_base) {
-        return Err(PublicationError::conflict());
-    }
-    let metadata = lease.commit(|| {
-        let saved = reader::persist_native(root, next_revision, document)?;
-        // Record the Undo checkpoint before `select` prunes older builds so the previous native
-        // build remains retained on disk for Undo.
-        reader_change::published_native(root, previous, expected_source_revision, &saved)?;
-        let selected = reader::select(root, Some(&saved.build_id))?;
-        let receipt = serde_json::to_vec(&Receipt {
-            request_id: request_id.into(),
-            plan_hash,
-            build_id: selected.build_id.clone(),
-        })
-        .map_err(|error| error.to_string())?;
-        history::atomic_write(&receipt_path, &receipt)?;
-        reader::selected(root)?.ok_or_else(|| CONFLICT.into())
-    })?;
-    Ok(Published {
-        composed: false,
+    let metadata = lease.commit(|| reader::select(root, Some(&receipt.build_id)))?;
+    Ok(Some(Published {
         metadata,
-        replayed: false,
+        replayed: true,
         unplaced_annotations: 0,
+    }))
+}
+
+/// Shows `saved`, a version with its own source, with the Undo checkpoint that returns to
+/// `previous` and the receipt of its request.
+fn record_version(
+    root: &Path,
+    request_id: &str,
+    plan_hash: String,
+    previous: reader::SavedSelection,
+    previous_revision: &str,
+    saved: ReaderBuild,
+) -> Result<ReaderBuild> {
+    // Record the Undo checkpoint before `select` prunes older builds so the previous build
+    // remains retained on disk for Undo.
+    reader_change::published_native(root, previous, previous_revision, &saved)?;
+    let selected = reader::select(root, Some(&saved.build_id))?;
+    let receipt = serde_json::to_vec(&Receipt {
+        request_id: request_id.into(),
+        plan_hash,
+        build_id: selected.build_id,
     })
+    .map_err(|error| error.to_string())?;
+    history::atomic_write(&root.join(RECEIPT), &receipt)?;
+    reader::selected(root)?.ok_or_else(|| CONFLICT.into())
 }
 
 pub(super) fn undo(
@@ -1295,19 +744,12 @@ fn undo_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     const ORIGINAL: &str = "\\documentclass{article}\n\\begin{document}\nOriginal paragraph.\n\\input{results}\n\\end{document}";
 
     fn fixture() -> session_tests::Project {
-        fixture_with(session_tests::Project::new(), |_| {})
-    }
-
-    /// The fixture in `project`, with `setup` run on it before its first history capture and
-    /// Reader build.
-    fn fixture_with(
-        project: session_tests::Project,
-        setup: impl FnOnce(&Path),
-    ) -> session_tests::Project {
+        let project = session_tests::Project::new();
         fs::write(project.path().join("main.tex"), ORIGINAL).unwrap();
         fs::write(
             project.path().join("results.tex"),
@@ -1327,35 +769,42 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        setup(project.path());
-        let kind = fs::read_to_string(project.path().join(".research/papertok-source")).unwrap();
-        history::capture(
-            project.path(),
-            if kind == "arxiv" {
-                history::ARXIV_ORIGINAL
-            } else {
-                "Imported source"
-            },
-        )
-        .unwrap();
+        history::capture(project.path(), "Imported source").unwrap();
         let revision = reader::source_revision(project.path(), "main.tex").unwrap();
-        let saved = persist_converted(project.path(), "main.tex", &revision, &kind);
+        let saved = persist_converted(project.path(), "main.tex", &revision, "import");
         reader::select(project.path(), Some(&saved.build_id)).unwrap();
         project
     }
 
-    fn edit(root: &Path) -> Vec<PlannedReplacement> {
-        vec![PlannedReplacement {
-            path: "main.tex".into(),
-            expected_revision: files::read(root, "main.tex").unwrap().revision,
-            old_text: "Original paragraph.".into(),
-            new_text: "Translated paragraph.".into(),
-        }]
+    const PLAN: &str = "plan";
+
+    /// The version that has `new_text` in place of `old_text` in the main file, copied as it
+    /// is before it is saved.
+    fn prepare(root: &Path, old_text: &str, new_text: &str) -> Prepared {
+        let before = source_state(root).unwrap().unwrap();
+        let source = source::Staging::new(root.parent().unwrap()).unwrap();
+        source::copy_folder(root, source.path()).unwrap();
+        let main = source.path().join("main.tex");
+        let content = fs::read_to_string(&main).unwrap();
+        assert!(content.contains(old_text));
+        fs::write(&main, content.replace(old_text, new_text)).unwrap();
+        Prepared {
+            revision: reader::source_revision(source.path(), "main.tex").unwrap(),
+            annotations_revision: reader_annotations::snapshot_revision(root).unwrap(),
+            copied: vec!["main.tex".into()],
+            source,
+            before,
+        }
+    }
+
+    fn translated(root: &Path) -> Prepared {
+        prepare(root, "Original paragraph.", "Translated paragraph.")
     }
 
     fn build() -> Build {
         Build {
             success: true,
+            engine: None,
             pdf_base64: Some(STANDARD.encode(b"%PDF-1.7\nReader publication fixture")),
             log: String::new(),
             build_id: None,
@@ -1417,15 +866,13 @@ mod tests {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
-        let edits = edit(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
-        let hash = request_hash("undo-offer", "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let metadata = finish(
             root,
             &lease,
             &prepared,
             "undo-offer",
-            &hash,
+            PLAN,
             &build(),
             reader::Text::Converted(converted()),
         )
@@ -1437,15 +884,13 @@ mod tests {
     }
 
     fn accepted(root: &Path, lease: &Session) -> ReaderBuild {
-        let edits = edit(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
-        let hash = request_hash("undo-offer", "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         finish(
             root,
             lease,
             &prepared,
             "undo-offer",
-            &hash,
+            PLAN,
             &build(),
             reader::Text::Converted(converted()),
         )
@@ -1486,16 +931,14 @@ mod tests {
         };
         assert!(stored(&prior.build_id, before));
 
-        let edits = edit(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
-        let hash = request_hash("figures", "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let after = b"%PDF-1.7\nfigure after";
         let published = finish(
             root,
             &lease,
             &prepared,
             "figures",
-            &hash,
+            PLAN,
             &build(),
             with_figure(after),
         )
@@ -1529,16 +972,14 @@ mod tests {
         let root = project.path();
         let prior = reader::selected(root).unwrap().unwrap();
         let unselected = persist_converted(root, "main.tex", &prior.source_revision, "import");
-        let edits = edit(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
-        let hash = request_hash("cold-comparison", "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let updated = reader_conversions::Conversion::paragraph("New text with an explanation.");
         let published = finish(
             root,
             &lease,
             &prepared,
             "cold-comparison",
-            &hash,
+            PLAN,
             &build(),
             reader::Text::Converted(Ok(updated)),
         )
@@ -1963,21 +1404,19 @@ mod tests {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
-        let edits = edit(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let path = root.join(".research/papertok-reader-annotations.json");
         let mut state: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         state["paperId"] = "different-paper".into();
         fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
         let before = tree(root);
-        let hash = request_hash("annotation-conflict", "main.tex", &edits).unwrap();
         assert!(finish(
             root,
             &lease,
             &prepared,
             "annotation-conflict",
-            &hash,
+            PLAN,
             &build(),
             reader::Text::Converted(converted())
         )
@@ -2063,17 +1502,13 @@ mod tests {
         }
     }
 
-    /// A failed PDF build, or a conversion the change broke, never reaches `finish`; the
-    /// `publish_project` tests show that it leaves the project as it was.
     #[test]
     fn an_invalid_reader_document_never_changes_source_or_selection_and_retries_once() {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
-        let edits = edit(root);
-        let plan_hash = request_hash("reply-1", "main.tex", &edits).unwrap();
         let before = tree(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let mut invalid = converted().ok().unwrap();
         invalid.document.full_text["body"] = serde_json::json!([]);
         assert!(finish(
@@ -2081,19 +1516,19 @@ mod tests {
             &lease,
             &prepared,
             "reply-1",
-            &plan_hash,
+            PLAN,
             &build(),
             reader::Text::Converted(Ok(invalid))
         )
         .is_err());
         assert_eq!(tree(root), before);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         let saved = finish(
             root,
             &lease,
             &prepared,
             "reply-1",
-            &plan_hash,
+            PLAN,
             &build(),
             reader::Text::Converted(converted()),
         )
@@ -2102,7 +1537,7 @@ mod tests {
         assert_eq!(source.matches("Translated paragraph.").count(), 1);
         assert!(!source.contains("Original paragraph."));
         assert!(!saved.stale);
-        let replay = retry(root, "reply-1", &plan_hash).unwrap().unwrap();
+        let replay = retry(root, "reply-1", PLAN).unwrap().unwrap();
         assert_eq!(saved.build_id, replay.metadata.build_id);
         assert_eq!(fs::read_to_string(root.join("main.tex")).unwrap(), source);
         assert!(retry(root, "reply-1", "another-plan").is_err());
@@ -2115,10 +1550,8 @@ mod tests {
         let project = fixture();
         let root = project.path();
         let prior = reader::selected(root).unwrap().unwrap().build_id;
-        let edits = edit(root);
-        let plan_hash = request_hash("reply-unsaved", "main.tex", &edits).unwrap();
         let before = tree(root);
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
+        let prepared = translated(root);
         // Each newline doubles when the text is stored as JSON, which then exceeds the limit.
         let text = "\n".repeat(reader_document::DOCUMENT_LIMIT as usize / 2);
         let oversized = reader_conversions::Conversion::paragraph(&text);
@@ -2128,7 +1561,7 @@ mod tests {
             &lease,
             &prepared,
             "reply-unsaved",
-            &plan_hash,
+            PLAN,
             &build(),
             reader::Text::Converted(Ok(oversized)),
         )
@@ -2148,7 +1581,7 @@ mod tests {
         for change in 0..3 {
             let project = fixture();
             let root = project.path();
-            let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
+            let prepared = translated(root);
             match change {
                 0 => fs::write(root.join("results.tex"),"A newer edit in an untargeted file.").unwrap(),
                 1 => {
@@ -2161,7 +1594,7 @@ mod tests {
                     r#"{"host":"https://www.overleaf.com","projectId":"abc","projectName":"Shared"}"#).unwrap(),
             }
             let prepared = if change == 1 {
-                let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
+                let prepared = translated(root);
                 project::choose_root_document(root, "alternate.tex").unwrap();
                 prepared
             } else {
@@ -2173,7 +1606,7 @@ mod tests {
                 &lease,
                 &prepared,
                 "reply-change",
-                "hash",
+                PLAN,
                 &build(),
                 reader::Text::Converted(converted())
             )
@@ -2188,7 +1621,7 @@ mod tests {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
-        let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
+        let prepared = translated(root);
         let before = tree(root);
         set_account(None).unwrap();
         set_account(Some("another-reader-account".into())).unwrap();
@@ -2198,7 +1631,7 @@ mod tests {
             &lease,
             &prepared,
             "old-reply",
-            "hash",
+            PLAN,
             &build(),
             reader::Text::Converted(converted())
         )
@@ -2207,280 +1640,6 @@ mod tests {
         .message
         .contains("account changed"));
         assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn all_replacements_are_resolved_against_one_snapshot_before_any_source_write() {
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        let mut edits = edit(root);
-        edits.push(PlannedReplacement {
-            path: "results.tex".into(),
-            expected_revision: "stale".into(),
-            old_text: "Second file".into(),
-            new_text: "Other file".into(),
-        });
-        assert!(prepare(root, "main.tex", &edits).is_err());
-        assert_eq!(tree(root), before);
-
-        let mut edits = edit(root);
-        edits.push(PlannedReplacement {
-            path: "main.tex".into(),
-            expected_revision: edits[0].expected_revision.clone(),
-            old_text: "paragraph.".into(),
-            new_text: "overlapping".into(),
-        });
-        assert!(prepare(root, "main.tex", &edits).is_err());
-        assert_eq!(tree(root), before);
-
-        fs::write(root.join("results.tex"), "ababa repeated; repeated").unwrap();
-        for old_text in ["aba", "repeated"] {
-            let edits = vec![PlannedReplacement {
-                path: "results.tex".into(),
-                expected_revision: files::read(root, "results.tex").unwrap().revision,
-                old_text: old_text.into(),
-                new_text: "replacement".into(),
-            }];
-            assert!(prepare(root, "main.tex", &edits)
-                .err()
-                .unwrap()
-                .message
-                .contains("more than once"));
-        }
-    }
-
-    #[test]
-    fn multifile_replacements_preserve_untargeted_source_and_cannot_retarget_new_text() {
-        let project = fixture();
-        let root = project.path();
-        let mut edits = edit(root);
-        edits[0].new_text = "Translated paragraph with Original inside it.".into();
-        edits.push(PlannedReplacement {
-            path: "main.tex".into(),
-            expected_revision: edits[0].expected_revision.clone(),
-            old_text: "\\input{results}".into(),
-            new_text: "\\input{results}\nAdded explanation.".into(),
-        });
-        edits.push(PlannedReplacement {
-            path: "results.tex".into(),
-            expected_revision: files::read(root, "results.tex").unwrap().revision,
-            old_text: "Second file, unchanged.".into(),
-            new_text: "Segundo fichero.".into(),
-        });
-        let prepared = prepare(root, "main.tex", &edits).unwrap();
-        assert_eq!(fs::read_to_string(prepared.source.path().join("main.tex")).unwrap(),
-            "\\documentclass{article}\n\\begin{document}\nTranslated paragraph with Original inside it.\n\\input{results}\nAdded explanation.\n\\end{document}");
-        assert_eq!(
-            fs::read_to_string(prepared.source.path().join("results.tex")).unwrap(),
-            "Segundo fichero."
-        );
-        assert_eq!(fs::read_to_string(root.join("main.tex")).unwrap(), ORIGINAL);
-        assert_eq!(
-            fs::read_to_string(root.join("results.tex")).unwrap(),
-            "Second file, unchanged."
-        );
-    }
-
-    #[test]
-    fn publication_requests_are_bounded_before_serializing_the_complete_plan() {
-        let project = fixture();
-        let mut edits = edit(project.path());
-        assert!(request_hash("reply-1", "main.tex", &edits).is_ok());
-        assert!(request_hash("", "main.tex", &edits).is_err());
-        assert!(request_hash("reply-1", "", &edits).is_err());
-        assert!(request_hash("reply-1", &"x".repeat(1025), &edits).is_err());
-        edits[0].expected_revision = "invalid revision".into();
-        assert!(request_hash("reply-1", "main.tex", &edits).is_err());
-        edits[0].expected_revision = files::read(project.path(), "main.tex").unwrap().revision;
-        edits[0].new_text = "x".repeat(TEXT_LIMIT + 1);
-        assert!(request_hash("reply-1", "main.tex", &edits).is_err());
-    }
-
-    fn publish_text(
-        lease: &Session,
-        root: &Path,
-        new_text: &str,
-    ) -> std::result::Result<ReaderBuild, PublicationError> {
-        publish_known(lease, root, new_text, None)
-    }
-
-    /// Publishes with `known` as the preflight verdict for the source before the change.
-    fn publish_known(
-        lease: &Session,
-        root: &Path,
-        new_text: &str,
-        known: Option<reader_preflight::Preflight>,
-    ) -> std::result::Result<ReaderBuild, PublicationError> {
-        let mut edits = edit(root);
-        edits[0].new_text = new_text.into();
-        let base = source_state(root).unwrap().unwrap().revision;
-        publish_project(
-            lease,
-            || Ok(root.to_path_buf()),
-            move |revision| known.filter(|_| revision == base),
-            Proposal {
-                request_id: "reply-error",
-                document: "main.tex",
-                edits: &edits,
-            },
-            None,
-            &|| false,
-            &|_| {},
-        )
-        .map(|published| published.metadata)
-    }
-
-    /// Publishes `new_text` with `stop` as the reader's cancel and `progress` as the
-    /// stage listener.
-    fn publish_watched(
-        lease: &Session,
-        root: &Path,
-        new_text: &str,
-        stop: &dyn Fn() -> bool,
-        progress: &dyn Fn(&'static str),
-    ) -> std::result::Result<Published, PublicationError> {
-        let mut edits = edit(root);
-        edits[0].new_text = new_text.into();
-        publish_project(
-            lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id: "reply-watched",
-                document: "main.tex",
-                edits: &edits,
-            },
-            None,
-            stop,
-            progress,
-        )
-    }
-
-    const CANCELLED_MESSAGE: &str = "Adding this version was cancelled. My version is unchanged.";
-
-    #[test]
-    fn a_cancelled_publication_leaves_the_source_unchanged() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let error = publish_watched(&lease, root, "Translated paragraph.", &|| true, &|stage| {
-            stages.borrow_mut().push(stage)
-        })
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "cancelled", "{error:?}");
-        assert_eq!(error.message, CANCELLED_MESSAGE);
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert!(!root.join(RECEIPT).exists());
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_cancel_after_saving_started_is_ignored() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let saving = std::cell::Cell::new(false);
-        let published = publish_watched(
-            &lease,
-            root,
-            "Translated paragraph.",
-            &|| saving.get(),
-            &|stage| saving.set(saving.get() || stage == "saving"),
-        )
-        .unwrap();
-        assert!(saving.get());
-        assert!(!published.replayed);
-        assert!(files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .contains("Translated paragraph."));
-        let receipt: Receipt =
-            serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
-        assert_eq!(receipt.build_id, published.metadata.build_id);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_publication_cancelled_while_compiling_stops_the_compiler() {
-        let (_account, lease) = account();
-        // Publication stages its copies beside the project, so this folder holds only
-        // this test's files and processes.
-        let parent = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let parent_path = platform::canonicalize(parent.path()).unwrap();
-        let project = fixture_with(session_tests::Project::within(&parent_path), |_| {});
-        let root = project.path();
-        let before = tree(root);
-        // About 15 seconds of pdflatex per pass, below the pass limit, so the build still
-        // ends by itself if the cancel is not honoured.
-        let slow = "Translated \\def\\slow{\\advance\\count255 by 1 \\ifnum\\count255<60000000 \\expandafter\\slow\\fi}\\count255=0 \\slow paragraph.";
-        let compiling = std::cell::Cell::new(None::<std::time::Instant>);
-        let started = std::time::Instant::now();
-        let error = publish_watched(
-            &lease,
-            root,
-            slow,
-            &|| {
-                compiling
-                    .get()
-                    .is_some_and(|at| at.elapsed() > Duration::from_millis(500))
-            },
-            &|stage| {
-                if compiling.get().is_none() {
-                    assert_eq!(stage, "compiling");
-                    compiling.set(Some(std::time::Instant::now()));
-                }
-            },
-        )
-        .err()
-        .unwrap();
-        let elapsed = started.elapsed();
-        assert_eq!(error.code, "cancelled", "{error:?}");
-        assert_eq!(error.message, CANCELLED_MESSAGE);
-        assert!(elapsed < Duration::from_secs(8), "{elapsed:?}");
-        #[cfg(unix)]
-        {
-            let running = std::process::Command::new("pgrep")
-                .args(["-f", &parent_path.display().to_string()])
-                .output()
-                .unwrap();
-            assert!(
-                running.stdout.is_empty(),
-                "{}",
-                String::from_utf8_lossy(&running.stdout)
-            );
-        }
-        // Only the project remains: every staged copy was removed.
-        let left = fs::read_dir(&parent_path)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
-        assert_eq!(left, [platform::canonicalize(root).unwrap()]);
-        assert!(!root.join(RECEIPT).exists());
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn stages_are_reported_in_order() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let edits = edit(root);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let publish =
-            || publish_composed(&lease, root, "reply-stages", &edits, None, &stages).unwrap();
-        assert!(!publish().replayed);
-        assert_eq!(*stages.borrow(), ["compiling", "converting", "saving"]);
-        // A request answered from its receipt does no work to report.
-        stages.borrow_mut().clear();
-        assert!(publish().replayed);
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
         set_account(None).unwrap();
     }
 
@@ -2501,723 +1660,6 @@ mod tests {
         assert!(cancel(&"x".repeat(257)).is_err());
     }
 
-    fn verdict(root: &Path, reason: Option<&'static str>) -> reader_preflight::Preflight {
-        reader_preflight::Preflight {
-            source_revision: source_state(root).unwrap().unwrap().revision,
-            convertible: reason.is_none(),
-            detail: None,
-            reason,
-        }
-    }
-
-    /// The fixture with an error of its own, so it never builds.
-    fn never_built() -> session_tests::Project {
-        let project = fixture();
-        fs::write(
-            project.path().join("main.tex"),
-            ORIGINAL.replace(
-                "\\begin{document}\n",
-                "\\begin{document}\n\\undefinedcommandxyz\n",
-            ),
-        )
-        .unwrap();
-        project
-    }
-
-    #[test]
-    fn a_change_to_a_paper_that_never_built_reports_paper_does_not_build() {
-        let (_account, lease) = account();
-        let project = never_built();
-        let root = project.path();
-        let before = tree(root);
-        // The preflight never builds the PDF, so no verdict of it says that the paper does.
-        for known in [
-            None,
-            Some(verdict(root, None)),
-            Some(verdict(root, Some("template_unsupported"))),
-            Some(verdict(root, Some("source_unsupported"))),
-        ] {
-            let error = publish_known(&lease, root, "Translated paragraph.", known)
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "paper_does_not_build", "{error:?}");
-            assert_eq!(
-                error.message,
-                concat!(
-                    "This paper's LaTeX source does not compile on ",
-                    this_computer!(),
-                    ". My version is unchanged."
-                )
-            );
-            assert!(
-                error
-                    .detail
-                    .as_deref()
-                    .is_none_or(|detail| detail.contains("undefinedcommandxyz")),
-                "{error:?}"
-            );
-            assert_eq!(tree(root), before);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_change_that_breaks_a_building_paper_still_reports_build_failed() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        for known in [
-            None,
-            Some(verdict(root, None)),
-            Some(verdict(root, Some("template_unsupported"))),
-        ] {
-            let error = publish_known(&lease, root, "\\undefinedcommandxyz", known)
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "build_failed", "{error:?}");
-            assert_eq!(tree(root), before);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_change_that_breaks_latex_reports_build_failed_with_the_tex_line() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let error = publish_text(&lease, root, "\\undefinedcommandxyz")
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "build_failed", "{error:?}");
-        assert!(
-            error
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("undefinedcommandxyz")),
-            "{error:?}"
-        );
-        assert_eq!(files::read(root, "main.tex").unwrap().content, ORIGINAL);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn text_in_an_unset_script_reports_script_unsupported() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let error = publish_text(&lease, project.path(), "Мы").err().unwrap();
-        assert_eq!(error.code, "script_unsupported", "{error:?}");
-        set_account(None).unwrap();
-    }
-
-    /// What the converter says of a paper without a body.
-    const NO_TEXT: &str = "no text the Reader can show";
-
-    /// `text` that pdfTeX prints and the converter leaves out, since only pdfTeX has the
-    /// command it asks for. Alone in the paper, it leaves the Reader no body to show.
-    fn pdf_text(text: &str) -> String {
-        format!("\\ifdefined\\pdftexversion {text}\\fi")
-    }
-
-    /// Leaves the original paragraph as the only text of the fixture's paper.
-    fn keep_one_paragraph(root: &Path) {
-        fs::write(root.join("results.tex"), "% Nothing.").unwrap();
-    }
-
-    /// Hides all the text of the fixture's paper from the converter, so it builds but never
-    /// converts.
-    fn hide_text(root: &Path) {
-        let text = "Original paragraph.\n\\input{results}\n";
-        fs::write(
-            root.join("main.tex"),
-            ORIGINAL.replace(text, &pdf_text(text)),
-        )
-        .unwrap();
-    }
-
-    fn never_converted() -> session_tests::Project {
-        let project = fixture();
-        hide_text(project.path());
-        project
-    }
-
-    /// `published` is the change saved as a PDF without Reader text, selected, with the
-    /// receipt of `request_id`.
-    fn assert_pdf_only(root: &Path, published: &ReaderBuild, request_id: &str) {
-        assert!(!published.text_available, "{:?}", published.reader_error);
-        assert!(published.pdf_only);
-        assert!(!published.stale);
-        assert!(files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .contains("Translated paragraph."));
-        assert_eq!(
-            reader::selected(root).unwrap().unwrap().build_id,
-            published.build_id
-        );
-        assert!(reader::pdf(root, Some(&published.build_id))
-            .unwrap()
-            .is_some());
-        assert!(reader::document(root, Some(&published.build_id))
-            .unwrap()
-            .is_none());
-        let receipt: Receipt =
-            serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
-        assert_eq!(receipt.request_id, request_id);
-        assert_eq!(receipt.build_id, published.build_id);
-    }
-
-    #[test]
-    fn a_paper_that_cannot_convert_is_published_as_pdf_only() {
-        let (_account, lease) = account();
-        // Without a verdict, the paper is converted once without the change and fails too.
-        let project = never_converted();
-        let root = project.path();
-        let published = publish_text(&lease, root, "Translated paragraph.").unwrap();
-        assert_pdf_only(root, &published, "reply-error");
-        assert!(
-            published
-                .reader_error
-                .as_deref()
-                .is_some_and(|error| error.contains(NO_TEXT)),
-            "{:?}",
-            published.reader_error
-        );
-        // A known verdict gives its own reason, or a fixed one when it has none.
-        for detail in [None, Some("! Refused by the preflight.")] {
-            let project = never_converted();
-            let root = project.path();
-            let known = reader_preflight::Preflight {
-                detail: detail.map(String::from),
-                ..verdict(root, Some("template_unsupported"))
-            };
-            let published =
-                publish_known(&lease, root, "Translated paragraph.", Some(known)).unwrap();
-            assert_pdf_only(root, &published, "reply-error");
-            assert_eq!(
-                published.reader_error.as_deref(),
-                Some(detail.unwrap_or(UNCONVERTIBLE))
-            );
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn assigning_blame_for_a_conversion_renders_no_drawing() {
-        let (_account, lease) = account();
-        let project = fixture_with(session_tests::Project::new(), |root| {
-            let source = ORIGINAL.replace("{article}", "{article}\\usepackage{tikz}");
-            fs::write(root.join("main.tex"), source).unwrap();
-            let line = "\\begin{tikzpicture}\\draw (0,0) -- (2,1);\\end{tikzpicture}";
-            fs::write(root.join("results.tex"), line).unwrap();
-        });
-        let root = project.path();
-        let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
-        let step = Step::Conversion;
-        let paper = blame(&lease, root, &prepared, "main.tex", step, None, &|| false).unwrap();
-        assert_eq!(paper, None);
-        assert!(!root.parent().unwrap().join(".reader-drawings").exists());
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_known_unconvertible_paper_skips_the_conversion() {
-        let (_account, lease) = account();
-        // The paper converts, so the version would have text if the conversion ran.
-        let project = fixture();
-        let root = project.path();
-        let edits = edit(root);
-        let known = verdict(root, Some("template_unsupported"));
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            move |_| Some(known),
-            Proposal {
-                request_id: "reply-known",
-                document: "main.tex",
-                edits: &edits,
-            },
-            None,
-            &|| false,
-            &|stage| stages.borrow_mut().push(stage),
-        )
-        .unwrap();
-        assert!(!published.replayed);
-        assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-        assert_pdf_only(root, &published.metadata, "reply-known");
-        assert_eq!(
-            published.metadata.reader_error.as_deref(),
-            Some(UNCONVERTIBLE)
-        );
-        // The verdict is trusted for a change that would not convert either.
-        let project = fixture();
-        let root = project.path();
-        keep_one_paragraph(root);
-        let known = verdict(root, Some("template_unsupported"));
-        let changed = pdf_text("Translated paragraph.");
-        let published = publish_known(&lease, root, &changed, Some(known)).unwrap();
-        assert_pdf_only(root, &published, "reply-error");
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_cancel_after_the_build_stops_a_known_unconvertible_publication() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        let edits = edit(root);
-        let known = verdict(root, Some("template_unsupported"));
-        // The verdict is read once the PDF has built; the reader cancels then.
-        let built = std::cell::Cell::new(false);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let error = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            |_| {
-                built.set(true);
-                Some(known)
-            },
-            Proposal {
-                request_id: "reply-known-cancel",
-                document: "main.tex",
-                edits: &edits,
-            },
-            None,
-            &|| built.get(),
-            &|stage| stages.borrow_mut().push(stage),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "cancelled", "{error:?}");
-        assert_eq!(*stages.borrow(), ["compiling"]);
-        assert!(!root.join(RECEIPT).exists());
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_repeat_of_a_pdf_only_publication_is_answered_from_its_receipt() {
-        let (_account, lease) = account();
-        let project = never_converted();
-        let root = project.path();
-        let edits = edit(root);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let publish =
-            || publish_composed(&lease, root, "reply-pdf-only", &edits, None, &stages).unwrap();
-        let first = publish();
-        assert!(!first.replayed);
-        assert_pdf_only(root, &first.metadata, "reply-pdf-only");
-        let after = tree(root);
-        stages.borrow_mut().clear();
-        let again = publish();
-        assert!(again.replayed);
-        assert_eq!(again.metadata.build_id, first.metadata.build_id);
-        assert!(!again.metadata.text_available);
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert_eq!(tree(root), after);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn undoing_a_pdf_only_publication_restores_source_and_selection() {
-        let (_account, lease) = account();
-        let project = never_converted();
-        let root = project.path();
-        let source = files::read(root, "main.tex").unwrap().content;
-        let prior = reader::selected(root).unwrap().unwrap().build_id;
-        let published = publish_text(&lease, root, "Translated paragraph.").unwrap();
-        assert!(!published.text_available);
-        let change = published.publication.clone().unwrap();
-        assert!(change.can_undo);
-        assert_eq!(change.previous_build_id.as_deref(), Some(prior.as_str()));
-        let undone = undo_project(
-            root,
-            &lease,
-            "paper-1",
-            &change.change_id,
-            &published.source_revision,
-        )
-        .unwrap();
-        assert_eq!(files::read(root, "main.tex").unwrap().content, source);
-        let selected = undone.selected.unwrap();
-        assert_eq!(selected.build_id, prior);
-        assert!(selected.text_available);
-        assert_eq!(reader::selected(root).unwrap().unwrap().build_id, prior);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_change_that_only_breaks_the_conversion_still_reports_build_failed() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        keep_one_paragraph(root);
-        let before = tree(root);
-        let changed = pdf_text("Translated paragraph.");
-        for known in [None, Some(verdict(root, None))] {
-            let error = publish_known(&lease, root, &changed, known).err().unwrap();
-            assert_eq!(error.code, "build_failed", "{error:?}");
-            assert_eq!(
-                error.message,
-                "The paper did not compile with this change. My version is unchanged."
-            );
-            assert!(
-                error
-                    .detail
-                    .as_deref()
-                    .is_some_and(|detail| detail.contains(NO_TEXT)),
-                "{error:?}"
-            );
-            assert!(!root.join(RECEIPT).exists());
-            assert_eq!(tree(root), before);
-        }
-        // A known verdict that the paper converts is trusted without converting it again.
-        let project = never_converted();
-        let root = project.path();
-        let known = verdict(root, None);
-        let error = publish_known(&lease, root, "Translated paragraph.", Some(known))
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "build_failed", "{error:?}");
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_change_that_introduces_refused_commands_reports_build_failed() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        for (command, known) in [
-            ("\\catcode`\\@=11", None),
-            ("\\catcode`\\@=11", Some(verdict(root, None))),
-            ("\\let\\papertokalias\\verb", None),
-            ("\\csname relax\\endcsname", None),
-            ("\\makeatletter", None),
-        ] {
-            let changed = format!("{command} Translated paragraph.");
-            let error = publish_known(&lease, root, &changed, known).err().unwrap();
-            assert_eq!(error.code, "build_failed", "{command}: {error:?}");
-            assert_eq!(
-                error.message,
-                "The paper did not compile with this change. My version is unchanged."
-            );
-            assert!(error.detail.is_some(), "{command}: {error:?}");
-            assert!(!root.join(RECEIPT).exists());
-            assert_eq!(tree(root), before);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_changed_source_reports_conflict() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let mut edits = edit(root);
-        edits[0].expected_revision = "0".repeat(64);
-        let error = publish_edits(&lease, root, "reply-conflict", &edits)
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "conflict", "{error:?}");
-        assert_eq!(error.message, CONFLICT);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_damaged_receipt_does_not_block_a_publication() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        fs::write(root.join(RECEIPT), b"{not a receipt").unwrap();
-        let saved = publish_text(&lease, root, "Translated paragraph.").unwrap();
-        assert!(files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .contains("Translated paragraph."));
-        let receipt: Receipt =
-            serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
-        assert_eq!(receipt.request_id, "reply-error");
-        assert_eq!(receipt.build_id, saved.build_id);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_repeat_after_the_paper_changed_says_it_was_already_added() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let edits = edit(root);
-        let publish = || publish_edits(&lease, root, "reply-repeat", &edits);
-        publish().unwrap();
-        let changed = files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .replace("Translated paragraph.", "Edited again by hand.");
-        fs::write(root.join("main.tex"), &changed).unwrap();
-        let before = tree(root);
-        let error = publish().err().unwrap();
-        assert_eq!(error.code, "already_added", "{error:?}");
-        assert_eq!(
-            error.message,
-            "This version was already added to My version. The paper has changed since; nothing was replaced again."
-        );
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_source_the_analysis_refuses_reports_source_unsupported() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let source = ORIGINAL.replace(
-            "\\begin{document}\n",
-            "\\begin{document}\n\\catcode`\\@=11\n",
-        );
-        fs::write(root.join("main.tex"), &source).unwrap();
-        let known = verdict(root, Some("source_unsupported"));
-        for known in [None, Some(known)] {
-            let error = publish_known(&lease, root, "Translated paragraph.", known.clone())
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "source_unsupported", "{error:?}");
-            // Analysed once without the change, the paper says why itself.
-            assert!(
-                known.is_some()
-                    || error
-                        .detail
-                        .as_deref()
-                        .is_some_and(|detail| detail.contains("catcode")),
-                "{error:?}"
-            );
-            assert_eq!(files::read(root, "main.tex").unwrap().content, source);
-            assert!(!root.join(RECEIPT).exists());
-        }
-        // A known verdict is trusted without analysing the paper again.
-        let project = fixture();
-        let root = project.path();
-        let known = verdict(root, Some("source_unsupported"));
-        let error = publish_known(
-            &lease,
-            root,
-            "\\catcode`\\@=11 Translated paragraph.",
-            Some(known),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "source_unsupported", "{error:?}");
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_paper_with_closed_blocks_and_an_inline_bibliography_is_published() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let source = ORIGINAL
-            .replace(
-                "\\begin{document}\n",
-                concat!(
-                    "\\makeatletter\n\\let\\papertok@old\\relax\n\\makeatother\n",
-                    "\\begin{document}\n",
-                ),
-            )
-            .replace(
-                "\\end{document}",
-                concat!(
-                    "\\begin{thebibliography}{9}\n",
-                    "\\makeatletter\n",
-                    "\\providecommand \\@cleanlink [0]{\\catcode `\\%12\\relax}\n",
-                    "\\let\\inner@list\\@empty\n",
-                    "\\bibitem{key} A.~Author, Title in the references (2020).\n",
-                    "\\end{thebibliography}\n\n",
-                    "A paragraph after the references.\n",
-                    "\\end{document}",
-                ),
-            );
-        fs::write(root.join("main.tex"), &source).unwrap();
-        publish_text(&lease, root, "Translated paragraph.").unwrap();
-        assert_eq!(
-            files::read(root, "main.tex").unwrap().content,
-            source.replace("Original paragraph.", "Translated paragraph.")
-        );
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn an_annotation_state_the_reader_can_fix_reports_other() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let path = root.join(".research/papertok-reader-annotations.json");
-        let mut state: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        state["hasVerifiedSnapshot"] = false.into();
-        fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
-        let before = tree(root);
-        let error = publish_text(&lease, root, "Translated paragraph.")
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "other", "{error:?}");
-        assert_eq!(tree(root), before);
-        assert!(!root.join(RECEIPT).exists());
-        set_account(None).unwrap();
-    }
-
-    /// The fixture with two highlights: one on the second file's sentence, placed in the
-    /// source, and one that spans two paragraphs, which is never placed automatically.
-    fn highlighted() -> session_tests::Project {
-        fixture_with(session_tests::Project::new(), |root| {
-            let row = |id: &str, quote: &str| {
-                serde_json::json!({
-                    "id": id, "quote": quote, "color": "yellow", "kind": "user",
-                    "level": "full-text", "language": "en", "sectionId": "body",
-                    "paragraphIndex": 0,
-                })
-            };
-            let mut across = row("across", "Original paragraph");
-            across["endParagraphIndex"] = 1.into();
-            across["endQuote"] = "Second file".into();
-            let statuses = reader_annotations::sync_for_tests(
-                root,
-                serde_json::json!([row("placed", "Second file, unchanged"), across]),
-            );
-            assert_eq!(
-                statuses,
-                [
-                    ("across".to_string(), "needs-placement".to_string()),
-                    ("placed".to_string(), "applied".to_string()),
-                ]
-            );
-        })
-    }
-
-    /// Publishes `edits` under `request_id`, without a preflight verdict.
-    fn publish_edits(
-        lease: &Session,
-        root: &Path,
-        request_id: &str,
-        edits: &[PlannedReplacement],
-    ) -> Publication<Published> {
-        publish_project(
-            lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id,
-                document: "main.tex",
-                edits,
-            },
-            None,
-            &|| false,
-            &|_| {},
-        )
-    }
-
-    #[test]
-    fn a_version_is_added_without_a_highlight_that_has_no_place_and_can_be_undone() {
-        let (_account, lease) = account();
-        let project = highlighted();
-        let root = project.path();
-        let marked = fs::read_to_string(root.join("results.tex")).unwrap();
-        assert!(marked.contains("\\PaperTokPassage{"), "{marked}");
-        let before = fs::read_to_string(root.join("main.tex")).unwrap();
-        let edits = edit(root);
-
-        let published = publish_edits(&lease, root, "left-out", &edits).unwrap();
-        assert!(!published.replayed);
-        assert_eq!(published.unplaced_annotations, 1);
-        assert_eq!(
-            fs::read_to_string(root.join("results.tex")).unwrap(),
-            marked
-        );
-        assert!(fs::read_to_string(root.join("main.tex"))
-            .unwrap()
-            .contains("Translated paragraph."));
-        let build_id = published.metadata.build_id.clone();
-        let source_revision = published.metadata.source_revision.clone();
-        let change_id = published
-            .metadata
-            .publication
-            .as_ref()
-            .unwrap()
-            .change_id
-            .clone();
-        let answer = serde_json::to_value(ReaderPublication {
-            build: published.metadata,
-            composed: published.composed,
-            unplaced_annotations: published.unplaced_annotations,
-        })
-        .unwrap();
-        assert_eq!(answer["unplacedAnnotations"], 1);
-        assert_eq!(answer["composed"], false);
-        assert_eq!(answer["buildId"], build_id);
-        assert!(answer.get("build").is_none());
-
-        // A repeat of the same request is answered from its receipt with the same count.
-        let replay = publish_edits(&lease, root, "left-out", &edits).unwrap();
-        assert!(replay.replayed);
-        assert_eq!(replay.unplaced_annotations, 1);
-
-        undo_project(root, &lease, "paper-1", &change_id, &source_revision).unwrap();
-        assert_eq!(fs::read_to_string(root.join("main.tex")).unwrap(), before);
-        assert_eq!(
-            fs::read_to_string(root.join("results.tex")).unwrap(),
-            marked
-        );
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_version_that_removes_a_placed_highlight_mark_is_refused_and_changes_nothing() {
-        let (_account, lease) = account();
-        let project = highlighted();
-        let root = project.path();
-        let results = files::read(root, "results.tex").unwrap();
-        let edits = vec![PlannedReplacement {
-            path: "results.tex".into(),
-            expected_revision: results.revision,
-            old_text: results.content,
-            new_text: "Second file, unchanged.".into(),
-        }];
-        let before = tree(root);
-        let error = publish_edits(&lease, root, "drops-mark", &edits)
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "other", "{error:?}");
-        assert_eq!(tree(root), before);
-        assert!(!root.join(RECEIPT).exists());
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_version_of_a_source_with_a_damaged_mark_is_refused_and_changes_nothing() {
-        let (_account, lease) = account();
-        let project = highlighted();
-        let root = project.path();
-        let results = fs::read_to_string(root.join("results.tex")).unwrap();
-        let start = results.find("\\PaperTokPassage{").unwrap();
-        let mark = &results[start..];
-        // The same mark copied into the main file: a highlight marked twice.
-        let main = fs::read_to_string(root.join("main.tex")).unwrap();
-        fs::write(
-            root.join("main.tex"),
-            main.replace("\\end{document}", &format!("{mark}\n\\end{{document}}")),
-        )
-        .unwrap();
-        let before = tree(root);
-        let error = publish_edits(&lease, root, "damaged", &edit(root))
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "other", "{error:?}");
-        assert_eq!(tree(root), before);
-        assert!(!root.join(RECEIPT).exists());
-        set_account(None).unwrap();
-    }
-
     #[test]
     fn publication_preserves_current_private_metadata_history_and_annotation_ownership() {
         let (_account, lease) = account();
@@ -3225,7 +1667,7 @@ mod tests {
         let root = project.path();
         let annotation_state =
             fs::read(root.join(".research/papertok-reader-annotations.json")).unwrap();
-        let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
+        let prepared = translated(root);
         // These private additions arrive while conversion is running.
         fs::create_dir(root.join(".git")).unwrap();
         fs::write(root.join(".git/config"), "keep current hidden state").unwrap();
@@ -3237,7 +1679,7 @@ mod tests {
             &lease,
             &prepared,
             "reply-metadata",
-            "hash",
+            PLAN,
             &build(),
             reader::Text::Converted(converted()),
         )
@@ -3399,7 +1841,7 @@ mod tests {
         set_account(None).unwrap();
     }
 
-    /// A passages record as the frontend sends it, with `document` as the published text.
+    /// A passages record as the frontend reads it, with `document` as the published text.
     fn record(document: &str) -> serde_json::Value {
         serde_json::json!({
             "base": {
@@ -3421,14 +1863,11 @@ mod tests {
         })
     }
 
-    /// `record` with one more accepted change, `id`, after its own.
-    fn extended(record: &serde_json::Value, id: &str) -> serde_json::Value {
-        let mut next = record.clone();
-        let mut change = record["changes"][0].clone();
-        change["id"] = id.into();
-        change["operations"][0]["latex"] = format!("Change {id}.").into();
-        next["changes"].as_array_mut().unwrap().push(change);
-        next
+    /// The record as it is read from a saved build.
+    fn passages(record: serde_json::Value) -> Result<reader_passages::Passages> {
+        let passages = serde_json::from_value(record).map_err(|error| error.to_string())?;
+        reader_passages::validate(&passages)?;
+        Ok(passages)
     }
 
     /// `project` without any Reader build, as a paper is before its first version.
@@ -3437,42 +1876,15 @@ mod tests {
         project
     }
 
-    /// The replacement of `old_text` with `new_text` in the main file.
-    fn replace(root: &Path, old_text: &str, new_text: &str) -> Vec<PlannedReplacement> {
-        vec![PlannedReplacement {
-            path: "main.tex".into(),
-            expected_revision: files::read(root, "main.tex").unwrap().revision,
-            old_text: old_text.into(),
-            new_text: new_text.into(),
-        }]
-    }
-
-    /// Publishes `edits` under `request_id` with `record` as its passages, if any, without a
-    /// preflight verdict, and records each stage in `stages`.
-    fn publish_composed(
-        lease: &Session,
+    /// Publishes `prepared` with `record` as its Reader text, as earlier versions did.
+    fn publish_passages(
         root: &Path,
-        request_id: &str,
-        edits: &[PlannedReplacement],
-        record: Option<&serde_json::Value>,
-        stages: &std::cell::RefCell<Vec<&'static str>>,
-    ) -> Publication<Published> {
-        publish_project(
-            lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id,
-                document: "main.tex",
-                edits,
-            },
-            record.cloned().map(|value| Record {
-                value,
-                fallback: false,
-            }),
-            &|| false,
-            &|stage| stages.borrow_mut().push(stage),
-        )
+        lease: &Session,
+        prepared: &Prepared,
+        record: &serde_json::Value,
+    ) -> ReaderBuild {
+        let text = reader::Text::Passages(passages(record.clone()).unwrap());
+        finish(root, lease, prepared, "composed", PLAN, &build(), text).unwrap()
     }
 
     /// The selected build's Reader text as the frontend reads it.
@@ -3483,15 +1895,15 @@ mod tests {
     #[test]
     fn title_only_changes_bound_latex_and_both_readings_and_keep_old_records_valid() {
         let mut sent = record("Original.");
-        let old = passages_record(sent.clone()).unwrap();
+        let old = passages(sent.clone()).unwrap();
         assert_eq!(serde_json::to_value(old).unwrap(), sent);
         sent["changes"][0]["operations"] = serde_json::json!([]);
-        assert!(passages_record(sent.clone()).is_err());
+        assert!(passages(sent.clone()).is_err());
         let reading = serde_json::json!({"letters":24,"start":"é".repeat(24),"end":"é".repeat(24)});
         sent["changes"][0]["title"] =
             serde_json::json!({"latex":"é".repeat(1000),"was":reading,"shown":reading});
         assert_eq!(
-            serde_json::to_value(passages_record(sent.clone()).unwrap()).unwrap(),
+            serde_json::to_value(passages(sent.clone()).unwrap()).unwrap(),
             sent
         );
         for invalid in [
@@ -3503,772 +1915,32 @@ mod tests {
         ] {
             let mut bad = sent.clone();
             bad["changes"][0]["title"]["latex"] = invalid.into();
-            assert!(passages_record(bad).is_err());
+            assert!(passages(bad).is_err());
         }
         for which in ["was", "shown"] {
             let mut bad = sent.clone();
             bad["changes"][0]["title"][which]["end"] = "é".repeat(25).into();
-            assert!(passages_record(bad).is_err());
+            assert!(passages(bad).is_err());
         }
-    }
-
-    fn recovery_project(refuses_conversion: bool) -> session_tests::Project {
-        fixture_with(session_tests::Project::new(), |root| {
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-            if refuses_conversion {
-                hide_text(root);
-            }
-        })
-    }
-
-    #[test]
-    fn attaching_requires_the_original_arxiv_checkpoint() {
-        let (_account, lease) = account();
-        let project = never_converted();
-        let root = project.path();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-        let built = publish_edits(&lease, root, "missing-original", &edit(root))
-            .unwrap()
-            .metadata;
-        assert!(built.pdf_only);
-        let before = tree(root);
-        let error = attach(
-            root,
-            &lease,
-            &built.build_id,
-            &built.source_revision,
-            record("Original."),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "passages_refused");
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_first_record_requires_the_original_arxiv_checkpoint() {
-        let (_account, lease) = account();
-        for fallback in [false, true] {
-            for arxiv in [false, true] {
-                let project = without_builds(if arxiv {
-                    recovery_project(true)
-                } else {
-                    fixture()
-                });
-                let root = project.path();
-                let before = tree(root);
-                let result = publish_project(
-                    &lease,
-                    || Ok(root.into()),
-                    |_| None,
-                    Proposal {
-                        request_id: "first",
-                        document: "main.tex",
-                        edits: &edit(root),
-                    },
-                    Some(Record {
-                        value: record("Original."),
-                        fallback,
-                    }),
-                    &|| false,
-                    &|_| {},
-                );
-                if arxiv {
-                    assert!(result.unwrap().composed);
-                } else {
-                    assert_eq!(result.err().unwrap().code, "passages_refused");
-                    assert_eq!(tree(root), before);
-                }
-            }
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_first_record_refuses_an_uncheckpointed_disk_edit_without_writing() {
-        let (_account, lease) = account();
-        for fallback in [false, true] {
-            let project = without_builds(recovery_project(true));
-            let root = project.path();
-            fs::write(root.join("results.tex"), "Outside edit.").unwrap();
-            let before = tree(root);
-            let error = publish_project(
-                &lease,
-                || Ok(root.into()),
-                |_| None,
-                Proposal {
-                    request_id: "first",
-                    document: "main.tex",
-                    edits: &edit(root),
-                },
-                Some(Record {
-                    value: record("Original."),
-                    fallback,
-                }),
-                &|| false,
-                &|stage| panic!("Unexpected stage {stage}"),
-            )
-            .err()
-            .unwrap();
-            assert_eq!(error.code, "passages_refused");
-            assert_eq!(tree(root), before);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_fallback_record_must_include_pending_source_edits_before_any_build() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        edit_by_hand(root);
-        let before = tree(root);
-        let error = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id: "pending",
-                document: "main.tex",
-                edits: &edit(root),
-            },
-            Some(Record {
-                value: record("Original."),
-                fallback: true,
-            }),
-            &|| false,
-            &|stage| panic!("Unexpected stage {stage}"),
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "passages_refused");
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn cancellation_during_conversion_never_saves_the_fallback() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        let before = tree(root);
-        let stopped = std::cell::Cell::new(false);
-        let error = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id: "cancel-fallback",
-                document: "main.tex",
-                edits: &edit(root),
-            },
-            Some(Record {
-                value: record("Original."),
-                fallback: true,
-            }),
-            &|| stopped.get(),
-            &|stage| {
-                assert_ne!(stage, "saving");
-                stopped.set(stage == "converting");
-            },
-        )
-        .err()
-        .unwrap();
-        assert!(stopped.get());
-        assert_eq!(error.code, "cancelled");
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_non_template_conversion_failure_saves_the_fallback() {
-        let (_account, lease) = account();
-
-        let project = without_builds(fixture_with(session_tests::Project::new(), |root| {
-            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-            fs::write(root.join("results.tex"), reader_conversions::growing_text()).unwrap();
-        }));
-        let root = project.path();
-        let account = root.parent().unwrap();
-        let revision = reader::source_revision(root, "main.tex").unwrap();
-        let failure = reader_conversions::convert(account, root, "main.tex", &revision, &|| false)
-            .err()
-            .unwrap();
-        assert!(!failure.template);
-        let edits = edit(root);
-        let sent = record("Original.");
-        let saved = publish_project(
-            &lease,
-            || Ok(root.into()),
-            |_| None,
-            Proposal {
-                request_id: "non-template",
-                document: "main.tex",
-                edits: &edits,
-            },
-            Some(Record {
-                value: sent.clone(),
-                fallback: true,
-            }),
-            &|| false,
-            &|_| {},
-        )
-        .unwrap();
-        assert!(saved.composed);
-        assert_eq!(selected_text(root)["passages"], sent);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_fallback_record_is_saved_only_when_conversion_gives_no_text() {
-        let (_account, lease) = account();
-        for case in ["converted", "template", "change", "cached"] {
-            let project = without_builds(if case == "change" {
-                fixture_with(session_tests::Project::new(), |root| {
-                    fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-                    keep_one_paragraph(root);
-                })
-            } else {
-                recovery_project(case == "template")
-            });
-            let root = project.path();
-            let mut edits = edit(root);
-            if case == "change" {
-                edits[0].new_text = pdf_text("Translated paragraph.");
-            }
-            let sent = record("Original.");
-            let stages = std::cell::RefCell::new(Vec::new());
-            let saved = publish_project(
-                &lease,
-                || Ok(root.to_path_buf()),
-                |_| (case == "cached").then(|| verdict(root, Some("template_unsupported"))),
-                Proposal {
-                    request_id: case,
-                    document: "main.tex",
-                    edits: &edits,
-                },
-                Some(Record {
-                    value: sent.clone(),
-                    fallback: true,
-                }),
-                &|| false,
-                &|stage| stages.borrow_mut().push(stage),
-            )
-            .unwrap();
-            assert!(saved.metadata.text_available);
-            assert_eq!(saved.composed, case != "converted");
-            if case == "cached" {
-                assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-            } else {
-                assert_eq!(*stages.borrow(), ["compiling", "converting", "saving"]);
-            }
-            let text = selected_text(root);
-            if saved.composed {
-                assert_eq!(text["passages"], sent);
-            } else {
-                assert!(text.get("passages").is_none());
-                assert!(body_has(&text, "Translated paragraph."));
-            }
-            let flagged = publish_project(
-                &lease,
-                || Ok(root.into()),
-                |_| panic!(),
-                Proposal {
-                    request_id: case,
-                    document: "main.tex",
-                    edits: &edits,
-                },
-                Some(Record {
-                    value: serde_json::json!({}),
-                    fallback: true,
-                }),
-                &|| false,
-                &|_| panic!(),
-            )
-            .unwrap();
-            assert!(flagged.replayed);
-            assert_eq!(flagged.composed, saved.composed);
-            assert_eq!(flagged.metadata.build_id, saved.metadata.build_id);
-            let replay = publish_composed(&lease, root, case, &edits, None, &stages).unwrap();
-            assert!(replay.replayed);
-            assert_eq!(replay.composed, saved.composed);
-            assert_eq!(replay.metadata.build_id, saved.metadata.build_id);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn attaching_passages_keeps_the_receipt_highlights_and_undo() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        let stages = std::cell::RefCell::new(Vec::new());
-        sync_highlight(root);
-        let marked = files::read(root, "results.tex").unwrap().content;
-        let edits = edit(root);
-        let source = files::read(root, "main.tex").unwrap().content;
-        // The verdict, since text the converter cannot read could not be highlighted either.
-        let known = verdict(root, Some("template_unsupported"));
-        let built = publish_known(&lease, root, &edits[0].new_text, Some(known)).unwrap();
-        assert!(built.pdf_only);
-        let id = &built.build_id;
-        let revision = &built.source_revision;
-        let change = built.publication.unwrap();
-        let sent = record("Original.");
-        let attached = attach(root, &lease, id, revision, sent.clone()).unwrap();
-        for build in [
-            attached,
-            reader::latest(root).unwrap().unwrap(),
-            reader::selected(root).unwrap().unwrap(),
-        ] {
-            assert!(build.text_available && !build.pdf_only && build.reader_error.is_none());
-            assert_eq!(build.annotations_revision, built.annotations_revision);
-            let publication = build.publication.unwrap();
-            assert_eq!(publication.change_id, change.change_id);
-            assert!(publication.can_undo);
-        }
-        assert_eq!(selected_text(root)["passages"], sent);
-        assert!(carried_passages(root, "main.tex").unwrap().is_some());
-        let before = tree(root);
-        attach(root, &lease, id, revision, sent.clone()).unwrap();
-        assert_eq!(tree(root), before);
-        assert!(attach(root, &lease, id, revision, record("Different.")).is_err());
-        assert_eq!(tree(root), before);
-        let replay = publish_composed(&lease, root, "reply-error", &edits, None, &stages).unwrap();
-        assert!(replay.replayed && replay.metadata.text_available && replay.composed);
-        undo_project(root, &lease, "paper-1", &change.change_id, revision).unwrap();
-        assert_eq!(files::read(root, "main.tex").unwrap().content, source);
-        assert_eq!(files::read(root, "results.tex").unwrap().content, marked);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn attaching_to_a_pinned_selection_survives_the_next_undo() {
-        let (_account, lease) = account();
-        let project = recovery_project(false);
-        let root = project.path();
-        let revision = source_state(root).unwrap().unwrap().revision;
-        let pdf = || {
-            reader::persist(
-                root,
-                "main.tex",
-                &revision,
-                "arxiv",
-                None,
-                &build(),
-                reader::Text::Converted(Err(reader_document::ConversionFailure {
-                    message: "Template refused.".into(),
-                    template: true,
-                })),
-            )
-            .unwrap()
-        };
-        let selected = pdf();
-        reader::select(root, Some(&selected.build_id)).unwrap();
-        let latest = pdf();
-        reader_change::begin(root, reader_change::Kind::Source).unwrap();
-        let sent = record("Original.");
-        attach(root, &lease, &selected.build_id, &revision, sent.clone()).unwrap();
-        assert_eq!(selected_text(root)["passages"], sent);
-        assert!(reader::latest(root).unwrap().unwrap().pdf_only);
-        attach(root, &lease, &latest.build_id, &revision, record("Latest.")).unwrap();
-        assert_eq!(selected_text(root)["passages"], sent);
-        let published = accepted(root, &lease);
-        let change = published.publication.unwrap();
-        undo_project(
-            root,
-            &lease,
-            "paper-1",
-            &change.change_id,
-            &published.source_revision,
-        )
-        .unwrap();
-        assert_eq!(selected_text(root)["passages"], sent);
-        assert!(reader::latest(root).unwrap().unwrap().text_available);
-        add_highlight(root);
-        assert_eq!(
-            serde_json::to_value(carried_passages(root, "main.tex").unwrap()).unwrap(),
-            sent
-        );
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn refusing_attachment_preserves_every_file() {
-        let (_account, lease) = account();
-        let refuse = |root: &Path, id: &str, revision: &str, value| {
-            let before = tree(root);
-            assert!(attach(root, &lease, id, revision, value).is_err());
-            assert_eq!(tree(root), before);
-        };
-        let project = recovery_project(false);
-        let root = project.path();
-        let converted = reader::selected(root).unwrap().unwrap();
-        assert!(converted.text_available);
-        refuse(
-            root,
-            &converted.build_id,
-            &converted.source_revision,
-            record("Original."),
-        );
-        let project = recovery_project(true);
-        let root = project.path();
-        let stages = std::cell::RefCell::new(Vec::new());
-        let built = publish_composed(&lease, root, "plain", &edit(root), None, &stages)
-            .unwrap()
-            .metadata;
-        assert!(built.pdf_only);
-        let id = &built.build_id;
-        let revision = &built.source_revision;
-        let before = tree(root);
-        let sent = record("Original.");
-        let mut empty = sent.clone();
-        empty["changes"] = serde_json::json!([]);
-        for invalid in [empty, extended(&sent, "fedcba9876543210")] {
-            let error = attach(root, &lease, id, revision, invalid).err().unwrap();
-            assert_eq!(error.code, "passages_refused");
-            assert_eq!(tree(root), before);
-        }
-        refuse(root, &"0".repeat(64), revision, record("Original."));
-        refuse(root, id, &"0".repeat(64), record("Original."));
-        let mut invalid = record("Original.");
-        invalid["changes"][0]["operations"] = serde_json::json!([]);
-        refuse(root, id, revision, invalid);
-        // Fail after saving the shared base on the candidate.
-        let blocked = root.join(format!(".research/papertok-reader/{id}.passages.json"));
-        fs::create_dir(&blocked).unwrap();
-        refuse(root, id, revision, record("Original."));
-        fs::remove_dir(blocked).unwrap();
-        let pdf = root.join(format!(".research/papertok-reader/{id}.pdf"));
-        let bytes = fs::read(&pdf).unwrap();
-        fs::write(&pdf, b"%PDF-altered").unwrap();
-        refuse(root, id, revision, record("Original."));
-        fs::write(pdf, bytes).unwrap();
-        fs::write(root.join("results.tex"), "Edited again.").unwrap();
-        refuse(root, id, revision, record("Original."));
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_publication_with_passages_never_runs_the_conversion_and_has_reader_text() {
-        let (_account, lease) = account();
-        // Without passages this paper is published as a PDF only.
-        let project = without_builds(recovery_project(true));
-        let root = project.path();
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published =
-            publish_composed(&lease, root, "composed", &edit(root), Some(&sent), &stages).unwrap();
-        assert!(!published.replayed);
-        assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-        let metadata = published.metadata;
-        assert!(metadata.text_available);
-        assert!(!metadata.pdf_only);
-        assert!(
-            metadata.reader_error.is_none(),
-            "{:?}",
-            metadata.reader_error
-        );
-        assert!(files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .contains("Translated paragraph."));
-        assert_eq!(
-            reader::selected(root).unwrap().unwrap().build_id,
-            metadata.build_id
-        );
-        assert!(reader::pdf(root, Some(&metadata.build_id))
-            .unwrap()
-            .is_some());
-        let text = selected_text(root);
-        assert_eq!(text["buildId"], metadata.build_id.as_str());
-        assert_eq!(text["passages"], sent);
-        assert!(text.get("html").is_none());
-        let receipt: Receipt =
-            serde_json::from_slice(&fs::read(root.join(RECEIPT)).unwrap()).unwrap();
-        assert_eq!(receipt.build_id, metadata.build_id);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_publication_with_passages_over_a_limit_is_refused_and_leaves_source_and_selection_untouched(
-    ) {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let prior = reader::selected(root).unwrap().unwrap().build_id;
-        let before = tree(root);
-        let mut too_many = record("<html>Published text.</html>");
-        let change = too_many["changes"][0].clone();
-        too_many["changes"] = vec![change; 65].into();
-        let mut insecure = record("<html>Published text.</html>");
-        insecure["base"]["url"] = "http://arxiv.org/html/2401.00001".into();
-        for (sent, message) in [
-            (
-                too_many,
-                "A Reader version holds at most 64 accepted changes.",
-            ),
-            (insecure, "The published paper's address must use HTTPS."),
-        ] {
-            let stages = std::cell::RefCell::new(Vec::new());
-            let error =
-                publish_composed(&lease, root, "composed", &edit(root), Some(&sent), &stages)
-                    .err()
-                    .unwrap();
-            assert_eq!(error.code, "passages_refused", "{error:?}");
-            assert_eq!(error.message, message);
-            assert_eq!(
-                serde_json::to_value(&error).unwrap(),
-                serde_json::json!({ "code": "passages_refused", "message": message })
-            );
-            assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-            assert_eq!(tree(root), before);
-            assert!(!root.join(RECEIPT).exists());
-            assert_eq!(reader::selected(root).unwrap().unwrap().build_id, prior);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn only_a_refused_passages_record_fails_as_passages_refused() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        let sent = record("<html>Published text.</html>");
-        let mut stale = edit(root);
-        stale[0].expected_revision = "0".repeat(64);
-        for (request_id, edits, record, code) in [
-            ("", edit(root), None, "other"),
-            ("", edit(root), Some(&sent), "other"),
-            ("stale", stale.clone(), None, "conflict"),
-            ("stale", stale, Some(&sent), "conflict"),
-        ] {
-            let stages = std::cell::RefCell::new(Vec::new());
-            let error = publish_composed(&lease, root, request_id, &edits, record, &stages)
-                .err()
-                .unwrap();
-            assert_eq!(
-                error.code,
-                code,
-                "{request_id:?} {:?}: {error:?}",
-                record.is_some()
-            );
-            assert_eq!(tree(root), before);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_malformed_passages_record_is_refused_as_passages_refused() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let prior = reader::selected(root).unwrap().unwrap().build_id;
-        let before = tree(root);
-        type Damage = Box<dyn Fn(&mut serde_json::Value)>;
-        let malformed: [(&str, Damage); 6] = [
-            (
-                "an unknown field",
-                Box::new(|sent| sent["changes"][0]["extra"] = true.into()),
-            ),
-            (
-                "a negative count",
-                Box::new(|sent| sent["changes"][0]["operations"][0]["head"] = (-1).into()),
-            ),
-            (
-                "a number above u32",
-                Box::new(|sent| {
-                    sent["changes"][0]["operations"][0]["was"]["letters"] =
-                        (u64::from(u32::MAX) + 1).into()
-                }),
-            ),
-            (
-                "a heading level above 255",
-                Box::new(|sent| {
-                    sent["changes"][0]["heading"] =
-                        serde_json::json!({ "title": "T", "level": 256, "author": "A" })
-                }),
-            ),
-            (
-                "an operation without shown",
-                Box::new(|sent| {
-                    sent["changes"][0]["operations"][0]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("shown");
-                }),
-            ),
-            (
-                "a record that is not an object",
-                Box::new(|sent| *sent = "record".into()),
-            ),
-        ];
-        for (case, damage) in malformed {
-            let mut sent = record("<html>Published text.</html>");
-            damage(&mut sent);
-            let stages = std::cell::RefCell::new(Vec::new());
-            let error =
-                publish_composed(&lease, root, "malformed", &edit(root), Some(&sent), &stages)
-                    .err()
-                    .unwrap();
-            assert_eq!(error.code, "passages_refused", "{case}: {error:?}");
-            assert!(stages.borrow().is_empty(), "{case}");
-            assert_eq!(tree(root), before, "{case}");
-            assert_eq!(reader::selected(root).unwrap().unwrap().build_id, prior);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_repeat_of_a_publication_with_passages_is_answered_from_its_receipt() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(true));
-        let root = project.path();
-        let edits = edit(root);
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let first = publish_composed(
-            &lease,
-            root,
-            "composed-repeat",
-            &edits,
-            Some(&sent),
-            &stages,
-        )
-        .unwrap();
-        let after = tree(root);
-
-        // The record takes no part in what the request did: the same edits are answered from
-        // the receipt with the first build and its text, whatever record the repeat carries.
-        let other = record("<html>Other published text.</html>");
-        for record in [Some(&sent), Some(&other), None] {
-            stages.borrow_mut().clear();
-            let again =
-                publish_composed(&lease, root, "composed-repeat", &edits, record, &stages).unwrap();
-            assert!(again.replayed);
-            assert_eq!(again.metadata.build_id, first.metadata.build_id);
-            assert!(again.metadata.text_available);
-            assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-            assert_eq!(tree(root), after);
-            assert_eq!(selected_text(root)["passages"], sent);
-        }
-
-        // So is a repeat whose record is invalid or malformed.
-        let mut insecure = sent.clone();
-        insecure["base"]["url"] = "http://arxiv.org/html/2401.00001".into();
-        let mut unknown = sent.clone();
-        unknown["changes"][0]["extra"] = true.into();
-        for record in [insecure, unknown, serde_json::json!("not a record")] {
-            let again = publish_composed(
-                &lease,
-                root,
-                "composed-repeat",
-                &edits,
-                Some(&record),
-                &stages,
-            )
-            .unwrap();
-            assert!(again.replayed);
-            assert_eq!(again.metadata.build_id, first.metadata.build_id);
-            assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-            assert_eq!(tree(root), after);
-            assert_eq!(selected_text(root)["passages"], sent);
-        }
-
-        // Other edits under the same request id are another version.
-        let mut changed = edits.clone();
-        changed[0].new_text = "Another paragraph.".into();
-        for record in [Some(&sent), None] {
-            let error =
-                publish_composed(&lease, root, "composed-repeat", &changed, record, &stages)
-                    .err()
-                    .unwrap();
-            assert_eq!(error.code, "other", "{error:?}");
-            assert_eq!(
-                error.message,
-                "This Reader request was already used for a different version."
-            );
-            assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-            assert_eq!(tree(root), after);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_repeat_with_passages_of_a_publication_without_them_is_answered_from_its_receipt() {
-        let (_account, lease) = account();
-        // Without passages this paper is published as a PDF only.
-        let project = never_converted();
-        let root = project.path();
-        let edits = edit(root);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let first = publish_composed(&lease, root, "plain-repeat", &edits, None, &stages).unwrap();
-        assert!(first.metadata.pdf_only);
-        let after = tree(root);
-        stages.borrow_mut().clear();
-        let sent = record("<html>Published text.</html>");
-        let again =
-            publish_composed(&lease, root, "plain-repeat", &edits, Some(&sent), &stages).unwrap();
-        assert!(again.replayed);
-        assert_eq!(again.metadata.build_id, first.metadata.build_id);
-        assert!(again.metadata.pdf_only);
-        assert!(!again.metadata.text_available);
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert_eq!(tree(root), after);
-        assert!(reader::passages(root, &first.metadata.build_id)
-            .unwrap()
-            .unwrap()
-            .is_none());
-        set_account(None).unwrap();
-    }
-
-    /// Receipts written before passages records existed hold this hash, so their repeats are
-    /// still answered.
-    #[test]
-    fn a_request_hash_is_the_one_receipts_already_hold() {
-        let edits = vec![PlannedReplacement {
-            path: "main.tex".into(),
-            expected_revision: "a".repeat(64),
-            old_text: "Original paragraph.".into(),
-            new_text: "Translated paragraph.".into(),
-        }];
-        assert_eq!(
-            request_hash("reply-1", "main.tex", &edits).unwrap(),
-            "060bdb4d5583465c69fbfb206f90c6a9065f602eb4ee27907a7e03d44ae2ece2"
-        );
     }
 
     #[test]
     fn undoing_a_publication_with_passages_restores_the_previous_passages() {
         let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
+        let project = without_builds(fixture());
         let root = project.path();
-        let stages = std::cell::RefCell::new(Vec::new());
         let first_record = record("<html>First published text.</html>");
-        let first = publish_composed(
-            &lease,
-            root,
-            "composed-first",
-            &edit(root),
-            Some(&first_record),
-            &stages,
-        )
-        .unwrap()
-        .metadata;
+        let first = publish_passages(root, &lease, &translated(root), &first_record);
         let source = files::read(root, "main.tex").unwrap().content;
-        let second_record = extended(&first_record, "1111111111111111");
-        let second = publish_composed(
-            &lease,
-            root,
-            "composed-second",
-            &replace(root, "Translated paragraph.", "Retranslated paragraph."),
-            Some(&second_record),
-            &stages,
-        )
-        .unwrap()
-        .metadata;
+        let mut second_record = first_record.clone();
+        let mut change = first_record["changes"][0].clone();
+        change["id"] = "1111111111111111".into();
+        second_record["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(change);
+        let retranslated = prepare(root, "Translated paragraph.", "Retranslated paragraph.");
+        let second = publish_passages(root, &lease, &retranslated, &second_record);
         assert_eq!(selected_text(root)["passages"], second_record);
         let change = second.publication.clone().unwrap();
         assert!(change.can_undo, "{:?}", change.reason);
@@ -4319,18 +1991,10 @@ mod tests {
 
     /// The fixture with a composed version of the main file selected, and its record.
     fn composed_version(lease: &Session) -> (session_tests::Project, serde_json::Value) {
-        let project = without_builds(recovery_project(false));
+        let project = without_builds(fixture());
+        let root = project.path();
         let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        publish_composed(
-            lease,
-            project.path(),
-            "composed",
-            &edit(project.path()),
-            Some(&sent),
-            &stages,
-        )
-        .unwrap();
+        publish_passages(root, lease, &translated(root), &sent);
         (project, sent)
     }
 
@@ -4549,509 +2213,20 @@ mod tests {
         set_account(None).unwrap();
     }
 
-    /// Publishes the retranslation of the composed version's paragraph with `sent`, and
-    /// asserts it is refused as `passages_refused` with nothing written.
-    fn assert_extension_refused(lease: &Session, root: &Path, sent: &serde_json::Value) {
-        let before = tree(root);
-        let stages = std::cell::RefCell::new(Vec::new());
-        let edits = replace(root, "Translated paragraph.", "Retranslated paragraph.");
-        let error = publish_composed(lease, root, "next", &edits, Some(sent), &stages)
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "passages_refused", "{error:?}");
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert_eq!(tree(root), before);
-    }
-
-    #[test]
-    fn a_record_over_the_original_is_refused_once_a_version_exists() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        // The reader chose the Original, but the source carries the composed version's change.
-        reader::original(root).unwrap();
-        assert!(reader::selected(root).unwrap().is_none());
-        let mut over_original = record("<html>Published text.</html>");
-        over_original["changes"][0]["id"] = "2222222222222222".into();
-        assert_extension_refused(&lease, root, &over_original);
-        assert_extension_refused(&lease, root, &extended(&sent, "2222222222222222"));
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_record_over_a_composed_version_edited_since_is_refused() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        edit_by_hand(project.path());
-        assert_extension_refused(&lease, project.path(), &extended(&sent, "2222222222222222"));
-        // A write that records no checkpoint, after a highlight.
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        add_highlight(root);
-        let file = files::read(root, "results.tex").unwrap();
-        files::write(root, "results.tex", "Changed elsewhere.", &file.revision).unwrap();
-        assert_extension_refused(&lease, root, &extended(&sent, "2222222222222222"));
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_record_extending_a_highlighted_composed_version_is_accepted() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        add_highlight(root);
-        let next = extended(&sent, "2222222222222222");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let edits = replace(root, "Translated paragraph.", "Retranslated paragraph.");
-        let published =
-            publish_composed(&lease, root, "next", &edits, Some(&next), &stages).unwrap();
-        assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-        assert!(published.metadata.text_available);
-        assert_eq!(selected_text(root)["passages"], next);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_record_over_a_converted_or_pdf_only_version_is_refused() {
-        let (_account, lease) = account();
-        // The fixture's selected build has converted text.
-        let project = fixture();
-        let root = project.path();
-        let before = tree(root);
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let error = publish_composed(&lease, root, "first", &edit(root), Some(&sent), &stages)
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "passages_refused", "{error:?}");
-        assert_eq!(tree(root), before);
-
-        // A version published as a PDF only.
-        let project = without_builds(never_converted());
-        let root = project.path();
-        let plain = publish_composed(&lease, root, "plain", &edit(root), None, &stages).unwrap();
-        assert!(plain.metadata.pdf_only);
-        assert_extension_refused(&lease, root, &sent);
-        assert_extension_refused(&lease, root, &extended(&sent, "2222222222222222"));
-
-        // A composed version whose record can no longer be read is shown as its PDF.
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        let id = reader::selected(root).unwrap().unwrap().build_id;
-        fs::remove_file(root.join(format!(".research/papertok-reader/{id}.passages.json")))
-            .unwrap();
-        assert!(reader::selected(root).unwrap().unwrap().pdf_only);
-        assert_extension_refused(&lease, root, &extended(&sent, "2222222222222222"));
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_first_record_needs_exactly_one_change() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        let before = tree(root);
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        for (case, changes) in [
-            ("no change", vec![]),
-            ("two changes", {
-                extended(&sent, "2222222222222222")["changes"]
-                    .as_array()
-                    .unwrap()
-                    .clone()
-            }),
-        ] {
-            let mut other = sent.clone();
-            other["changes"] = changes.into();
-            let error = publish_composed(&lease, root, "first", &edit(root), Some(&other), &stages)
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "passages_refused", "{case}: {error:?}");
-            assert_eq!(tree(root), before, "{case}");
-        }
-        let published =
-            publish_composed(&lease, root, "first", &edit(root), Some(&sent), &stages).unwrap();
-        assert!(published.metadata.text_available);
-        assert_eq!(selected_text(root)["passages"], sent);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_record_that_does_not_continue_the_stored_one_is_refused() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        let next = extended(&sent, "2222222222222222");
-        let mut earlier_differs = next.clone();
-        earlier_differs["changes"][0]["operations"][0]["latex"] = "Another translation.".into();
-        let mut base_differs = next.clone();
-        base_differs["base"]["document"] = "<html>Other published text.</html>".into();
-        let only_stored = sent.clone();
-        let two_more = extended(&next, "3333333333333333");
-        for record in [earlier_differs, base_differs, only_stored, two_more] {
-            assert_extension_refused(&lease, root, &record);
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_first_record_is_accepted_again_after_its_version_is_undone() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        let selected = reader::selected(root).unwrap().unwrap();
-        let change = selected.publication.unwrap();
-        undo_project(
-            root,
-            &lease,
-            "paper-1",
-            &change.change_id,
-            &selected.source_revision,
-        )
-        .unwrap();
-        assert!(reader::latest(root).unwrap().is_none());
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published =
-            publish_composed(&lease, root, "again", &edit(root), Some(&sent), &stages).unwrap();
-        assert!(published.metadata.text_available);
-        assert_eq!(selected_text(root)["passages"], sent);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_first_record_is_refused_after_an_undone_change_is_restored_from_history() {
-        let (_account, lease) = account();
-        let (project, _sent) = composed_version(&lease);
-        let root = project.path();
-        let selected = reader::selected(root).unwrap().unwrap();
-        let change = selected.publication.unwrap();
-        undo_project(
-            root,
-            &lease,
-            "paper-1",
-            &change.change_id,
-            &selected.source_revision,
-        )
-        .unwrap();
-        assert!(!reader::has_build(root).unwrap());
-        // Restore the accepted change from source history; no build is created.
-        let versions = serde_json::to_value(history::list(root).unwrap()).unwrap();
-        let accepted_entry = versions["versions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["reason"] == "Reader version")
-            .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        reader_change::begin(root, reader_change::Kind::Source).unwrap();
-        history::restore(root, &accepted_entry).unwrap();
-        assert!(!reader::has_build(root).unwrap());
-        assert!(files::read(root, "main.tex")
-            .unwrap()
-            .content
-            .contains("Translated paragraph."));
-        let before = tree(root);
-        let edits = vec![PlannedReplacement {
-            path: "results.tex".into(),
-            expected_revision: files::read(root, "results.tex").unwrap().revision,
-            old_text: "Second file, unchanged.".into(),
-            new_text: "Second file, translated.".into(),
-        }];
-        let mut next = record("<html>Published text.</html>");
-        next["changes"][0]["id"] = "2222222222222222".into();
-        let stages = std::cell::RefCell::new(Vec::new());
-        let error = publish_composed(&lease, root, "after-restore", &edits, Some(&next), &stages)
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "passages_refused", "{error:?}");
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn undo_then_highlight_then_add_composes_the_new_first_record() {
-        let (_account, lease) = account();
-        let (project, _sent) = composed_version(&lease);
-        let root = project.path();
-        let selected = reader::selected(root).unwrap().unwrap();
-        let change = selected.publication.unwrap();
-        undo_project(
-            root,
-            &lease,
-            "paper-1",
-            &change.change_id,
-            &selected.source_revision,
-        )
-        .unwrap();
-        assert!(!reader::has_build(root).unwrap());
-        add_highlight(root);
-        let mut next = record("<html>Published text.</html>");
-        next["changes"][0]["id"] = "2222222222222222".into();
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published = publish_composed(
-            &lease,
-            root,
-            "after-undo-highlight",
-            &edit(root),
-            Some(&next),
-            &stages,
-        )
-        .unwrap();
-        assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-        assert!(published.metadata.text_available);
-        assert_eq!(selected_text(root)["passages"], next);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn an_unpublished_source_edit_before_any_build_refuses_a_first_record() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        assert!(!reader::has_build(root).unwrap());
-        edit_by_hand(root);
-        let before = tree(root);
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let error = publish_composed(
-            &lease,
-            root,
-            "first-after-edit",
-            &edit(root),
-            Some(&sent),
-            &stages,
-        )
-        .err()
-        .unwrap();
-        assert_eq!(error.code, "passages_refused", "{error:?}");
-        assert!(stages.borrow().is_empty(), "{:?}", stages.borrow());
-        assert_eq!(tree(root), before);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_highlight_before_any_build_still_allows_a_first_record() {
-        let (_account, lease) = account();
-        let project = without_builds(recovery_project(false));
-        let root = project.path();
-        assert!(!reader::has_build(root).unwrap());
-        add_highlight(root);
-        let sent = record("<html>Published text.</html>");
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published = publish_composed(
-            &lease,
-            root,
-            "first-after-highlight",
-            &edit(root),
-            Some(&sent),
-            &stages,
-        )
-        .unwrap();
-        assert_eq!(*stages.borrow(), ["compiling", "saving"]);
-        assert!(published.metadata.text_available);
-        assert_eq!(selected_text(root)["passages"], sent);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_selection_changed_while_compiling_refuses_the_record_before_saving() {
-        let (_account, lease) = account();
-        for (stage_to_change, fallback) in [("compiling", false), ("saving", true)] {
-            let project = without_builds(recovery_project(fallback));
-            let root = project.path();
-            // Another version is built and selected during publication.
-            let built = std::cell::Cell::new(false);
-            let error = publish_project(
-                &lease,
-                || Ok(root.to_path_buf()),
-                |_| None,
-                Proposal {
-                    request_id: "raced",
-                    document: "main.tex",
-                    edits: &edit(root),
-                },
-                Some(Record {
-                    value: record("<html>Published text.</html>"),
-                    fallback,
-                }),
-                &|| false,
-                &|stage| {
-                    if stage == stage_to_change && !built.replace(true) {
-                        let revision = reader::source_revision(root, "main.tex").unwrap();
-                        let other = persist_converted(root, "main.tex", &revision, "arxiv");
-                        reader::select(root, Some(&other.build_id)).unwrap();
-                    }
-                },
-            )
-            .err()
-            .unwrap();
-            assert!(built.get());
-            assert_eq!(error.code, "passages_refused", "{error:?}");
-            assert!(files::read(root, "main.tex")
-                .unwrap()
-                .content
-                .contains("Original paragraph."));
-            assert!(!root.join(RECEIPT).exists());
-        }
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_source_moved_while_compiling_a_record_answers_conflict_before_saving() {
-        let (_account, lease) = account();
-        let (project, sent) = composed_version(&lease);
-        let root = project.path();
-        let next = extended(&sent, "2222222222222222");
-        let edits = replace(root, "Translated paragraph.", "Retranslated paragraph.");
-        let moved = std::cell::RefCell::new(None);
-        let error = publish_project(
-            &lease,
-            || Ok(root.to_path_buf()),
-            |_| None,
-            Proposal {
-                request_id: "raced-source",
-                document: "main.tex",
-                edits: &edits,
-            },
-            Some(Record {
-                value: next,
-                fallback: false,
-            }),
-            &|| false,
-            &|stage| {
-                if stage == "compiling" && moved.borrow().is_none() {
-                    let file = files::read(root, "results.tex").unwrap();
-                    files::write(root, "results.tex", "Changed elsewhere.", &file.revision)
-                        .unwrap();
-                    *moved.borrow_mut() = Some(tree(root));
-                }
-            },
-        )
-        .err()
-        .unwrap();
-        let expected_tree = moved.into_inner().unwrap();
-        assert_eq!(error.code, "conflict", "{error:?}");
-        assert_eq!(tree(root), expected_tree);
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn a_publication_without_passages_behaves_as_before() {
-        let (_account, lease) = account();
-        let project = fixture();
-        let root = project.path();
-        let stages = std::cell::RefCell::new(Vec::new());
-        let published =
-            publish_composed(&lease, root, "converted", &edit(root), None, &stages).unwrap();
-        assert_eq!(*stages.borrow(), ["compiling", "converting", "saving"]);
-        assert!(published.metadata.text_available);
-        let text = selected_text(root);
-        assert!(text.get("passages").is_none());
-        assert!(body_has(&text, "Translated paragraph."));
-        assert!(reader::passages(root, &published.metadata.build_id)
-            .unwrap()
-            .unwrap()
-            .is_none());
-        set_account(None).unwrap();
-    }
-
-    #[test]
-    fn an_original_offer_cannot_overwrite_a_save_made_while_it_waited() {
-        let (_account, lease) = account();
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = project.path();
-        let revision = "a".repeat(64);
-        let save = |request, latest| {
-            publish_native_at(
-                root,
-                &lease,
-                request,
-                &revision,
-                Some(&reader::NativeBase::Original(latest)),
-                &"b".repeat(64),
-                serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Edit."}]}]}),
-            )
-        };
-        let first = save("first", None).unwrap().metadata;
-        reader::original(root).unwrap();
-        assert_eq!(save("late-first", None).err().unwrap().code, "conflict");
-        let second = save("second", Some(first.build_id.clone()))
-            .unwrap()
-            .metadata;
-        reader::original(root).unwrap();
-        let stale = save("late-second", Some(first.build_id)).err().unwrap();
-        assert_eq!(stale.code, "conflict");
-        assert_eq!(
-            reader::saved_selection(root).unwrap().latest_build_id(),
-            Some(second.build_id.as_str())
-        );
-        assert!(reader::saved_selection(root)
-            .unwrap()
-            .selected_build_id()
-            .is_none());
-    }
-
-    #[test]
-    fn editing_my_version_checks_the_build_even_after_switching_to_original() {
-        let (_account, lease) = account();
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = project.path();
-        let a = "a".repeat(64);
-        let b = "b".repeat(64);
-        let c = "c".repeat(64);
-        let save = |request, revision, base: Option<&str>, next| {
-            publish_native_at(
-                root,
-                &lease,
-                request,
-                revision,
-                base.map(|id| reader::NativeBase::Saved(id.to_string()))
-                    .as_ref(),
-                next,
-                serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Text."}]}]}),
-            )
-        };
-        let first = save("first", &a, None, &b).unwrap().metadata;
-        // Whitespace edits can leave the text hash unchanged.
-        let second = save("second", &b, Some(&first.build_id), &b)
-            .unwrap()
-            .metadata;
-        assert_ne!(second.build_id, first.build_id);
-        let stale = || save("stale", &b, Some(&first.build_id), &c).err().unwrap();
-        assert_eq!(stale().code, "conflict");
-        reader::original(root).unwrap();
-        assert_eq!(stale().code, "conflict");
-        assert_eq!(
-            save("wrong-revision", &a, Some(&second.build_id), &c)
-                .err()
-                .unwrap()
-                .code,
-            "conflict"
-        );
-        assert!(reader::selected(root).unwrap().is_none());
-        let edit = || save("edit", &b, Some(&second.build_id), &c);
-        let edited = edit().unwrap().metadata;
-        // Restart before the chat recorded success. The idempotent retry reads the earlier text.
-        let prior = reader::document(root, Some(&second.build_id))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(prior).unwrap()["buildId"],
-            second.build_id
-        );
-        assert!(reader::document(root, Some(&first.build_id)).is_err());
-        let replay = edit().unwrap();
-        assert!(replay.replayed);
-        assert_eq!(replay.metadata.build_id, edited.build_id);
-        assert!(save("edit", &b, Some(&first.build_id), &c).is_err());
-        let undone = undo_native(root, &lease, &edited.publication.unwrap().change_id, &c).unwrap();
-        assert!(undone.selected.is_none());
-        assert_eq!(undone.latest.unwrap().build_id, second.build_id);
-        assert_eq!(edit().err().unwrap().code, "already_added");
+    /// Saves and shows a Reader-native version, as earlier versions did.
+    fn native_version(
+        root: &Path,
+        request_id: &str,
+        previous_revision: &str,
+        revision: &str,
+        document: &serde_json::Value,
+    ) -> ReaderBuild {
+        files::private_dir(root).unwrap();
+        files::private_dir(&root.join(".research")).unwrap();
+        let previous = reader::saved_selection(root).unwrap();
+        let saved = reader::earlier::native(root, revision, document.clone());
+        let plan = PLAN.into();
+        record_version(root, request_id, plan, previous, previous_revision, saved).unwrap()
     }
 
     #[test]
@@ -5062,17 +2237,7 @@ mod tests {
         reader_change::begin(root, reader_change::Kind::Source).unwrap();
         fs::write(root.join("results.tex"), "Unpublished draft.").unwrap();
         let doc = serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Edit."}]}]});
-        let native = publish_native_at(
-            root,
-            &lease,
-            "my-edit",
-            &"a".repeat(64),
-            None,
-            &"b".repeat(64),
-            doc.clone(),
-        )
-        .unwrap()
-        .metadata;
+        let native = native_version(root, "my-edit", &"a".repeat(64), &"b".repeat(64), &doc);
         let published = accepted(root, &lease);
         let change = published.publication.unwrap();
         assert_eq!(
@@ -5096,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_native_edit_and_its_undo_each_discard_the_previous_latex_preview() {
+    fn a_version_after_a_native_one_and_its_undo_each_discard_the_previous_latex_preview() {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
@@ -5105,16 +2270,15 @@ mod tests {
         let doc = serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Edit."}]}]});
         let a = "a".repeat(64);
         let b = "b".repeat(64);
-        let c = "c".repeat(64);
-        let first = publish_native_at(root, &lease, "first", &a, None, &b, doc.clone())
-            .unwrap()
-            .metadata;
+        let first = native_version(root, "first", &a, &b, &doc);
         let before_edit = reader::saved_selection(root).unwrap();
         let compiled = preview();
-        let base = reader::NativeBase::Saved(first.build_id.clone());
-        let second = publish_native_at(root, &lease, "second", &b, Some(&base), &c, doc)
-            .unwrap()
-            .metadata;
+        let own = source::Staging::new(&std::env::temp_dir()).unwrap();
+        fs::write(own.path().join(reader_source::MAIN), ORIGINAL).unwrap();
+        let c = reader::source_revision(own.path(), reader_source::MAIN).unwrap();
+        let saved = reader::persist_version(root, &c, own.path(), None, converted()).unwrap();
+        let second =
+            record_version(root, "second", PLAN.into(), before_edit.clone(), &b, saved).unwrap();
         assert!(before_edit.check_build_target(root).is_err());
         assert!(reader::pdf(root, Some(&compiled.build_id)).is_err());
         assert_eq!(
@@ -5135,7 +2299,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_native_and_undo_work_without_latex_project_and_replay_idempotently() {
+    fn a_native_version_of_a_paper_without_latex_is_replayed_undone_and_superseded() {
         let (_account, lease) = account();
         let parent = source::Staging::new(&std::env::temp_dir()).unwrap();
         let root = parent.path().join("pmc-paper-no-latex");
@@ -5157,44 +2321,31 @@ mod tests {
             "conversionErrors": 0
         });
 
-        let first =
-            publish_native_at(&root, &lease, "req-1", &rev0, None, &rev1, doc1.clone()).unwrap();
-        assert!(!first.replayed);
-        assert_eq!(first.metadata.source, "reader");
-        assert!(first.metadata.text_available);
-        assert!(!first.metadata.pdf_only);
-        assert!(!first.metadata.has_pdf);
+        let first = native_version(&root, "req-1", &rev0, &rev1, &doc1);
+        assert_eq!(first.source, "reader");
+        assert!(first.text_available);
+        assert!(!first.pdf_only);
+        assert!(!first.has_pdf);
         assert!(!has_source_project(&root));
-        let first_change = first.metadata.publication.clone().unwrap();
+        let first_change = first.publication.clone().unwrap();
         assert!(first_change.can_undo);
 
-        // Idempotent replay with the same requestId and plan hash returns the same build.
-        let replay =
-            publish_native_at(&root, &lease, "req-1", &rev0, None, &rev1, doc1.clone()).unwrap();
+        // The request is answered from its receipt, and names one version only.
+        let replay = retry_version(&root, &lease, "req-1", PLAN)
+            .unwrap()
+            .unwrap();
         assert!(replay.replayed);
-        assert_eq!(replay.metadata.build_id, first.metadata.build_id);
-
-        // Reusing requestId with a different plan hash is refused.
-        assert!(
-            publish_native_at(&root, &lease, "req-1", &rev0, None, &rev2, doc2.clone()).is_err()
-        );
-
-        // Stale offer prepared against rev0 is refused once rev1 is selected.
-        let stale_err =
-            publish_native_at(&root, &lease, "req-stale", &rev0, None, &rev2, doc2.clone())
-                .err()
-                .unwrap();
-        assert_eq!(stale_err.code, "conflict");
+        assert_eq!(replay.metadata.build_id, first.build_id);
+        assert!(retry_version(&root, &lease, "req-1", "other plan").is_err());
 
         // Second sequential Reader-native version stacks cleanly on top of the first.
-        let second =
-            publish_native_at(&root, &lease, "req-2", &rev1, None, &rev2, doc2.clone()).unwrap();
-        assert_ne!(second.metadata.build_id, first.metadata.build_id);
-        let second_change = second.metadata.publication.clone().unwrap();
+        let second = native_version(&root, "req-2", &rev1, &rev2, &doc2);
+        assert_ne!(second.build_id, first.build_id);
+        let second_change = second.publication.clone().unwrap();
         assert!(second_change.can_undo);
         assert_eq!(
             second_change.previous_build_id.as_deref(),
-            Some(first.metadata.build_id.as_str())
+            Some(first.build_id.as_str())
         );
 
         // Undo of second restores first Reader-native build without any LaTeX project.
@@ -5205,7 +2356,7 @@ mod tests {
                 .selected
                 .as_ref()
                 .map(|build| build.build_id.as_str()),
-            Some(first.metadata.build_id.as_str())
+            Some(first.build_id.as_str())
         );
         assert_eq!(
             serde_json::to_value(reader::document(&root, None).unwrap().unwrap()).unwrap()
@@ -5216,17 +2367,17 @@ mod tests {
         // Publishing while Original is selected (latest == first, selected == None) retains `first`
         // so Undo restores Original AND keeps `first` intact as latest.
         reader::original(&root).unwrap();
-        let third = publish_native_at(&root, &lease, "req-3", &rev0, None, &rev2, doc2).unwrap();
-        let third_change = third.metadata.publication.unwrap();
+        let third = native_version(&root, "req-3", &rev0, &rev2, &doc2);
+        let third_change = third.publication.unwrap();
         let undone3 = undo_native(&root, &lease, &third_change.change_id, &rev2).unwrap();
         assert!(undone3.selected.is_none());
         assert_eq!(
             undone3.latest.as_ref().map(|build| build.build_id.as_str()),
-            Some(first.metadata.build_id.as_str())
+            Some(first.build_id.as_str())
         );
         assert_eq!(
             serde_json::to_value(
-                reader::document(&root, Some(&first.metadata.build_id))
+                reader::document(&root, Some(&first.build_id))
                     .unwrap()
                     .unwrap()
             )
@@ -5236,17 +2387,8 @@ mod tests {
 
         // Undo from first back to Original (using a fresh first build) clears selection cleanly.
         let fresh_root = parent.path().join("pmc-paper-undo-original");
-        let only = publish_native_at(
-            &fresh_root,
-            &lease,
-            "req-only",
-            &rev0,
-            None,
-            &rev1,
-            doc1.clone(),
-        )
-        .unwrap();
-        let only_change = only.metadata.publication.unwrap();
+        let only = native_version(&fresh_root, "req-only", &rev0, &rev1, &doc1);
+        let only_change = only.publication.unwrap();
         let undone_only = undo_native(&fresh_root, &lease, &only_change.change_id, &rev1).unwrap();
         assert!(undone_only.selected.is_none());
         assert!(undone_only.project.is_none());
@@ -5276,17 +2418,8 @@ mod tests {
 
         // A preview leaves Undo available until the user chooses the compilation in Reader.
         let superseded_root = parent.path().join("pmc-paper-superseded-by-latex");
-        let native_live = publish_native_at(
-            &superseded_root,
-            &lease,
-            "req-live",
-            &rev0,
-            None,
-            &rev1,
-            doc1,
-        )
-        .unwrap();
-        let live_change = native_live.metadata.publication.unwrap();
+        let native_live = native_version(&superseded_root, "req-live", &rev0, &rev1, &doc1);
+        let live_change = native_live.publication.unwrap();
         fs::write(superseded_root.join("main.tex"), "Imported source").unwrap();
         let newer = reader::persist(
             &superseded_root,
@@ -5321,30 +2454,6 @@ mod tests {
                 .map(|b| b.build_id),
             Some(newer.build_id)
         );
-
-        // Nested `pdf-only` inside `list.itemBlocks` is refused at persist_native.
-        let nested_pdf_only = serde_json::json!({
-            "abstract": [],
-            "body": [{
-                "t": "list",
-                "ordered": false,
-                "items": [[{"t": "text", "text": "item"}]],
-                "itemBlocks": [[{"t": "pdf-only", "passages": 1}]]
-            }],
-            "references": [],
-            "notes": [],
-            "conversionErrors": 0
-        });
-        assert!(publish_native_at(
-            &parent.path().join("nested-pdf-only"),
-            &lease,
-            "req-nested",
-            &rev0,
-            None,
-            &rev1,
-            nested_pdf_only
-        )
-        .is_err());
         set_account(None).unwrap();
     }
 }

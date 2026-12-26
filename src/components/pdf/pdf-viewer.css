@@ -187,6 +187,9 @@ html:has(.pdf-overlay[data-shell][data-open]) {
   from { opacity: 0; }
 }
 
+/* TeX's own words can hold a path or a command longer than the column. */
+.pdf-build-failed { margin: auto; overflow-wrap: anywhere; }
+
 /* The paper's PDF, the Original's or My version's. Whatever it shows (its pages, its loading, its
    hand-off) is placed in this one box, so nothing inside it has to know where the agent's panel
    ends: a loading placed from the stage inside the pages sat against the window's edge. */
@@ -204,6 +207,17 @@ html:has(.pdf-overlay[data-shell][data-open]) {
    keeps it from focus, selection, Find and assistive technology, and its pages start no drawing
    meanwhile (`paused`, pdf-pages.tsx). */
 .pdf-view-layer[hidden] { visibility: hidden; pointer-events: none; }
+/* Focus waits here when a control in it leaves (edited-pdf-build.tsx). What the layer holds covers
+   its own outline, so the ring is drawn over it. */
+.pdf-view-layer:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  pointer-events: none;
+}
 /* Where the paper has text, the PDF lies over it. The text keeps its box, layout and place under
    it (full-text-article.css), so going back to it lays nothing out again, and the PDF stays loaded
    under the text at the width it will have on return. Only the agent stays open in PDF,

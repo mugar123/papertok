@@ -1,8 +1,8 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseArxivHtml, parseJats } from '../../utils/full-text.ts';
-import { parseNativeFullText, serializeReaderNativeSnapshot } from '../../utils/reader-native-version.ts';
+import { parseArxivHtml, parseJats, plainText } from '../../utils/full-text.ts';
+import { parseNativeFullText } from '../../utils/reader-native-version.ts';
 import { composeFigure } from './figure-image.ts';
 
 Object.assign(globalThis, { DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer });
@@ -95,9 +95,7 @@ test('merging insets and refusing a panel both preserve the caption slots and sa
       assert.deepEqual(figure.images.map((image, i) => [image.id, image.panelIndex ?? i]), [['A', 1], ['B', 2]]);
       assert.equal(!!figure.images[0].src, !rejected);
       assert.equal(figure.images[1].src, 'https://arxiv.org/html/2512.21046v1/c.png');
-      const snapshot = serializeReaderNativeSnapshot(version, 'Panels');
-      assert.equal(snapshot.byId.get('b:1:img:1')?.text, 'First panel.');
-      assert.equal(snapshot.byId.get('b:1:img:2')?.text, 'Second panel.');
+      assert.deepEqual(figure.images.map(image => plainText(image.caption ?? [])), ['First panel.', 'Second panel.']);
     }
   }
 });

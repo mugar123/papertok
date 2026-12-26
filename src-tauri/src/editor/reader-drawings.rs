@@ -232,15 +232,17 @@ impl Renderer {
             _ => Failure::Figure,
         })?;
         let pdf = staging.join("papertok-drawing.pdf");
-        let bytes =
-            files::read_bytes(&pdf, reader_document::ASSET_LIMIT).map_err(|_| Failure::Figure)?;
+        let written = |name, limit| {
+            let read = files::read_output(&staging, name, limit).ok().flatten();
+            read.ok_or(Failure::Figure)
+        };
+        let bytes = written("papertok-drawing.pdf", reader_document::ASSET_LIMIT)?;
         if !one_page(&bytes) {
             return Err(Failure::Figure);
         }
         let reads = match tool {
             Tool::Tex => {
-                let record = files::read_bytes(&staging.join("papertok-drawing.fls"), READS_LIMIT)
-                    .map_err(|_| Failure::Figure)?;
+                let record = written("papertok-drawing.fls", READS_LIMIT)?;
                 let reads = self.reads(&String::from_utf8_lossy(&record));
                 // Written even when empty, in place of the list of an earlier rendering.
                 let written = serde_json::to_vec(&reads).map_err(|_| Failure::Ours)?;

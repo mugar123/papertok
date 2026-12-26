@@ -4,7 +4,7 @@ import { inline, paperMarkdown } from '../../utils/agent-paper-markdown.ts';
 
 // Matches the complete UTF-8 material accepted by editor/reconstruction.rs.
 const SOURCE_MATERIAL_BYTES = 1024 * 1024;
-// editor_read_file returns complete lines, bounded to 24 KiB per call.
+// Keeps every line within one page of editor_read_file, which holds about 32 KiB.
 const SOURCE_LINE_BYTES = 24 * 1024;
 
 /**
@@ -148,27 +148,28 @@ export function reconstructionInput({ title, abstract, doc }: { title: string; a
 /**
  * The message sent to the reader's own agent once the project is ready. It names the files the
  * Mac app wrote and every image it could not copy, and asks for a faithful conversion: nothing
- * added, summarised or guessed.
+ * added, summarised or guessed. The agent works on its own copy of the project and offers the
+ * result, as in any other request (agent-instructions.ts).
  */
 export function reconstructionPrompt(result: EditorReconstruction): string {
   const missing = result.figures.filter(figure => figure.status === 'unavailable');
   const unsupported = result.figures.filter(figure => figure.status === 'unsupported');
   const lines = [
-    'Rebuild this paper as LaTeX in its source project, the one open in PaperTok’s Editor tab. Use the editor tools for this paper’s source project.',
+    'Rebuild this paper as LaTeX. PaperTok has prepared a source project for it. Call editor_open and write the LaTeX in the private copy it opens. The project in the Editor and My version change only when I add the version you offer.',
     '',
-    'Read these files in the project first:',
+    'Read these files in the copy first:',
     '- source-material.md: the paper’s parsed text and its structured source, including raw MathML and table spans. Use that structured source when the readable text loses scientific structure. It is the only source of the paper’s content.',
     '- figure-manifest.json: each image PaperTok copied into the project, its file path, and the figure or formula it belongs to.',
     '- reconstruction.json: where the text came from and its license. Do not change it, source-material.md or figure-manifest.json.',
     '',
-    'Then write the whole paper into main.tex, the one file of the project you can change, so that it reproduces the paper faithfully:',
+    'Then write the whole paper into main.tex, the one file you can change, so that it reproduces the paper faithfully:',
     '- the same title, authors, sections, wording, equations, tables, footnotes and references, in the same order;',
     '- each figure with \\includegraphics on its copied file and its caption as written;',
     '- equations written as LaTeX where source-material.md has them as TeX or MathML.',
     '',
     'Read conversionErrors and readingIssues in the structured source before converting. Report these known gaps and preserve their recorded targets and labels. Where an error has no known location, keep a document-level warning instead of assigning it to an invented passage.',
     'Do not add, summarise, reword or invent anything. Where the material is unclear or missing (a formula that cannot be read, an image that was not copied), keep a visible placeholder in the document and a % TODO comment in the source instead of guessing.',
-    'When you are done, build the PDF with the editor’s build tool and fix what the build reports. If it builds, show it in the reader with the editor’s show-in-reader tool. Then tell me what you could not reproduce.',
+    'When the whole paper is written, build it with editor_build and fix what the build reports. Tell me what you could not reproduce, then call offer_reader_version with kind: "rewrite" and the paper’s title.',
   ];
   if (missing.length) {
     lines.push('', 'These images could not be copied into the project; mark each with a % TODO where it belongs:');

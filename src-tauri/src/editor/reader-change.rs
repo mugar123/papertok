@@ -221,31 +221,6 @@ fn only_annotations_at(root: &Path, current: &SourceState, revision: &str) -> Re
     }))
 }
 
-/// A first record must cover both the tracked baseline and any edits made outside the app.
-pub(super) fn no_applied_change(
-    root: &Path,
-    current: &SourceState,
-    original: &str,
-) -> Result<bool> {
-    let state = read(root)?;
-    let baseline = match state.applied {
-        Some(change) if change.native && change.undone => {
-            state.pending.map(|pending| pending.source)
-        }
-        Some(change) if change.undone => Some(change.before.source),
-        Some(_) => return Ok(false),
-        None => state.pending.map(|pending| pending.source),
-    };
-    if let Some(baseline) = baseline {
-        if current.root_file != baseline.root_file
-            || (baseline.revision != original
-                && !only_annotations_at(root, current, &baseline.revision)?)
-        {
-            return Ok(false);
-        }
-    }
-    only_annotations_at(root, current, original)
-}
 pub(super) fn guard(root: &Path) -> Result<String> {
     let has_source = has_source_project(root);
     let bytes = serde_json::to_vec(&(
@@ -353,23 +328,6 @@ pub(super) fn retained_builds(root: &Path) -> Result<Vec<String>> {
         .chain(state.applied.iter().map(|change| &change.before))
         .flat_map(|checkpoint| checkpoint.reader.build_ids())
         .collect())
-}
-/// Undo restores copies of the build metadata. Keep a pinned copy of this same PDF
-/// readable after a restore without creating a new change or moving its checkpoint.
-pub(super) fn attach(root: &Path, id: &str, revision: &str, hash: &str) -> Result<()> {
-    let mut state = read(root)?;
-    let mut changed = false;
-    for checkpoint in state
-        .pending
-        .iter_mut()
-        .chain(state.applied.iter_mut().map(|change| &mut change.before))
-    {
-        changed |= checkpoint.reader.attach(id, revision, hash)?;
-    }
-    if changed {
-        save(root, &state)?;
-    }
-    Ok(())
 }
 pub(super) fn attach_pdf(root: &Path, id: &str, revision: &str, pdf_hash: &str) -> Result<()> {
     let mut state = read(root)?;

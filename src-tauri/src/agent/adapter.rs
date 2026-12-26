@@ -10,6 +10,7 @@ use super::{
         AgentFailureCode, AgentId, AgentModel, AgentState, AgentTurnEvent, AgentUsageWindow,
         UsageReport,
     },
+    editor_tools,
     path::Environment,
     process::{Group, Secrets},
 };
@@ -127,7 +128,7 @@ pub(crate) struct Launch {
 
 impl Launch {
     /// Validated chat turns always have a server URL, even when signed out.
-    pub(crate) fn is_translation(&self) -> bool {
+    pub(crate) fn is_worker(&self) -> bool {
         self.mcp_url.is_empty()
     }
 }
@@ -202,7 +203,7 @@ impl Step {
     }
 }
 
-/// The reader's tools that change the paper's source or prepare a version of it: a turn that
+/// The reader's tools that work on a version of the paper: a turn that
 /// starts one has up to `EDITING_TURN_LIMIT` (turn.rs) while it keeps working.
 pub(crate) fn edits_the_paper(server: &str, tool: &str) -> bool {
     server == super::annotations::SERVER
@@ -210,10 +211,10 @@ pub(crate) fn edits_the_paper(server: &str, tool: &str) -> bool {
             tool,
             "editor_write_file"
                 | "editor_replace_text"
-                | "prepare_reader_edit"
+                | "editor_replace_lines"
                 | "editor_build"
-                | "translate_paper"
-                | "translation_status"
+                | "transform_paper"
+                | "transform_status"
         )
 }
 
@@ -420,13 +421,17 @@ pub(crate) fn bounded(value: Value) -> Value {
     bounded_to(value, RESULT_BYTES)
 }
 
-/// Only a validated Reader offer carries a complete generated version instead of a short input.
+/// Only a validated Reader offer carries a complete generated text instead of a short input. An
+/// edit of the source is told by its place and size.
 pub(crate) fn bounded_input(server: &str, tool: &str, value: Value) -> Value {
-    let limit = if server == super::annotations::SERVER
-        && tool == super::annotations::OFFER_TOOL
-        && super::annotations::offer_arguments(&value).is_ok()
-    {
-        super::annotations::OFFER_REQUEST_BYTES
+    if server != super::annotations::SERVER {
+        return bounded(value);
+    }
+    if let Some(summary) = editor_tools::summarized(tool, &value) {
+        return summary;
+    }
+    let limit = if tool == editor_tools::OFFER_TOOL && editor_tools::is_offer(&value) {
+        editor_tools::OFFER_REQUEST_BYTES
     } else {
         RESULT_BYTES
     };
@@ -484,12 +489,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn translation_job_is_distinct_from_a_signed_out_turn() {
+    fn a_worker_is_distinct_from_a_signed_out_turn() {
         let mut launch = super::super::testing::launch();
         launch.mcp_token = None;
-        assert!(!launch.is_translation());
+        assert!(!launch.is_worker());
         launch.mcp_url.clear();
-        assert!(launch.is_translation());
+        assert!(launch.is_worker());
     }
 
     #[test]
@@ -502,14 +507,15 @@ mod tests {
 
     #[test]
     fn only_a_valid_reader_offer_input_can_carry_large_markdown() {
-        let valid = json!({"kind":"rewrite", "title":"Clearer", "expectedRootFile":"main.tex", "markdown":"é\\\n".repeat(100_000)});
+        let valid =
+            json!({"kind":"rewrite", "title":"Clearer", "markdown":"é\\\n".repeat(100_000)});
         assert_eq!(
             bounded_input("papertok_reader", "offer_reader_version", valid.clone()),
             valid
         );
         for (server, tool) in [
             ("other", "offer_reader_version"),
-            ("papertok_reader", "editor_write_file"),
+            ("papertok_reader", "transform_paper"),
         ] {
             assert_eq!(
                 bounded_input(server, tool, valid.clone()),
@@ -526,6 +532,43 @@ mod tests {
             bounded(valid),
             json!({"truncated":true}),
             "tool results retain the existing limit"
+        );
+    }
+
+    #[test]
+    fn an_edit_of_the_source_is_told_by_its_place_and_size() {
+        let text = "é".repeat(30_000);
+        let revision = "a".repeat(64);
+        for (tool, input, summary) in [
+            (
+                "editor_write_file",
+                json!({"path": "main.tex", "content": text, "expectedRevision": revision}),
+                json!({"path": "main.tex", "contentBytes": 60_000}),
+            ),
+            (
+                "editor_replace_text",
+                json!({"path": "main.tex", "oldText": "é", "newText": text, "expectedRevision": revision}),
+                json!({"path": "main.tex", "oldTextBytes": 2, "newTextBytes": 60_000}),
+            ),
+            (
+                "editor_replace_lines",
+                json!({"path": "main.tex", "startLine": 3, "endLine": 2, "newText": "New", "expectedRevision": revision}),
+                json!({"path": "main.tex", "startLine": 3, "endLine": 2, "newTextBytes": 3}),
+            ),
+            // Input the tool will refuse says only what can be told of it.
+            ("editor_write_file", json!({"content": 3}), json!({})),
+        ] {
+            assert_eq!(
+                bounded_input("papertok_reader", tool, input.clone()),
+                summary
+            );
+            // Another server's tool of the same name is not the editor's.
+            assert_ne!(bounded_input("other", tool, input), summary);
+        }
+        let task = json!({"instruction": "Translate it.", "language": "Spanish"});
+        assert_eq!(
+            bounded_input("papertok_reader", "transform_paper", task.clone()),
+            task
         );
     }
 

@@ -876,9 +876,9 @@ It follows the drawer curve for 240ms on entry and eases out over 200ms
 on exit (180ms below 720px). Reduce Motion keeps the fade alone.
 
 Where a paper has both its text and a PDF, the reader's bar ends in a Text and
-PDF switch. A version made from structured text offers both choices as soon
-as it opens. The PDF view says “Preparing your version’s PDF…” while the
-background build runs. A failure offers a retry and leaves Text available.
+PDF switch. A version with Reader text offers both choices as soon
+as it opens. Its PDF is prepared the first time the reader chooses PDF. Text stays available meanwhile
+and after a failure (the panel's states are described with the PDF view's motion).
 Choosing a version starts in Text when available. Listen reads its native text
 even when the PDF view is selected. A My version without Reader text is shown as
 its PDF, like a paper without text: no Text and PDF switch, contents, notes or
@@ -889,20 +889,10 @@ Listen, such a version opens on Paper, so Original then opens on its text. When
 the switch, the text, its contents or its notes leave with focus in them, focus
 goes where a leaving Reader notice sends it.
 
-When My version combines the published text with edits, its heading can show
-the translated title. The library keeps the paper's own title. When PaperTok
-cannot place an edit, a marker can replace the affected blocks. For a change
-to the preamble abstract, the marker covers the whole published abstract.
-After a complete source scan, the Reader rejects a plan if it finds an
-unexplained copy of the old wording. For short passages it checks whole
-paragraphs, headings and individual list items against unchanged source,
-including unchanged files that supply body text. A short phrase inside a longer
-block can go undetected. Even a long sentence can escape the check if a
-word appears as a cross-reference or inline formula. With an incomplete
-scan, Add to Reader tries to place the edits without this check unless the
-preamble passed only by isolating computed command names.
+My version's heading can show a translated title. The library keeps the paper's own title.
 
-The marker uses the warning's sunken background and 3px left rule, with
+Versions saved by earlier releases can mark passages whose new wording is only in
+their PDF. The marker uses the warning's sunken background and 3px left rule, with
 small Inter text in `--text-secondary`. It reads "This passage is only in the PDF of
 My version." or "These 2 passages are only in the PDF of My version." The small
 `outline` **View PDF** button, named "View PDF of My version", opens that
@@ -942,8 +932,8 @@ line says what was done and how long it took ("Searched papers and created a lis
 words through a 2px blur. Failed steps are counted in red beside the time.
 
 What an answer made stands under its work, once each (`agent-outcomes.tsx`): a list
-or feed, the passages it highlighted in their colours, and the files it edited with
-their changed lines. Later calls update the count in place. **Undo** keeps the
+or feed, the passages it highlighted in their colours, and the files it edited, with
+their changed lines when the chat has them. Later calls update the count in place. **Undo** keeps the
 panel and changes to the action that brings the result back: **Create again**,
 **Highlight again**, or **Add to Reader** for a version. The button stays where it
 was and keeps focus.
@@ -956,10 +946,12 @@ The log follows new text until the reader scrolls up or selects text.
 With Reduce Motion, blocks only fade and text appears immediately.
 
 Reduce Motion keeps the passing light still and shows arriving text at once.
-While `translate_paper` runs, its panel shows the paragraph count above a
+While `transform_paper` runs, its panel shows how many parts are done above a
 progress bar. The same panel then becomes the offer to add it. A polite status
 outside the busy log announces the start and outcome, including how many
-paragraphs stayed in the original language. Individual polls update the
+parts stayed unchanged. Work cut short
+with its answer reads "Translation stopped" or "Rewrite stopped"; work that failed reads
+"Translation failed" or "Rewrite failed". Individual polls update the
 progress bar without announcing each change.
 
 After the answer ends, the Reader card shows the title, "For My version",
@@ -967,14 +959,14 @@ a sentence about the change and a primary **Add to Reader**. **Keep in chat**
 leaves the text in the answer. **Discard** appears when the answer does
 not include the prepared text. The offer takes no focus. Translations and
 rewrites replace the covered text. An explanation adds text credited to
-the agent. Original stays as published. The card warns when paragraphs
-may appear only in the PDF and reports the count once known.
+the agent. Original stays as published. When the version has no Reader text, the
+sentence says that My version would show it as a PDF.
 
 The primary action keeps focus as its label becomes the current stage.
-The steps are listed under the title: "Build the PDF", "Prepare the Reader text"
-and "Add it to My version". A PDF-only plan or a publication that skips conversion
-lists two. "Showing it…" follows publication. The stage is announced
-politely. **Cancel** is available during compilation and conversion. While
+The steps are listed under the title: "Prepare the Reader text"
+and "Add it to My version". A version without Reader text lists "Build the PDF"
+between them. "Showing it…" follows publication. The stage is announced
+politely. **Cancel** is available during conversion and compilation. While
 cancellation is pending the label reads "Cancelling…". Once cancelled,
 "Cancelled. Nothing changed." is announced and the offer returns.
 
@@ -989,13 +981,12 @@ told in ink, and the glyph and the subheading mean the colour is never the only
 sign. Taken with the pointer, the refusal rises 6px into place as it fades in
 over `--motion-base`; from the keyboard, or with reduced motion, it is there at
 once or fades in 120 ms. Add to Reader becomes the one
-action that can still work. **Try again** follows a build that took too long
-("Building this version took too long." "My version is unchanged."), a version the
-Reader did not show, and an unexpected error, said in the app's own words. "Ask
+action that can still work. **Try again** follows a conversion or build that passed its
+limit ("This version passed PaperTok’s time or size limit." "My version is unchanged."), a version
+the Reader did not show, and an unexpected error, said in the app's own words. "Ask
 Claude Code to fix it" (the agent's name) follows a change the paper did not
 compile with ("The paper did not compile with this change." "My version is
-unchanged."), also when PaperTok's source check refuses the change or
-conversion fails because of the change and there is no passage record. The
+unchanged."). The
 same action follows a script its LaTeX setup cannot typeset. "Ask Claude Code
 to prepare it again" follows a paper that changed after the version was
 prepared. Each sends
@@ -1005,9 +996,7 @@ action takes its place when no version can be added: the paper's source cannot b
 changed safely or it does not compile on this Mac even without the change, each
 ending "The text stays in this chat." when the answer shows the version ("My
 version is unchanged." and "My version cannot be built from it." otherwise), or
-the version is already in My version and the paper has changed since. When the
-app already knows the paper cannot become My version, the card says why in place
-of asking. Keep in chat or Discard stays in every case. For a version already in
+the version is already in My version and the paper has changed since. Keep in chat or Discard stays in every case. For a version already in
 My version, one the Reader did not show or one added before, Discard reads
 **Dismiss**: it closes the question and leaves My version as it is. When TeX reported an error, the card shows
 it under the reason, always in view: the file and line, what TeX said and the source
@@ -1028,8 +1017,7 @@ screen shows a new question, it is announced once, politely, by the panel's live
 region or, with the panel closed, by the Reader's: "Claude Code finished a
 translation for the Reader. Add to Reader or Discard, under its answer." ("in the
 Reader" when the notice asks, and "Keep in chat" for a version the answer shows). If the app is not in front then, its Dock icon
-bounces once. A question asked again from a saved chat, or a card saying the paper
-cannot take the version, is not announced and does not bounce the Dock. A Reader
+bounces once. A question asked again from a saved chat is not announced and does not bounce the Dock. A Reader
 parked under a page, covered or under the Editor shows no question, so nothing is
 announced until one is in sight. When the card stops asking it folds away as
 the chat's other folds do, and focus left on it goes to the message field. A
@@ -1257,8 +1245,7 @@ source or the agent's composer, with the text on view, or once another control h
 as the citation map does. The control is Zoom out, the percentage in mono tabular figures, which
 fits the width when pressed, and Zoom in; at a limit its step is disabled and keeps the focus.
 When the focused zoom control disappears, focus moves to the Text / PDF switch in the
-Reader or the PDF tab in the Editor. If the Reader recovers text for My version,
-focus moves to My version in the bar. Every frame of a
+Reader or the PDF tab in the Editor. Every frame of a
 gesture stretches what is already drawn, with the selectable text scaled over it. 200ms after
 the last change the pages near the screen are drawn again at the new size, each drawing put in
 place together with its text, and a polite status says the new size; the percentage itself moves
@@ -1553,12 +1540,17 @@ Retrying requires the same paper and reading level.
 In the signed-in Mac app, Editor takes the place of AI summary. The reader
 chooses the project under **Paper**. **Original** opens the paper's project
 in Editor. For a copy made from structured text, **My version** opens
-`my-version.tex` in the same LaTeX editor, in the paper's own template when arXiv
-has its source. Both use autosave,
+`my-version.tex` in the same LaTeX editor. Both use autosave,
 Version history and Export. Only the original project offers Overleaf and
 highlight placement. To update the saved text after a manual edit, choose
 **Build PDF**, then **Open in Reader** once the PDF and text are ready.
 Chat follows the document selected under Paper.
+When a version's source lacks figure images, the Editor's foot says how many as it
+opens: "2 figure images could not be downloaded. The LaTeX and PDF of this version show
+a placeholder in place of each one." One image reads "1 figure image could not be
+downloaded. The LaTeX and PDF of this version show a placeholder in its place." The line
+is a polite status in the secondary ink, takes no focus and is said once per version
+until the app reloads.
 While the Reader checks for text, the composer shows **Loading paper text…**
 and allows typing. Send becomes available when the request settles.
 
@@ -1783,7 +1775,7 @@ is on screen or could not be read. With Reduce Motion the label does not give an
 the thread is a still, fainter length.
 Personal notes use the same passage controls and Notes panel in both versions.
 The edited text keeps the paper’s scientific footnotes except those anchored
-in passages replaced by PDF markers. A confirmed annotation save can update
+in passages that a version saved by an earlier release replaced with PDF markers. A confirmed annotation save can update
 a version compiled from an existing source project. Reader text shows saved
 annotations without compiling. Saving an annotation never creates a source
 project. Loading saved annotations leaves the selected version unchanged.
@@ -1816,6 +1808,18 @@ Whatever the PDF shows meanwhile (its loading, its pages, its hand-off) is
 centred in the PDF's own column, clear of the agent's panel. In the Reader and the Editor's
 preview a page not drawn yet is the theme's paper (`--bg-card`), so a fast scroll in the dark
 theme passes dark sheets rather than white ones; a drawn page is white.
+
+While My version's PDF is prepared, its panel shows Petri, "Preparing your version’s PDF…" and a small
+`outline` **Cancel** (`pdf/edited-pdf-build.tsx`). A polite status holds the sentence alone. Cancel
+returns to Text and moves focus to My version in the bar. Choosing Text leaves the
+preparation running. A failure shows an `EmptyState` with `role="alert"`, "Your version’s
+PDF could not be prepared", the reason, "You can still read its text." and an `outline`
+**Try again**. It waits for that button however often PDF is chosen again. Figures that
+cannot be downloaded to prepare the version's LaTeX fail this way too. The panel is
+a focusable `group` named "PDF of My version". When Cancel or Try again leaves with
+focus on it, focus goes to the panel, whose 2px `--focus-ring` is drawn inside its edge
+over the content. Otherwise the change of state takes no focus.
+
 Comparing Original and My version keeps the current document visible until the
 other is ready. If the Reader cannot match the passage or its neighbours,
 matching heading levels let it estimate the same relative place in the
@@ -1872,8 +1876,8 @@ Original too and before the paper has a My version: the card's book glyph, "Clau
 translation is ready." (the agent's name, then translation, explanation or
 rewrite), **Add to Reader** and a `ghost` **Keep in chat**, or **Discard** for a
 version its answer does not show, as on the card. While it is added
-the first names the stage ("Building the PDF…", "Preparing Reader text…",
-"Adding to My version…", "Showing it…") with the moving ellipsis of work under
+the first names the stage ("Preparing Reader text…", "Building the PDF…" for a version
+without Reader text, "Adding to My version…", "Showing it…") with the moving ellipsis of work under
 way (`ui/working.tsx`), as "Updating Reader…" and "Showing the newest…" have,
 and Keep in chat or Discard becomes **Cancel** on the same terms. If it could not be added
 the sentence says so and why, in the words its card uses ("Claude Code’s
@@ -1893,12 +1897,7 @@ newer build already made reads "A newer version is ready." with **Show the
 newest**. A version the app built before a highlight had its place says
 "Built before 1 highlight was placed." while it is on screen and nothing waits
 for a place any more; while something does, the highlights notice carries the
-count and the way to place them. When My version opens as a PDF, the PDF is
-usable while the Reader tries to recover text in the background. The notice
-waits for the result. If text becomes available, its controls return and a
-polite status announces "My version is now shown as Reader text." Focus on a
-PDF control that disappears goes to My version in the bar. If the Reader
-cannot recover text, Sonner shows "My version is shown as a PDF." with a
+count and the way to place them. When My version opens as a PDF, Sonner shows "My version is shown as a PDF." with a
 `FilePdf` glyph and "Reader text is unavailable." below. The notice has no
 button. It stays for 6s, pausing while the pointer is over the stack or the
 window is out of sight. Parking the Reader withdraws an unfinished notice.

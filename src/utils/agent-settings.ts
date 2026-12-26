@@ -20,7 +20,7 @@ export interface AgentPermissions {
   createFeeds: boolean;
   /** Highlight passages of the open paper and add notes to them, in the reader's own highlights. */
   annotatePaper: boolean;
-  /** Read and edit the open paper's local LaTeX source project, including source notes. */
+  /** Read the open paper's local LaTeX source project, including source notes, and edit a private copy of it. */
   editPaperSource: boolean;
 }
 

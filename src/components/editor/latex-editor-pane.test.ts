@@ -47,6 +47,8 @@ type Project = {
   show?: (id: string) => Promise<EditorReaderBuild>;
   /** Holds the project's opening until the test lets it answer. */
   opening?: Promise<void>;
+  /** The version's images the Mac app could not download, and the errors its first openings end with. */
+  missingFigures?: string[]; refusals?: string[];
   /** The paper has no source on this Mac or on arXiv: the project comes from an import. */
   absent?: boolean;
   /** Signed in to Overleaf, with this paper linked to a project or to none; without it nobody is signed in. */
@@ -69,7 +71,7 @@ async function macEditor(t: TestContext, disk: Disk, write: (request: Write) => 
   const writes: Write[] = [];
   const readerChoices: string[] = [];
   const main = project.sourceId ? 'my-version.tex' : 'main.tex';
-  const opened = () => ({ id: project.sourceId ?? 'p1', rootFile: main, files: [...[[main, disk] as const, ...Object.entries(project.more)].map(([path, file]) => ({ path, size: file.content.length, kind: 'text' })), ...(project.assets ?? [])], source: project.sourceId ? 'version' : 'import' });
+  const opened = () => ({ id: project.sourceId ?? 'p1', rootFile: main, files: [...[[main, disk] as const, ...Object.entries(project.more)].map(([path, file]) => ({ path, size: file.content.length, kind: 'text' })), ...(project.assets ?? [])], source: project.sourceId ? 'version' : 'import', ...(project.missingFigures && { missingFigures: project.missingFigures }) });
   // CodeMirror checks `instanceof Window` while it measures; the DOM environment does not install it.
   Object.assign(globalThis, { Window: window.Window });
   const desktop = mockDesktop(async (command: string, args: Record<string, unknown>) => {
@@ -78,6 +80,8 @@ async function macEditor(t: TestContext, disk: Disk, write: (request: Write) => 
       case 'editor_open': calls.opens++; if (project.opening) await project.opening; return project.absent ? null : opened();
       case 'editor_prepare_reader_source':
         assert.equal(args.buildId, project.sourceId);
+        calls.opens++;
+        if (project.refusals?.length) throw project.refusals.shift();
         return opened();
       case 'editor_import': return opened();
       case 'editor_read': {
@@ -163,8 +167,8 @@ async function macEditor(t: TestContext, disk: Disk, write: (request: Write) => 
     const reconnect = () => { calls.reconnects++; setAsked(answered); };
     return createElement(Pane, { scope, title: 'A paper', hidden, instant, reviewHighlights, agent: beside, readerAnnotations: snapshot, readerAnnotationsStatus: status, readerAnnotationsProblem: saved?.problem ?? null, readerAnnotationSync: sync, readerAnnotationsReconnect: reconnect });
   }
-  const open = async (agent: Agent | null = null, saved: SavedReaderAnnotations | null = null, instant = false, reviewHighlights = false) => {
-    let props = { hidden: false, beside: agent, saved, instant, reviewHighlights };
+  const open = async (agent: Agent | null = null, saved: SavedReaderAnnotations | null = null, instant = false, reviewHighlights = false, hidden = false) => {
+    let props = { hidden, beside: agent, saved, instant, reviewHighlights };
     const view = render(createElement(Reader, props));
     const show = (next: Partial<typeof props>) => { props = { ...props, ...next }; view.rerender(createElement(Reader, props)); };
     const editor = await waitFor(() => {
@@ -2265,4 +2269,62 @@ test('a Reader-native build without a compiled PDF does not request editor_reade
   await screen.findByRole('heading', { name: 'No PDF built yet' });
   assert.equal(pdfReads, 0);
   assert.equal(screen.queryByRole('heading', { name: 'The saved PDF could not be opened' }), null);
+});
+
+const versionId = 'c'.repeat(64);
+const keeps = async (request: Write) => ({ content: request.content, revision: 'r1' });
+/** What the editor's foot shows, and what its live region says, which is the same. */
+const footSays = (container: HTMLElement) => {
+  const said = container.querySelector('section > [role="status"]')?.textContent;
+  assert.equal(container.querySelector('.le-foot-line[aria-hidden]')?.textContent, said);
+  return said;
+};
+
+test('a version whose figures could not be downloaded says how many as it opens, once', async t => {
+  const project = { more: {}, sourceId: versionId, missingFigures: ['figure-2', 'figure-5'] };
+  const mac = await macEditor(t, { content: 'base', revision: 'r0' }, keeps, noHighlights, 'ready', project);
+  const first = await mac.open();
+  const notice = '2 figure images could not be downloaded. The LaTeX and PDF of this version show a placeholder in place of each one.';
+  assert.equal(footSays(first.view.container), notice);
+  act(() => first.setHidden(true));
+  act(() => first.setHidden(false));
+  assert.equal(footSays(first.view.container), notice, 'it stays while the editor is under another tab');
+  first.view.unmount();
+  const again = await mac.open();
+  assert.equal(footSays(again.view.container), '', 'going back to the version does not say it again');
+});
+
+test('one missing figure is said in the singular, and a version with all of them says nothing', async t => {
+  for (const [missingFigures, notice] of [
+    [['figure-3'], '1 figure image could not be downloaded. The LaTeX and PDF of this version show a placeholder in its place.'],
+    [[], ''],
+    [undefined, ''],
+  ] as const) {
+    const mac = await macEditor(t, { content: 'base', revision: 'r0' }, keeps, noHighlights, 'ready', { more: {}, sourceId: versionId, ...(missingFigures && { missingFigures: [...missingFigures] }) });
+    const { view } = await mac.open();
+    assert.equal(footSays(view.container), notice);
+    view.unmount();
+  }
+});
+
+test('missing figures found while the editor is under another tab are still said when the version is opened again', async t => {
+  const mac = await macEditor(t, { content: 'base', revision: 'r0' }, keeps, noHighlights, 'ready', { more: {}, sourceId: versionId, missingFigures: ['figure-1'] });
+  const unseen = await mac.open(null, null, false, false, true);
+  unseen.view.unmount();
+  const { view } = await mac.open();
+  assert.match(footSays(view.container) ?? '', /^1 figure image could not be downloaded/);
+});
+
+test('a version whose figures could not be downloaded for now offers Try again, which opens it', async t => {
+  const offline = 'The image host could not be resolved. The LaTeX of this version needs its figures. Check your connection and try again.';
+  const mac = await macEditor(t, { content: 'base', revision: 'r0' }, keeps, noHighlights, 'ready', { more: {}, sourceId: versionId, refusals: [offline] });
+  const shown = mac.open();
+  const alert = await screen.findByRole('alert');
+  assert.ok(within(alert).getByText(offline));
+  assert.equal(mac.calls.opens, 1, 'nothing is retried on its own');
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+  const { editor, view } = await shown;
+  assert.equal(editor.state.doc.toString(), 'base');
+  assert.equal(footSays(view.container), '');
+  assert.equal(mac.calls.opens, 2);
 });

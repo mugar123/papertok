@@ -152,11 +152,12 @@ function EditRow({ edit }: { edit: SourceEdit }) {
   const [pointer, setPointer] = useState(false);
   const id = useId();
   const cut = edit.path.lastIndexOf('/') + 1;
+  const name = <><FileText size={14} aria-hidden="true" /><span className="ag-file-path"><span>{edit.path.slice(0, cut)}</span>{edit.path.slice(cut)}</span></>;
+  if (!edit.changes.length) return <li><div className="ag-file">{name}</div></li>;
   return (
     <li>
       <button type="button" className="ag-file" aria-expanded={open} aria-controls={id} onClick={event => { setPointer(event.detail > 0); setOpen(value => !value); }}>
-        <FileText size={14} aria-hidden="true" />
-        <span className="ag-file-path"><span>{edit.path.slice(0, cut)}</span>{edit.path.slice(cut)}</span>
+        {name}
         <span className="ag-file-count" aria-label={`${edit.added} added, ${edit.removed} removed`}>{edit.added > 0 && <ins>+{edit.added}</ins>}{edit.removed > 0 && <del>−{edit.removed}</del>}</span>
         <CaretDown size={11} aria-hidden="true" />
       </button>

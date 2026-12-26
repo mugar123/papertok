@@ -1,13 +1,11 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import temml from 'temml';
 import type { EditorReaderDocument } from '../../models/latex-editor.ts';
 import { plainText, type Block } from '../../utils/full-text.ts';
-import { planPassages, type PassageBase, type PassageChange } from '../../utils/reader-passages.ts';
+import type { PassageBase, PassageChange } from '../../utils/reader-passages.ts';
 import { parseReaderBuild, UncomposedBuildError } from './editor-reader-document.ts';
 import { parseFullTextAnswer } from '../../services/full-text-service.ts';
-import { temmlFormulaCheck } from '../../utils/temml-loader.ts';
 
 // The published paper as the Worker answers it (synthetic LaTeXML, not captured).
 const base: PassageBase = {
@@ -22,23 +20,19 @@ const base: PassageBase = {
 const BUILD = 'a'.repeat(64);
 const meta = { buildId: BUILD, builtAt: '2026-12-05T10:00:00Z', sourceRevision: 'b'.repeat(64), currentSourceRevision: 'b'.repeat(64), stale: false, rootFile: 'main.tex', source: 'arxiv' as const, textAvailable: true };
 
-function translated(): PassageChange {
-  Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
-  const published = parseFullTextAnswer(base);
-  assert.ok(published);
-  const change = planPassages(published, {
-    title: 'Traducción', markdown: 'La primera prueba pasó sin problemas.', expectedRootFile: 'main.tex', kind: 'translation',
-    edits: [{ path: 'main.tex', expectedRevision: 'c'.repeat(64), oldText: 'The first test passed without trouble.', newText: 'La primera prueba pasó sin problemas.' }],
-  }, { id: '0123456789abcdef', author: 'Claude Code' });
-  assert.ok(change, 'the translation is planned over the published text');
-  return change;
-}
+/** An accepted translation of the first paragraph, as the Mac app stored it. */
+const TRANSLATED: PassageChange = { id: '0123456789abcdef', operations: [{
+  from: 2, to: 2, head: 0, tail: 0, latex: 'La primera prueba pasó sin problemas.', citations: {}, labels: {},
+  was: { letters: 32, start: 'thefirsttestpassedwithou', end: 'testpassedwithouttrouble' },
+  shown: { letters: 31, start: 'laprimerapruebapasósinpr', end: 'rapruebapasósinproblemas' },
+}] };
 
 const paragraphs = (blocks: Block[]) => blocks.flatMap(block => (block.t === 'p' ? [plainText(block.children)] : []));
 
 test('a build with passages reads as the published text with its accepted passage in place', t => {
+  Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });
-  const answer: EditorReaderDocument = { ...meta, passages: { base, changes: [translated()] } };
+  const answer: EditorReaderDocument = { ...meta, passages: { base, changes: [TRANSLATED] } };
   const urls: string[] = [];
   const doc = parseReaderBuild(answer, urls);
   assert.equal(doc.source, 'editor');
@@ -50,8 +44,9 @@ test('a build with passages reads as the published text with its accepted passag
 });
 
 test('a build whose base cannot be read, or whose record does not apply, does not compose', t => {
+  Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });
-  const change = translated();
+  const change = TRANSLATED;
   const withoutSource: Record<string, unknown> = { ...base };
   delete withoutSource.source;
   const unreadable: Record<string, unknown> = {
@@ -93,13 +88,13 @@ test('parseReaderBuild on a composed build propagates mathMacros and updated foo
   const published = parseFullTextAnswer(withNote);
   assert.ok(published);
   assert.equal(published.notes.length, 1, 'the published text shows its footnote');
-  const oldText = String.raw`We work over $\Fp$ in the whole run\footnote{Measured once.} with a single probe in the cold room.`;
-  const newText = String.raw`Trabajamos sobre $\Fp$ en toda la serie\footnote{Medido una vez.} con una sola sonda en la sala fría.`;
-  const change = planPassages(published, {
-    title: 'Traducción', markdown: newText, expectedRootFile: 'main.tex', kind: 'translation',
-    edits: [{ path: 'main.tex', expectedRevision: 'c'.repeat(64), oldText, newText }],
-  }, { id: '0123456789abcdef', author: 'Claude Code', macros: { Fp: { args: 0, body: '\\mathbb{F}_p' } }, checkMath: temmlFormulaCheck(temml) });
-  assert.ok(change, 'the translation is planned with the paper’s macro');
+  const change: PassageChange = { id: '0123456789abcdef', macros: { Fp: { args: 0, body: '\\mathbb{F}_p' } }, operations: [{
+    from: 1, to: 1, head: 0, tail: 0, latex: String.raw`Trabajamos sobre $\Fp$ en toda la serie\footnote{Medido una vez.} con una sola sonda en la sala fría.`,
+    citations: {}, labels: {}, footnotes: [{ id: 'footnote1', label: '1' }],
+    // The private-use character stands for a formula.
+    was: { letters: 53, start: 'weworkover\ue000inthewholerun', end: 'singleprobeinthecoldroom' },
+    shown: { letters: 68, start: 'trabajamossobre\ue000entodala', end: 'enlasalafríamedidounavez' },
+  }] };
   const doc = parseReaderBuild({ ...meta, passages: { base: withNote, changes: [change] } }, []);
   assert.deepEqual(doc.mathMacros, { '\\Fp': '\\mathbb{F}_p' });
   assert.equal(doc.notes.length, 1);

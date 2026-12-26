@@ -43,13 +43,25 @@ import './desktop-editor.css';
 
 type ProjectFile = EditorProject['files'][number];
 /** A text file as it was read and as it is now. `draft` keeps the reader's text when they load a newer version over it. */
-/** `opened`: the project answered the opening itself, so it arrives where the opening's placeholders stand. */
-type Load = { state: 'loading' } | { state: 'missing' } | { state: 'failed'; message: string } | { state: 'ready'; project: EditorProject; opened?: true };
+/**
+ * `opened`: the project answered the opening itself, so it arrives where the opening's placeholders stand.
+ * `arrival`: a notice to show as the project opens, about what preparing it found.
+ */
+type Load = { state: 'loading' } | { state: 'missing' } | { state: 'failed'; message: string } | { state: 'ready'; project: EditorProject; opened?: true; arrival?: string };
 
 function failure(cause: unknown, fallback: string) {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
+function missingFiguresNotice(count: number) {
+  if (count === 0) return '';
+  return count === 1
+    ? '1 figure image could not be downloaded. The LaTeX and PDF of this version show a placeholder in its place.'
+    : `${count} figure images could not be downloaded. The LaTeX and PDF of this version show a placeholder in place of each one.`;
+}
+
+/** The versions whose missing figures were said: going back to one opens its project again. */
+const toldMissing = new Set<string>();
 
 /** How long after the last keystroke edits are saved. */
 const AUTOSAVE_MS = 1000;
@@ -98,8 +110,6 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
   readerAnnotationsReconnect?: () => void;
 } & EditorVisibility) {
   const { uid, paperKey, sourceId } = scope;
-  // What the Mac app said when it prepared a reconstruction, shown when the project opens.
-  const [arrival, setArrival] = useState('');
   const [attempt, setAttempt] = useState(0);
   // Each answer is kept with the request it answers, so a new paper, account or retry shows loading at once.
   const request = `${uid}\n${paperKey}\n${sourceId ?? ''}\n${arxivId ?? ''}\n${attempt}`;
@@ -111,13 +121,21 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
   // Reaching for Link Overleaf lists a signed-in account's projects before the press.
   const reachOverleaf = () => { if (overleafAnswer.get(uid)?.connected) warmOverleafProjects(uid); };
 
+  const onScreen = useEffectEvent(() => !hidden && readerVisible);
   useEffect(() => {
     let current = true;
     const settle = (next: Load) => { if (current) setAnswer({ request, load: next }); };
+    const opened = (project: EditorProject) => {
+      if (!current) return;
+      const version = `${uid}\n${paperKey}\n${project.id}`;
+      const arrival = toldMissing.has(version) ? '' : missingFiguresNotice(project.missingFigures?.length ?? 0);
+      if (arrival && onScreen()) toldMissing.add(version);
+      settle({ state: 'ready', project, opened: true, arrival });
+    };
     const project = sourceId ? openReaderSource(latexEditor, { uid, paperKey }, sourceId, title)
       : latexEditor.open({ uid, paperKey }, arxivId);
     project.then(
-      project => settle(project ? { state: 'ready', project, opened: true } : { state: 'missing' }),
+      project => (project ? opened(project) : settle({ state: 'missing' })),
       (cause: unknown) => settle({ state: 'failed', message: failure(cause, 'The source project could not be opened.') }),
     );
     return () => { current = false; };
@@ -159,7 +177,7 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
 
   if (load.state === 'ready') {
     // Keyed by account and paper too: another account never sees this one's open files or drafts in memory.
-    return <Workspace key={`${uid}\n${paperKey}\n${load.project.id}`} agentFocused={agentFocused} arxivId={arxivId} overPlaceholders={load.opened === true && !instant} scope={scope} title={title} initial={load.project} agent={agent} hidden={hidden} reviewHighlights={reviewHighlights} readerVisible={readerVisible} selectedReaderTab={selectedReaderTab} instant={instant} arrival={arrival} readerAnnotations={readerAnnotations} readerAnnotationsStatus={readerAnnotationsStatus} readerAnnotationsProblem={readerAnnotationsProblem} readerAnnotationSync={readerAnnotationSync} readerAnnotationsReconnect={readerAnnotationsReconnect} onOpenInReader={onOpenInReader} readerFailure={readerFailure} />;
+    return <Workspace key={`${uid}\n${paperKey}\n${load.project.id}`} agentFocused={agentFocused} arxivId={arxivId} overPlaceholders={load.opened === true && !instant} scope={scope} title={title} initial={load.project} agent={agent} hidden={hidden} reviewHighlights={reviewHighlights} readerVisible={readerVisible} selectedReaderTab={selectedReaderTab} instant={instant} arrival={load.arrival} readerAnnotations={readerAnnotations} readerAnnotationsStatus={readerAnnotationsStatus} readerAnnotationsProblem={readerAnnotationsProblem} readerAnnotationSync={readerAnnotationSync} readerAnnotationsReconnect={readerAnnotationsReconnect} onOpenInReader={onOpenInReader} readerFailure={readerFailure} />;
   }
 
   return (
@@ -214,12 +232,12 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
           source={reconstruct}
           onPrepared={(result, notAsked) => {
             const unsaved = result.figures.filter(figure => figure.status !== 'saved').length;
-            setArrival([
+            const arrival = [
               result.notice,
               unsaved ? `${unsaved} ${unsaved === 1 ? 'image was' : 'images were'} not copied as usable files; figure-manifest.json says why.` : '',
               notAsked ? `Your agent was not asked to fill the project: ${notAsked}` : '',
-            ].filter(Boolean).join(' '));
-            setLoad({ state: 'ready', project: result.project });
+            ].filter(Boolean).join(' ');
+            setLoad({ state: 'ready', project: result.project, arrival });
           }}
         />
       )}
@@ -247,8 +265,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
   readerAnnotationSync: EditorReaderAnnotationSync;
   readerAnnotationsReconnect?: () => void;
   instant: boolean;
-  /** A notice to show as the project opens: what preparing it found. */
-  arrival: string;
+  arrival?: string;
   title: string;
   initial: EditorProject;
   agent: AgentToggle | null;
@@ -281,7 +298,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
     if (count) next.set(path, count); else next.delete(path);
     return next;
   });
-  const [status, setStatus] = useState(arrival);
+  const [status, setStatus] = useState(arrival ?? '');
   const [error, setError] = useState('');
   // Saving is automatic: what the bar says about it (autosave below).
   const [saveState, setSaveState] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'failed' }>({ kind: 'idle' });

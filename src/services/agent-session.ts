@@ -1,4 +1,4 @@
-import type { AgentAnnotationAnswer, AgentAnnotationRequest, AgentDocument, AgentId, AgentModel, AgentProject, AgentStatus, AgentThread, AgentThreadSummary, AgentTurnEvent, AgentTurnRequest } from '../models/agent-bridge.ts';
+import type { AgentAnnotationAnswer, AgentAnnotationRequest, AgentDocument, AgentId, AgentModel, AgentPaperContext, AgentProject, AgentStatus, AgentThread, AgentThreadSummary, AgentTurnEvent, AgentTurnRequest } from '../models/agent-bridge.ts';
 import { AGENT_PROMPT_MAX_CHARS, NO_PROJECT_ID } from '../models/agent-bridge.ts';
 import { MAX_NOTE_LENGTH, MAX_QUOTE_LENGTH, type AgentPassage } from '../models/reader-passage.ts';
 import type { AgentMessage, AgentReplyMessage, AgentToolPart, AgentTurnFailure, ReaderOutcome } from '../models/agent-thread.ts';
@@ -10,17 +10,17 @@ import { buildAgentInstructions, paperFileName } from '../utils/agent-instructio
 import type { AgentSettings, AgentSettingsPatch } from '../utils/agent-settings.ts';
 import { agentTokenScopes } from '../utils/agent-settings.ts';
 import type { AgentWrite } from '../utils/agent-tools.ts';
-import { agentAnnotation, agentWrite, editorSourceWrite, storedToolResult, toolPaperFacts, toolPaperFields, toolSummary } from '../utils/agent-tools.ts';
+import { agentAnnotation, agentWrite, editorSourceWrite, finishedTransform, storedToolResult, toolPaperFacts, toolPaperFields, toolSummary } from '../utils/agent-tools.ts';
 import type { agentBridge } from './agent-bridge.ts';
 import type { requestAgentMcpAccess } from './agent-token.ts';
-import type { EditorPublicationCode, EditorReaderPublicationProgress, EditorScope } from '../models/latex-editor.ts';
-import { isEditorConversionRefusal } from '../models/latex-editor.ts';
-import { OFFER_WAIT_MS, readerBaseBuild, rememberReaderNativeBase, type ReaderAvailability, type ReaderOriginal } from './reader-version-publish.ts';
+import type { EditorPublicationCode, EditorReaderPublicationProgress, EditorReaderSource, EditorScope } from '../models/latex-editor.ts';
+import { readerBaseBuild } from './reader-version-publish.ts';
 import { thisComputer } from './desktop.ts';
 import { ReaderPublicationError } from './latex-editor.ts';
-import type { ReaderVersion } from '../utils/reader-version.ts';
-import { leavesVersionUnfinished, offeredReaderVersion, readerVersionText, unfinishedPlan } from '../utils/reader-version.ts';
-import { hasPdfOnlyBlocks, isReaderNativeVersion, serializeReaderNativeSnapshot, sha256Hex } from '../utils/reader-native-version.ts';
+import type { OfferedVersion, ReaderVersion } from '../utils/reader-version.ts';
+import { offeredReaderVersion, offeredVersion, readerVersionText } from '../utils/reader-version.ts';
+import type { FullText } from '../utils/full-text.ts';
+import { hasPdfOnlyBlocks } from '../utils/reader-native-version.ts';
 
 // One account's conversation with its own agent, held for as long as the
 // account is signed in: the viewer mounts and unmounts over it, and a turn
@@ -86,16 +86,16 @@ export interface AgentSessionState {
  * A version the agent wrote and offered for the Reader (utils/reader-version.ts), asked about once
  * its answer has ended, while the panel is beside the paper it was written for or a Reader is open
  * on that paper (`offerPresentation`). It stays until it is answered, or until a new prompt in its
- * chat withdraws it, also once its chat is no longer the one on screen.
+ * chat withdraws it, also once its chat is no longer the one on screen. Only a published version the
+ * Reader has yet to show can come without its staged source, which showing it does not need.
  */
-export type ReaderOffer = ReaderVersion & {
+export type ReaderOffer = OfferedVersion & Partial<ReaderVersion> & {
   /** The reply that wrote it. */
   replyId: string;
   chatId: string;
   projectId: string;
   /** The paper the prompt was sent beside (`agentPaperKey`): the one whose source it goes into. */
   paperKey: string;
-  arxivId?: string;
   agent: AgentId;
   /**
    * `adding` while the source is changed and built, and then until the Reader shows the build
@@ -119,13 +119,10 @@ export type ReaderOffer = ReaderVersion & {
   attempt?: string;
   /** Asked again from what its reply records (`readerOutcome`): a failure it shows was said when it happened. */
   restored?: true;
-  /**
-   * No preview was available for an unsupported template, or the published build has no Reader text.
-   */
+  /** Its staged source did not convert, or the published build has no Reader text. */
   pdfOnly?: true;
   /** Once published: how many of the reader's highlights its build left out for want of a place in the source. */
   unplacedHighlights?: number;
-  pdfOnlyPassages?: number;
 };
 
 /**
@@ -212,28 +209,20 @@ export interface AgentSessionDeps {
   onWritten?: (write: AgentWrite) => void;
   /** Says a failure the conversation has no place for. */
   notify: (message: string) => void;
-  /**
-   * The Reader's side of an offered version (services/reader-version-publish.ts): whether the
-   * paper has a source it can go into and, if it has, whether that source can become My version
-   * at all, read without changing anything (`cachedOnly`: from a verdict already found only, for an
-   * offer asked again); and adding it there once the reader has chosen to.
-   */
+  /** Makes sure the LaTeX of the saved version `sourceId` is on disk: a version saved without one gets it from its text. */
+  prepareSource: (scope: EditorScope, sourceId: string, title: string) => Promise<unknown>;
+  /** The Reader's side of an offered version (services/reader-version-publish.ts), once the reader has chosen. */
   readerVersion: {
     /** Selects a saved build and asks the Reader to open it again. */
     show(scope: EditorScope, buildId: string): Promise<{ buildId: string }>;
     selected(scope: EditorScope): Promise<{ buildId: string } | null>;
-    available(scope: EditorScope, arxivId: string | undefined, cachedOnly: boolean, version?: ReaderVersion): Promise<ReaderAvailability>;
     /**
      * `pdfOnly`: the version was published as a PDF without Reader text. `unplacedAnnotations`: how many
      * of the reader's highlights it left out for want of a place in the source.
      */
-    add(scope: EditorScope, version: ReaderVersion, by: { author: string; requestId: string; arxivId?: string; original?: ReaderOriginal }): Promise<{ buildId: string; pdfOnly: boolean; pdfOnlyPassages: number | null; unplacedAnnotations: number }>;
-    /**
-     * How many passages would be PDF only, or null without a plan. Add plans again when pressed.
-     */
-    previewPdfPassages(scope: EditorScope, version: ReaderVersion, by: { author: string; requestId: string; arxivId?: string }): Promise<number | null>;
-    /** Fetches ahead what `add` would compose the version over, so that pressing it does not wait for it. */
-    warm(scope: EditorScope, arxivId: string | undefined): Promise<void>;
+    add(scope: EditorScope, version: Pick<ReaderVersion, 'stagingId'>, requestId: string): Promise<{ buildId: string; pdfOnly: boolean; unplacedAnnotations: number }>;
+    /** Drops the staged source of a version the reader declined. */
+    discard(scope: EditorScope, stagingId: string): Promise<void>;
     /** Listens for the stages publications on the paper say they began, until the returned function is called. */
     onProgress(scope: EditorScope, progressed: (progress: EditorReaderPublicationProgress) => void): (() => void) | Promise<() => void>;
     /** Asks the publication of `requestId` to stop; it answers by rejecting with `cancelled`, or by completing if it was already saving. */
@@ -255,7 +244,7 @@ const encoder = new TextEncoder();
 const storedBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
 const attemptedSourceWrite = (message: AgentMessage): message is AgentReplyMessage => message.role === 'agent'
-  && (message.sourceWriteAttempted === true || message.parts.some(part => part.type === 'tool' && !part.undone && editorSourceWrite(part) !== null));
+  && (message.sourceWriteAttempted === true || message.parts.some(part => part.type === 'tool' && !part.undone && (editorSourceWrite(part) !== null || finishedTransform(part))));
 
 const withoutToolPayloads = (message: AgentMessage, keepInput: boolean): AgentMessage => (message.role === 'agent'
   ? {
@@ -399,8 +388,7 @@ export function addingProgress({ stage, cancelling }: Pick<ReaderOffer, 'stage' 
  */
 export function offerActions(code: EditorPublicationCode): { primary: 'retry' | 'ask_agent' | null } {
   switch (code) {
-    // Refused passages are published again without them (addReaderVersion), so no addition ends with that code.
-    case 'limit': case 'not_shown': case 'passages_refused': case 'other': return { primary: 'retry' };
+    case 'limit': case 'not_shown': case 'other': return { primary: 'retry' };
     case 'build_failed': case 'script_unsupported': case 'conflict': return { primary: 'ask_agent' };
     // A cancelled publication asks the question again (`cancelReaderOffer`): no card shows it as a failure.
     case 'template_unsupported': case 'source_unsupported': case 'paper_does_not_build': case 'already_added': case 'cancelled': return { primary: null };
@@ -421,12 +409,6 @@ export function offerPresentation(offer: ReaderOffer | null, at: { panelOpen: bo
   return at.readerPaperKey === offer.paperKey ? 'notice' : 'none';
 }
 
-/**
- * A version once refused for its paper's template is asked again when its chat opens: such a paper
- * is now added as a PDF. The history marks the chat for it, as for any version that waits.
- */
-const asksAgain = ({ state, code }: { state: string; code?: EditorPublicationCode }) => state === 'failed' && code === 'template_unsupported';
-
 // Keep conflicting keys on disk. Older replies can identify the paper only through the outcome.
 function hasUsableReaderOutcome(message: AgentMessage | undefined): message is AgentReplyMessage & { readerOutcome: ReaderOutcome } {
   return message?.role === 'agent' && message.readerOutcome !== undefined
@@ -436,14 +418,14 @@ function hasUsableReaderOutcome(message: AgentMessage | undefined): message is A
 /**
  * Whether a chat's last answer offered a version that still waits for the reader: asked, being
  * added, or refused with something left to try. Read from what that reply records, and only while
- * the version can still be rebuilt from it; the history marks the chat with it (`pendingReaderOffer`).
+ * the version can still be added; the history marks the chat with it (`pendingReaderOffer`).
  */
 function waitsForReader(messages: AgentMessage[]) {
   const last = messages.at(-1);
-  if (!hasUsableReaderOutcome(last) || offeredReaderVersion(last, messages) === null) return false;
+  if (!hasUsableReaderOutcome(last) || offeredReaderVersion(last) === null) return false;
   const { state, code } = last.readerOutcome;
   if (code === 'not_shown') return false;
-  return state === 'asking' || state === 'adding' || asksAgain(last.readerOutcome) || (state === 'failed' && code !== undefined && offerActions(code).primary !== null);
+  return state === 'asking' || state === 'adding' || (state === 'failed' && code !== undefined && offerActions(code).primary !== null);
 }
 
 /** The publication of an offered version: one per reply, and one per return after Undo, so asking again publishes nothing twice. */
@@ -456,7 +438,7 @@ const requestIdOf = ({ chatId, replyId, attempt }: { chatId: string; replyId: st
 export function undoneVersions(chat: AgentChat, paperKey: string): ReaderChange[] {
   return chat.messages.flatMap((message) => {
     if (!hasUsableReaderOutcome(message) || message.readerOutcome.state !== 'undone' || message.readerOutcome.paperKey !== paperKey) return [];
-    const version = offeredReaderVersion(message, chat.messages);
+    const version = offeredVersion(message);
     return version ? [{
       changeId: `undone:${message.id}`, paperKey, chatId: chat.id, replyId: message.id, title: version.title, kind: version.kind,
       author: message.agent, status: 'undone' as const, canUndo: false, ...(version.markdown !== undefined ? { inChat: true as const } : {}),
@@ -465,8 +447,8 @@ export function undoneVersions(chat: AgentChat, paperKey: string): ReaderChange[
 }
 
 /** A PDF-only build has no Reader text in which to show markers. */
-const pdfMark = (pdfOnly: boolean | undefined, pdfOnlyPassages?: number | null) =>
-  (pdfOnly ? { pdfOnly: true as const } : pdfOnlyPassages != null ? { pdfOnlyPassages } : {});
+const pdfMark = (pdfOnly: boolean | undefined, pdfOnlyPassages?: number) =>
+  (pdfOnly ? { pdfOnly: true as const } : pdfOnlyPassages !== undefined ? { pdfOnlyPassages } : {});
 /** The highlights a published version left out, as offers, changes and outcomes keep them: present only above zero. */
 const unplacedMark = (count: number | undefined) => (count !== undefined && count > 0 ? { unplacedHighlights: count } : {});
 
@@ -484,6 +466,28 @@ function notHighlightedAgain({ status }: AgentAnnotationAnswer, some: boolean) {
   if (status === 'paper_full') return 'This paper has no room for more highlights.';
   if (status === 'already_highlighted') return 'You have highlighted this passage since.';
   return some ? 'Some highlights could not be made again.' : 'This highlight could not be made again.';
+}
+
+/** The Mac app's own limit for a source file. */
+const SOURCE_MAX_BYTES = 8 * 1024 * 1024;
+/** The LaTeX of each document on screen, or null when it has none, so a chat about one paper generates it once. */
+const originalSources = new WeakMap<FullText, { title: string; source: EditorReaderSource | null }>();
+/**
+ * The LaTeX of Original as the Reader shows it, for a paper whose own source may be missing. Text
+ * with passages that are only in the PDF, or formulas that have no LaTeX, is left out: a version of
+ * it would lose them.
+ */
+async function originalSource({ doc, title, file, sourceId, displayedContent, latestBuildId }: AgentTurnPaper): Promise<AgentPaperContext['readerSource']> {
+  if (!file.fullText || sourceId || displayedContent || !doc || hasPdfOnlyBlocks(doc)) return undefined;
+  let made = originalSources.get(doc);
+  if (made?.title !== title) {
+    const { readerSource } = await import('../utils/reader-source.ts');
+    const { tex, assets, figures, missingFormula } = readerSource(doc, title, { remoteFigures: true });
+    const unusable = missingFormula || tex.includes('\0') || encoder.encode(tex).length > SOURCE_MAX_BYTES;
+    made = { title, source: unusable ? null : { tex, assets, figures } };
+    originalSources.set(doc, made);
+  }
+  return made.source ? { ...made.source, expectedBase: { original: latestBuildId ?? null } } : undefined;
 }
 
 /** A project was not deleted because one of its chats is being answered. */
@@ -600,7 +604,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
   /** The offer last shown in its card or a Reader notice, by its chat and reply: each is said once (`readerOfferShown`). */
   let shownOffer: string | null = null;
   /** The turn under way. `cancelled` is set by Stop, and by the session ending. `paperKey`: the paper it was sent beside. */
-  let turn: { replyId: string; turnId: string | null; cancelled: boolean; canEditSource: boolean; paperKey?: string; sourceId?: string; arxivId?: string } | null = null;
+  let turn: { replyId: string; turnId: string | null; cancelled: boolean; canEditSource: boolean; paperKey?: string; sourceId?: string } | null = null;
   /** Prompts and navigation supersede pending offers and history reads from the previous context. */
   let offerCheck = 0;
   // A new selection can supersede a retry lookup without changing the open chat.
@@ -702,7 +706,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
   /** What is said once an offered version is in the Reader. */
   const addedSaying = (offer: ReaderOffer) => ({ text: `${AGENT_NAMES[offer.agent]}’s ${offer.kind} is in the Reader, in My version.`, n: state.announcement.n + 1, inReader: offer.paperKey });
   /** The change the Reader reported, under the offer that added it, or after the conversation on screen. */
-  const recordOf = (report: ReaderChangeReport, offer: Pick<ReaderOffer, 'chatId' | 'replyId' | 'title' | 'kind' | 'agent' | 'pdfOnlyPassages' | 'unplacedHighlights' | 'markdown'> | null): ReaderChange => ({
+  const recordOf = (report: ReaderChangeReport, offer: Pick<ReaderOffer, 'chatId' | 'replyId' | 'title' | 'kind' | 'agent' | 'unplacedHighlights' | 'markdown'> | null): ReaderChange => ({
     changeId: report.changeId,
     paperKey: report.paperKey,
     chatId: offer?.chatId ?? state.chat.id,
@@ -717,7 +721,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     reason: report.reason,
     ...(report.includesEarlierEdits ? { includesEarlierEdits: true } : {}),
     error: report.error,
-    ...pdfMark(report.pdfOnly, report.pdfOnlyPassages ?? offer?.pdfOnlyPassages),
+    ...pdfMark(report.pdfOnly, report.pdfOnlyPassages),
     ...unplacedMark(offer?.unplacedHighlights),
     ...(offer?.markdown !== undefined ? { inChat: true as const } : {}),
   });
@@ -732,8 +736,8 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     });
   const answerAdding = (report: ReaderChangeReport) => {
     const reply = publicationReply(report);
-    const version = reply ? offeredReaderVersion(reply, state.chat.messages) : null;
-    return reply && version ? { chatId: state.chat.id, replyId: reply.id, title: version.title, kind: version.kind, agent: reply.agent, markdown: version.markdown, ...pdfMark(false, reply.readerOutcome?.pdfOnlyPassages), ...unplacedMark(reply.readerOutcome?.unplacedHighlights) } : null;
+    const version = reply ? offeredVersion(reply) : null;
+    return reply && version ? { chatId: state.chat.id, replyId: reply.id, title: version.title, kind: version.kind, agent: reply.agent, markdown: version.markdown, ...unplacedMark(reply.readerOutcome?.unplacedHighlights) } : null;
   };
   /**
    * Any other change is confirmed beside its paper only, once: under the answer on screen that added
@@ -913,11 +917,10 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
   });
 
   /** Records `outcome` of `offer` on the reply that made it, in whichever copy of its chat it is given. */
-  const recordingOf = (offer: ReaderOffer, outcome: Omit<ReaderOutcome, 'paperKey' | 'arxivId'>) => {
+  const recordingOf = (offer: ReaderOffer, outcome: Omit<ReaderOutcome, 'paperKey'>) => {
     const recorded: ReaderOutcome = {
       ...outcome,
       paperKey: offer.paperKey,
-      ...(offer.arxivId ? { arxivId: offer.arxivId } : {}),
       ...(outcome.detail ? { detail: Array.from(outcome.detail).slice(0, READER_OUTCOME_DETAIL_CHARS).join('') } : {}),
     };
     return (chat: AgentChat): AgentChat => {
@@ -931,7 +934,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
    * Sets `patch` with what became of `offer` recorded on the reply that made it, in the chat it was
    * asked in, on screen or held off it, and saves that chat in its own project after its earlier saves.
    */
-  const recordOffer = (offer: ReaderOffer, outcome: Omit<ReaderOutcome, 'paperKey' | 'arxivId'>, patch: Partial<AgentSessionState>) => {
+  const recordOffer = (offer: ReaderOffer, outcome: Omit<ReaderOutcome, 'paperKey'>, patch: Partial<AgentSessionState>) => {
     const record = recordingOf(offer, outcome);
     const from = chatOf(offer);
     if (from === state.chat) {
@@ -985,7 +988,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     const askedAgain = current && current.status !== 'adding' && current.chatId === offer.chatId && current.projectId === offer.projectId && current.replyId === offer.replyId;
     // Already shown and confirmed after the conversation: it is this answer's.
     const shown = state.readerChanges.find(made => made.replyId === null && made.chatId === offer.chatId && made.paperKey === offer.paperKey && made.buildId === buildId);
-    const format = shown ? pdfMark(shown.pdfOnly, shown.pdfOnlyPassages) : pdfMark(offer.pdfOnly, offer.pdfOnlyPassages);
+    const format = shown ? pdfMark(shown.pdfOnly, shown.pdfOnlyPassages) : pdfMark(offer.pdfOnly);
     const outcome = { state: 'added' as const, buildId, ...format, ...unplacedMark(unplaced) };
     const patch: Partial<AgentSessionState> = {
       ...(askedAgain ? { readerOffer: null } : {}),
@@ -1001,7 +1004,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
 
   /** An added version the Reader open on its paper did not show: Try again shows it, publishing nothing twice. */
   const notShownByReader = (offer: ReaderOffer, buildId: string) => {
-    recordOffer(offer, { state: 'failed', code: 'not_shown', buildId, ...pdfMark(offer.pdfOnly, offer.pdfOnlyPassages), ...unplacedMark(offer.unplacedHighlights) }, { readerOffer: { ...offer, status: 'failed', stage: undefined, error: NOT_SHOWN, failure: { code: 'not_shown' } } });
+    recordOffer(offer, { state: 'failed', code: 'not_shown', buildId, ...pdfMark(offer.pdfOnly), ...unplacedMark(offer.unplacedHighlights) }, { readerOffer: { ...offer, status: 'failed', stage: undefined, error: NOT_SHOWN, failure: { code: 'not_shown' } } });
     releaseOffer();
   };
   /** The published `offer` waits for the Reader to show its build, until `SHOWN_DEADLINE_MS` have passed. */
@@ -1017,52 +1020,20 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     };
   };
 
-  type OfferedFrom = { replyId: string; chatId: string; paperKey: string; arxivId?: string; agent: AgentId };
-  const offerOf = (version: ReaderVersion, from: OfferedFrom, projectId: string, shown: Pick<ReaderOffer, 'status' | 'error' | 'failure' | 'restored' | 'pdfOnly' | 'pdfOnlyPassages' | 'unplacedHighlights' | 'buildId'>): ReaderOffer => (
-    { ...version, replyId: from.replyId, chatId: from.chatId, projectId, paperKey: from.paperKey, ...(from.arxivId ? { arxivId: from.arxivId } : {}), agent: from.agent, ...shown }
+  type OfferedFrom = { replyId: string; chatId: string; paperKey: string; agent: AgentId };
+  const offerOf = (version: OfferedVersion & Partial<ReaderVersion>, from: OfferedFrom, projectId: string, shown: Pick<ReaderOffer, 'status' | 'error' | 'failure' | 'restored' | 'pdfOnly' | 'unplacedHighlights' | 'buildId'>): ReaderOffer => (
+    { ...version, replyId: from.replyId, chatId: from.chatId, projectId, paperKey: from.paperKey, agent: from.agent,
+      // A published build says itself whether it has Reader text.
+      ...pdfMark(!shown.buildId && version.readerText === 'unavailable'), ...shown }
   );
 
   /**
-   * Asks the reader about a version, if the paper has a source it can go into. By then nothing may
-   * have moved on since `check` was taken: no other prompt, no other offer asked (one already held
-   * stays until it is answered), the same chat on screen, and the panel still beside the paper it
-   * was written for or a Reader open on it. A source that cannot become My version at all is not
-   * asked about: the card says why, and the reply records it, so the agent is told and the
-   * question is not asked again.
+   * Asks the reader about a version, unless another prompt or offer came first (one already held
+   * stays until it is answered) or neither the panel nor a Reader is on the paper it was written for.
    */
-  const offerVersion = (version: ReaderVersion, from: OfferedFrom, shown: Pick<ReaderOffer, 'status' | 'error' | 'failure' | 'restored' | 'pdfOnly' | 'pdfOnlyPassages' | 'unplacedHighlights'>, check: number) => {
-    const started = epoch;
-    const projectId = state.projectId;
-    const superseded = () => check !== offerCheck || started !== epoch || turn !== null || state.readerOffer !== null || state.projectId !== projectId || state.chat.id !== from.chatId || !onItsPaper(from.paperKey);
-    const scope = { uid, paperKey: from.paperKey };
-    const deadline = now() + OFFER_WAIT_MS;
-    // Asked again, nothing waits for a check that may take minutes: one already found still refuses.
-    deps.readerVersion.available(scope, from.arxivId, Boolean(shown.restored), version).then(async (availability) => {
-      const code = availability.canAdd ? null : availability.reason;
-      if (code === 'no_source' || superseded()) return;
-      if (code === null) {
-        if (!availability.canAdd || !availability.pdfOnly) {
-          set({ readerOffer: offerOf(version, from, projectId, shown) });
-          if (!isReaderNativeVersion(version)) void deps.readerVersion.warm(scope, from.arxivId).catch(() => undefined);
-          return;
-        }
-        // Preview only when the count changes the card, within the time left after preflight.
-        const by = { author: AGENT_NAMES[from.agent], requestId: requestIdOf(from), ...(from.arxivId ? { arxivId: from.arxivId } : {}) };
-        const remaining = Math.max(0, deadline - now());
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<null>(resolve => { timer = setTimeout(resolve, remaining, null); });
-        const count = await Promise.race([deps.readerVersion.previewPdfPassages(scope, version, by).catch(() => null), timeout]);
-        clearTimeout(timer);
-        if (superseded()) return;
-        set({ readerOffer: offerOf(version, from, projectId, { ...shown, ...pdfMark(count === null, count) }) });
-        return;
-      }
-      // What LaTeX or the source analysis said is kept, for the card to show and its chat to record.
-      const detail = availability.canAdd || availability.reason === 'no_source' ? undefined : availability.detail;
-      const failure = { code, ...(detail ? { detail } : {}) };
-      const refused = offerOf(version, from, projectId, { status: 'failed', failure, ...(shown.restored ? { restored: true } : {}) });
-      recordOffer(refused, { state: 'failed', ...failure }, { readerOffer: refused });
-    }, () => undefined);
+  const offerVersion = (version: ReaderVersion, from: OfferedFrom, shown: Pick<ReaderOffer, 'status' | 'error' | 'failure' | 'restored'>) => {
+    if (turn || state.readerOffer || state.chat.id !== from.chatId || !onItsPaper(from.paperKey)) return;
+    set({ readerOffer: offerOf(version, from, state.projectId, shown) });
   };
 
   /**
@@ -1072,20 +1043,19 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
   const offerAgain = (replyId: string): ReaderOffer | null => {
     const reply = state.chat.messages.find(message => message.id === replyId);
     if (!hasUsableReaderOutcome(reply) || reply.readerOutcome.state !== 'undone' || turn || state.readerOffer?.status === 'adding' || !onItsPaper(reply.readerOutcome.paperKey)) return null;
-    const version = offeredReaderVersion(reply, state.chat.messages);
+    const version = offeredReaderVersion(reply);
     if (!version) return null;
-    const { paperKey, arxivId, buildId } = reply.readerOutcome;
+    const { paperKey, buildId } = reply.readerOutcome;
     // The same text can give the same build, which is no longer the one taken back.
     if (buildId) offeredBuilds.delete(buildKey(paperKey, buildId));
-    return { ...offerOf(version, { replyId, chatId: state.chat.id, paperKey, ...(arxivId ? { arxivId } : {}), agent: reply.agent }, state.projectId, { status: 'asking', restored: true }), attempt: newId() };
+    return { ...offerOf(version, { replyId, chatId: state.chat.id, paperKey, agent: reply.agent }, state.projectId, { status: 'asking', restored: true }), attempt: newId() };
   };
 
   const publicationReceipt = (outcome: Pick<ReaderOutcome, 'buildId' | 'pdfOnly' | 'pdfOnlyPassages' | 'unplacedHighlights'>) => ({
     state: 'added' as const, ...(outcome.buildId ? { buildId: outcome.buildId } : {}),
     ...pdfMark(outcome.pdfOnly, outcome.pdfOnlyPassages), ...unplacedMark(outcome.unplacedHighlights),
   });
-  const reversed = ({ paperKey, buildId, arxivId }: ReaderOutcome): ReaderOutcome =>
-    ({ state: 'undone', paperKey, buildId, ...(arxivId ? { arxivId } : {}) });
+  const reversed = ({ paperKey, buildId }: ReaderOutcome): ReaderOutcome => ({ state: 'undone', paperKey, buildId });
 
   const reportedOutcome = (saved: ReaderOutcome, report: ReaderChangeReport | ReaderChange) => {
     if ('status' in report && report.status === 'undone') return reversed(saved);
@@ -1158,16 +1128,11 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
         return;
       }
     }
-    const version = offeredReaderVersion(reply, state.chat.messages);
-    if (!version) return;
     const failure = outcome.state === 'failed' && outcome.code ? { code: outcome.code, ...(outcome.detail ? { detail: outcome.detail } : {}) } : null;
-    const from: OfferedFrom = { replyId: reply.id, chatId: state.chat.id, paperKey: outcome.paperKey, ...(outcome.arxivId ? { arxivId: outcome.arxivId } : {}), agent: reply.agent };
-    // A source already found unable to become My version is not checked again: the card says why.
-    if (failure && isEditorConversionRefusal(failure.code)) {
-      set({ readerOffer: offerOf(version, from, state.projectId, { status: 'failed', failure, restored: true }) });
-      return;
-    }
+    const from: OfferedFrom = { replyId: reply.id, chatId: state.chat.id, paperKey: outcome.paperKey, agent: reply.agent };
     if (failure?.code === 'not_shown') {
+      const version = offeredVersion(reply);
+      if (!version) return;
       const check = offerCheck;
       const lookup = ++retryCheck;
       const projectId = state.projectId;
@@ -1176,19 +1141,13 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
           || state.chat.id !== from.chatId || state.projectId !== projectId || !onItsPaper(from.paperKey)) return;
         set({ readerOffer: offerOf(version, from, projectId, {
           status: 'failed', buildId: selected.buildId, error: NOT_SHOWN, failure, restored: true,
-          ...pdfMark(outcome.pdfOnly, outcome.pdfOnlyPassages), ...unplacedMark(outcome.unplacedHighlights),
+          ...pdfMark(outcome.pdfOnly), ...unplacedMark(outcome.unplacedHighlights),
         }) });
       });
       return;
     }
-    const refused = failure && !asksAgain(outcome) ? failure : null;
-    offerVersion(
-      version,
-      from,
-      refused ? { status: 'failed', error: NOT_ADDED, failure: refused, restored: true, ...pdfMark(outcome.pdfOnly, outcome.pdfOnlyPassages), ...unplacedMark(outcome.unplacedHighlights) } : { status: 'asking', restored: true },
-      // Navigation and prompts still supersede it; a history read under way is not superseded by it.
-      offerCheck,
-    );
+    const version = offeredReaderVersion(reply);
+    if (version) offerVersion(version, from, failure ? { status: 'failed', error: NOT_ADDED, failure, restored: true } : { status: 'asking', restored: true });
   };
 
   const recheckRetry = (paperKey: string, buildId: string | null, selected: boolean) => {
@@ -1227,10 +1186,10 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     if (!hasUsableReaderOutcome(reply) || reply.readerOutcome.state !== 'failed' || reply.readerOutcome.code !== 'not_shown'
       || reply.readerOutcome.buildId !== report.buildId || reply.readerOutcome.paperKey !== report.paperKey) return null;
     if (held) return held.status === 'failed' ? held : null;
-    const version = offeredReaderVersion(reply, state.chat.messages);
+    const version = offeredVersion(reply);
     if (!version) return null;
-    const { paperKey, arxivId, pdfOnlyPassages, unplacedHighlights } = reply.readerOutcome;
-    return offerOf(version, { replyId: reply.id, chatId: state.chat.id, paperKey, ...(arxivId ? { arxivId } : {}), agent: reply.agent }, state.projectId, { status: 'failed', failure: { code: 'not_shown' }, ...pdfMark(false, pdfOnlyPassages), ...unplacedMark(unplacedHighlights) });
+    const { paperKey, buildId, unplacedHighlights } = reply.readerOutcome;
+    return offerOf(version, { replyId: reply.id, chatId: state.chat.id, paperKey, agent: reply.agent }, state.projectId, { status: 'failed', buildId, failure: { code: 'not_shown' }, ...unplacedMark(unplacedHighlights) });
   };
 
   /**
@@ -1261,9 +1220,9 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     // wherever it ended, and saved with it; it is asked only beside the paper it was written for,
     // or in a Reader open on it.
     const { paperKey } = ended;
-    const version = offering && !ended.cancelled && paperKey ? offeredReaderVersion(offering, answeredChat.messages) : null;
+    const version = offering && !ended.cancelled && paperKey ? offeredReaderVersion(offering) : null;
     const chat: AgentChat = version && paperKey
-      ? { ...answeredChat, messages: answeredChat.messages.map(message => (message === offering ? { ...offering, readerOutcome: { state: 'asking', paperKey, ...(ended.arxivId ? { arxivId: ended.arxivId } : {}) } } : message)) }
+      ? { ...answeredChat, messages: answeredChat.messages.map(message => (message === offering ? { ...offering, readerOutcome: { state: 'asking', paperKey } } : message)) }
       : answeredChat;
     const meta = away?.stored ?? stored;
     const elsewhere = away !== null;
@@ -1284,7 +1243,8 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     if (reply?.parts.some(part => part.type === 'tool' && agentWrite(part)?.kind === 'list')) deps.onListsWritten();
     persist(chat, meta);
     if (reply && version && paperKey && !elsewhere && onItsPaper(paperKey)) {
-      offerVersion(version, { replyId, chatId: chat.id, paperKey, ...(ended.arxivId ? { arxivId: ended.arxivId } : {}), agent: reply.agent }, { status: 'asking' }, ++offerCheck);
+      offerCheck += 1;
+      offerVersion(version, { replyId, chatId: chat.id, paperKey, agent: reply.agent }, { status: 'asking' });
     } else {
       // The chat on screen may have waited for this answer to end before its own question could be asked.
       restoreOffer();
@@ -1326,7 +1286,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
     else if (event.type === 'failed') finish(replyId);
   };
 
-  const run = async (prompt: string, paper: AgentTurnPaper | null, settings: AgentSettings, agent: AgentId, replyId: string, resumeSessionId: string | undefined, readerOutcome: AgentInstructionsInput['readerOutcome'], retryVersion?: string, noteQuote?: string) => {
+  const run = async (prompt: string, paper: AgentTurnPaper | null, settings: AgentSettings, agent: AgentId, replyId: string, resumeSessionId: string | undefined, readerOutcome: AgentInstructionsInput['readerOutcome'], noteQuote?: string) => {
     const started = epoch;
     // The reader may put another chat on screen before the agent is launched.
     const threadId = state.chat.id;
@@ -1365,32 +1325,15 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       // supplies Original to the agent, so its text cannot anchor a highlight.
       const annotations = Boolean(paper?.file.fullText) && paper?.displayedContent !== 'edited-pdf' && permissions.annotatePaper;
       const editor = Boolean(paper) && permissions.editPaperSource;
-      let readerText: string | undefined;
-      let readerBase: AgentReplyMessage['readerBase'];
-      // Pick a complete structured FullText base without `pdf-only` gaps: prefer the displayed
-      // text, falling back to Original when My version is PDF-only or has legacy `pdf-only` holes.
-      const candidateDoc = paper?.doc && !hasPdfOnlyBlocks(paper.doc)
-        ? paper.doc
-        : paper?.originalDoc && !hasPdfOnlyBlocks(paper.originalDoc)
-          ? paper.originalDoc
-          : null;
-      if (editor && paper?.file.fullText && candidateDoc) {
-        const snapshot = serializeReaderNativeSnapshot(candidateDoc, paper.title);
-        // The local editor reads this file in parts. Only the separate paper markdown enters the chat.
-        if (snapshot.content.length > 0 && encoder.encode(snapshot.content).length <= 8 * 1024 * 1024 && !snapshot.content.includes('\0')) {
-          const rev = await sha256Hex(snapshot.content);
-          if (!mine()) return;
-          if (turn?.cancelled) return stopped();
-          rememberReaderNativeBase(uid, paper.key, rev, candidateDoc, paper.title, snapshot.content.length);
-          const buildId = readerBaseBuild(candidateDoc);
-          readerBase = { buildId, title: paper.title, ...(!buildId && paper.latestBuildId && { latestBuildId: paper.latestBuildId }) };
-          changeReply(replyId, reply => ({ ...reply, readerBase }));
-          readerText = snapshot.content;
-        }
+      if (editor && paper?.sourceId) {
+        // Without its LaTeX the turn still runs: the Mac app answers the agent that there is no source.
+        await deps.prepareSource({ uid, paperKey: paper.key }, paper.sourceId, paper.title).catch(() => undefined);
+        if (!mine()) return;
+        if (turn?.cancelled) return stopped();
       }
-      const readerNative = Boolean(readerText);
-      // The same prose can belong to Original and to different saves of My version.
-      const plan = editor && paper ? unfinishedPlan(answered().messages, paper.key, readerBase) : null;
+      const source = editor && paper ? await originalSource(paper) : undefined;
+      if (!mine()) return;
+      if (turn?.cancelled) return stopped();
       let readerAnnotations = paper?.sourceId ? undefined : paper?.readerAnnotations;
       if (editor && paper && readerAnnotations) {
         try {
@@ -1408,26 +1351,23 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
         threadId,
         agent,
         ...(model ? { model: model.id } : {}),
-        // A retry can skip earlier passages only if this build still has them.
-        prompt: !plan && retryVersion ? retryVersion : prompt,
+        prompt,
         instructions: buildAgentInstructions({
           ...(paper ? { paper: { title: paper.title, file, scope: paper.file.scope, editedTitle: paper.file.editedTitle, ...(paper.publicKey ? { publicKey: paper.publicKey } : {}), ...(paper.displayedContent ? { displayedContent: paper.displayedContent } : {}), ...(readerAnnotations ? { readerAnnotations } : {}) } } : {}),
           account: grant.state === 'public' ? { state: 'unavailable' } : { state: 'available', permissions },
           ...(project?.editable ? { project: { name: project.name, notes, documents } } : {}),
           recentThreads: state.threads.filter(thread => thread.id !== threadId).map(thread => thread.title),
           annotations,
-          editor,
+          // The Mac app gives Antigravity no tool for the whole paper (src-tauri/src/agent/transform-job.rs, `supported`).
+          ...(editor ? { editor: { author: AGENT_NAMES[agent], transforms: agent !== 'antigravity' } } : {}),
           suggestNoteLocation: Boolean(noteQuote),
-          ...(readerNative ? { readerNative: true } : {}),
           ...(readerOutcome ? { readerOutcome } : {}),
-          ...(plan ? { plan } : {}),
         }),
         mcp: noteQuote ? { url: grant.mcp.url } : grant.mcp,
         ...(noteQuote ? { noteQuote } : {}),
         annotations,
         editor,
-        ...(editor && plan ? { continuePlan: plan.passages } : {}),
-        ...(paper ? { paper: { key: paper.key, title: paper.title, ...(paper.arxivId ? { arxivId: paper.arxivId } : {}), fullText: paper.file.fullText, markdown: paper.file.markdown, ...(readerText ? { readerText } : {}), ...(editor && paper.sourceId ? { sourceId: paper.sourceId } : {}) } } : {}),
+        ...(paper ? { paper: { key: paper.key, title: paper.title, ...(paper.arxivId ? { arxivId: paper.arxivId } : {}), fullText: paper.file.fullText, markdown: paper.file.markdown, ...(source ? { readerSource: source } : {}), ...(editor && paper.sourceId ? { sourceId: paper.sourceId } : {}) } } : {}),
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...(Object.keys(settings.binaryOverrides).length > 0 ? { binaryOverrides: settings.binaryOverrides } : {}),
       };
@@ -1635,28 +1575,18 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
           : 'Open the same copy of My version to continue these edits. If it has changed, send a new request.');
         return;
       }
-      // An answer that stopped after preparing passages of a version keeps them for the next one
-      // (unfinishedPlan), so trying it again continues that version instead of starting it over.
-      const planRecovery = !passage && !sourceRecovery && retried && last?.role === 'agent' && leavesVersionUnfinished(last);
-      // Older unfinished proposals can use the chat's paper. A saved source write needs its own target.
-      const recoveryPaper = last?.role === 'agent' && last.paperKey ? last.paperKey : stored?.paperKey;
-      if (planRecovery && (!paper || paper.key !== recoveryPaper)) {
-        deps.notify('Open the paper this version belongs to before continuing.');
-        return;
-      }
       const configured = deps.readSettings();
       // A passage question is read-only. The reader chooses whether to save the answer.
       const settings = passage ? { ...configured, permissions: {
         readAccount: false, createLists: false, createFeeds: false, annotatePaper: false, editPaperSource: false,
       } } : configured;
-      if ((sourceRecovery || planRecovery) && !settings.permissions.editPaperSource) {
-        deps.notify(sourceRecovery ? 'Allow source editing in agent settings before continuing these edits.' : 'Allow source editing in agent settings before continuing this version.');
+      if (sourceRecovery && !settings.permissions.editPaperSource) {
+        deps.notify('Allow source editing in agent settings before continuing these edits.');
         return;
       }
       const continuation = sourceRecovery
-        ? 'Continue the unfinished request below from the source currently saved in this paper’s Editor. An earlier answer may have saved edits before it stopped. First open and read the current source, identify completed changes, and finish only the remaining work. Do not repeat completed edits. If the saved source does not establish what remains, ask the reader before changing it.\n\nOriginal request:\n'
-        : planRecovery ? 'Continue the unfinished request below. An earlier answer stopped after preparing part of its version for the Reader; prepare only what remains.\n\nOriginal request:\n'
-          : '';
+        ? 'Continue the unfinished request below. An earlier answer may have saved edits to its copy of this paper’s source before it stopped. First open that copy with editor_open, read the changed files, identify completed changes, and finish only the remaining work. Do not repeat completed edits. If the saved source does not establish what remains, ask the reader before changing it.\n\nOriginal request:\n'
+        : '';
       const original = asked?.trim().slice(0, AGENT_PROMPT_MAX_CHARS);
       if (!original) return;
       const prompt = passage ? passagePrompt(original, passage) : continuation + original;
@@ -1668,7 +1598,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       const at = new Date(now()).toISOString();
       const reply = startReply(newId(), agent, at, paper?.key);
       if (paper && settings.permissions.editPaperSource) reply.sourceId = paper.sourceId ?? null;
-      const kept = sourceRecovery || planRecovery ? messages : retried ? messages.slice(0, -1) : [...messages, { role: 'user' as const, id: newId(), text: original, at, ...(passage && { passage }) }];
+      const kept = sourceRecovery ? messages : retried ? messages.slice(0, -1) : [...messages, { role: 'user' as const, id: newId(), text: original, at, ...(passage && { passage }) }];
       // A prompt withdraws an open question. A publication or Undo follows its paper across turns.
       const latest = kept.findLast((message): message is AgentReplyMessage => message.role === 'agent');
       const onPaper = paper && latest?.paperKey !== paper.key
@@ -1677,21 +1607,23 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       const previous = hasUsableReaderOutcome(onPaper) && (publishedOutcome(onPaper) || onPaper.readerOutcome.state === 'undone') ? onPaper : latest;
       const outcome = hasUsableReaderOutcome(previous) ? previous.readerOutcome : undefined;
       const samePaper = paper && previous?.paperKey === paper.key && outcome !== undefined;
-      const version = samePaper ? offeredReaderVersion(previous, kept) : null;
+      const version = samePaper ? offeredVersion(previous) : null;
       const title = version?.title;
       // A publication receipt alone tells us only that the version was added.
       const inMyVersion = (outcome?.state === 'failed' || outcome?.state === 'kept') && (outcome.code === 'not_shown' || outcome.code === 'already_added');
-      // A refused version the reader kept in the chat is told as refused, with why. One refused for
-      // its template is being asked again, like any the reader has not answered: nothing is told of it.
+      // A refused version the reader kept in the chat is told as refused, with why.
       // One the reader did not add is told as kept in the chat when its answer shows it, else as discarded.
       const unadded = version?.markdown !== undefined ? 'kept' as const : 'discarded' as const;
       let told: AgentInstructionsInput['readerOutcome'];
-      if (title && outcome && !asksAgain(outcome)) {
+      if (title && outcome) {
         if (outcome.state === 'undone') told = { title, state: 'undone' };
         else if (inMyVersion || outcome.state === 'added') {
           const current = outcome.buildId && changeHandlers?.paperKey === outcome.paperKey && changeHandlers.displays(outcome.buildId)
             && state.readerChanges.some(change => change.paperKey === outcome.paperKey && change.buildId === outcome.buildId && change.status === 'ready');
           told = current ? { title, state: 'added', ...pdfMark(outcome.pdfOnly, outcome.pdfOnlyPassages) } : { title, state: 'published' };
+        } else if (outcome.state === 'asking' || outcome.state === 'withdrawn') {
+          // Withdrawn by this prompt, or by the one this answer is tried again for.
+          if (previous && offeredReaderVersion(previous)) told = { title, state: 'withdrawn' };
         } else if (outcome.state === 'failed' || outcome.state === 'kept') {
           told = { title, state: outcome.state === 'failed' || outcome.code ? 'failed' : unadded, ...(outcome.code ? { code: outcome.code } : {}), ...(outcome.detail ? { detail: outcome.detail } : {}) };
         }
@@ -1699,7 +1631,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       const stillOpen = samePaper && (outcome.state === 'adding' || outcome.state === 'failed');
       const answeredFor = inMyVersion ? publicationReceipt(outcome) : { state: 'withdrawn' as const };
       const settled = kept.map(message => {
-        if (stillOpen && message === previous) return { ...previous, readerOutcome: { ...answeredFor, paperKey: outcome.paperKey, ...(outcome.arxivId ? { arxivId: outcome.arxivId } : {}) } };
+        if (stillOpen && message === previous) return { ...previous, readerOutcome: { ...answeredFor, paperKey: outcome.paperKey } };
         if (message === latest && hasUsableReaderOutcome(latest) && latest.readerOutcome.state === 'asking') return { ...latest, readerOutcome: { ...latest.readerOutcome, state: 'withdrawn' as const } };
         return message;
       });
@@ -1714,13 +1646,13 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       stored = { ...prior, agent, ...(stored?.paperKey ?? paper?.key ? { paperKey: stored?.paperKey ?? paper?.key } : {}) };
       turn = {
         replyId: reply.id, turnId: null, cancelled: false, canEditSource: settings.permissions.editPaperSource,
-        paperKey: paper?.key, arxivId: paper?.arxivId, sourceId: paper?.sourceId,
+        paperKey: paper?.key, sourceId: paper?.sourceId,
       };
       offerCheck += 1;
       // The prompt withdraws its own chat's offer; one another chat asked, held for a Reader, waits for this answer to end.
       const withdrawn = state.readerOffer?.chatId === state.chat.id ? { readerOffer: null } : {};
       set({ running: true, ...withdrawn, chat: { ...state.chat, title: state.chat.title || threadTitle(original), messages: [...settled, reply] } });
-      void run(requestPrompt, paper, settings, agent, reply.id, resumeSessionId, told, planRecovery ? original : undefined, noteQuote);
+      void run(requestPrompt, paper, settings, agent, reply.id, resumeSessionId, told, noteQuote);
     },
 
     stop() {
@@ -1745,7 +1677,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
      * again. `withPointer` is false for a key press, which the Reader answers at once.
      * A version the reader took back is added again the same way, from its own card.
      */
-    answerReaderOffer(replyId: string, choice: 'reader' | 'chat', withPointer = false, original?: ReaderOriginal) {
+    answerReaderOffer(replyId: string, choice: 'reader' | 'chat', withPointer = false) {
       if (state.readerOffer?.replyId !== replyId && choice === 'reader') {
         const again = offerAgain(replyId);
         if (again) set({ readerOffer: again, readerChanges: state.readerChanges.filter(made => made.replyId !== replyId || made.status !== 'undone') });
@@ -1765,6 +1697,8 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       if (choice === 'chat') {
         const outcome = saved ? publicationReceipt(saved) : { state: 'kept' as const, ...(offer.status === 'failed' && offer.failure ? offer.failure : {}) };
         recordOffer(offer, outcome, { readerOffer: null });
+        // Left behind, the staged source is only evicted later: the reader has nothing to do about it.
+        if (!saved && offer.stagingId) void deps.readerVersion.discard({ uid, paperKey: offer.paperKey }, offer.stagingId).catch(() => undefined);
         // The chat on screen may ask its own question, which waited while this one was held.
         restoreOffer();
         return;
@@ -1787,14 +1721,10 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
         });
         return;
       }
+      const { stagingId } = offer;
+      if (!stagingId) return;
       const adding: ReaderOffer = { ...offer, status: 'adding', error: undefined, failure: undefined, restored: undefined, withPointer };
       recordOffer(offer, { state: 'adding' }, { readerOffer: adding });
-      const { title, section, expectedRootFile } = offer;
-      const base = { title, expectedRootFile, ...(section ? { section } : {}), ...(offer.readerBase ? { readerBase: offer.readerBase } : {}) };
-      const version: ReaderVersion = offer.kind === 'explanation'
-        ? { ...base, kind: offer.kind, markdown: offer.markdown, insertion: offer.insertion }
-        : { ...base, kind: offer.kind, edits: offer.edits, ...(offer.markdown !== undefined ? { markdown: offer.markdown } : {}) };
-      const author = AGENT_NAMES[offer.agent];
       const requestId = requestIdOf(offer);
       // The offer as it is now: its stage and Cancel replace it, and it is this addition's while the session shows it.
       const attempt: NonNullable<typeof addition> = {
@@ -1811,7 +1741,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       const shows = () => started === epoch && state.readerOffer === attempt.live;
       // A publication that waited, for an earlier one or for its listener, does not begin once the session has ended.
       const add = () => (started === epoch
-        ? deps.readerVersion.add(scope, version, { author, requestId, ...(original && isReaderNativeVersion(version) ? { original } : {}), ...(offer.arxivId ? { arxivId: offer.arxivId } : {}) })
+        ? deps.readerVersion.add(scope, { stagingId }, requestId)
         : Promise.reject(new Error('The session ended.')));
       // Its stages are heard only once it begins: before, they belong to an earlier publication of the same request.
       const begin = () => {
@@ -1829,7 +1759,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
       const settled = () => { if (publications.get(requestId) === publication) publications.delete(requestId); };
       void publication.then(settled, settled);
       publication.then(
-        ({ buildId, pdfOnly, pdfOnlyPassages, unplacedAnnotations }) => {
+        ({ buildId, pdfOnly, unplacedAnnotations }) => {
           if (started !== epoch) return;
           const { projectId, chatId, replyId } = offer;
           offeredBuilds.set(buildKey(offer.paperKey, buildId), { projectId, chatId, replyId });
@@ -1838,10 +1768,10 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
           shownEarly = null;
           const mine = early?.paperKey === offer.paperKey && early.buildId === buildId ? early : null;
           if (early && !mine) confirmAfter(early);
-          const published = { ...adding, pdfOnly: pdfOnly ? true as const : undefined, pdfOnlyPassages: pdfOnly ? undefined : pdfOnlyPassages ?? undefined, unplacedHighlights: unplacedAnnotations > 0 ? unplacedAnnotations : undefined };
+          const published = { ...adding, pdfOnly: pdfOnly ? true as const : undefined, unplacedHighlights: unplacedAnnotations > 0 ? unplacedAnnotations : undefined };
           if (state.readerOffer !== attempt.live) {
             // The offer went meanwhile: its answer still records the version, and what the Reader shows is confirmed.
-            const latest = mine ? { ...published, pdfOnly: mine.pdfOnly, pdfOnlyPassages: mine.pdfOnlyPassages } : published;
+            const latest = mine ? { ...published, pdfOnly: mine.pdfOnly } : published;
             addedAfterLeaving(latest, buildId, unplacedAnnotations);
             if (mine) confirmAfter(mine);
             return;
@@ -1863,7 +1793,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
             return;
           }
           // The reply keeps the build even if the chat closes before the Reader shows it.
-          const receipt = { state: 'failed' as const, code: 'not_shown' as const, buildId, ...pdfMark(pdfOnly, pdfOnlyPassages), ...unplacedMark(unplacedAnnotations) };
+          const receipt = { state: 'failed' as const, code: 'not_shown' as const, buildId, ...pdfMark(pdfOnly), ...unplacedMark(unplacedAnnotations) };
           if (attempt.failedBuild === buildId || changeHandlers?.paperKey !== offer.paperKey) {
             notShownByReader({ ...published, buildId }, buildId);
             return;
@@ -2340,7 +2270,7 @@ export function createAgentSession(uid: string, deps: AgentSessionDeps) {
           if (changeHandlers?.paperKey === next.paperKey) return;
           const offer = state.readerOffer;
           if (offer?.status === 'adding' && offer.buildId !== undefined && offer.paperKey === next.paperKey) {
-            recordOffer(offer, { state: 'failed', code: 'not_shown', buildId: offer.buildId, ...pdfMark(offer.pdfOnly, offer.pdfOnlyPassages), ...unplacedMark(offer.unplacedHighlights) }, { readerOffer: { ...offer, status: 'failed', stage: undefined, error: NOT_SHOWN, failure: { code: 'not_shown' } } });
+            recordOffer(offer, { state: 'failed', code: 'not_shown', buildId: offer.buildId, ...pdfMark(offer.pdfOnly), ...unplacedMark(offer.unplacedHighlights) }, { readerOffer: { ...offer, status: 'failed', stage: undefined, error: NOT_SHOWN, failure: { code: 'not_shown' } } });
           }
           releaseOffer();
         });

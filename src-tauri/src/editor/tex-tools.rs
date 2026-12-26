@@ -112,6 +112,117 @@ fn command_reading(_staging: &Path, _source: &Path, program: &Path) -> Command {
     command
 }
 
+/// How xdvipdfmx, which writes XeLaTeX's PDFs, converts a PostScript figure: as TeX Live's
+/// `dvipdfmx.cfg` says, but through a shell that counts the names it gets. xdvipdfmx puts them
+/// in the command unescaped, so a quote in one, which a document can choose for a file it
+/// writes itself, would otherwise add options such as -dNOSAFER.
+#[cfg(target_os = "macos")]
+const DRIVER: &str = concat!(
+    r#"-output-driver=xdvipdfmx -q -E -D '/bin/sh -c '\''"#,
+    r#"[ $# = 2 ] || exit 1; case $2 in /*) figure=$2;; *) figure=./$2;; esac; "#,
+    r#"exec "$PAPERTOK_GS" -q -dSAFER -dNOPAUSE -dBATCH -dEPSCrop -sPAPERSIZE=a0 "#,
+    r#"-sDEVICE=pdfwrite -dCompatibilityLevel=%v -dAutoFilterGrayImages=false "#,
+    r#"-dGrayImageFilter=/FlateEncode -dAutoFilterColorImages=false "#,
+    r#"-dColorImageFilter=/FlateEncode -dAutoRotatePages=/None "#,
+    r#"-sOutputFile="$1" "$figure" -c quit'\'' sh '\''%o'\'' '\''%i'\'''"#
+);
+
+/// A program that typesets a LaTeX document as a PDF.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TexEngine {
+    Pdflatex,
+    Xelatex,
+    Lualatex,
+}
+
+impl TexEngine {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Pdflatex => "pdflatex",
+            Self::Xelatex => "xelatex",
+            Self::Lualatex => "lualatex",
+        }
+    }
+
+    /// Whether the engine can build source that nobody reviewed on this computer. The Unicode
+    /// engines need `SANDBOX`, which only macOS has: xdvipdfmx, which writes XeLaTeX's PDFs,
+    /// puts any file a `\special` names into them, whatever openin_any says.
+    pub(super) fn available(self) -> bool {
+        let program = locate(self.name());
+        match self {
+            Self::Pdflatex => program.is_file(),
+            Self::Xelatex => cfg!(target_os = "macos") && program.is_file(),
+            Self::Lualatex => cfg!(target_os = "macos") && distribution(&program).is_some(),
+        }
+    }
+
+    /// The engine confined to `staging`, with TeX's shell commands off and its own reading and
+    /// writing in paranoid mode. That does not bind the programs the engine starts or the Lua
+    /// in a document: only the sandbox does, and it lets them put any file or link anywhere in
+    /// `staging`. It writes to `output`, and its font caches to `home`, which is inside
+    /// `output`. All must be canonical. The caller adds the document, working directory and
+    /// stdio, and must check a document's name for XeLaTeX with `compile::unsafe_name`.
+    pub(super) fn command(self, staging: &Path, output: &Path, home: &Path) -> Result<Command> {
+        let program = locate(self.name());
+        let mut command = command(staging, &program);
+        temporary_files(&mut command, output);
+        let cache = home.join("texmf-var");
+        command
+            .env("HOME", home)
+            .env("openin_any", "p")
+            .env("openout_any", "p")
+            .env("TEXMFOUTPUT", tex_path(output)?)
+            .env("TEXMFVAR", &cache)
+            .args([
+                "-no-shell-escape",
+                "-halt-on-error",
+                "-interaction=nonstopmode",
+                "-file-line-error",
+            ])
+            .arg(format!("-output-directory={}", tex_path(output)?));
+        // LuaTeX has no such option: it never reads a format's name from the source.
+        if self != Self::Lualatex {
+            command.arg("-no-parse-first-line");
+        }
+        #[cfg(target_os = "macos")]
+        match self {
+            Self::Pdflatex => {}
+            // xdvipdfmx runs the Ghostscript on its search path too, for PostScript in the
+            // document itself, and with no -dSAFER, which Ghostscript has assumed since 9.50.
+            Self::Xelatex => {
+                let ghostscript = locate("gs");
+                command
+                    .arg(DRIVER)
+                    .env("PAPERTOK_GS", &ghostscript)
+                    .env("GS_OPTIONS", "-dSAFER");
+                if let Some(folder) = ghostscript.parent() {
+                    command.env(
+                        "PATH",
+                        format!("{TEXBIN}:/usr/bin:/bin:{}", folder.display()),
+                    );
+                }
+            }
+            // luaotfload opens the distribution's fonts and Unicode tables from Lua, where
+            // paranoid mode allows only TEXMFOUTPUT and TEXMFVAR. The sandbox already lets
+            // the distribution be read, and still refuses to write to it.
+            Self::Lualatex => {
+                let installed = distribution(&program).ok_or("LuaLaTeX is not installed.")?;
+                command.env("TEXMFVAR", installed).env("TEXMFCACHE", &cache);
+            }
+        }
+        Ok(command)
+    }
+}
+
+/// The files of the TeX Live that `program` belongs to, from its real path:
+/// `<TeX Live>/bin/<platform>/<program>`.
+fn distribution(program: &Path) -> Option<PathBuf> {
+    let program = platform::canonicalize(program).ok()?;
+    let files = program.ancestors().nth(3)?.join("texmf-dist");
+    files.is_dir().then_some(files)
+}
+
 /// Sends a TeX program's temporary files to `folder`.
 pub(super) fn temporary_files(command: &mut Command, folder: &Path) {
     command.env("TMPDIR", folder);
@@ -152,7 +263,10 @@ pub(super) fn run(
     started: Instant,
     stop: &dyn Fn() -> bool,
 ) -> std::result::Result<(), RunFailure> {
-    let logfile = staging.join("conversion-output.txt");
+    // Outside `staging`, where an engine that ran before can have put a link.
+    let private = staging.parent().ok_or(RunFailure::Start)?;
+    let private = source::Staging::new(private).map_err(|_| RunFailure::Start)?;
+    let logfile = private.path().join("output.txt");
     let log = fs::File::create(&logfile).map_err(|_| RunFailure::Start)?;
     let search = tex_search(source).map_err(|_| RunFailure::Start)?;
     let output = tex_path(work).map_err(|_| RunFailure::Start)?;

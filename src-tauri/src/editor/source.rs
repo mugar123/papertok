@@ -239,10 +239,7 @@ pub(super) fn validate_zip(path: &Path) -> Result<()> {
             || entry.enclosed_name().is_some_and(|path| {
                 path.components().any(|part| {
                     part.as_os_str().to_str().is_some_and(|part| {
-                        let folded = part.to_uppercase();
-                        [".research", ".git", ".omp"]
-                            .iter()
-                            .any(|private| folded.eq_ignore_ascii_case(private))
+                        [".research", ".git", ".omp"].contains(&files::folded(part).as_str())
                     })
                 })
             })

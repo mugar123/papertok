@@ -88,22 +88,19 @@ pub(crate) async fn agent_start_turn(
         }
     } else if request.annotations || request.editor {
         let paper = request.paper.as_ref().filter(|_| request.editor);
-        let editor =
-            paper.map(|paper| editor_tools::for_paper(app.clone(), request.uid.clone(), paper));
-        let chat = paper.map(|paper| {
-            annotations::PlanChat::new(
+        let editor = paper.map(|paper| {
+            let chat = editor_tools::chat_key([
                 &request.uid,
                 &request.project_id,
                 &request.thread_id,
                 &paper.key,
-                request.continue_plan,
-            )
+            ]);
+            editor_tools::for_paper(app.clone(), request.uid.clone(), paper, chat)
         });
         Some(annotations::open_for_paper(
             deliver,
             request.annotations,
             editor,
-            chat,
         )?)
     } else {
         None

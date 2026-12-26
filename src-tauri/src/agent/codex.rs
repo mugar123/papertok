@@ -255,7 +255,7 @@ fn thread_request(
     user_servers: &[String],
 ) -> Result<(&'static str, Value), Failure> {
     let mut config = Map::new();
-    if launch.is_translation() {
+    if launch.is_worker() {
         for feature in [
             "shell_tool",
             "multi_agent",
@@ -294,7 +294,7 @@ fn thread_request(
         );
     }
     let ours = |name: &&String| {
-        (!launch.is_translation() && *name == SERVER)
+        (!launch.is_worker() && *name == SERVER)
             || (launch.reader.is_some() && *name == annotations::SERVER)
     };
     for name in user_servers.iter().filter(|name| !ours(name)) {
@@ -320,7 +320,7 @@ fn thread_request(
     if let Some(model) = &launch.model {
         params["model"] = json!(model);
     }
-    if launch.is_translation() {
+    if launch.is_worker() {
         params["ephemeral"] = json!(true);
     }
     Ok(match &launch.resume_session_id {
@@ -598,7 +598,7 @@ async fn drive(agent: &Installed, launch: &Launch, sink: &Sink) -> Result<TurnEn
     // PaperTok's server starts with the thread. Knowing it failed before the
     // turn starts costs the reader nothing; finding out afterwards costs a turn.
     let settled = timeout(MCP_LIMIT, async {
-        while !launch.is_translation() && turn.startup == Startup::Pending {
+        while !launch.is_worker() && turn.startup == Startup::Pending {
             let message = server.next().await?;
             for event in turn.notification(&message).events {
                 sink.send(event);
@@ -717,7 +717,7 @@ mod tests {
     use crate::agent::testing::launch;
 
     #[test]
-    fn translation_job_disables_even_servers_named_like_ours() {
+    fn a_worker_disables_even_servers_named_like_ours() {
         let mut launch = launch();
         launch.mcp_url.clear();
         launch.mcp_token = None;
@@ -880,7 +880,8 @@ mod tests {
 
     #[test]
     fn a_reader_offer_relays_its_complete_markdown_input() {
-        let input = json!({"kind":"rewrite", "title":"Clearer", "expectedRootFile":"main.tex", "markdown":"é\\\n".repeat(100_000)});
+        let input =
+            json!({"kind":"rewrite", "title":"Clearer", "markdown":"é\\\n".repeat(100_000)});
         let message = note(
             "item/started",
             json!({"item":{"type":"mcpToolCall", "id":"offer-1", "server":"papertok_reader", "tool":"offer_reader_version", "arguments":input}}),

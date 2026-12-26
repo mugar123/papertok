@@ -1531,12 +1531,6 @@ pub(super) fn analyze(source: &str, root: bool) -> Result<Document> {
     analyze_at(source, root, 0)
 }
 
-/// Whether the source names the passage command at all; a source that does not has no
-/// passages, whatever the analysis would make of the rest of it.
-pub(super) fn mentions_passages(source: &str) -> bool {
-    source.contains(&format!("\\{MARKER}"))
-}
-
 /// Whether the source contains `\PaperTokPassage{token}` literally anywhere, comments and
 /// literal text included. `scanned_tokens` skips what a mask hides, and the mask can hide
 /// a real mark (after a `%` that LaTeX does not read as a comment, as in a URL).
@@ -1549,8 +1543,14 @@ pub(super) fn names_mark(source: &str, token: &str) -> bool {
 /// refuses the source. A source whose literal regions cannot be delimited is scanned
 /// whole, which can only find more marks.
 pub(super) fn scanned_tokens(source: &str) -> Vec<String> {
+    let marks = scanned_marks(source).into_iter();
+    marks.map(|(token, _)| token).collect()
+}
+
+/// `scanned_tokens`, each with whether its mark still has a passage in braces.
+pub(super) fn scanned_marks(source: &str) -> Vec<(String, bool)> {
     let mask = literal_mask(source).unwrap_or_else(|_| vec![false; source.len()]);
-    let mut tokens = Vec::new();
+    let mut marks = Vec::new();
     let mut at = 0;
     while let Some(offset) = source[at..].find('\\') {
         let start = at + offset;
@@ -1570,11 +1570,15 @@ pub(super) fn scanned_tokens(source: &str) -> Vec<String> {
             token,
             source.as_bytes().get(open + 65),
         ) {
-            tokens.push(token.to_owned());
             at = open + 66;
+            let passage = argument(source, at, &mask).is_ok_and(|(from, to, _)| {
+                source[from..to]
+                    .contains(|c: char| !c.is_whitespace() && !matches!(c, '{' | '}' | '~'))
+            });
+            marks.push((token.to_owned(), passage));
         }
     }
-    tokens
+    marks
 }
 
 /// A passage token repeated in the source, in one file or across files. The reader sees

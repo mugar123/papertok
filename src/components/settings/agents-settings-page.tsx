@@ -47,7 +47,7 @@ const PERMISSIONS: Array<{ key: keyof AgentPermissions; label: string; hint: str
   { key: 'createLists', label: 'Create private lists', hint: 'It can add a private list to your library. You can undo each one from the chat.' },
   { key: 'createFeeds', label: 'Create feeds', hint: 'It can add a feed to your bar. You can undo each one from the chat.' },
   { key: 'annotatePaper', label: 'Highlight and annotate the open paper', hint: 'It can highlight passages and add notes to the paper you have open. You can undo them from the chat.' },
-  { key: 'editPaperSource', label: 'Edit the open paper', hint: 'Your agent can propose changes to Reader text for you to save to My version. It can also edit LaTeX files and build a PDF. Live LaTeX edits reach your Overleaf collaborators.' },
+  { key: 'editPaperSource', label: 'Edit the open paper', hint: 'Your agent can edit a private copy of the paper’s LaTeX files and build a PDF from it. The Editor and My version stay as they are until you add the version it offers.' },
 ];
 
 type OpenDialog =
