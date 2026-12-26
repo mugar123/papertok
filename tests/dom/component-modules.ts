@@ -202,7 +202,8 @@ export async function loadNudgeHost() {
     typeof import('./agent-intro-stub.ts'),
   ]>(app, '/src/components/nudges/nudge-host.tsx', '/src/components/ui/sonner.tsx', '/src/context/contexts.ts',
     '/src/components/ui/toast.ts', '/tests/dom/agent-intro-stub.ts');
-  return { NudgeHost: host.default, Toaster: sonner.Toaster, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, introRecords: intro.introRecords, close };
+  const loadIntro = () => app.load('/src/components/nudges/agent-intro.tsx');
+  return { NudgeHost: host.default, Toaster: sonner.Toaster, ...contexts, forgetAccountToasts: notices.forgetAccountToasts, introRecords: intro.introRecords, loadIntro, close };
 }
 
 export async function loadEmailNotificationService() {
