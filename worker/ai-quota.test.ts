@@ -1,9 +1,9 @@
 import type { TestNamespace } from './test-types.ts';
 import type { WorkerEnv } from './env.ts';
-import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import reportApi from './index.ts';
+import { withCachedIdentity } from './test-support/cached-identity.ts';
 
 /**
  * `GET /ai/quota` — the day's AI allowance, read without spending it.
@@ -50,26 +50,6 @@ function quotaRequest({ method = 'GET', origin = ORIGIN, authorization = 'Bearer
     method,
     headers: { origin, ...(authorization ? { authorization } : {}) },
   });
-}
-
-// A signed-in caller without an Identity Toolkit round trip: the Worker caches a
-// verified identity, so seeding that cache is how a protected route is reached.
-async function withCachedIdentity<Result>(callback: () => Promise<Result>) {
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (String((request as Request).url).includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'user-1' }), { headers: { 'content-type': 'application/json' } })
-        : null),
-      put: async (): Promise<unknown> => undefined,
-    },
-  };
-  try {
-    return await callback();
-  } finally {
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
 }
 
 test('the router serves GET /ai/quota with what is left and the ceiling it is out of', async () => {
