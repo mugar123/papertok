@@ -73,9 +73,11 @@ pub(super) enum Command {
     Define,
     /// `\providecommand`, which leaves a known command alone.
     DefineMissing,
-    /// `\def` and `\let`, or `\gdef` and `\glet`, which outlive the group they stand in.
+    /// `\def`, `\edef`, `\gdef` and `\xdef` (and `\let` / `\glet`), with `global` outliving
+    /// the group they stand in and `expanded` expanding the body when defined.
     Def {
         global: bool,
+        expanded: bool,
     },
     Let {
         global: bool,
@@ -272,8 +274,22 @@ pub(super) fn command(name: &str) -> Command {
         | "newrobustcmd"
         | "renewrobustcmd" => C::Define,
         "providecommand" | "providerobustcmd" => C::DefineMissing,
-        "def" | "edef" => C::Def { global: false },
-        "gdef" | "xdef" => C::Def { global: true },
+        "def" => C::Def {
+            global: false,
+            expanded: false,
+        },
+        "edef" => C::Def {
+            global: false,
+            expanded: true,
+        },
+        "gdef" => C::Def {
+            global: true,
+            expanded: false,
+        },
+        "xdef" => C::Def {
+            global: true,
+            expanded: true,
+        },
         "let" => C::Let { global: false },
         "glet" => C::Let { global: true },
         "global" => C::Global,
@@ -1033,6 +1049,7 @@ pub(super) fn command(name: &str) -> Command {
         | "outer"
         | "protected"
         | "noexpand"
+        | "unexpanded"
         | "unskip"
         | "ignorespaces"
         | "ignorespacesafterend"

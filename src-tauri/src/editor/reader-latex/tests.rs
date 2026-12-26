@@ -1628,6 +1628,117 @@ fn a_global_definition_outlives_its_group() {
 }
 
 #[test]
+fn edef_and_xdef_expand_their_bodies_when_defined() {
+    let shown = |tex: &str| body(tex).paragraphs().join("|");
+    // `\edef` freezes the current value of `\sample`, while staying local to its group.
+    assert_eq!(
+        shown(r"\def\sample{1}\edef\frozen{\sample}\def\sample{2}\frozen-\sample"),
+        "1-2"
+    );
+    assert_eq!(
+        shown(r"\def\sample{1}\def\frozen{0}{\def\sample{2}\edef\frozen{\sample}\frozen}-\frozen"),
+        "2-0"
+    );
+    // `\xdef` and `\global\edef` both expand at definition time and outlive their group.
+    assert_eq!(
+        shown(r"\def\sample{1}{\def\sample{2}\xdef\frozen{\sample}}\sample-\frozen"),
+        "1-2"
+    );
+    assert_eq!(
+        shown(r"\def\sample{1}{\def\sample{2}\global\edef\frozen{\sample}}\sample-\frozen"),
+        "1-2"
+    );
+    // Accumulating onto the macro's own previous value works, and `\noexpand` / `\unexpanded`
+    // keep the guarded command for call time.
+    assert_eq!(
+        shown(r"\def\acc{a}\edef\acc{\acc b}\edef\acc{\acc c}\acc"),
+        "abc"
+    );
+    assert_eq!(
+        shown(r"\def\v{1}\edef\mix{\v\noexpand\v\unexpanded{\v}}\def\v{2}\mix"),
+        "122"
+    );
+    // Parameters and doubled `#` survive definition-time expansion alongside expanded macros.
+    assert_eq!(
+        shown(r"\def\tag{A}\edef\wrap#1{\tag(#1)}\def\tag{B}\wrap{x}"),
+        "A(x)"
+    );
+    assert_eq!(
+        shown(r"\def\tag{A}\edef\make{\def\inner##1{\tag-##1}}\def\tag{B}\make\inner{z}"),
+        "A-z"
+    );
+    // `\expandafter`, `\csname` and `\unexpanded\expandafter{...}` expand as TeX expects.
+    assert_eq!(
+        shown(r"\def\sample{1}\edef\named{\csname sample\endcsname}\def\sample{2}\named"),
+        "1"
+    );
+    assert_eq!(
+        shown(r"\def\b{\c}\def\c{1}\edef\a{\unexpanded\expandafter{\b}}\def\b{wrong}\def\c{2}\a"),
+        "2"
+    );
+    // Conditionals and `\newif` toggles evaluate at definition time without corrupting outer
+    // conditionals, while toggle assignments (`\flagtrue`) wait until call time.
+    assert_eq!(
+        shown(
+            r"\newif\ifflag\flagfalse\edef\setit{\flagtrue}\ifflag early\else ok\fi-\setit\ifflag late\else bad\fi"
+        ),
+        "ok-late"
+    );
+    assert_eq!(
+        shown(r"\newif\ifflag\flagtrue\edef\snap{\ifflag on\else off\fi}\flagfalse\snap"),
+        "on"
+    );
+    assert_eq!(
+        shown(r"\iftrue\edef\r{\iffalse no\else yes\fi}\r\else bad\fi"),
+        "yes"
+    );
+    // `\let` aliases to primitives (`\iffalse`, `\iftrue`, `\noexpand`, `\thesection`) expand inside `\edef`.
+    assert_eq!(
+        shown(r"\let\ifalias\iffalse\edef\r{\ifalias yes\else no\fi}\r{} After."),
+        "no After."
+    );
+    assert_eq!(
+        shown(r"\let\ifalias\iftrue\edef\r{\ifalias yes\else no\fi}\r{} After."),
+        "yes After."
+    );
+    assert_eq!(
+        shown(r"\def\v{1}\let\nx\noexpand\edef\a{\nx\v}\def\v{2}\a"),
+        "2"
+    );
+    assert_eq!(
+        shown(
+            r"\section{A}\let\oldsec\thesection\edef\saved{\oldsec-\arabic{section}}\section{B}\saved-\thesection"
+        ),
+        "1-1-2"
+    );
+    // `\xdef` clears the global flag while expanding its body so nested local defs do not leak.
+    assert_eq!(
+        shown(
+            r"\def\b{outer}\xdef\saved{\ifthenelse{\equal{{\def\b{inner}\b}}{inner}}{Y}{N}}\saved-\b"
+        ),
+        "Y-outer"
+    );
+    assert_eq!(
+        shown(
+            r"\def\b{outer}\renewcommand{\thesection}{{\def\b{inner}\b}}\section{A}\xdef\saved{\thesubsection}\saved-\b"
+        ),
+        "inner.0-outer"
+    );
+    // `\noexpand\unexpanded{...}` does not leak `\unexpanded` into math mode.
+    assert_eq!(
+        shown(r"\def\v{1}\edef\a{\noexpand\unexpanded{\v}}$\a$"),
+        "${1}$"
+    );
+    // Growing an `\edef` exponentially stops cleanly at the converter's bound.
+    let mut bomb = String::from(r"\def\a{xxxx}");
+    for _ in 0..20 {
+        bomb.push_str(r"\edef\a{\a\a}");
+    }
+    bomb.push_str(r"\a");
+    assert_eq!(refused("", &bomb), reader_document::LIMIT);
+}
+
+#[test]
 fn braces_an_unknown_command_reads_are_no_group() {
     let doc = article(
         "\\AtBeginDocument{\\newcommand\\a{x}}\\makeatletter\\@ifundefined{b}{\\newcommand\\b{y}}{}\\makeatother",

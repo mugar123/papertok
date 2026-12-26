@@ -9,6 +9,9 @@ const MAX_EXPANSIONS: usize = 2_000_000;
 /// The tokens a definition inside a group counts as, for the meaning kept until it ends.
 const LOCAL_COST: usize = 64;
 
+/// The most tokens an `\edef` or `\xdef` body may expand to.
+const MAX_EXPANDED_BODY: usize = 65_536;
+
 /// What stands for an absent optional argument, and for a star that was or was not given.
 const NO_VALUE: Tok = Tok::Char(MARKER_FIRST);
 const STARRED: Tok = Tok::Char('\u{e009}');
@@ -419,9 +422,9 @@ impl Converter<'_> {
                 | Command::DefineByParameters)
                     if original =>
                 {
-                    self.locals.global = true;
+                    let was_global = std::mem::replace(&mut self.locals.global, true);
                     let result = self.definition(command);
-                    self.locals.global = false;
+                    self.locals.global = was_global;
                     return result.map(|_| ());
                 }
                 _ => {
@@ -490,16 +493,25 @@ impl Converter<'_> {
                 self.define(id, Macro::with(count, default, body(toks)))?;
             }
             Command::Global => self.global_definition()?,
-            Command::Def { global: true } | Command::Let { global: true } => {
-                self.locals.global = true;
-                let result = match command {
-                    Command::Def { .. } => self.primitive_definition(),
-                    _ => self.let_definition(),
-                };
-                self.locals.global = false;
+            Command::Def {
+                global: true,
+                expanded,
+            } => {
+                let was_global = std::mem::replace(&mut self.locals.global, true);
+                let result = self.primitive_definition(expanded);
+                self.locals.global = was_global;
                 result?;
             }
-            Command::Def { global: false } => self.primitive_definition()?,
+            Command::Def {
+                global: false,
+                expanded,
+            } => self.primitive_definition(expanded)?,
+            Command::Let { global: true } => {
+                let was_global = std::mem::replace(&mut self.locals.global, true);
+                let result = self.let_definition();
+                self.locals.global = was_global;
+                result?;
+            }
             Command::Let { global: false } => self.let_definition()?,
             Command::DefineByParameters => {
                 let Some(id) = self.defined_name()? else {
@@ -689,8 +701,8 @@ impl Converter<'_> {
         Ok(true)
     }
 
-    /// `\def\name<parameters>{body}`.
-    fn primitive_definition(&mut self) -> Result<()> {
+    /// `\def`, `\edef`, `\gdef` or `\xdef`: `\def\name<parameters>{body}`.
+    fn primitive_definition(&mut self, expanded: bool) -> Result<()> {
         let Some(id) = self.defined_name()? else {
             return self.active_character();
         };
@@ -723,14 +735,139 @@ impl Converter<'_> {
         }
         let toks = self.group()?;
         // `\def\a{#1}` inside another macro's body arrives with its own `#` already single.
+        let body = body(toks);
+        let body = if expanded {
+            self.expand_definition_body(body)?
+        } else {
+            body
+        };
         self.define(
             id,
             Macro {
                 prefix,
                 params,
-                body: body(toks).into(),
+                body: body.into(),
             },
         )
+    }
+
+    /// Expands an `\edef` or `\xdef` replacement text when the macro is defined, leaving
+    /// unexpandable commands, assignments and parameter tokens untouched.
+    fn expand_definition_body(&mut self, toks: Vec<Tok>) -> Result<Vec<Tok>> {
+        let conditionals = std::mem::take(&mut self.open_conditionals);
+        let global = std::mem::take(&mut self.locals.global);
+        let result = self.apart(toks, |this| {
+            let mut out = Vec::new();
+            loop {
+                let tok = this.next()?;
+                match tok {
+                    Tok::Stop => break,
+                    Tok::Cs(id) | Tok::Prim(id) => {
+                        let original = if matches!(tok, Tok::Prim(_)) {
+                            true
+                        } else {
+                            match &this.names.get(id).meaning {
+                                Meaning::Macro(found) => {
+                                    let found = found.clone();
+                                    this.call(&found)?;
+                                    continue;
+                                }
+                                Meaning::Conditional(toggle) => {
+                                    let value = this.toggles.contains(&**toggle);
+                                    this.branch(value)?;
+                                    continue;
+                                }
+                                Meaning::SetConditional(_, _) => false,
+                                Meaning::Original => true,
+                            }
+                        };
+                        if original {
+                            let command = this.names.get(id).command;
+                            let name = this.names.text(id);
+                            if &*name == "noexpand" {
+                                let protected = this.next()?;
+                                if protected != Tok::Stop {
+                                    if out.len() >= MAX_EXPANDED_BODY {
+                                        return Err(reader_document::LIMIT.into());
+                                    }
+                                    out.push(protected);
+                                }
+                                continue;
+                            }
+                            if &*name == "unexpanded" {
+                                this.skip_spaces()?;
+                                loop {
+                                    let next = this.peek()?;
+                                    if this.command_of(next) != Some(Command::ExpandAfter) {
+                                        break;
+                                    }
+                                    this.next()?;
+                                    this.expand_after()?;
+                                    this.skip_spaces()?;
+                                }
+                                let protected = this.argument()?;
+                                if out.len().saturating_add(protected.len()) > MAX_EXPANDED_BODY {
+                                    return Err(reader_document::LIMIT.into());
+                                }
+                                this.input.charge(protected.len())?;
+                                out.extend(protected);
+                                continue;
+                            }
+                            match command {
+                                Command::ExpandAfter => {
+                                    this.expand_after()?;
+                                    continue;
+                                }
+                                Command::CsName => {
+                                    let computed = this.computed_name()?;
+                                    this.input.push([computed]);
+                                    continue;
+                                }
+                                Command::CounterValue(style) => {
+                                    let counter = this.word()?;
+                                    let shown = this.counter_styled(&counter, style);
+                                    let added = shown.chars().count();
+                                    if out.len().saturating_add(added) > MAX_EXPANDED_BODY {
+                                        return Err(reader_document::LIMIT.into());
+                                    }
+                                    this.input.charge(added)?;
+                                    out.extend(shown.chars().map(Tok::Char));
+                                    continue;
+                                }
+                                Command::CounterText => {
+                                    let shown =
+                                        this.counter_text(name.trim_start_matches("the"))?;
+                                    let added = shown.chars().count();
+                                    if out.len().saturating_add(added) > MAX_EXPANDED_BODY {
+                                        return Err(reader_document::LIMIT.into());
+                                    }
+                                    this.input.charge(added)?;
+                                    out.extend(shown.chars().map(Tok::Char));
+                                    continue;
+                                }
+                                _ if this.conditional(command)? => continue,
+                                Command::Unknown if this.expand_known_package(id)? => continue,
+                                _ => {}
+                            }
+                        }
+                        if out.len() >= MAX_EXPANDED_BODY {
+                            return Err(reader_document::LIMIT.into());
+                        }
+                        out.push(tok);
+                    }
+                    tok => {
+                        if out.len() >= MAX_EXPANDED_BODY {
+                            return Err(reader_document::LIMIT.into());
+                        }
+                        out.push(tok);
+                    }
+                }
+            }
+            Ok(out)
+        });
+        self.locals.global = global;
+        self.open_conditionals = conditionals;
+        result
     }
     /// `\let\name=<token>`.
     fn let_definition(&mut self) -> Result<()> {
