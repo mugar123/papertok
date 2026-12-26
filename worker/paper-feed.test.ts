@@ -21,6 +21,7 @@ import { handleRequest } from './router.ts';
 import { feedSeenFilter, feedSeenIds } from '../src/utils/seen-paper-filter.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
+import { stubProviderFetch } from './test-support/provider-fetch.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
 
@@ -198,19 +199,11 @@ test('two follows that name one lane count once against the allowances and are h
 });
 
 test('the page answers before a liked paper without a vector is embedded, and the Worker embeds it afterwards', async t => {
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
   // Identity Toolkit knows the token; nothing else is reachable.
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname === 'identitytoolkit.googleapis.com') return Response.json({ users: [{ localId: 'reader-1' }] });
     throw new Error(`unexpected request to ${url.hostname}`);
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   const { env } = store();
   let embeddings = 0;
@@ -254,20 +247,12 @@ test('a liked paper arXiv answers after 2 s is still filed by the lookup after t
   // at once, whatever the wall clock says.
   const period = ARXIV_PACE_PERIOD_MS;
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: (2 * Math.floor(Date.now() / (2 * period)) + 1) * period + 1_000 });
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
   let arxivAsked = 0;
   // arXiv answers three seconds after it is asked.
-  globalThis.fetch = (async () => {
+  stubProviderFetch(t, async () => {
     arxivAsked += 1;
     await new Promise(resolve => setTimeout(resolve, 3_000));
     return new Response(SLOW_LIKE, { headers: { 'content-type': 'application/atom+xml' } });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   // Before a lookup reaches arXiv, the ledger hashes its subjects with
   // `crypto.subtle`, which answers from a thread pool after however much real
@@ -2144,18 +2129,10 @@ test('a page is served when the quota ledger throws, and the line it logs names 
 });
 
 test('ranked pages and ID lookups expose the Worker version and omit the reference count the stored row keeps', async t => {
-  const previousFetch = globalThis.fetch;
-  const previousCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async input => {
+  stubProviderFetch(t, async input => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname === 'identitytoolkit.googleapis.com') return Response.json({ users: [{ localId: 'feed-version-test' }] });
     throw new Error(`unexpected request to ${url.hostname}`);
-  };
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = previousFetch;
-    if (previousCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = previousCaches;
   });
   const { env, db, ask } = store();
   t.after(() => db.close());
@@ -2188,9 +2165,7 @@ test('ranked pages and ID lookups expose the Worker version and omit the referen
 // OpenAlex's record of one work by id (synthetic), and how often it was asked.
 function openAlexLookups(t: TestContext) {
   const asked: string[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     const id = url.pathname.split('/').pop()!;
     asked.push(id);
@@ -2202,12 +2177,6 @@ function openAlexLookups(t: TestContext) {
       publication_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
       authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Pérez' } }],
     });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   return asked;
 }
