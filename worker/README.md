@@ -1284,8 +1284,11 @@ author's last known institution is not printed, because OpenAlex infers it from 
 paper. The picture is an institution's logo, the Wikimedia thumbnail OpenAlex links, when it
 is a PNG, a JPEG or an SVG; an author gets initials, as in the Explorer, and every other type
 its icon. The card reads the page's record through the same cache and admission, so a crawler
-that reads the page first usually costs no second lookup (the cache is per data centre). The
-logo is fetched from Wikimedia hosts only, every redirect checked, within 4 seconds and 1 MB.
+that reads the page first usually costs no second lookup (the cache is per data centre).
+Requests for the same card arriving together in one isolate share a single drawing.
+Each gets its own response body because the runtime binds streams to the request that
+created them.
+The logo is fetched from Wikimedia hosts only, every redirect checked, within 4 seconds and 1 MB.
 A card is kept a day, or an hour when its logo could not be fetched. An entity the card cannot
 be drawn for (missing, failed to load, a name outside the Latin ranges in
 `worker/share-card-assets/README.md`, a renderer error) redirects to its type's static image,

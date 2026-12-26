@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
 import type { PaperShareCard, ShareCard } from './share-card.ts';
 import type { ShareOutcome } from './share-pages.ts';
@@ -123,10 +124,29 @@ test('a fallback is kept too, so a card that cannot be drawn is not drawn on eve
   assert.equal(calls.lookups, 1);
 });
 
-test('requests for one card at once draw it once', async () => {
+test('concurrent crawlers each receive the bytes of a single drawing in their own request', async t => {
+  // workerd binds a response body to its request. Node would let any request clone it.
+  const crawler = new AsyncLocalStorage<number>();
+  const OriginalResponse = globalThis.Response;
+  t.after(() => { globalThis.Response = OriginalResponse; });
+  globalThis.Response = class extends OriginalResponse {
+    readonly owner = crawler.getStore();
+    override clone() {
+      assert.equal(crawler.getStore(), this.owner, 'cross-request response');
+      return super.clone();
+    }
+  };
   const { calls, deps } = harness(AUTHOR);
-  const responses = await Promise.all([1, 2, 3].map(() => handleShareImage(cardRequest('/share/image/entity/author/A5018713931'), deps)));
-  assert.deepEqual(responses.map(response => response.status), [200, 200, 200]);
+  const responses = await Promise.all(['GET', 'GET', 'GET', 'HEAD'].map((method, i) => crawler.run(i, async () => {
+    const response = await handleShareImage(cardRequest('/share/image/entity/author/A5018713931', method), deps);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    return new Uint8Array(await response.arrayBuffer());
+  })));
+  assert.deepEqual(responses, [PNG, PNG, PNG, new Uint8Array()]);
+  const images = [...deps.cache.stored.values()].filter(hit => hit.headers.get('content-type') === 'image/png');
+  assert.deepEqual(images.map(hit => hit.headers.get('cache-control')), ['public, s-maxage=86400']);
+  assert.equal(calls.lookups, 1);
   assert.equal(calls.renders.length, 1);
 });
 
