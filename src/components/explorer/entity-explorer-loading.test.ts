@@ -1,33 +1,10 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
-import { createSessionCache } from '../../utils/session-cache.ts';
-
-function renderExplorer(loaded: Awaited<ReturnType<typeof loadEntityExplorer>>, publicMode = true) {
-  const { Explorer, contexts, CustomFeedsContext } = loaded;
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Routes, null, createElement(Route, {
-        path: publicMode ? '/public/entity/:type/:id' : '/explorer/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode }),
-      }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  return render(tree);
-}
+import { renderExplorer } from '../../../tests/dom/render-explorer.ts';
 
 for (const [type, id] of [['author', 'A900000041'], ['institution', 'I900000042'], ['project', 'project-loading-shape']]) {
   test(`${type} loading reserves its live hero topology and search-before-tabs order`, async t => {
@@ -75,7 +52,7 @@ for (const phone of [false, true]) {
     const loaded = await loadEntityExplorer();
     t.after(async () => { cleanup(); answer?.(Response.json({ results: [] })); await loaded.close(); });
     window.history.replaceState(null, '', '/explorer/author/A900000046');
-    const { container } = renderExplorer(loaded, false);
+    const { container } = renderExplorer(loaded, { publicMode: false });
     const toolbar = container.querySelector('.explorer-toolbar--list');
     assert.ok(toolbar);
     assert.equal(toolbar.querySelectorAll('.ee-filter-bar').length, phone ? 0 : 1);

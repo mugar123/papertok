@@ -1,11 +1,9 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
-import { createSessionCache } from '../../utils/session-cache.ts';
+import { renderExplorer } from '../../../tests/dom/render-explorer.ts';
 
 // Synthetic OpenAlex and ROR records. ROR stays pending until the test supplies
 // its optional English institution name; the author's own publications are ready.
@@ -47,30 +45,14 @@ test('an author and their publications appear before optional institution locali
     }
     return Response.json({ results: [], meta: { count: 0 } });
   });
-  const { Explorer, contexts, CustomFeedsContext, close } = await loadEntityExplorer();
+  const app = await loadEntityExplorer();
   t.after(async () => {
     cleanup();
     answerInstitution?.(Response.json({}));
-    await close();
+    await app.close();
   });
   window.history.replaceState(null, '', '/public/entity/author/A987654321');
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Routes, null, createElement(Route, {
-        path: '/public/entity/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode: true }),
-      }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  render(tree);
+  renderExplorer(app);
   await waitFor(() => assert.equal(institutionStarted, true), { timeout: 15_000 });
   assert.ok(screen.getByRole('heading', { name: 'First Author' }));
   assert.equal(screen.queryByText('Found by name: these results may mix people who share it.'), null);
@@ -117,26 +99,10 @@ test('a name-only author page does not attribute a homonym\'s institution, metri
     if (url.pathname.endsWith('/works')) return Response.json({ results: [work], meta: { count: 1 } });
     return Response.json({ results: [], meta: { count: 0 } });
   });
-  const { Explorer, contexts, CustomFeedsContext, close } = await loadEntityExplorer();
-  t.after(async () => { cleanup(); await close(); });
+  const app = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await app.close(); });
   window.history.replaceState(null, '', '/public/entity/author/Shuang%20Li?arxivId=2611.35691');
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Routes, null, createElement(Route, {
-        path: '/public/entity/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode: true }),
-      }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  render(tree);
+  renderExplorer(app);
   assert.ok(await screen.findByText('Found by name: these results may mix people who share it.'));
   assert.ok(await screen.findByText('Fast author publications'));
   assert.equal(screen.queryByText('Unconfirmed University') === null, true);
@@ -167,26 +133,12 @@ test('an explicit ORCID keeps its biography, photo and owner editor when OpenAle
     });
     return Response.json({ results: [], meta: { count: 0 } });
   });
-  const { Explorer, contexts, CustomFeedsContext, close } = await loadEntityExplorer();
-  t.after(async () => { cleanup(); await close(); });
+  const app = await loadEntityExplorer();
+  t.after(async () => { cleanup(); await app.close(); });
   window.history.replaceState(null, '', '/public/entity/author/0000-0002-1825-0097');
-  const values: Record<string, unknown> = {
-    AuthContext: { user: { uid: 'photo-owner' }, orcid: { id: '0000-0002-1825-0097', host: 'orcid.org' } },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Routes, null, createElement(Route, {
-        path: '/public/entity/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode: true }),
-      }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  render(tree);
+  renderExplorer(app, {
+    owner: { user: { uid: 'photo-owner' }, orcid: { id: '0000-0002-1825-0097', host: 'orcid.org' } },
+  });
   assert.ok(await screen.findByRole('heading', { name: 'Known Researcher' }));
   assert.ok(await screen.findByText('Studies robot learning and control.'));
   assert.ok(screen.getByRole('button', { name: 'Edit your photo' }));
