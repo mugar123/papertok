@@ -15,6 +15,7 @@ import {
   readAccessQuery,
   upstreamParams,
 } from './institution-access.ts';
+import { INSTITUTION_RESOLVERS } from './institution-resolvers.ts';
 import reportApi from './index.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
@@ -1157,10 +1158,7 @@ test('a resolver answer that cannot be read is an outage, not an unknown to reme
   // Complete, but with no context object: an answer about no journal, which
   // must not be cached for a week as a refusal.
   const stub = upstreams({ resolver: () => xml('<uresolver_content xmlns="http://com/exlibris/urm/uresolver/xmlbeans/u"><context_services/></uresolver_content>') });
-  await assert.rejects(
-    lookupInstitutionAccess({ doi: DOI, domain: 'usal.es' }, { fetchImpl: stub.fetchImpl }),
-    error => (error as Error & { code?: string; status?: number }).code === 'ACCESS_LOOKUP_UNAVAILABLE' && (error as Error & { code?: string; status?: number }).status === 502,
-  );
+  await rejectsWith(lookupInstitutionAccess({ doi: DOI, domain: 'usal.es' }, { fetchImpl: stub.fetchImpl }), 'ACCESS_LOOKUP_UNAVAILABLE', 502);
 });
 
 // A single-service answer cut off after its context object: the journal
@@ -1174,10 +1172,7 @@ test('an answer cut off before its services is no answer: an outage, not a refus
   // Nor is a whole answer with a cut-off one after it: the root closes the answer.
   assert.equal(parseResolverAnswer(CTO_SINGLE_SERVICE + CTO_TRUNCATED), null);
   const stub = upstreams({ resolver: () => xml(CTO_TRUNCATED) });
-  await assert.rejects(
-    lookupInstitutionAccess({ doi: DOI, domain: 'usal.es' }, { fetchImpl: stub.fetchImpl }),
-    error => (error as Error & { code?: string; status?: number }).code === 'ACCESS_LOOKUP_UNAVAILABLE' && (error as Error & { code?: string; status?: number }).status === 502,
-  );
+  await rejectsWith(lookupInstitutionAccess({ doi: DOI, domain: 'usal.es' }, { fetchImpl: stub.fetchImpl }), 'ACCESS_LOOKUP_UNAVAILABLE', 502);
 });
 
 // Complete, but not well-formed XML: a package name with its ampersand left
@@ -1332,35 +1327,30 @@ test('CDATA is literal text, including split values and markup in public notes',
   });
 });
 
-test('the cache key carries the institution ids only when GetFTR can receive them', async () => {
-  const { upstreamParams } = await import('./institution-access.ts');
+test('the cache key carries the institution ids only when GetFTR can receive them', () => {
   const query = { doi: DOI, domain: 'usal.es', entityId: 'https://idp.usal.es/entity', rorId: 'https://ror.org/02f40zc51' };
   assert.deepEqual(upstreamParams(query, {}), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST });
   assert.deepEqual(upstreamParams(query, { GETFTR_API_KEY: 'k' }), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST, entityId: query.entityId, rorId: query.rorId });
   assert.deepEqual(upstreamParams({ doi: DOI, domain: 'usal.es', entityId: null, rorId: null }, { GETFTR_API_KEY: 'k' }), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST });
 });
 
-test('the cache key names the host the code is asked on, so a row moved to another host is asked again', async () => {
-  const { upstreamParams, findResolver } = await import('./institution-access.ts');
-  // The same code answers differently on a regional host and on the library's
-  // own (Pavia, 2026-10-19): a key without the host would serve the regional
-  // host's empty answer for a week after the row was corrected.
-  const resolver = findResolver({ domain: 'usal.es' })!;
-  const key = upstreamParams({ doi: DOI, domain: 'usal.es' }, {});
-  assert.deepEqual(key, { doi: DOI, library: resolver.institution, host: resolver.host });
-  assert.notDeepEqual(key, { ...key, host: 'eu03.alma.exlibrisgroup.com' });
+test('the cache key names the host the code is asked on, so a row moved to another host is asked again', () => {
+  // Pavia's regional host returned no services. Including the host in the key
+  // keeps that empty answer from following the library to its own resolver.
+  assert.deepEqual(upstreamParams({ doi: DOI, domain: 'unipv.it' }, {}), {
+    doi: DOI, library: '39UPV_INST', host: 'unipv.alma.exlibrisgroup.com',
+  });
 });
 
-test('the cache key names the library asked, or the domain when there is none', async () => {
-  const { upstreamParams } = await import('./institution-access.ts');
+test('the cache key names the library asked, or the domain when there is none', () => {
   // Every mail domain of a university reaches the same resolver, so its
   // answers are shared through the institution code, not split by domain.
+  assert.deepEqual(upstreamParams({ doi: DOI, domain: 'usal.es' }, {}), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST });
   assert.deepEqual(upstreamParams({ doi: DOI, domain: 'alumni.usal.es', rorId: ROR_ID }, {}), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST });
   assert.deepEqual(upstreamParams({ doi: DOI, domain: 'nowhere.example', rorId: OTHER_ROR_ID }, {}), { doi: DOI, domain: 'nowhere.example' });
 });
 
-test('the resolver is found by ROR id first, then by mail domain', async () => {
-  const { findResolver } = await import('./institution-access.ts');
+test('the resolver is found by ROR id first, then by mail domain', () => {
   const usal = { host: 'eu01.alma.exlibrisgroup.com', institution: '34BUC_USAL' };
   assert.deepEqual(findResolver({ domain: 'usal.es' }), usal);
   assert.deepEqual(findResolver({ domain: 'alumni.usal.es', rorId: ROR_ID }), usal);
@@ -1380,8 +1370,6 @@ test('the resolver is found by ROR id first, then by mail domain', async () => {
 const HAWAII_SYSTEM_ROR = 'https://ror.org/03tzaeb71';
 
 test('the Hawaiʻi system\'s mail domain and ROR id select no resolver, so Mānoa\'s holdings are not the system\'s answer', async () => {
-  const { findResolver } = await import('./institution-access.ts');
-  const { INSTITUTION_RESOLVERS } = await import('./institution-resolvers.ts');
   assert.equal(findResolver({ domain: 'hawaii.edu' }), null);
   assert.equal(findResolver({ domain: 'hawaii.edu', rorId: HAWAII_SYSTEM_ROR }), null);
   assert.equal(findResolver({ domain: 'hilo.hawaii.edu', rorId: HAWAII_SYSTEM_ROR }), null);
@@ -1397,9 +1385,7 @@ test('the Hawaiʻi system\'s mail domain and ROR id select no resolver, so Māno
   assert.equal(stub.calls.length, 0);
 });
 
-test('rows deployed from main keep their resolvers: UVic-UCC, PUC Chile and JKU Linz, each once', async () => {
-  const { findResolver } = await import('./institution-access.ts');
-  const { INSTITUTION_RESOLVERS } = await import('./institution-resolvers.ts');
+test('rows deployed from main keep their resolvers: UVic-UCC, PUC Chile and JKU Linz, each once', () => {
   const uvic = { host: 'csuc-uvic.alma.exlibrisgroup.com', institution: '34CSUC_UVIC' };
   const puc = { host: 'puc.alma.exlibrisgroup.com', institution: '56PUC_INST' };
   assert.deepEqual(findResolver({ domain: 'uvic-ucc.cat' }), uvic);
@@ -1677,47 +1663,40 @@ test('the access route reads CDATA filters before caching its verdict', async ()
   assert.equal(broken.accessPuts.length, 0);
 });
 
-test('the access route accepts USC\'s stored SAML URN and uses its Alma library', async () => {
-  const search = new URLSearchParams({ doi: DOI, domain: 'usc.edu', rorId: 'https://ror.org/03taz7m60', entityId: 'urn:mace:incommon:usc.edu' }).toString();
-  const articleUrl = 'https://libproxy.usc.edu/login?url=https://publisher.example/article';
-  const { response, body, accessPuts } = await requestAccess(search, {
-    resolver: target => {
-      assert.equal(target.host, 'na03.alma.exlibrisgroup.com');
-      assert.equal(target.pathname, '/view/uresolver/01USC_INST/openurl');
-      return xml(`<uresolver_content><context_object><keys><key id="full_text_indicator">true</key></keys></context_object>
-        <context_services><context_service service_type="getFullTxt"><keys><key id="package_public_name">USC subscription</key></keys>
-        <resolution_url>${articleUrl}</resolution_url></context_service></context_services></uresolver_content>`);
-    },
+for (const { institution, identifier, domain, rorId, entityId, host, library } of [
+  {
+    institution: 'USC', identifier: 'stored SAML URN', domain: 'usc.edu',
+    rorId: 'https://ror.org/03taz7m60', entityId: 'urn:mace:incommon:usc.edu',
+    host: 'na03.alma.exlibrisgroup.com', library: '01USC_INST',
+  },
+  {
+    institution: 'Manitoba', identifier: 'HTTP SAML identifier', domain: 'umanitoba.ca',
+    rorId: 'https://ror.org/02gfys938', entityId: 'http://CAF.AD.UMANITOBA.CA/adfs/services/trust',
+    host: 'ca01.alma.exlibrisgroup.com', library: '01UMB_INST',
+  },
+]) {
+  test(`the access route accepts ${institution}'s ${identifier} and uses its Alma library`, async () => {
+    const search = new URLSearchParams({ doi: DOI, domain, rorId, entityId }).toString();
+    const articleUrl = `https://libproxy.${domain}/login?url=https://publisher.example/article`;
+    const collection = `${institution} subscription`;
+    const { response, body, accessPuts } = await requestAccess(search, {
+      resolver: target => {
+        assert.equal(target.host, host);
+        assert.equal(target.pathname, `/view/uresolver/${library}/openurl`);
+        return xml(`<uresolver_content><context_object><keys><key id="full_text_indicator">true</key></keys></context_object>
+          <context_services><context_service service_type="getFullTxt"><keys><key id="package_public_name">${collection}</key></keys>
+          <resolution_url>${articleUrl}</resolution_url></context_service></context_services></uresolver_content>`);
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(body, { status: 'entitled', collection, url: articleUrl });
+    assert.equal(accessPuts.length, 1);
+    assert.equal(new URL(accessPuts[0].key).searchParams.get('library'), library);
+    const anonymous = await requestAccess(search, { token: null });
+    assert.equal(anonymous.response.status, 401);
+    assert.deepEqual(anonymous.calls, []);
   });
-  assert.equal(response.status, 200);
-  assert.deepEqual(body, { status: 'entitled', collection: 'USC subscription', url: articleUrl });
-  assert.equal(accessPuts.length, 1);
-  assert.equal(new URL(accessPuts[0].key).searchParams.get('library'), '01USC_INST');
-  const anonymous = await requestAccess(search, { token: null });
-  assert.equal(anonymous.response.status, 401);
-  assert.deepEqual(anonymous.calls, []);
-});
-
-test('the access route accepts Manitoba\'s HTTP SAML identifier and uses its Alma library', async () => {
-  const search = new URLSearchParams({ doi: DOI, domain: 'umanitoba.ca', rorId: 'https://ror.org/02gfys938', entityId: 'http://CAF.AD.UMANITOBA.CA/adfs/services/trust' }).toString();
-  const articleUrl = 'https://libproxy.umanitoba.ca/login?url=https://publisher.example/article';
-  const { response, body, accessPuts } = await requestAccess(search, {
-    resolver: target => {
-      assert.equal(target.host, 'ca01.alma.exlibrisgroup.com');
-      assert.equal(target.pathname, '/view/uresolver/01UMB_INST/openurl');
-      return xml(`<uresolver_content><context_object><keys><key id="full_text_indicator">true</key></keys></context_object>
-        <context_services><context_service service_type="getFullTxt"><keys><key id="package_public_name">Manitoba subscription</key></keys>
-        <resolution_url>${articleUrl}</resolution_url></context_service></context_services></uresolver_content>`);
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(body, { status: 'entitled', collection: 'Manitoba subscription', url: articleUrl });
-  assert.equal(accessPuts.length, 1);
-  assert.equal(new URL(accessPuts[0].key).searchParams.get('library'), '01UMB_INST');
-  const anonymous = await requestAccess(search, { token: null });
-  assert.equal(anonymous.response.status, 401);
-  assert.deepEqual(anonymous.calls, []);
-});
+}
 
 test('the access route rejects malformed URNs and unsafe schemes without provider work or caching', async () => {
   for (const entityId of ['urn:mace:', 'urn::usc.edu', 'urn:mace:incommon:usc edu', 'urn:mace:usc%ZZ', 'javascript:alert(1)', 'http://', 'http://bad host/idp', 'ftp://idp.example.edu', `urn:mace:${'x'.repeat(300)}`]) {
@@ -1982,8 +1961,6 @@ test('TUM, LMU and FAU each reach their own SFX instance, and their answers are 
     assert.deepEqual(stub.sfxCalls().map(call => call.url.pathname), [`/${instance}`]);
   }
   assert.equal(keys.size, 3);
-  // An Alma library's key is what it was before the SFX rows.
-  assert.deepEqual(upstreamParams({ doi: DOI, domain: 'usal.es' }, {}), { doi: DOI, library: '34BUC_USAL', host: USAL_HOST });
 });
 
 test('the access route answers for an SFX library and caches under its instance, the product and the login', async () => {
@@ -2039,9 +2016,10 @@ const SFX_TUM_NATURE_WITH_FREE = SFX_TUM_NATURE.replace('  </ctx_obj_targets>', 
 ${SFX_TUM_ENTROPY.match(/ {3}<target>\n {4}<target_name>PUBMED_CENTRAL[\s\S]*?\n {3}<\/target>/)![0]}
   </ctx_obj_targets>`);
 
+const TUM_NATURE_ACCESS = { status: 'entitled', collection: 'SpringerLink Journals - AutoHoldings', url: `${TUM_LOGIN}${encodeURIComponent(NATURE_LINK)}` };
+
 test('a closed article keeps its subscription, beside free collections and whatever Crossref leaves unsaid', async () => {
   assert.equal((SFX_TUM_NATURE_WITH_FREE.match(/<target>/g) || []).length, 4);
-  const expected = { status: 'entitled', collection: 'SpringerLink Journals - AutoHoldings', url: `${TUM_LOGIN}${encodeURIComponent(NATURE_LINK)}` };
   // Springer Nature's own terms; none at all, as for most closed articles in the
   // catalogue; an open licence on the accepted manuscript only; and one that
   // starts tomorrow. None opens the version of record today, and Unpaywall has
@@ -2056,7 +2034,7 @@ test('a closed article keeps its subscription, beside free collections and whate
   ]) {
     const stub = upstreams({ crossref: askedAbout({ ...NATURE_WORK, license }), sfx: () => xml(SFX_TUM_NATURE_WITH_FREE) });
     const result = await lookupInstitutionAccess({ doi: NATURE_DOI, domain: 'tum.de', rorId: TUM_ROR }, { fetchImpl: stub.fetchImpl });
-    assert.deepEqual(result, expected, JSON.stringify(license));
+    assert.deepEqual(result, TUM_NATURE_ACCESS, JSON.stringify(license));
   }
 });
 
@@ -2096,12 +2074,12 @@ test('beside free collections, the article\'s own access decides: a published ve
   // The closed Nature answer with DOAJ and PubMed Central, for the article as
   // Unpaywall could have it (synthetic statuses on the captured record).
   for (const [oaStatus, expected] of [
-    ['closed', { status: 'entitled', collection: 'SpringerLink Journals - AutoHoldings', url: `${TUM_LOGIN}${encodeURIComponent(NATURE_LINK)}` }],
-    ['green', { status: 'entitled', collection: 'SpringerLink Journals - AutoHoldings', url: `${TUM_LOGIN}${encodeURIComponent(NATURE_LINK)}` }],
+    ['closed', TUM_NATURE_ACCESS],
+    ['green', TUM_NATURE_ACCESS],
     ['hybrid', { status: 'not-entitled', collection: null, url: null }],
     ['bronze', { status: 'not-entitled', collection: null, url: null }],
     ['gold', { status: 'not-entitled', collection: null, url: null }],
-  ] as Array<[string, object]>) {
+  ] as const) {
     const stub = upstreams({
       crossref: askedAbout(NATURE_WORK),
       sfx: () => xml(SFX_TUM_NATURE_WITH_FREE),
