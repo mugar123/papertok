@@ -5,11 +5,11 @@ import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
-import { loadAccountForms } from '../../../tests/dom/component-modules.ts';
+import { loadSettingsPage } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
 
 test('a failed author statistics write keeps the previous setting and reports the failure through Sonner', async t => {
-  const app = await loadAccountForms();
+  const app = await loadSettingsPage();
   t.after(async () => { cleanup(); toast.dismiss(); await app.close(); });
   const user = { uid: 'reader' };
   app.forgetAccountToasts(user.uid);
@@ -28,7 +28,7 @@ test('a failed author statistics write keeps the previous setting and reports th
 });
 
 test('reader switches use the visible title as their name and the hint as a description', async t => {
-  const app = await loadAccountForms();
+  const app = await loadSettingsPage();
   t.after(async () => { cleanup(); await app.close(); localStorage.clear(); });
   const readingPreferences = { aiExplanationLevel: 'beginner', readAloudFromPosition: true };
   render(createElement(MemoryRouter, { initialEntries: ['/settings/reading'] },
@@ -48,7 +48,7 @@ test('reader switches use the visible title as their name and the hint as a desc
 test('the Mac reading page keeps levels and reader controls without a summaries section', async t => {
   mockDesktop(() => null);
   t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
-  const app = await loadAccountForms();
+  const app = await loadSettingsPage();
   t.after(async () => { cleanup(); await app.close(); });
   const readingPreferences = { aiExplanationLevel: 'university', readAloudFromPosition: true };
   render(createElement(MemoryRouter, { initialEntries: ['/settings/reading'] },
@@ -66,7 +66,7 @@ test('the Mac reading page keeps levels and reader controls without a summaries 
 test('agent permission switches keep their names and descriptions distinct while unavailable', async t => {
   mockDesktop(() => null);
   t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
-  const app = await loadAccountForms();
+  const app = await loadSettingsPage();
   t.after(async () => { cleanup(); await app.close(); });
   render(createElement(MemoryRouter, { initialEntries: ['/settings/agents'] },
     createElement(app.AuthContext.Provider, { value: { user: null } },
