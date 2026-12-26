@@ -315,14 +315,7 @@ function parseInlineLine(line: string, tokens: ReadonlyMap<string, ReaderInlineT
       const tokenMatch = BRACKET_TOKEN_RE.exec(rest);
       if (tokenMatch) {
         const entry = tokens.get(tokenMatch[2]);
-        if (entry?.kind === 'ref') {
-          consumed?.push(tokenMatch[2]);
-          const children = nested(unescapeBracketLabel(tokenMatch[1]));
-          out.push({ ...entry.node, children: children.length ? children : entry.node.children });
-          i += tokenMatch[0].length;
-          continue;
-        }
-        if (entry?.kind === 'link') {
+        if (entry?.kind === 'ref' || entry?.kind === 'link') {
           consumed?.push(tokenMatch[2]);
           const children = nested(unescapeBracketLabel(tokenMatch[1]));
           out.push({ ...entry.node, children: children.length ? children : entry.node.children });
@@ -342,7 +335,6 @@ function parseInlineLine(line: string, tokens: ReadonlyMap<string, ReaderInlineT
       }
     }
 
-    // Bare atomic token
     if (line[i] === TOKEN_OPEN) {
       const match = TOKEN_RE.exec(rest);
       if (match) {
@@ -369,7 +361,6 @@ function parseInlineLine(line: string, tokens: ReadonlyMap<string, ReaderInlineT
       }
     }
 
-    // Inline code `` `` ... `` `` or `` `...` ``
     if (line[i] === '`') {
       const dbl = rest.startsWith('``');
       const delim = dbl ? '``' : '`';
@@ -396,7 +387,6 @@ function parseInlineLine(line: string, tokens: ReadonlyMap<string, ReaderInlineT
       }
     }
 
-    // Strong `**...**`
     if (rest.startsWith('**')) {
       const end = findClosingDelimiter(line, i + 2, '**');
       if (end > i + 2) {
@@ -573,14 +563,10 @@ function applyBlockUnits(
   id: string,
   edited: ReadonlyMap<string, Inline[]>,
 ): { block: Block; changed: boolean } {
-  const replace = (unitId: string) => edited.get(unitId);
   switch (block.t) {
-    case 'heading': {
-      const children = replace(id);
-      return children ? { block: { ...block, children, lang: '' }, changed: true } : { block, changed: false };
-    }
+    case 'heading':
     case 'p': {
-      const children = replace(id);
+      const children = edited.get(id);
       return children ? { block: { ...block, children, lang: '' }, changed: true } : { block, changed: false };
     }
     case 'list': {
@@ -604,7 +590,7 @@ function applyBlockUnits(
             if (firstText) items[index] = firstText.children;
           }
         } else {
-          const nextItem = replace(`${id}:item:${index}`);
+          const nextItem = edited.get(`${id}:item:${index}`);
           if (nextItem) {
             items[index] = nextItem;
             changed = true;
@@ -618,12 +604,12 @@ function applyBlockUnits(
     case 'figure': {
       let changed = false;
       const images = block.images.map((image, index) => {
-        const nextCaption = replace(`${id}:img:${image.panelIndex ?? index}`);
+        const nextCaption = edited.get(`${id}:img:${image.panelIndex ?? index}`);
         if (!nextCaption) return image;
         changed = true;
         return { ...image, caption: nextCaption };
       });
-      const nextCap = replace(`${id}:cap`);
+      const nextCap = edited.get(`${id}:cap`);
       if (nextCap) changed = true;
       return changed
         ? { block: { ...block, images, caption: nextCap ?? block.caption, lang: '' }, changed: true }
@@ -631,10 +617,10 @@ function applyBlockUnits(
     }
     case 'table': {
       let changed = false;
-      const nextCap = replace(`${id}:cap`);
+      const nextCap = edited.get(`${id}:cap`);
       if (nextCap) changed = true;
       const rows = block.rows.map((row, r) => row.map((cell, c) => {
-        const nextCell = replace(`${id}:cell:${r}:${c}`);
+        const nextCell = edited.get(`${id}:cell:${r}:${c}`);
         if (!nextCell) return cell;
         changed = true;
         return { ...cell, content: nextCell };
@@ -685,7 +671,6 @@ export function markdownToReaderBlocks({ title, markdown, author, level }: {
       continue;
     }
 
-    // Display math block `$$ ... $$` or `\[ ... \]`
     if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
       flushParagraph();
       const close = trimmed.startsWith('$$') ? '$$' : '\\]';
@@ -713,7 +698,6 @@ export function markdownToReaderBlocks({ title, markdown, author, level }: {
       continue;
     }
 
-    // Fenced code block ```...```
     if (trimmed.startsWith('```')) {
       flushParagraph();
       const codeLines: string[] = [];
@@ -768,7 +752,6 @@ export function markdownToReaderBlocks({ title, markdown, author, level }: {
       continue;
     }
 
-    // Blockquote `> ...`
     if (trimmed.startsWith('>')) {
       flushParagraph();
       const quoteLines: string[] = [];
@@ -1012,15 +995,19 @@ function sanitizeInline(value: unknown, assetBase: string | undefined, depth = 0
   }
 }
 
-function sanitizeInlines(value: unknown, assetBase: string | undefined, depth = 0): Inline[] | null {
-  if (!Array.isArray(value)) return null;
-  const out: Inline[] = [];
-  for (const item of value) {
-    const clean = sanitizeInline(item, assetBase, depth);
-    if (!clean) return null;
+function sanitizeItems<T>(items: readonly unknown[], sanitize: (item: unknown) => T | null): T[] | null {
+  const out: T[] = [];
+  for (const item of items) {
+    const clean = sanitize(item);
+    if (clean === null) return null;
     out.push(clean);
   }
   return out;
+}
+
+function sanitizeInlines(value: unknown, assetBase: string | undefined, depth = 0): Inline[] | null {
+  if (!Array.isArray(value)) return null;
+  return sanitizeItems(value, item => sanitizeInline(item, assetBase, depth));
 }
 
 function sanitizeFigureImage(value: unknown, assetBase: string | undefined): FigureImage | null {
@@ -1132,38 +1119,25 @@ function sanitizeBlock(value: unknown, assetBase: string | undefined, depth = 0)
     }
     case 'list': {
       if (typeof value.ordered !== 'boolean' || !Array.isArray(value.items)) return null;
-      const items: Inline[][] = [];
-      for (const item of value.items) {
-        const clean = sanitizeInlines(item, assetBase);
-        if (!clean) return null;
-        items.push(clean);
-      }
+      const items = sanitizeItems(value.items, item => sanitizeInlines(item, assetBase));
+      if (!items) return null;
       let itemBlocks: Block[][] | undefined;
       if (value.itemBlocks !== undefined) {
         if (!Array.isArray(value.itemBlocks)) return null;
-        itemBlocks = [];
-        for (const group of value.itemBlocks) {
+        const groups = sanitizeItems(value.itemBlocks, group => {
           if (!Array.isArray(group)) return null;
-          const cleanGroup: Block[] = [];
-          for (const child of group) {
-            const cleanChild = sanitizeBlock(child, assetBase, depth + 1);
-            if (!cleanChild) return null;
-            cleanGroup.push(cleanChild);
-          }
-          itemBlocks.push(cleanGroup);
-        }
+          return sanitizeItems(group, child => sanitizeBlock(child, assetBase, depth + 1));
+        });
+        if (!groups) return null;
+        itemBlocks = groups;
       }
       return { t: 'list', ordered: value.ordered, items, ...(itemBlocks ? { itemBlocks } : {}), ...lang };
     }
     case 'figure': {
       if (!isOptionalString(value.id) || !isOptionalString(value.label) || !isOptionalString(value.passage)
         || !Array.isArray(value.images)) return null;
-      const images: FigureImage[] = [];
-      for (const img of value.images) {
-        const clean = sanitizeFigureImage(img, assetBase);
-        if (!clean) return null;
-        images.push(clean);
-      }
+      const images = sanitizeItems(value.images, image => sanitizeFigureImage(image, assetBase));
+      if (!images) return null;
       const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
       return {
@@ -1180,17 +1154,11 @@ function sanitizeBlock(value: unknown, assetBase: string | undefined, depth = 0)
       if (!isOptionalString(value.id) || !isOptionalString(value.label) || !Array.isArray(value.rows)) return null;
       const caption = sanitizeInlines(value.caption, assetBase);
       if (!caption) return null;
-      const rows: Cell[][] = [];
-      for (const row of value.rows) {
+      const rows = sanitizeItems(value.rows, row => {
         if (!Array.isArray(row)) return null;
-        const cleanRow: Cell[] = [];
-        for (const cell of row) {
-          const cleanCell = sanitizeCell(cell, assetBase);
-          if (!cleanCell) return null;
-          cleanRow.push(cleanCell);
-        }
-        rows.push(cleanRow);
-      }
+        return sanitizeItems(row, cell => sanitizeCell(cell, assetBase));
+      });
+      if (!rows) return null;
       return {
         t: 'table',
         ...(value.id !== undefined ? { id: value.id } : {}),
@@ -1270,33 +1238,18 @@ export function parseNativeFullText(value: unknown, buildId: string, assetBase?:
   if (!Array.isArray(value.abstract) || !Array.isArray(value.body) || value.body.length === 0) return null;
   if (!Array.isArray(value.references) || !Array.isArray(value.notes)) return null;
 
-  const references: Reference[] = [];
-  for (const ref of value.references) {
-    const clean = sanitizeReference(ref);
-    if (!clean) return null;
-    references.push(clean);
-  }
-  const abstract: Block[] = [];
-  for (const block of value.abstract) {
-    const clean = sanitizeBlock(block, assetBase);
-    if (!clean) return null;
-    abstract.push(clean);
-  }
-  const body: Block[] = [];
-  for (const block of value.body) {
-    const clean = sanitizeBlock(block, assetBase);
-    if (!clean) return null;
-    body.push(clean);
-  }
-  const notes: Note[] = [];
-  for (const note of value.notes) {
-    const clean = sanitizeNote(note, assetBase);
-    if (!clean) return null;
-    notes.push(clean);
-  }
+  const references = sanitizeItems(value.references, sanitizeReference);
+  if (!references) return null;
+  const readBlock = (block: unknown) => sanitizeBlock(block, assetBase);
+  const abstract = sanitizeItems(value.abstract, readBlock);
+  if (!abstract) return null;
+  const body = sanitizeItems(value.body, readBlock);
+  if (!body) return null;
+  const notes = sanitizeItems(value.notes, note => sanitizeNote(note, assetBase));
+  if (!notes) return null;
   let title: Extract<Block, { t: 'heading' }> | undefined;
   if (value.title !== undefined) {
-    const cleanTitle = sanitizeBlock(value.title, assetBase);
+    const cleanTitle = readBlock(value.title);
     if (!cleanTitle || cleanTitle.t !== 'heading') return null;
     title = cleanTitle;
   }
