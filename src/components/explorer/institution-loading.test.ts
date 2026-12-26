@@ -1,10 +1,11 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { createElement } from 'react';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
+import { explorerTree, renderExplorer } from '../../../tests/dom/render-explorer.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 
 for (const origin of ['author', 'institution']) for (const publicMode of [false, true]) {
@@ -34,35 +35,22 @@ for (const origin of ['author', 'institution']) for (const publicMode of [false,
       }
       return Response.json({ results: [], meta: { count: 0 } });
     });
-    const { Explorer, contexts, CustomFeedsContext, close } = await loadEntityExplorer();
+    const app = await loadEntityExplorer();
     t.after(async () => {
       cleanup();
       answerRelated?.(Response.json({ results: [] }));
       Reflect.deleteProperty(document, 'fonts');
-      await close();
+      await app.close();
     });
     const prefix = publicMode ? '/public/entity' : '/explorer';
     window.history.replaceState(null, '', `${prefix}/${origin}/${origin === 'author' ? 'A' : 'I'}730000001`);
     const visits = createSessionCache();
     function Destination() {
       const location = useLocation();
-      return createElement(Explorer, { key: location.pathname, visits, publicMode });
+      return createElement(app.Explorer, { key: location.pathname, visits, publicMode });
     }
-    const values: Record<string, unknown> = {
-      AuthContext: { user: null },
-      AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-      LanguageContext: { language: 'en', locale: 'en-US' },
-      FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-      FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-      SimilarFeedContext: { openSimilar() {} },
-    };
-    let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-      createElement(BrowserRouter, null, createElement(Routes, null,
-        createElement(Route, { path: `${prefix}/:type/:id`, element: createElement(Destination) }))));
-    for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-      if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-    }
-    render(tree);
+    const route = createElement(Route, { path: `${prefix}/:type/:id`, element: createElement(Destination) });
+    render(explorerTree(app, createElement(Routes, null, route)));
     const relationship = await screen.findByRole('button', { name: origin === 'author' ? 'Related University' : 'Related: Related University' }, { timeout: 15_000 });
     fireEvent.click(relationship);
     assert.ok(screen.getByRole('heading', { name: 'Related University' }), 'the destination name survives its first paint');
@@ -104,24 +92,10 @@ test('an institution page waits for a larger image without briefly showing the s
     });
     return Response.json({ results: [], meta: { count: 0 } });
   });
-  const { Explorer, contexts, CustomFeedsContext, close } = await loadEntityExplorer();
-  t.after(async () => { cleanup(); Reflect.deleteProperty(document, 'fonts'); await close(); localStorage.clear(); });
+  const app = await loadEntityExplorer();
+  t.after(async () => { cleanup(); Reflect.deleteProperty(document, 'fonts'); await app.close(); localStorage.clear(); });
   window.history.replaceState(null, '', '/explorer/institution/I730000003');
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null, createElement(Routes, null,
-      createElement(Route, { path: '/explorer/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), publicMode: false }) }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  const view = render(tree);
+  const view = renderExplorer(app, { publicMode: false });
   const icon = 'https://api.papertok.app/institution-logo?domain=www.uts.edu.au&v=2';
   const campus = 'https://upload.wikimedia.org/wikipedia/commons/Campus.jpg';
   await waitFor(() => assert.deepEqual(loaded, [icon, campus]));

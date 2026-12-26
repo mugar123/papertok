@@ -1,10 +1,11 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { createElement, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { createElement } from 'react';
+import { Route, Routes } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
+import { explorerTree } from '../../../tests/dom/render-explorer.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 
 function observePageEnds(t: TestContext) {
@@ -38,24 +39,11 @@ function observePageEnds(t: TestContext) {
 }
 
 function renderExplorer(loaded: Awaited<ReturnType<typeof loadEntityExplorer>>, session: { visits?: ReturnType<typeof createSessionCache>; publicationPages?: ReturnType<typeof createSessionCache> } = {}) {
-  const { Explorer, contexts, CustomFeedsContext } = loaded;
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Routes, null, createElement(Route, {
-        path: '/explorer/:type/:id', element: createElement(Explorer, { visits: createSessionCache(), ...session, publicMode: false }),
-      }))));
-  for (const name of Object.keys(contexts) as Array<keyof typeof contexts>) {
-    if (name in values) tree = createElement(contexts[name].Provider, { value: values[name] }, tree);
-  }
-  return render(tree);
+  const route = createElement(Route, {
+    path: '/explorer/:type/:id',
+    element: createElement(loaded.Explorer, { visits: createSessionCache(), ...session, publicMode: false }),
+  });
+  return render(explorerTree(loaded, createElement(Routes, null, route)));
 }
 
 // Synthetic OpenAlex pages; every request, including optional metadata, stays local.
