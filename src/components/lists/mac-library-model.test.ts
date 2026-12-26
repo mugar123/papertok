@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dropAtSlot, dropItems, inSavedOrder, filterFolders, filterPapers, initialFilter, moveItems } from './mac-library-model.ts';
+import { dropAtSlot, dropItems, inSavedOrder, initialListRowBatch, LIST_ROW_BATCH, filterFolders, filterPapers, initialFilter, moveItems } from './mac-library-model.ts';
 
 test('move only the selected groups that have room, preserving their order', () => {
   const order = ['a', 'b', 'c', 'd', 'e'];
@@ -67,4 +67,11 @@ test('live slots place the group on the far side of the last neighbour crossed',
   assert.deepEqual(preview('d', 2), ['a', 'b', 'd', 'c', 'e']);
   assert.deepEqual(preview('b', 2), ['a', 'c', 'b', 'd', 'e']);
   assert.deepEqual(preview('b', 3), ['a', 'c', 'b', 'd', 'e']);
+});
+
+test('desktop initial list row batch covers tall viewports while keeping a safe floor', () => {
+  assert.equal(initialListRowBatch(undefined), LIST_ROW_BATCH);
+  assert.equal(initialListRowBatch(0), LIST_ROW_BATCH);
+  assert.ok(initialListRowBatch(900) >= 18);
+  assert.ok(initialListRowBatch(1440) >= 25);
 });

@@ -32,6 +32,14 @@ test('rows drawn with the page keep their turn in its light when the header land
   rerender(createElement(app.ExplorerSkeletonRows));
   assert.deepEqual([...container.children], drawn);
   assert.deepEqual(inPageLight(container), [true, true, true, true, true]);
+  rerender(createElement(app.ExplorerSkeletonRows, { leaving: true }));
+  assert.deepEqual([...container.children], drawn, 'handover keeps the same five skeleton rows mounted while they dissolve');
+  assert.deepEqual(
+    [...container.querySelectorAll<HTMLElement>('.ex-skel-row')].map(row => [row.hasAttribute('data-leaving'), row.style.getPropertyValue('--step')]),
+    [[true, '0'], [true, '1'], [true, '2'], [true, '3'], [true, '4']],
+  );
+  rerender(createElement(app.ExplorerSkeletonRows, { leaving: true, count: 2 }));
+  assert.deepEqual([...container.children], drawn.slice(0, 2), 'short-list handover keeps only the matching skeleton rows mounted');
   unmount();
   assert.deepEqual(inPageLight(render(createElement(app.ExplorerSkeletonRows)).container), [false, false, false, false, false]);
 });

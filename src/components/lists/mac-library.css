@@ -445,6 +445,31 @@
   border-radius: var(--radius-sm);
   background: var(--area-accent, var(--border-strong));
 }
+.ml-page .lists-paper-skeleton { padding-left: 14px; position: relative; }
+.ml-page .lists-paper-skeleton::before {
+  position: absolute;
+  content: '';
+  inset: 3px auto 3px 0;
+  width: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--border-default);
+}
+.ml-page .lists-skeleton-bar {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--text-primary) 9%, var(--row)) 0%,
+    color-mix(in srgb, var(--text-primary) 9%, var(--row)) 38%,
+    color-mix(in srgb, var(--text-primary) 16%, var(--row)) 50%,
+    color-mix(in srgb, var(--text-primary) 9%, var(--row)) 62%,
+    color-mix(in srgb, var(--text-primary) 9%, var(--row)) 100%
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+  .ml-page .lists-skeleton-bar {
+    background-image: none;
+    background-color: color-mix(in srgb, var(--text-primary) 9%, var(--row));
+  }
+}
 .ml-page .list-row-head { flex-wrap: wrap; row-gap: 0; }
 .ml-page .list-row-lead { color: color-mix(in srgb, var(--area-accent, var(--text-secondary)) 78%, var(--text-primary)); }
 .ml-page .list-row-meta { max-width: 100%; overflow-wrap: anywhere; }
@@ -475,7 +500,6 @@
 }
 :root[data-sidebar='open'] .paper-overlay[data-library]:not([data-shell]) .paper-overlay-back { left: var(--space-4); }
 @media (prefers-reduced-motion: no-preference) {
-  .paper-overlay[data-library]:not([data-shell])[data-open] { animation: fadeIn 140ms var(--ease-out); }
   .paper-overlay[data-library]:not([data-shell])[data-closed] { animation: fadeOut 110ms var(--ease-out) forwards; }
   .paper-overlay[data-library]:not([data-shell]) .paper-overlay-surface { animation: none; }
 }

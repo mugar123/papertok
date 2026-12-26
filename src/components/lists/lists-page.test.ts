@@ -620,3 +620,100 @@ for (const waitForUndo of [false, true]) {
     assert.deepEqual(writes, [...before, 'save']);
   });
 }
+
+test('opening a desktop list renders all viewport rows immediately and prioritizes all visible Favorites preview ids', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  const originalHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1080 });
+  const { ListsPage, contexts, close, firebase } = await loadListsPage();
+  t.after(async () => {
+    cleanup();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await close();
+  });
+  const user = { uid: 'viewport-reader', getIdToken: async () => '' };
+  (await firebase()).auth.currentUser = user;
+  const ids = Array.from({ length: 30 }, (_, i) => `2612.${10000 + i}`);
+  const previewCalls: Array<{ paperId?: string; paperIds?: readonly string[]; onBatch: (records: Array<{ id: string; data: { paper?: { title: string; year: number } } }>) => void } | undefined> = [];
+  const feed = {
+    ensureReadLater: () => {},
+    likedPaperIds: new Set(ids), savedPaperIds: new Set(), readPaperIds: new Set(),
+    readLaterStatus: 'idle', personalLibraryReady: false, personalLibrary: {},
+    libraryPapers: Object.fromEntries(ids.slice(0, 2).map((id, i) => [id, paperLegacyAdapter({ id, title: `Paper ${i}`, abstract: '' })])),
+    interactionIdFor: () => null,
+    ensurePersonalLibrary: async (preview?: typeof previewCalls[number]) => { previewCalls.push(preview); },
+    lastLibraryBatch: () => undefined,
+  };
+  const route = createElement(MemoryRouter, { initialEntries: ['/lists/__favorites__'] },
+    createElement(Routes, null, createElement(Route, { path: '/lists/:listId', element:
+      createElement(ListsPage, { onOpenPdf() {}, onEditPaper() {} }) })));
+  const view = render(createElement(contexts.AuthContext.Provider, { value: { user } },
+    createElement(contexts.AnalyticsContext.Provider, { value: { trackEvent() {} } },
+      createElement(contexts.LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
+        createElement(contexts.FeedContext.Provider, { value: feed }, route)))));
+
+  await waitFor(() => assert.ok(previewCalls.length > 0));
+  const preview = previewCalls[0];
+  assert.ok(preview?.paperIds && preview.paperIds.length >= 20, `expected at least 20 prioritized preview ids at 1080px height, got ${preview?.paperIds?.length}`);
+  assert.equal(preview.paperId, ids[0]);
+  assert.equal(preview.paperIds[19], ids[19]);
+
+  // Merging rows past index 12 from an early batch renders them immediately without waiting for IntersectionObserver.
+  act(() => {
+    preview.onBatch(ids.slice(2, 22).map((id, offset) => ({
+      id, data: { paper: { title: `Paper ${offset + 2}`, year: 2026 } },
+    })));
+  });
+  await screen.findByText('Paper 19');
+  assert.ok(view.container.querySelectorAll('.lists-expanded-papers > .list-row').length >= 20);
+});
+
+test('opening a custom desktop list with uncached rows past index 2 prioritizes all visible ids and streams arriving batches', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  const originalHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 1080 });
+  const { ListsPage, contexts, close, firebase, caches } = await loadListsPage();
+  t.after(async () => {
+    cleanup();
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await close();
+  });
+  const user = { uid: 'custom-list-reader', getIdToken: async () => '' };
+  (await firebase()).auth.currentUser = user;
+  const ids = Array.from({ length: 25 }, (_, i) => `2612.${20000 + i}`);
+  caches.rememberOwnLists(user.uid, [{ id: 'gravity', name: 'Gravity', paperIds: ids }]);
+  const previewCalls: Array<{ paperId?: string; paperIds?: readonly string[]; onBatch: (records: Array<{ id: string; data: { paper?: { title: string; year: number } } }>) => void } | undefined> = [];
+  const feed = {
+    ensureReadLater: () => {},
+    likedPaperIds: new Set(), savedPaperIds: new Set(ids), readPaperIds: new Set(),
+    readLaterStatus: 'idle', personalLibraryReady: false, personalLibrary: {},
+    // Only the first two papers are cached from the folder cover preview.
+    libraryPapers: Object.fromEntries(ids.slice(0, 2).map((id, i) => [id, paperLegacyAdapter({ id, title: `Gravity Paper ${i}`, abstract: '' })])),
+    interactionIdFor: () => null,
+    ensurePersonalLibrary: async (preview?: typeof previewCalls[number]) => { previewCalls.push(preview); },
+    lastLibraryBatch: () => undefined,
+  };
+  const route = createElement(MemoryRouter, { initialEntries: ['/lists/gravity'] },
+    createElement(Routes, null, createElement(Route, { path: '/lists/:listId', element:
+      createElement(ListsPage, { onOpenPdf() {}, onEditPaper() {} }) })));
+  render(createElement(contexts.AuthContext.Provider, { value: { user } },
+    createElement(contexts.AnalyticsContext.Provider, { value: { trackEvent() {} } },
+      createElement(contexts.LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
+        createElement(contexts.FeedContext.Provider, { value: feed }, route)))));
+
+  await waitFor(() => assert.ok(previewCalls.length > 0));
+  const preview = previewCalls[0];
+  assert.ok(preview?.paperIds && preview.paperIds.length >= 20, `expected custom list preview ids on mount, got ${preview?.paperIds?.length}`);
+  assert.equal(preview.paperId, ids[0]);
+  assert.equal(preview.paperIds[19], ids[19]);
+
+  // Simulate the first library wave landing while the custom list opens.
+  act(() => {
+    preview.onBatch(ids.slice(2, 22).map((id, offset) => ({
+      id, data: { paper: { title: `Gravity Paper ${offset + 2}`, year: 2026 } },
+    })));
+  });
+  await screen.findByText('Gravity Paper 19');
+});

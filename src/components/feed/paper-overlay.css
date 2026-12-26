@@ -133,7 +133,8 @@
 }
 :root[data-sidebar='open'] .paper-overlay[data-shell] { left: var(--sidebar-width); }
 
-/* Mac cards move as one page (page-transition.css). */
+/* Desktop cards move as one page (page-transition.css); arriving cards keep no inner drop. */
+:root[data-platform] .paper-overlay:not(.paper-overlay--arriving):is([data-open], [data-closed]) .paper-overlay-surface,
 .paper-overlay[data-shell]:is([data-open], [data-closed]) .paper-overlay-surface {
   animation: none;
 }

@@ -40,10 +40,16 @@ test('a library larger than one `in` query is read in full across its batches', 
   const ids = Array.from({ length: 65 }, (_, index) => `2402.${String(index).padStart(5, '0')}`);
   ids.forEach(like);
   let previewed = false;
-  const { records } = await fetchLibraryRecords(USER, ids, { paperId: ids.at(-1)!, onBatch() { previewed = true; } });
+  const { records } = await fetchLibraryRecords(USER, ids, {
+    paperId: ids.at(-1)!,
+    paperIds: [ids[32], ids[64]],
+    onBatch() { previewed = true; },
+  });
   assert.equal(previewed, false, 'a cache-only answer must not announce a server batch');
   assert.equal(records.length, 65);
   assert.deepEqual(records.map(record => record.id).sort(), ids);
+  // Original batch order is restored even when multiple trailing batches are prioritized.
+  assert.ok(records.findIndex(r => r.id === ids[0]) < records.findIndex(r => r.id === ids[64]));
 });
 
 test('nothing to read without a user or ids', async () => {

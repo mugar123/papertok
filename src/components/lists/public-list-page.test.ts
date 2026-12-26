@@ -38,7 +38,7 @@ async function visit(t: TestContext, desktop = false) {
   const trackEvent = (_event: string, data: { method: string }) => methods.push(data.method);
   forgetAccountToasts('reader');
   const page = createElement(PublicListPage, { shareId });
-  render(createElement(MemoryRouter, null,
+  const view = render(createElement(MemoryRouter, null,
     createElement(Toaster),
     createElement(AuthContext.Provider, { value: { user: { uid: 'reader' }, onboardingComplete: true } },
       createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
@@ -46,7 +46,7 @@ async function visit(t: TestContext, desktop = false) {
           ? createElement(DesktopNavigationContext, { value: new DesktopNavigation(history) }, createElement(DesktopPageMenu, null, page))
           : page)))));
   const share = await screen.findByRole('button', { name: 'Share' });
-  return { share, methods, forgetAccountToasts, notifications: within(screen.getByRole('region', { name: /Notifications/ })) };
+  return { view, share, methods, forgetAccountToasts, notifications: within(screen.getByRole('region', { name: /Notifications/ })) };
 }
 
 test('each author on a public list keeps the paper reference and copies only that name or the public link', async t => {
@@ -143,4 +143,15 @@ test('native sharing stays silent on cancellation and ignores an answer after an
   assert.deepEqual(copied, []);
   assert.deepEqual(methods, ['native']);
   assert.equal(toast.getToasts().length, 0);
+});
+
+test('leaving a shared list keeps its completed copy confirmation in the notification stack', async t => {
+  const { view, share, notifications } = await visit(t);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: async () => {},
+  } });
+  fireEvent.click(share);
+  await notifications.findByText('Public link copied');
+  view.unmount();
+  assert.deepEqual(toast.getToasts().map(item => 'title' in item && item.title), ['Public link copied']);
 });

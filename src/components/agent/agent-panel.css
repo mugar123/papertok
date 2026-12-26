@@ -482,21 +482,10 @@ a.ag-papers-title::before { content: ''; position: absolute; inset: 0; }
 }
 
 @media (max-height: 500px) {
-  /* A confirmation can still be on screen when the chat opens. Scroll
-     focused suggestions below it without moving them when it expires. */
   :root[data-shell='sidebar'] .ag-log:has(> .ag-empty) {
     padding-block: var(--space-1);
     scroll-padding-block: var(--space-2);
     .ag-empty { padding-block: var(--space-1); }
-  }
-  /* When the panel itself scrolls, Sonner places the notice above it.
-     In that case the entire log can be shorter than the reserved strip. */
-  @media (height > 400px) {
-    :root[data-shell='sidebar']:has(.toaster [data-sonner-toast][data-front='true']) .ag-log:has(> .ag-empty) {
-      --alert-space: 3.5rem;
-      scroll-padding-top: calc(var(--alert-space) + var(--space-2));
-      clip-path: inset(var(--alert-space) 0 0);
-    }
   }
   .ag-foot { padding-block: var(--space-2); gap: var(--space-1); }
   .ag-input.ag-input { min-height: 2.5rem; max-height: 14dvh; padding-block: var(--space-2); }

@@ -19,26 +19,33 @@ export const NETWORKS = [
 export const INSTAGRAM_NOTE = 'Link copied. Paste it in your Instagram story or bio.';
 
 let latestCopy: ActionStart | undefined;
-let copyNotice: string | number | undefined;
+let copyNotice: { id: string | number; copied: boolean } | undefined;
 
-function replaceCopyNotice(id: string | number) {
-  if (copyNotice !== undefined && copyNotice !== id) toast.dismiss(copyNotice);
-  copyNotice = id;
+function clearCopyError() {
+  if (!copyNotice || copyNotice.copied) return;
+  toast.dismiss(copyNotice.id);
+  copyNotice = undefined;
 }
 
 export async function copyLink({ url, onShared, method, message, modal = false }: { url: string; onShared?: Shared; method: string; message: string; modal?: boolean }) {
   const startedAt = actionStart({ leaving: Number(modal) });
   latestCopy = startedAt;
+  clearCopyError();
   try {
     await copyText(url);
   } catch (error) {
     console.error('Could not copy the link', error);
     afterOverlaysSince(startedAt, () => {
-      if (latestCopy === startedAt) replaceCopyNotice(toastError('Could not copy the link'));
+      if (latestCopy !== startedAt) return;
+      if (copyNotice) toast.dismiss(copyNotice.id);
+      copyNotice = { id: toastError('Could not copy the link'), copied: false };
     });
     return;
   }
   if (!sameAccount(startedAt)) return;
   onShared?.(method);
-  if (latestCopy === startedAt) replaceCopyNotice(confirmCopy(message));
+  if (latestCopy === startedAt) {
+    clearCopyError();
+    copyNotice = { id: confirmCopy(message), copied: true };
+  }
 }
