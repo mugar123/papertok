@@ -32,7 +32,6 @@
   /* "Glass" now means a faint ink wash: light surfaces read better with a
      tint of the text color than with translucent white. */
   --bg-glass: rgba(29, 43, 83, 0.03);
-  --bg-glass-strong: rgba(251, 248, 240, 0.88);
   --bg-glass-hover: rgba(29, 43, 83, 0.06);
 
   /* ── Ink ── */
@@ -367,7 +366,6 @@
   /* The ink wash turns into a paper wash: on this side lifting a surface means
      adding light, not adding text colour. */
   --bg-glass: rgba(244, 236, 216, 0.045);
-  --bg-glass-strong: rgba(20, 22, 29, 0.9);
   --bg-glass-hover: rgba(244, 236, 216, 0.08);
 
   /* ── Ink ── */
@@ -475,21 +473,6 @@
 
 }
 
-/* ============================================
-   Surface Utilities
-   (the `glass` names are kept: the whole app calls them)
-   ============================================ */
-
-.glass {
-  background: var(--bg-card);
-  border: 1px solid var(--border-default);
-}
-
-.glass-strong {
-  background: var(--bg-glass-strong);
-  border: 1px solid var(--border-default);
-}
-
 /* A mono label: the recurring "robotic" detail across the interface. */
 .mono-label {
   font: var(--mono-label);
@@ -554,16 +537,6 @@
 @keyframes dialogOut {
   from { opacity: 1; scale: 1; }
   to { opacity: 0; scale: 0.98; }
-}
-
-@keyframes slideInFromBottom {
-  from { transform: translateY(100%); }
-  to { transform: translateY(0); }
-}
-
-@keyframes slideOutToBottom {
-  from { transform: translateY(0); }
-  to { transform: translateY(100%); }
 }
 
 @keyframes spin {

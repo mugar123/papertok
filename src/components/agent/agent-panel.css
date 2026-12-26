@@ -388,13 +388,7 @@ ol.ag-papers .ag-papers-mark { color: var(--text-tertiary); }
 a.ag-papers-title::before { content: ''; position: absolute; inset: 0; }
 .ag-prose .ag-papers > li > .ag-papers-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 3px; font: var(--caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ag-prose .ag-papers > li > .ag-papers-why { margin-top: 5px; font: 400 .8125rem/1.5 var(--font-body); }
-.ag-link-ico {
-  display: inline-block;
-  margin-inline-end: var(--space-1);
-  vertical-align: -.1em;
-  color: var(--area-accent, var(--accent-secondary));
-}
-.ag-link[data-removed], .ag-link[data-removed] .ag-link-ico { color: var(--text-secondary); }
+.ag-link[data-removed] { color: var(--text-secondary); }
 .ag-link-inline[data-removed] { text-decoration: line-through; }
 .ag-turn > .orb-stream:has(> .ag-prose:empty) { display: none; }
 @keyframes agResultIn { from { opacity: 0; transform: translateY(6px); } }
