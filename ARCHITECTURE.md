@@ -682,10 +682,13 @@ first error line and the line after it, at most 400 characters):
 `limit`, `cancelled`, `already_added` or `other`. Source analysis or compilation failures are
 attributed to the paper only when the unchanged source fails the same step.
 Without a passage record, a template that also fails to convert unchanged
-gives a PDF-only version. A TeX4ht refusal caused by the edit gives
-`build_failed`. The preflight verdict (below) settles each step it reached,
-and otherwise the unchanged copy is checked once for the failed step, outside the
-operations lock, with Cancel honoured; a check that cannot decide blames the change.
+gives a PDF-only version. A conversion refusal caused by the edit gives
+`build_failed`. The preflight verdict (below) settles the source analysis and the
+conversion when it reached them. It never covers compilation, so a failed build
+always compiles the unchanged copy once to decide between `paper_does_not_build`
+and `build_failed`. Any other step without a verdict is checked once on the
+unchanged copy too, outside the operations lock, with Cancel honoured; a check
+that cannot decide blames the change.
 The publication emits `editor-reader-publication-progress` as it starts
 `compiling`, `converting` (when needed) and `saving`. `editor_cancel_reader_publication` stops
 it while it compiles or converts, killing the running TeX tool; once saving has
@@ -953,8 +956,8 @@ and after a version's PDF is saved. `.papertok.json` records a hash of each file
 wrote; one the reader has changed is renamed "… - edited" and kept.
 
 Manual edits to `my-version.tex` use the editor's autosave. **Build PDF**
-must both compile the changed source and convert it to Reader text with
-TeX4ht. The offline print path only renders saved text. Rust rechecks the
+must both compile the changed source and convert it to Reader text. The
+offline print path only renders saved text. Rust rechecks the
 build ID, selection and source revision before storing a preview.
 **Open in Reader** checks the preview against the current files before selecting it.
 The project's `.research/papertok-version-source` stamp records the source
@@ -1144,8 +1147,8 @@ while live because the current OT boundary cannot preserve them reliably.
 [The compiler](src-tauri/src/editor/compile.rs) builds a disposable source copy
 with the installed `/Library/TeX/texbin/pdflatex`, with a cleared environment,
 shell escape and first-line options disabled, and restricted TeX input/output
-paths. Because the agent can write the source, pdflatex runs under the same
-`sandbox-exec` profile as Reader conversion, which denies network access and
+paths. Because the agent can write the source, pdflatex runs under a
+`sandbox-exec` profile ([tex-tools.rs](src-tauri/src/editor/tex-tools.rs)) that denies network access and
 allows writes only inside that copy and to `/dev/null`. It runs two passes, each
 bounded to 60 seconds and 2 MB of log output.
 Before the first pass, Ghostscript at `/usr/local/bin/gs`, when installed, converts
@@ -1401,53 +1404,87 @@ the original checkpoint, one change, the PDF and the current source before
 attaching the record to the same build without recompiling. Repeating the
 same attachment leaves the build unchanged.
 
-[Rich conversion](src-tauri/src/editor/reader-document.rs) captures the same source
-snapshot before PDF compilation can mutate it. It runs three bounded `latex`
-passes with TeX4ht and a bounded `tex4ht` pass inside macOS filesystem confinement,
-without network or shell escape. Captured bibliographies keep their job-name
-mapping; a missing bibliography uses the same fixed BibTeX command when the
-auxiliary data requires it. Unresolved references reject the document.
-Generated figures, including TikZ, use fixed `dvips` and Ghostscript commands
-under the same limits and confinement. Ghostscript measures their painted bounds
-before cropping the PDF, including marks outside the text bounds reported by `dvips`.
-Generated drawings without dimensions use the painted PDF bounds, truncated to
-whole TeX points, when the dimensions fit the saved document. With the `cite`
-package's standard superscript mode, ordinary citations link to the
-bibliography. A custom `\citeform` in scope keeps its existing rendering.
-The converter reads recognized image mappings from TeX4ht's `.lg` file; it never
-executes commands from that file. Immutable PNG/JPEG/GIF/WebP and single-page PDF figure assets travel
-with the HTML through `editor_reader_document`. The frontend parses an allowlisted
-structure into the existing FullText model; it does not render raw HTML.
-Before saving or selecting TeX4ht output, the native validator checks XML tag nesting,
-attributes, namespaces and character references. Parsing is bounded to 400,000 nodes, the
-same bound the frontend applies; a 91-page paper dense with formulas holds about 103,000.
-TeX4ht can drop the semicolon of a character reference in the `alt` text it gathers from a
-drawn picture; inside a tag, up to 32 ampersands that begin no whole reference are kept as
-the literal character, and one in the paper's own text is still refused. A document that
-declares entities is refused before it is parsed, and external entity resolution is disabled. Malformed markup leaves the compiled PDF usable
-but is reported as a Reader conversion failure. The AASTeX adapter suppresses its
-footnote-only column switch, which would otherwise close a paragraph inside a note link.
-The conversion wrapper adapts AASTeX 7, RevTeX 4.1 and 4.2, and amsart. Both
-RevTeX versions use TeX4ht's RevTeX adapter and get a default colour, because with
-hyperref or xcolor RevTeX ships a page as the document starts, before that colour
-exists. Limit operators (`\max`, `\min`, `\sup`, `\inf`, `\lim`, `\liminf`,
-`\limsup`, `\det`, `\gcd`, `\Pr`) are protected like the other MathML operators,
-because their `\:limits` breaks when a caption is written to the auxiliary file. The
-wrapper clears `\@noskipsec` when the document ends, so RevTeX's final `\clearpage`
-does not open a paragraph after the closing `html` tag. A TeX4ht `latex` or
-`tex4ht` pass that exits with an error, or markup the XML validator rejects, is a
-template failure, with TeX's error line from the job log when it has one: the
+[Rich conversion](src-tauri/src/editor/reader-latex.rs) reads the same source
+snapshot before PDF compilation can mutate it, and does not run TeX. It turns the
+source into tokens, expands the paper's own macros and builds the FullText model
+directly: title, abstract, sections, lists, numbered equations, theorems, figures
+with panels, tables, verbatim text, footnotes, links, cross-references and
+citations. `\input` and `\include` are followed only inside the snapshot, at most
+128 files and 8 open at once, read as UTF-8 with any other byte taken as Windows-1252. References come from
+`thebibliography`, a `.bbl` or the project's `.bib` files. A reference to a label
+the source never defines prints `??`, as LaTeX does, and does not reject the
+document. A command PaperTok does not know keeps the text of its arguments.
+Mathematics is stored as TeX and typeset by the Reader. The source is untrusted:
+expansion, nesting, files read and output are bounded (2,000,000 macro expansions,
+400,000 nodes, 16 MB of text), and passing a bound fails the conversion with the
+limit message. A source that yields no body text is a template failure: the
 preflight records it as `template_unsupported`. Publication can still use a
-passage record or the PDF (above). A publication's cancel kills the running tool.
+passage record or the PDF (above). A publication's cancel stops the conversion.
+
+Figures are the PNG, JPEG, GIF, WebP and PDF files the source includes,
+recognized by their first bytes. An SVG figure keeps its caption without an
+image. A figure the document cannot show is listed in `readingIssues` and counted
+by the Reader's notice, and the compiled PDF stays available.
+[Figures that need a program](src-tauri/src/editor/reader-drawings.rs) are
+rendered one by one, each to a one-page PDF: code-drawn figures (TikZ, pgfplots,
+circuitikz) with the local `pdflatex`, and EPS or PostScript files with the local
+Ghostscript. Both run with shell escape off, under the macOS sandbox profile of a
+PDF build: they read the system, TeX and the paper's snapshot, and write only to
+their own staging folder. Other systems rely on TeX's and Ghostscript's own
+restrictions. Each figure has 20 seconds and one conversion 60 seconds for all of
+them; a cancel kills the running tool. A rendered figure is kept in
+`.reader-drawings` in the account's editor folder (at most 2,048 files and
+128 MB, least recently used first), by the hash of the text compiled for it and
+of the paper's files it read, so it is not rendered twice. A figure that fails
+leaves a mark there for that source revision and that TeX and Ghostscript
+installation; one that uses its whole 20 seconds leaves a mark for that installation alone. A marked figure is not tried again until what its mark names
+changes. Without the program, or when a figure fails, it keeps its caption and is
+listed in `readingIssues`. When time runs out before every figure has a PDF or
+a mark, the document is saved but not reused, so the next conversion of that
+source continues from the figures already settled.
+
+[One entry point](src-tauri/src/editor/reader-conversions.rs) serves every build:
+Build PDF, My version's generated source and Add to Reader. (Add to Reader's check of the
+unchanged copy converts without figures and keeps nothing.) It keeps the account's last conversions in `.reader-conversions`
+inside the account's editor folder, keyed by SHA-256 of the converter's format
+version and the source revision, which already covers every file of the tree. For
+a document with rendered figures the key also holds the TeX and Ghostscript
+installed, so installing TeX or a package later converts it again. An entry holds
+the document and its figure files; a damaged entry is converted again. The folder
+keeps at most 24 entries and 256 MB, least recently used first. Changing the
+converter's output for the same source requires raising `FORMAT_VERSION`.
+
+
+A build stores the converted document as `<build>.document.json`, with its figure
+files in `<build>.assets/`, each named by the SHA-256 of its bytes. The JSON refers
+to a figure as `papertok-asset:<name>` and never holds its bytes. A document may
+have 256 figures, 16 MB each and 64 MB together; a figure beyond that is left out
+and reported. When `editor_reader_document` reads a build,
+[Rust](src-tauri/src/editor/reader-assets.rs) hard-links its figures (or copies
+them, where the disk cannot link) into
+`<app data>/reader-assets/<token>/<build>/` and returns that path as `assetBase`.
+The token is random for each run of the app. Electron serves the folder as static
+files at `tauri://localhost/reader-assets/`, the page's own origin, with
+`Content-Security-Policy: default-src 'none'; sandbox` and `nosniff` on every
+response, so the app's content policy is unchanged. The folder is emptied when the
+app starts and when the account changes, and keeps the 32 builds read last. The frontend accepts a figure only when
+its name and `assetBase` have the expected form, and validates the document with
+the sanitizer it uses for Reader-native versions
+([reader-native-version.ts](src/utils/reader-native-version.ts)); it does not
+render HTML from the converter. Builds saved by earlier versions hold TeX4ht XHTML
+with embedded figures. They are still read and validated (XML nesting, attributes,
+namespaces and character references, at most 400,000 nodes, no declared entities)
+and are never written again.
 
 [The Reader preflight](src-tauri/src/editor/reader-preflight.rs) finds out whether
-a paper's unmodified source converts with TeX4ht before the reader is asked to
+a paper's unmodified source can become Reader text before the reader is asked to
 add a version. For the original project, `editor_open` starts it in the background after
 annotation reconciliation; `editor_reader_preflight` returns the remembered verdict
 or runs the check, and with `cachedOnly` returns the remembered verdict or null,
-never starting one. On a copy of the source it runs the annotation source analysis,
-a PDF build and the TeX4ht conversion, and keeps only the verdict
-(`source_unsupported`, `paper_does_not_build` or `template_unsupported`, with the
+never starting one. On a copy of the source it runs the annotation source analysis
+and a conversion without drawings. It does not run TeX or build the PDF, so it
+cannot tell whether the paper compiles: that is found when a version is published.
+It keeps only the verdict (`source_unsupported` or `template_unsupported`, with the
 error behind it) in memory, per account and paper, for that source revision. The
 verdict is never written to disk, and changing accounts clears it. A first offer
 waits at most 5 seconds for source lookup, preflight and any preview of the
@@ -1455,15 +1492,16 @@ PDF-only passage count. Only a known template refusal prompts a preview
 ([agent-session.ts](src/services/agent-session.ts)). Without a verdict the
 offer goes ahead. An offer asked again from its chat reads only a remembered
 verdict. A refusal keeps the verdict's error for the card and the chat's
-record. Editor builds, publications and the preflight
-take one TeX lock (`COMPILES`), so a build or publication started during a
-preflight waits until the preflight finishes. When an account becomes active,
+record. Editor builds and publications
+take one TeX lock (`COMPILES`), which also keeps a second conversion of the account
+from replacing the figure files of the first before they are saved. When an account
+becomes active,
 `.import-` staging folders older than an hour that an interrupted operation left
 in its editor folder are removed, only if neither that lock nor the editor's
 operations lock is held.
 
 Conversion retains scientific footnotes but omits personal PaperTok note text
-from the HTML. Passage wrappers retain their stable token and color. The viewer
+from the document. Passage wrappers retain their stable token and color. The viewer
 joins saved annotation IDs to the native mapper's passage tokens at runtime,
 so the existing annotation controls and Notes panel follow translated passages
 without changing the original saved quotes. Personal notes remain numbered
@@ -1524,8 +1562,8 @@ space if the reader has already scrolled.
 
 On macOS the first text of an opening mounts in parts. The first commit holds
 the header, the abstract and twelve body blocks; animation frames add the rest
-in batches sized to the time the previous one took. The article renders its
-blocks, notes and references in memoized runs of 32, so a batch renders only the
+in batches sized to the time the previous one took. The article renders its notes
+and references in memoized runs of 32 and its body in the groups described below, so a batch renders only the
 runs it reaches. Back can use the same batches when reopening a paper at a
 header link with zero scroll offset. Other saved places, a scroller that has
 already moved or a hidden window require the full text at once. The outline's
@@ -1537,6 +1575,16 @@ remain below the viewport. While the text is out of sight (the PDF,
 Editor or Listen is shown) the fill waits, and it resumes when the text is
 shown again. The highlight painter measures the text again once, when the last
 batch is in.
+
+The desktop app skips the layout of text out of sight in groups
+([article-groups.ts](src/components/pdf/article-groups.ts)): up to eight
+consecutive paragraphs, lists and equations, with the figures between them, share
+one `content-visibility: auto` box whose height is estimated from its text.
+Chromium checks every such box on each frame of a scroll, so one box per block
+costs more on each frame the longer the paper is.
+Headings and tables stay outside the groups. Heights above the view are
+estimates until laid out, so a place saved for Back records the passage at the
+top of the view as well as the scroll distance. The web keeps one box per block.
 
 On Mac, [startup](src/app.tsx) loads Temml and its MathML font at idle.
 Chromium loads other fonts as needed. At idle after sign-in, the app also

@@ -8,6 +8,7 @@ import { readerContent } from './reader-content.ts';
  * pointer targeting.
  */
 
+import { boxNear } from './article-groups.ts';
 import { desktopPaintRange } from '../layout/desktop-text-selection.ts';
 
 // Table cells scroll under sticky headers and have opaque backgrounds. Each paints its own text.
@@ -26,8 +27,9 @@ export type Band = { id: string; range: Range; color: string };
 type PaintedBand = { layer: HTMLElement; boxes: Box[]; order: number };
 
 const visible = (rect: DOMRect) => rect.width >= 1 && rect.height >= 1;
-/** How many out-of-sight blocks a frame measures after a reflow (`paintLater`). */
+/** How many out-of-sight blocks a frame measures after a reflow (`paintLater`). Where the article skips its blocks in groups (article-groups.ts), each one may lay out its whole group. */
 const LATER_PER_FRAME = 8;
+const GROUPED_PER_FRAME = 2;
 /** A mark taken away goes by now even if its fade never ran (viewer-notes.css). */
 const LEAVE_MS = 400;
 
@@ -227,7 +229,7 @@ export function bandPainter(root: HTMLElement) {
     const view = root.getBoundingClientRect();
     const margin = root.clientHeight;
     for (const block of blocks) {
-      const box = block.getBoundingClientRect();
+      const box = boxNear(block, view.top - margin, view.bottom + margin);
       const inSight = box.bottom >= view.top - margin && box.top <= view.bottom + margin;
       if (inSight || reached.get(block)?.some(band => held.has(band.id))) now.add(block);
       else deferred.add(block);
@@ -317,7 +319,7 @@ export function bandPainter(root: HTMLElement) {
   function paintLater() {
     laterFrame = 0;
     if (!shown) return;
-    const chunk = new Set([...deferred].slice(0, LATER_PER_FRAME));
+    const chunk = new Set([...deferred].slice(0, root.querySelector('.ft-group') ? GROUPED_PER_FRAME : LATER_PER_FRAME));
     draw(chunk, selection ? [selectionBand(selection), ...shown] : shown, selection);
     if (deferred.size) laterFrame = requestAnimationFrame(paintLater);
   }

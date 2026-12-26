@@ -804,9 +804,11 @@ test('a composed version sizes the published paper’s figures as the Original d
     const original = sizes({ ...base, source: 'arxiv', sourceUrl: 'https://arxiv.org/html/2604.00966v1', body: figure(published) });
     assert.deepEqual(original, [{ share: '1', maxWidth: '' }, { share: '0.5', maxWidth: '' }]);
     assert.deepEqual(sizes({ ...base, source: 'editor', sourceUrl: 'papertok-editor://build', body: figure(published), passages: { abstract: [], body: ['b0'] } }), original);
-    const converted = sizes({ ...base, source: 'editor', sourceUrl: 'papertok-editor://build', body: figure(name => `blob:figure-${name}`) });
-    assert.deepEqual(converted.map(frame => frame.share), ['1', '1']);
-    assert.ok(converted.every(frame => frame.maxWidth.includes('px')), 'a build’s own figure keeps its size in pixels');
+    for (const src of [(name: string) => `blob:figure-${name}`, (name: string) => `tauri://localhost/reader-assets/token/build/${name}`]) {
+      const converted = sizes({ ...base, source: 'editor', sourceUrl: 'papertok-editor://build', body: figure(src) });
+      assert.deepEqual(converted.map(frame => frame.share), ['1', '1']);
+      assert.ok(converted.every(frame => frame.maxWidth.includes('px')), 'a build’s own figure keeps its size in pixels');
+    }
   } finally { cleanup(); await close(); }
 });
 

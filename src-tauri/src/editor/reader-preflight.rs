@@ -1,5 +1,6 @@
 //! Whether a paper's unmodified LaTeX source can become Reader text, found before the
-//! reader is asked to add a version. Runs on a copy and remembers only the verdict, in memory.
+//! reader is asked to add a version. Reads a copy of the source without running TeX, so it says
+//! nothing of whether the paper's PDF builds, and remembers only the verdict, in memory.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -133,19 +134,11 @@ pub(super) fn spawn(app: AppHandle, lease: Session, paper_key: String) {
         .name("reader-preflight".into())
         .spawn(move || {
             let _running = running;
-            // A known verdict needs neither the compiler's turn nor a copy of the source.
+            // A known verdict needs no copy of the source.
             if !matches!(current(&app, &lease, &paper_key), Ok(Some(_))) {
                 let _ = check(&app, &lease, &paper_key);
             }
         });
-}
-
-/// The PDF build of a copy of `staged`, which stays as captured for the conversion.
-/// A build that hits its limit is an error, not a verdict on the paper.
-fn build(staged: &source::Staging, document: &str) -> Result<Build> {
-    let compiler = source::Staging::new(staged.path().parent().ok_or("Missing account folder")?)?;
-    source::copy_folder(staged.path(), compiler.path())?;
-    compile::build(compiler.path(), document, &|| false)
 }
 
 /// `check` without the app. `root` resolves the project folder under the operations lock.
@@ -155,9 +148,6 @@ fn check_project(
     root: impl FnOnce() -> Result<PathBuf>,
 ) -> Result<Preflight> {
     lease.check()?;
-    let _compile = COMPILES.lock().map_err(|_| {
-        "A prior build stopped unexpectedly. Restart PaperTok before compiling again."
-    })?;
     let (document, staged, revision) = {
         let _guard = lease.lock()?;
         let root = root()?;
@@ -176,26 +166,18 @@ fn check_project(
         }
         Err(reader_annotations::Refusal::Other(message)) => return Err(message),
         Ok(()) => {
-            let pdf = build(&staged, &document)?;
-            if !pdf.success {
-                Preflight::refused(
-                    revision,
-                    "paper_does_not_build",
-                    compile::tex_error(&pdf.log),
-                )
-            } else {
-                match reader_document::convert_detailed(staged.path(), &document, &|| false) {
-                    Ok(_) => Preflight {
-                        source_revision: revision,
-                        convertible: true,
-                        detail: None,
-                        reason: None,
-                    },
-                    Err(failure) if failure.template => {
-                        Preflight::refused(revision, "template_unsupported", failure.detail)
-                    }
-                    Err(failure) => return Err(failure.message),
+            let drawings = &reader_latex::NoDrawings;
+            match reader_latex::convert(staged.path(), &document, drawings, &|| false) {
+                Ok(_) => Preflight {
+                    source_revision: revision,
+                    convertible: true,
+                    detail: None,
+                    reason: None,
+                },
+                Err(failure) if failure.template => {
+                    Preflight::refused(revision, "template_unsupported", Some(failure.message))
                 }
+                Err(failure) => return Err(failure.message),
             }
         }
     };
@@ -214,8 +196,8 @@ fn check_project(
 mod tests {
     use super::*;
 
-    fn fixture(body: &str) -> source::Staging {
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+    fn fixture(body: &str) -> session_tests::Project {
+        let project = session_tests::Project::new();
         fs::write(
             project.path().join("main.tex"),
             format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\n\\end{{document}}\n"),
@@ -264,6 +246,11 @@ mod tests {
             before,
             "a preflight writes nothing in the project"
         );
+        let left = fs::read_dir(root.parent().unwrap()).unwrap().count();
+        assert_eq!(
+            left, 1,
+            "a preflight leaves only the project in the account"
+        );
         assert!(known(&lease.uid, "paper-known", &revision(root))
             .is_some_and(|known| known.convertible));
         let source = fs::read_to_string(root.join("main.tex")).unwrap();
@@ -305,11 +292,9 @@ mod tests {
     }
 
     #[test]
-    fn a_template_that_cannot_convert_is_not_convertible() {
+    fn a_source_without_a_body_is_not_convertible() {
         let (_account, lease) = account();
-        // Only TeX4ht defines \HCode, so this compiles to PDF and stops the conversion.
-        let project =
-            fixture("\\ifdefined\\HCode\\errmessage{refuses conversion}\\fi A paragraph.");
+        let project = fixture("\\title{A paper with nothing but its title}\\maketitle");
         let root = project.path();
         let before = tree(root);
         let checked = check_project(&lease, "paper-template", || Ok(root.to_path_buf())).unwrap();
@@ -319,7 +304,7 @@ mod tests {
             checked
                 .detail
                 .as_deref()
-                .is_some_and(|detail| detail.contains("refuses conversion")),
+                .is_some_and(|detail| detail.contains("no text the Reader can show")),
             "{:?}",
             checked.detail
         );
@@ -334,29 +319,18 @@ mod tests {
     }
 
     #[test]
-    fn a_paper_that_does_not_build_is_not_convertible() {
+    fn what_only_tex_can_refuse_is_convertible() {
         let (_account, lease) = account();
-        let project = fixture("\\undefinedcommandxyz A paragraph.");
-        let root = project.path();
-        let before = tree(root);
-        let checked = check_project(&lease, "paper-no-build", || Ok(root.to_path_buf())).unwrap();
-        assert!(!checked.convertible);
-        assert_eq!(checked.reason, Some("paper_does_not_build"));
-        assert!(
-            checked
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("undefinedcommandxyz")),
-            "{:?}",
-            checked.detail
-        );
-        assert_eq!(
-            tree(root),
-            before,
-            "a preflight writes nothing in the project"
-        );
-        assert!(known(&lease.uid, "paper-no-build", &revision(root))
-            .is_some_and(|known| known.reason == Some("paper_does_not_build")));
+        for body in [
+            "\\undefinedcommandxyz A paragraph.",
+            "Evidence \\cite{reference}.\n\\bibliographystyle{plain}\n\\bibliography{references}",
+        ] {
+            let project = fixture(body);
+            let root = project.path();
+            let checked = check_project(&lease, "paper-tex", || Ok(root.to_path_buf())).unwrap();
+            assert_eq!(checked.reason, None, "{:?}", checked.detail);
+            assert!(checked.convertible, "{body}");
+        }
         set_account(None).unwrap();
     }
 
@@ -400,17 +374,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_bibliography_is_not_a_template_failure() {
+    fn a_conversion_that_reaches_its_limit_is_no_verdict() {
         let (_account, lease) = account();
-        let project = fixture(
-            "Evidence \\cite{reference}.\n\\bibliographystyle{plain}\n\\bibliography{references}",
-        );
+        let project = fixture(&reader_conversions::growing_text());
         let root = project.path();
-        let error = check_project(&lease, "paper-bibliography", || Ok(root.to_path_buf()))
+        let error = check_project(&lease, "paper-limit", || Ok(root.to_path_buf()))
             .err()
             .unwrap();
-        assert!(error.contains("bibliography"), "{error}");
-        assert!(known(&lease.uid, "paper-bibliography", &revision(root)).is_none());
+        assert_eq!(error, reader_document::LIMIT);
+        assert!(known(&lease.uid, "paper-limit", &revision(root)).is_none());
         set_account(None).unwrap();
     }
 

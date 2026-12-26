@@ -184,6 +184,62 @@ test('parseReaderBuild hydrates persisted PDF figure data URLs on Reader-native 
   for (const url of urls) URL.revokeObjectURL(url);
 });
 
+test('a build converted to Reader text reads directly, with its figures served from disk', t => {
+  const created = t.mock.method(URL, 'createObjectURL', () => 'blob:unexpected');
+  const assetBase = `/reader-assets/${'0'.repeat(32)}/${BUILD}/`;
+  const raster = 'c'.repeat(64);
+  const vector = 'd'.repeat(64);
+  const body = (images: { src: string; width?: number; height?: number; mimeType?: string }[]) => [
+    { t: 'heading', level: 2, id: 'sec:results', label: '1', children: [{ t: 'text', text: 'Results' }] },
+    { t: 'p', children: [
+      { t: 'highlight', token: 'e'.repeat(64), color: 'teal', children: [{ t: 'text', text: 'The loss falls as ' }] },
+      { t: 'math', mathml: '', tex: 'n^{-1}' },
+    ] },
+    { t: 'equation', id: 'eq:loss', label: '(1)', tex: '\\Loss = n^{-1}' },
+    { t: 'figure', id: 'fig:loss', label: 'Figure 1', caption: [{ t: 'text', text: 'Both runs.' }], images },
+    { t: 'table', id: 'tab:runs', label: 'Table 1', caption: [], rows: [
+      [{ header: true, colSpan: 2, rowSpan: 1, content: [{ t: 'text', text: 'Run' }] }],
+      [{ header: false, colSpan: 1, rowSpan: 1, content: [{ t: 'text', text: 'A' }] }, { header: false, colSpan: 1, rowSpan: 1, content: [{ t: 'math', mathml: '', tex: '0.1' }] }],
+    ] },
+  ];
+  const fullText = {
+    title: { t: 'heading', level: 1, children: [{ t: 'text', text: 'A small model' }] },
+    abstract: [{ t: 'p', children: [{ t: 'text', text: 'We test it.' }] }],
+    body: body([
+      { src: `papertok-asset:${raster}.png`, width: 640, height: 480 },
+      { src: `papertok-asset:${vector}.pdf`, mimeType: 'application/pdf' },
+    ]),
+    mathMacros: { '\\Loss': '\\mathcal{L}' }, references: [], notes: [], conversionErrors: 0,
+    readingIssues: [{ kind: 'figure', target: 'fig:drawing', label: 'Figure 2' }],
+  };
+  const urls: string[] = [];
+  const doc = parseReaderBuild({ ...meta, fullText, assetBase }, urls);
+  assert.equal(doc.sourceUrl, `papertok-editor://${BUILD}`);
+  assert.deepEqual(doc.body, body([
+    { src: `tauri://localhost${assetBase}${raster}.png`, width: 640, height: 480 },
+    { src: `tauri://localhost${assetBase}${vector}.pdf`, mimeType: 'application/pdf' },
+  ]));
+  assert.deepEqual(doc.mathMacros, fullText.mathMacros);
+  assert.deepEqual(doc.readingIssues, fullText.readingIssues);
+  assert.equal(doc.passages, undefined);
+  assert.deepEqual(urls, [], 'the caller has no object URL to release');
+  assert.equal(created.mock.callCount(), 0);
+
+  // A manual build of My version shows the title its source has.
+  const mine = parseReaderBuild({ ...meta, source: 'reader', rootFile: 'my-version.tex', fullText, assetBase }, []);
+  assert.equal(mine.passages?.title, true);
+  assert.equal(plainText(mine.title?.children ?? []), 'A small model');
+
+  for (const [reason, unreadable] of Object.entries({
+    'an empty body': { ...fullText, body: [] },
+    'no document': null,
+    'a figure outside the build': { ...fullText, body: [{ t: 'figure', images: [{ src: 'tauri://localhost/index.html' }], caption: [] }] },
+  })) {
+    assert.throws(() => parseReaderBuild({ ...meta, fullText: unreadable, assetBase }, []),
+      error => error instanceof Error && !(error instanceof UncomposedBuildError) && error.message.startsWith('The converted document could not be read.'), reason);
+  }
+});
+
 test('manual builds of My version display the edited title while original builds keep the published title', () => {
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   const html = '<html xmlns="http://www.w3.org/1999/xhtml"><body><div class="maketitle"><h2 class="titleHead">Edited heading</h2></div><p>Body</p></body></html>';

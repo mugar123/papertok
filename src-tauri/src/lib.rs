@@ -61,9 +61,11 @@ impl Desktop {
         };
         lattice_core::app_identity::init(identifier, preview);
         lattice_core::http::install_tls_provider();
+        let data_dir = PathBuf::from(data_dir);
+        editor::reader_assets::start(&data_dir);
         Self {
             app: AppHandle {
-                data_dir: data_dir.into(),
+                data_dir,
                 events: Arc::new(send),
             },
         }

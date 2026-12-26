@@ -703,6 +703,48 @@ test('Undo that takes out text just after a figure without a caption marks the g
   stop();
 });
 
+test('Undo marks the gap where text was taken out between two groups of blocks, or inside one', t => {
+  const { root } = article(t);
+  /** Draws `items` in groups of `size` blocks, as a long text is (article-groups.ts). */
+  const grouped = (size: number, items: Drawn[]) => {
+    draw(root, items);
+    const blocks = [...root.children] as HTMLElement[];
+    root.replaceChildren();
+    for (let start = 0; start < blocks.length; start += size) {
+      const group = document.createElement('div');
+      group.className = 'ft-group';
+      group.append(...blocks.slice(start, start + size));
+      const edge = blocks[Math.min(start + size, blocks.length) - 1].getBoundingClientRect().bottom;
+      const top = blocks[start].getBoundingClientRect().top;
+      group.getBoundingClientRect = () => rect({ top, height: edge - top });
+      root.append(group);
+    }
+  };
+  for (const size of [1, 2, 4]) {
+    grouped(size, [
+      { image: { top: 100, height: 70 } },
+      { text: 'The setup is described first.', box: { top: 190, height: 70 } },
+      { text: 'An added explanation of the setup.', box: { top: 280, height: 90 } },
+      { equation: 'E = mc²', box: { top: 390, height: 60 } },
+      { text: 'The results follow.', box: { top: 470, height: 70 } },
+    ]);
+    const before = captureReaderDocument(root);
+    grouped(size, [
+      { image: { top: 100, height: 70 } },
+      { text: 'The setup is described first.', box: { top: 190, height: 70 } },
+      { equation: 'E = mc²', box: { top: 280, height: 60 } },
+      { text: 'The results follow.', box: { top: 360, height: 70 } },
+    ]);
+    const stop = replaceReaderDocument(root, before, { transition: 'revert' });
+    const hosts = root.querySelectorAll<HTMLElement>('[data-seam]');
+    assert.equal(hosts.length, 1, `groups of ${size}`);
+    assert.equal(hosts[0].textContent, 'The setup is described first.');
+    const seam = seamAt(hosts[0]);
+    assert.ok(seam >= 260 && seam + 2 <= 280, `groups of ${size}: the rule (${seam}–${seam + 2}px) lies between the paragraph (ends at 260px) and the equation (starts at 280px)`);
+    stop();
+  }
+});
+
 test('beside an equation drawn without its source, which clips, the seam stays in the gap and is drawn by the paragraph', t => {
   const { root } = article(t);
   draw(root, [

@@ -7,6 +7,7 @@ import type { HighlightColor } from '../services/user-highlight-service.ts';
 import { linkedDoi, safeCatalogUrl, safeExternalUrl } from './external-url.ts';
 import { FORMULA_GAP } from './figure-pdf-page.ts';
 import { normalizeArxivId } from './public-navigation.ts';
+import { READER_ASSETS_URL } from './reader-assets.ts';
 
 export type Inline =
   | { t: 'text'; text: string }
@@ -1117,8 +1118,8 @@ export function parseArxivHtml(html: string, url: string, parse = (source: strin
   });
 }
 
-/** A file decoded from a native build, served from memory; no published paper's image is one. */
-export const isBuildAsset = (src: string) => src.startsWith('blob:');
+/** A file of a native build, decoded into memory or served by the desktop app; no published paper's image is one. */
+export const isBuildAsset = (src: string) => src.startsWith('blob:') || src.startsWith(READER_ASSETS_URL);
 
 /** TeX4ht XHTML from one native build; assets are looked up only in that build's manifest. */
 export function parseEditorHtml(

@@ -60,15 +60,47 @@ pub(crate) struct ReaderDocument {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ReaderText {
-    Converted(reader_document::Document),
-    Passages { passages: reader_passages::Passages },
-    Native { native: serde_json::Value },
+    #[serde(rename_all = "camelCase")]
+    Structured {
+        full_text: serde_json::Value,
+        /// Where the page loads the figures from. Empty until `ReaderDocument::serve`.
+        asset_base: String,
+        #[serde(skip)]
+        assets: Vec<reader_document::StructuredAsset>,
+        /// The build's own figure files.
+        #[serde(skip)]
+        folder: PathBuf,
+    },
+    Legacy(reader_document::LegacyDocument),
+    Passages {
+        passages: reader_passages::Passages,
+    },
+    Native {
+        native: serde_json::Value,
+    },
+}
+impl ReaderDocument {
+    /// The document as the page receives it, with its figures where the page can load them.
+    pub(super) fn serve(mut self, data_dir: &Path) -> Result<Self> {
+        if let ReaderText::Structured {
+            asset_base,
+            assets,
+            folder,
+            ..
+        } = &mut self.text
+        {
+            *asset_base = reader_assets::serve(data_dir, &self.metadata.build_id, assets, folder)?;
+        }
+        Ok(self)
+    }
 }
 /// The Reader text a new build is saved with.
 pub(super) enum Text {
-    Converted(std::result::Result<reader_document::Document, reader_document::ConversionFailure>),
+    Converted(
+        std::result::Result<reader_conversions::Conversion, reader_document::ConversionFailure>,
+    ),
     Passages(reader_passages::Passages),
-    Version(reader_document::Document, PathBuf),
+    Version(reader_conversions::Conversion, PathBuf),
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,7 +303,7 @@ struct StoredNative {
     source_revision: String,
     document: serde_json::Value,
 }
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 64
         && id
             .bytes()
@@ -335,6 +367,10 @@ pub(super) fn source_digest(document: &str, mut sources: Vec<(String, [u8; 32])>
 }
 pub(super) fn directory(root: &Path) -> PathBuf {
     root.join(".research/papertok-reader")
+}
+/// The figure files of the build `id`, beside its document.
+fn assets_folder(root: &Path, id: &str) -> PathBuf {
+    directory(root).join(format!("{id}.assets"))
 }
 fn record(root: &Path, name: &str) -> Result<Option<StoredBuild>> {
     let path = directory(root).join(name);
@@ -562,7 +598,15 @@ fn reader_text(root: &Path, stored: &StoredBuild) -> Result<Option<ReaderText>> 
     if pdf_only(stored) {
         return Ok(None);
     }
-    document_bytes(root, stored).map(|document| Some(ReaderText::Converted(document)))
+    Ok(Some(match stored_document(root, stored)? {
+        reader_document::Document::Structured(document) => ReaderText::Structured {
+            full_text: document.full_text,
+            asset_base: String::new(),
+            assets: document.assets,
+            folder: assets_folder(root, &stored.build_id),
+        },
+        reader_document::Document::Legacy(document) => ReaderText::Legacy(document),
+    }))
 }
 fn stored_native(root: &Path, stored: &StoredBuild) -> Result<Option<serde_json::Value>> {
     let Some(expected) = stored.native_sha256.as_deref() else {
@@ -631,7 +675,7 @@ pub(super) fn passages(
     let stored = current_record(root, build_id)?.ok_or(BUILD_MISSING)?;
     Ok(stored_passages(root, &stored))
 }
-fn document_bytes(root: &Path, stored: &StoredBuild) -> Result<reader_document::Document> {
+fn stored_document(root: &Path, stored: &StoredBuild) -> Result<reader_document::Document> {
     let expected = stored.document_sha256.as_deref().ok_or_else(|| {
         stored
             .reader_error
@@ -654,7 +698,13 @@ fn document_bytes(root: &Path, stored: &StoredBuild) -> Result<reader_document::
             "The saved reader document belongs to another build. Build the source again.".into(),
         );
     }
-    reader_document::validate(&saved.document)?;
+    match &saved.document {
+        reader_document::Document::Structured(document) => {
+            document.validate()?;
+            document.check_files(&assets_folder(root, &stored.build_id))?;
+        }
+        reader_document::Document::Legacy(document) => reader_document::validate_legacy(document)?,
+    }
     Ok(saved.document)
 }
 pub(super) fn document(root: &Path, requested: Option<&str>) -> Result<Option<ReaderDocument>> {
@@ -882,6 +932,7 @@ fn prune(root: &Path) -> Result<()> {
         }
         keep.push(format!("{id}.pdf"));
         keep.push(format!("{id}.document.json"));
+        keep.push(format!("{id}.assets"));
         keep.push(format!("{id}.passages.json"));
         keep.push(format!("{id}.native.json"));
         keep.push(format!("{id}.source"));
@@ -890,7 +941,8 @@ fn prune(root: &Path) -> Result<()> {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if !keep.contains(&name)
-            && name.strip_suffix(".source").is_some_and(valid_id)
+            && (name.strip_suffix(".source").is_some_and(valid_id)
+                || name.strip_suffix(".assets").is_some_and(valid_id))
             && entry.file_type().map_err(|e| e.to_string())?.is_dir()
         {
             fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
@@ -1013,29 +1065,38 @@ pub(super) fn persist(
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let build_id = digest(&random);
-    let save_document = |document: reader_document::Document| -> Result<String> {
-        reader_document::validate(&document)?;
-        let saved = StoredDocument {
-            build_id: build_id.clone(),
-            source_revision: revision.into(),
-            document,
-        };
-        let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > reader_document::DOCUMENT_LIMIT {
-            return Err("The reader document exceeds 64 MB.".into());
+    let save_document = |conversion: reader_conversions::Conversion| -> Result<String> {
+        conversion.document.validate()?;
+        let unsaved =
+            |error| format!("Reader text could not be saved. Rebuild the source: {error}");
+        let saved = save_assets(root, &build_id, &conversion)
+            .map_err(unsaved)
+            .and_then(|()| {
+                let saved = StoredDocument {
+                    build_id: build_id.clone(),
+                    source_revision: revision.into(),
+                    document: reader_document::Document::Structured(conversion.document),
+                };
+                let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+                if bytes.len() as u64 > reader_document::DOCUMENT_LIMIT {
+                    return Err("The reader document exceeds 64 MB.".into());
+                }
+                publish_bytes(root, &format!("{build_id}.document.json"), &bytes)
+                    .map_err(unsaved)?;
+                Ok(digest(&bytes))
+            });
+        if saved.is_err() {
+            let _ = fs::remove_dir_all(assets_folder(root, &build_id));
         }
-        publish_bytes(root, &format!("{build_id}.document.json"), &bytes).map_err(|error| {
-            format!("Reader text could not be saved. Rebuild the source: {error}")
-        })?;
-        Ok(digest(&bytes))
+        saved
     };
     let (document_sha256, passages_sha256, reader_error, reader_error_template) = match text {
         Text::Passages(passages) => {
             let hash = save_passages(root, &build_id, revision, passages)?;
             (None, Some(hash), None, false)
         }
-        Text::Version(document, dir) => {
-            let hash = save_document(document)?;
+        Text::Version(conversion, dir) => {
+            let hash = save_document(conversion)?;
             reader_source::retain(root, &build_id, &dir, revision)?;
             (Some(hash), None, None, false)
         }
@@ -1092,6 +1153,7 @@ pub(super) fn persist(
     if let Err(error) = publish(root, target, &stored) {
         let _ = fs::remove_file(&pdf);
         let _ = fs::remove_file(directory.join(format!("{}.document.json", stored.build_id)));
+        let _ = fs::remove_dir_all(assets_folder(root, &stored.build_id));
         let _ = fs::remove_file(directory.join(format!("{}.passages.json", stored.build_id)));
         return Err(error);
     }
@@ -1217,6 +1279,22 @@ pub(super) fn attach(
     Ok((document.metadata, true))
 }
 
+/// Writes the figure files a build's document lists, before the document that names them.
+fn save_assets(root: &Path, id: &str, conversion: &reader_conversions::Conversion) -> Result<()> {
+    if conversion.document.assets.is_empty() {
+        return Ok(());
+    }
+    let folder = assets_folder(root, id);
+    files::private_dir(&folder)?;
+    for asset in &conversion.document.assets {
+        reader_assets::share(
+            &conversion.assets.join(&asset.name),
+            &folder.join(&asset.name),
+        )?;
+    }
+    conversion.document.check_files(&folder)
+}
+
 /// Writes the base before the record that names it, and the base only once per content.
 /// Returns the record's hash.
 fn save_passages(
@@ -1250,32 +1328,218 @@ fn save_passages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn rich_text(
-    ) -> std::result::Result<reader_document::Document, reader_document::ConversionFailure> {
-        Ok(reader_document::Document {
-            html: "<html><body><p>Saved text.</p></body></html>".into(),
-            assets: vec![],
-        })
+    type Converted =
+        std::result::Result<reader_conversions::Conversion, reader_document::ConversionFailure>;
+    fn rich_text() -> Converted {
+        Ok(reader_conversions::Conversion::paragraph("Saved text."))
     }
-    /// The template's refusal, as TeX4ht's pass reports it.
-    fn refused(
-        message: &str,
-    ) -> std::result::Result<reader_document::Document, reader_document::ConversionFailure> {
+    /// The refusal of a source without a readable body.
+    fn refused(message: &str) -> Converted {
         Err(reader_document::ConversionFailure {
             message: message.into(),
             template: true,
-            detail: None,
         })
     }
-    /// A real conversion that fails for a reason other than the template: stopped at once, it
-    /// is cancelled, or reports TeX4ht as not installed on a Mac without it.
+    /// A real conversion that fails for a reason other than the template: it is cancelled.
     fn not_converted(root: &Path) -> reader_document::ConversionFailure {
-        let failure = reader_document::convert_detailed(root, "main.tex", &|| true)
-            .err()
-            .unwrap();
+        let account = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let revision = source_revision(root, "main.tex").unwrap();
+        let failure =
+            reader_conversions::convert(account.path(), root, "main.tex", &revision, &|| true)
+                .err()
+                .unwrap();
         assert!(!failure.template, "{}", failure.message);
         failure
     }
+    /// Puts `html` in place of the text of a saved build, as earlier versions stored it.
+    fn store_legacy(root: &Path, id: &str, html: &str) {
+        let mut stored = load(root, Some(id)).unwrap();
+        let document = serde_json::json!({"html": html, "assets": [
+            {"path": "plot.pdf", "mimeType": "application/pdf", "base64": STANDARD.encode(FIGURE)}
+        ]});
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "buildId": id, "sourceRevision": stored.source_revision, "document": document,
+        }))
+        .unwrap();
+        fs::write(directory(root).join(format!("{id}.document.json")), &bytes).unwrap();
+        stored.document_sha256 = Some(digest(&bytes));
+        for name in ["latest.json", "selected.json"] {
+            if super::record(root, name)
+                .unwrap()
+                .is_some_and(|build| build.build_id == id)
+            {
+                publish(root, name, &stored).unwrap();
+            }
+        }
+    }
+    const FIGURE: &[u8] = b"%PDF-1.7\na figure";
+    /// Saves a build whose text has `figure`, which `folder` keeps as a conversion would.
+    fn build_with_figure(root: &Path, folder: &Path, figure: &[u8]) -> ReaderBuild {
+        let revision = source_revision(root, "main.tex").unwrap();
+        let conversion =
+            reader_conversions::Conversion::paragraph("Saved text.").with_figure(folder, figure);
+        persist(
+            root,
+            "main.tex",
+            &revision,
+            "import",
+            None,
+            &build(b"%PDF-1.7\nwith a figure"),
+            Text::Converted(Ok(conversion)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_structured_build_keeps_its_figures_as_files_and_serves_them() {
+        let project = project();
+        let root = project.path();
+        let data = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let saved = build_with_figure(root, data.path(), FIGURE);
+        assert!(saved.text_available, "{:?}", saved.reader_error);
+        let id = &saved.build_id;
+        let name = format!("{}.pdf", digest(FIGURE));
+        let stored = assets_folder(root, id).join(&name);
+        assert_eq!(fs::read(&stored).unwrap(), FIGURE);
+        // The build no longer depends on the conversion it came from.
+        fs::remove_file(data.path().join(&name)).unwrap();
+
+        let document = document(root, Some(id)).unwrap().unwrap();
+        let answer = serde_json::to_value(document.serve(data.path()).unwrap()).unwrap();
+        assert_eq!(answer["buildId"], id.as_str());
+        assert_eq!(
+            answer["fullText"]["body"][0]["children"][0]["text"],
+            "Saved text."
+        );
+        for absent in ["assets", "html", "folder", "passages", "native"] {
+            assert!(answer.get(absent).is_none(), "{absent}");
+        }
+        let base = answer["assetBase"].as_str().unwrap();
+        assert!(base.ends_with(&format!("/{id}/")), "{base}");
+        let served = data.path().join(base.trim_matches('/')).join(&name);
+        assert_eq!(fs::read(served).unwrap(), FIGURE);
+    }
+
+    #[test]
+    fn a_missing_or_resized_figure_refuses_the_build() {
+        let folder = source::Staging::new(&std::env::temp_dir()).unwrap();
+        for contents in [None, Some(&FIGURE[..12])] {
+            let project = project();
+            let root = project.path();
+            let saved = build_with_figure(root, folder.path(), FIGURE);
+            let id = Some(saved.build_id.as_str());
+            assert!(document(root, id).unwrap().is_some());
+            let figure =
+                assets_folder(root, &saved.build_id).join(format!("{}.pdf", digest(FIGURE)));
+            fs::remove_file(&figure).unwrap();
+            if let Some(contents) = contents {
+                fs::write(&figure, contents).unwrap();
+            }
+            assert!(document(root, id)
+                .err()
+                .unwrap()
+                .contains("missing or damaged"));
+            assert!(select(root, id).is_err());
+        }
+    }
+
+    #[test]
+    fn figures_stay_exactly_as_long_as_the_document_that_lists_them() {
+        let project = project();
+        let root = project.path();
+        let folder = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let documents = || saved_files(root, ".document.json").len();
+        let figures = || saved_files(root, ".assets");
+        let first = build_with_figure(root, folder.path(), b"%PDF-1.7\nfirst");
+        select(root, Some(&first.build_id)).unwrap();
+        let second = build_with_figure(root, folder.path(), b"%PDF-1.7\nsecond");
+        assert_eq!(figures().len(), 2);
+        let third = build_with_figure(root, folder.path(), b"%PDF-1.7\nthird");
+        assert!(!figures().contains(&format!("{}.assets", second.build_id)));
+        assert!(figures().contains(&format!("{}.assets", first.build_id)));
+        assert_eq!((figures().len(), documents()), (2, 2));
+        select(root, Some(&third.build_id)).unwrap();
+        assert_eq!(figures(), [format!("{}.assets", third.build_id)]);
+        assert_eq!(documents(), 1);
+    }
+
+    #[test]
+    fn a_figure_that_cannot_be_saved_leaves_no_files() {
+        let project = project();
+        let root = project.path();
+        let folder = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let conversion = reader_conversions::Conversion::paragraph("Saved text.")
+            .with_figure(folder.path(), FIGURE);
+        fs::remove_file(folder.path().join(&conversion.document.assets[0].name)).unwrap();
+        let saved = persist(
+            root,
+            "main.tex",
+            &source_revision(root, "main.tex").unwrap(),
+            "import",
+            None,
+            &build(b"%PDF-1.7\nfirst"),
+            Text::Converted(Ok(conversion)),
+        )
+        .unwrap();
+        assert!(!saved.text_available && !saved.pdf_only);
+        assert!(saved
+            .reader_error
+            .unwrap()
+            .contains("Reader text could not be saved"));
+        assert!(saved_files(root, ".assets").is_empty());
+        assert!(saved_files(root, ".document.json").is_empty());
+    }
+
+    #[test]
+    fn a_build_saved_before_structured_text_is_still_read_selected_and_restored() {
+        let project = project();
+        let root = project.path();
+        let revision = source_revision(root, "main.tex").unwrap();
+        let html = "<html><body><p>Earlier text.</p></body></html>";
+        let save = |bytes: &[u8]| {
+            persist(
+                root,
+                "main.tex",
+                &revision,
+                "import",
+                None,
+                &build(bytes),
+                Text::Converted(rich_text()),
+            )
+            .unwrap()
+            .build_id
+        };
+        let legacy = save(b"%PDF-1.7\nearlier");
+        store_legacy(root, &legacy, html);
+        select(root, Some(&legacy)).unwrap();
+        let saved = saved_selection(root).unwrap();
+        let read = || {
+            let data = source::Staging::new(&std::env::temp_dir()).unwrap();
+            let document = document(root, None).unwrap().unwrap();
+            serde_json::to_value(document.serve(data.path()).unwrap()).unwrap()
+        };
+        let answer = read();
+        assert_eq!(answer["html"], html);
+        assert_eq!(answer["assets"][0]["path"], "plot.pdf");
+        for absent in ["fullText", "assetBase"] {
+            assert!(answer.get(absent).is_none(), "{absent}");
+        }
+        // A newer build leaves it where it is while it is selected.
+        save(b"%PDF-1.7\nnewer");
+        assert_eq!(saved_files(root, ".document.json").len(), 2);
+        assert_eq!(read(), answer);
+        original(root).unwrap();
+        assert!(document(root, Some(&legacy)).is_err());
+        // Undo restores the selection from the files it retained.
+        let legacy = save(b"%PDF-1.7\nearlier");
+        store_legacy(root, &legacy, html);
+        select(root, Some(&legacy)).unwrap();
+        let retained = saved_selection(root).unwrap();
+        assert!(restore_selection(root, &saved).is_err());
+        restore_selection(root, &retained).unwrap();
+        assert_eq!(read()["html"], html);
+    }
+
     fn metadata(root: &Path, requested: Option<&str>) -> Result<ReaderBuild> {
         let stored = load(root, requested)?;
         pdf_bytes(root, &stored)?;
@@ -1520,10 +1784,8 @@ mod tests {
         let selected = document(project.path(), None).unwrap().unwrap();
         assert_eq!(selected.metadata.build_id, first.build_id);
         assert!(selected.metadata.stale);
-        let ReaderText::Converted(text) = selected.text else {
-            panic!("the selected build has converted text");
-        };
-        assert_eq!(text.html, "<html><body><p>Saved text.</p></body></html>");
+        let text = serde_json::to_value(selected).unwrap();
+        assert!(text["fullText"].to_string().contains("Saved text."));
     }
     #[test]
     fn rejects_tampered_and_mismatched_documents_and_legacy_selection() {
@@ -1548,7 +1810,7 @@ mod tests {
         let mismatch = StoredDocument {
             build_id: "0".repeat(64),
             source_revision: revision,
-            document: rich_text().ok().unwrap(),
+            document: reader_document::Document::Structured(rich_text().ok().unwrap().document),
         };
         let bytes = serde_json::to_vec(&mismatch).unwrap();
         fs::write(&path, &bytes).unwrap();
@@ -1572,11 +1834,10 @@ mod tests {
 
     #[test]
     fn malformed_conversion_keeps_the_pdf_but_cannot_replace_selected_reader_text() {
-        for html in [
-            "<html><body><p><a></p><p>Scientific note</a></p></body></html>",
-            "<html><body><p title=\"<\">Text</p></body></html>",
-            "<html><body><p>&#x1;</p></body></html>",
-            "<html><body><unknown:p>Text</unknown:p></body></html>",
+        for full_text in [
+            serde_json::json!({}),
+            serde_json::json!({"body": []}),
+            serde_json::json!({"body": "Text."}),
         ] {
             let project = project();
             let revision = source_revision(project.path(), "main.tex").unwrap();
@@ -1591,10 +1852,8 @@ mod tests {
             )
             .unwrap();
             select(project.path(), Some(&first.build_id)).unwrap();
-            let broken = reader_document::Document {
-                html: html.into(),
-                assets: vec![],
-            };
+            let mut broken = rich_text().ok().unwrap();
+            broken.document.full_text = full_text;
             let second = persist(
                 project.path(),
                 "main.tex",
@@ -1609,7 +1868,7 @@ mod tests {
                 .reader_error
                 .as_deref()
                 .unwrap()
-                .contains("invalid markup"));
+                .contains("no body content"));
             assert!(pdf(project.path(), Some(&second.build_id))
                 .unwrap()
                 .is_some());
@@ -1626,7 +1885,7 @@ mod tests {
             assert!(select(project.path(), Some(&second.build_id))
                 .err()
                 .unwrap()
-                .contains("invalid markup"));
+                .contains("no body content"));
             assert_eq!(
                 selected(project.path()).unwrap().unwrap().build_id,
                 first.build_id
@@ -1648,23 +1907,11 @@ mod tests {
             Text::Converted(rich_text()),
         )
         .unwrap();
-        let legacy = StoredDocument {
-            build_id: saved.build_id.clone(),
-            source_revision: revision,
-            document: reader_document::Document {
-                html: "<html><body><p><a></p></a></body></html>".into(),
-                assets: vec![],
-            },
-        };
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        fs::write(
-            directory(project.path()).join(format!("{}.document.json", saved.build_id)),
-            &bytes,
-        )
-        .unwrap();
-        let mut stored = load(project.path(), None).unwrap();
-        stored.document_sha256 = Some(digest(&bytes));
-        publish(project.path(), "latest.json", &stored).unwrap();
+        store_legacy(
+            project.path(),
+            &saved.build_id,
+            "<html><body><p><a></p></a></body></html>",
+        );
         assert!(select(project.path(), None)
             .err()
             .unwrap()
@@ -1940,8 +2187,8 @@ mod tests {
         let read = serde_json::to_value(document(project.path(), None).unwrap().unwrap()).unwrap();
         assert_eq!(read["buildId"], saved.build_id.as_str());
         assert_eq!(read["passages"], sent);
-        assert!(read.get("html").is_none());
-        assert!(read.get("assets").is_none());
+        assert!(read.get("fullText").is_none());
+        assert!(read.get("assetBase").is_none());
         let by_id = serde_json::to_value(
             document(project.path(), Some(&saved.build_id))
                 .unwrap()
@@ -1955,7 +2202,7 @@ mod tests {
             .unwrap();
         assert_eq!(serde_json::to_value(record).unwrap(), sent);
 
-        // A converted build has no passages, and its document keeps today's shape.
+        // A converted build has no passages.
         let revision = source_revision(project.path(), "main.tex").unwrap();
         let converted = persist(
             project.path(),
@@ -1977,7 +2224,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(read["html"], "<html><body><p>Saved text.</p></body></html>");
+        assert!(read["fullText"].to_string().contains("Saved text."));
         assert!(read.get("passages").is_none());
         assert!(passages(project.path(), &"0".repeat(64)).is_err());
     }

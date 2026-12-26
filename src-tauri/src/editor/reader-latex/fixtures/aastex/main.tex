@@ -1,0 +1,58 @@
+% Synthetic fixture: an AASTeX article. Its stars, authors and measurements are invented.
+\documentclass[twocolumn]{aastex631}
+\shorttitle{Invented transits}
+\shortauthors{Example et al.}
+\begin{document}
+
+\title{Two Invented Planets Around a Placeholder Star}
+
+\correspondingauthor{Clara Example}
+\email{clara@example.org}
+
+\author[0000-0000-0000-0000]{Clara Example}
+\affiliation{Observatory of Examples, Sampleton}
+\author{Diego Sample}
+\affiliation{Department of Placeholders, Example University}
+
+\begin{abstract}
+We report two invented planets. The inner one has a radius of $1.2\,R_\oplus$.
+\end{abstract}
+
+\keywords{Exoplanets (498) --- Transits (1711)}
+
+\section{Introduction} \label{sec:intro}
+Transits are common \citep{mayor95}. \citet{charbonneau00} observed one at 3\arcsec.
+See Table~\ref{tab:planets} and \S\ref{sec:data}.
+
+\section{Data} \label{sec:data}
+\subsection{Photometry}
+The light curve was cleaned.\footnote{The cleaning code is invented.}
+
+\begin{deluxetable*}{lcc}
+\tablecaption{Planet parameters \label{tab:planets}}
+\tablewidth{0pt}
+\tablehead{
+\colhead{Planet} & \colhead{Period} & \colhead{Radius} \\
+\colhead{} & \colhead{(days)} & \colhead{($R_\oplus$)}
+}
+\startdata
+b & 3.1 & 1.2 \\
+c & 9.7 & 2.4\tablenotemark{a} \\
+\enddata
+\tablenotetext{a}{From a single transit.}
+\tablecomments{All values are invented.}
+\end{deluxetable*}
+
+\begin{figure}
+\plotone{lightcurve.png}
+\caption{The light curve of the star. \label{fig:lc}}
+\end{figure}
+
+\acknowledgments
+We thank the invented observers.
+
+\software{Astropy \citep{astropy13}}
+
+\bibliography{refs}{}
+\bibliographystyle{aasjournal}
+\end{document}

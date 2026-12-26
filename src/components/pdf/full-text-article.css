@@ -91,12 +91,18 @@
 }
 .ft-list { padding-left: var(--space-6); }
 
+/* The desktop app skips the body's blocks in groups (article-groups.ts), each with its own estimated
+   height, and the few left out of one on their own, as the web does all of them. A desktop figure is
+   never skipped alone: a jump to it must read its real height, and its picture already waits until it
+   is near. What is no longer skipped by itself keeps the containment its margins were set with. */
 @supports (overflow-anchor: auto) and (not (font: -apple-system-body)) {
-  .ft-article :is(.ft-p, .ft-list, .ft-equation, .ft-figure, .ft-notes li, .ft-references li) {
+  .ft-article :is(.ft-p, .ft-list, .ft-equation, .ft-figure, .ft-notes li, .ft-references li):not(.ft-group *) {
     content-visibility: auto;
     contain-intrinsic-size: auto 160px;
     overflow-clip-margin: var(--space-2);
   }
+  .ft-group { content-visibility: auto; overflow-clip-margin: var(--space-2); }
+  .ft-group > *, :root[data-platform] .ft-article .ft-figure { content-visibility: visible; contain: content; overflow-clip-margin: var(--space-2); }
 }
 
 .ft-article a { color: var(--text-primary); text-decoration-color: var(--border-strong); text-underline-offset: 2px; }

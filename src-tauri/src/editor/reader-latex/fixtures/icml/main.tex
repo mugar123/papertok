@@ -1,0 +1,59 @@
+% Synthetic fixture: an ICML-style article. Its authors and claims are invented.
+\documentclass{article}
+\usepackage{icml2024}
+\usepackage{amsthm}
+\usepackage{listings}
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+
+\icmltitlerunning{Invented Bounds}
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{Invented Bounds for Sample Policies}
+
+\begin{icmlauthorlist}
+\icmlauthor{Gema Example}{ex}
+\icmlauthor{Hugo Sample}{ex,sa}
+\end{icmlauthorlist}
+
+\icmlaffiliation{ex}{Example University, Sampleton}
+\icmlaffiliation{sa}{Sample Institute}
+\icmlcorrespondingauthor{Gema Example}{gema@example.org}
+\icmlkeywords{Machine Learning, ICML}
+\vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+We bound the regret of an invented policy.
+\end{abstract}
+
+\section{Setting}
+Regret grows \citep{lai85}, as \citet{auer02} proved.
+
+\section{Bounds}
+\begin{theorem}[Regret]
+\label{thm:regret}
+The regret is at most $\sqrt{T}$.
+\end{theorem}
+\begin{lemma}\label{lem:step}
+Each step loses at most one unit.
+\end{lemma}
+\begin{proof}
+Combine Theorem~\ref{thm:regret} with Lemma~\ref{lem:step}:
+\[ \sum_{t=1}^{T} 1 = T . \]
+\end{proof}
+
+The policy fits in two lines:
+\begin{lstlisting}[language=Python, caption={The policy.}]
+def act(x):
+    return max(x)  # greedy
+\end{lstlisting}
+
+\bibliography{refs}
+\bibliographystyle{icml2024}
+\end{document}

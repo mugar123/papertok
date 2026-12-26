@@ -9,6 +9,7 @@ import { channels } from './electron/channels.ts';
 import { desktop } from './electron/native.ts';
 import { prepareLegacyStorage } from './electron/legacy-storage.ts';
 import { setWindowTheme } from './electron/window-theme.ts';
+import { READER_ASSETS_FOLDER } from '../src/utils/reader-assets.ts';
 
 declare const __PAPERTOK_CSP__: string;
 const mac = process.platform === 'darwin';
@@ -33,9 +34,21 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true },
 }]);
 
+// The figures of a converted paper. Rust writes them here as each build is read. The files come
+// from the paper's source, so one opened as a document can load nothing and run nothing.
+const readerAssets = (headers: Record<string, string> = {}): Electron.ProtocolRoute => ({
+  match: { host: 'localhost', path: `/${READER_ASSETS_FOLDER}/` },
+  source: {
+    type: 'directory',
+    root: join(app.getPath('userData'), READER_ASSETS_FOLDER),
+    index: '',
+    headers: { 'Content-Security-Policy': "default-src 'none'; sandbox", 'X-Content-Type-Options': 'nosniff', ...headers },
+  },
+});
+
 function serveBundle() {
   protocol.registerSource('tauri', {
-    routes: [{
+    routes: [readerAssets(), {
       match: { host: 'localhost' },
       source: {
         type: 'directory',
@@ -112,7 +125,9 @@ async function startApp() {
     const ready = await prepareLegacyStorage(app.getPath('home'), chromium, copyPreviousSettings, importDecision);
     if (!ready) return app.quit();
   }
-  if (!development) serveBundle();
+  // The development page has Vite's origin, so reading a figure's bytes needs CORS.
+  if (development) protocol.registerSource('tauri', { routes: [readerAssets({ 'Access-Control-Allow-Origin': developmentOrigin })] });
+  else serveBundle();
   const interval = mac && systemPreferences.getUserDefault('com.apple.mouse.doubleClickThreshold', 'double');
   const args = interval ? ['--double-click-ms=' + Math.ceil(interval * 1000)] : [];
   const window = new BrowserWindow({

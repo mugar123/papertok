@@ -83,12 +83,18 @@ export function parseReaderBuild(answer: EditorReaderDocument, urls: string[]) {
     if (!doc?.body.length) throw new UncomposedBuildError(UNREADABLE);
     return doc;
   }
-  const assets = new Map(answer.assets.map(asset => {
-    const src = URL.createObjectURL(base64Blob(asset.base64, asset.mimeType));
-    urls.push(src);
-    return [asset.path, { src, mimeType: asset.mimeType }] as const;
-  }));
-  const doc = parseEditorHtml(answer.html, `papertok-editor://${answer.buildId}`, assets);
+  let doc: FullText | null;
+  if ('fullText' in answer) {
+    // The desktop app serves these figures from disk, so there is nothing for the caller to release.
+    doc = parseNativeFullText(answer.fullText, answer.buildId, answer.assetBase);
+  } else {
+    const assets = new Map(answer.assets.map(asset => {
+      const src = URL.createObjectURL(base64Blob(asset.base64, asset.mimeType));
+      urls.push(src);
+      return [asset.path, { src, mimeType: asset.mimeType }] as const;
+    }));
+    doc = parseEditorHtml(answer.html, `papertok-editor://${answer.buildId}`, assets);
+  }
   if (!doc || !doc.body.length) throw new Error(UNREADABLE);
   if (answer.source === 'reader' && doc.title?.children.length) {
     doc.passages = { abstract: [], body: [], title: true };

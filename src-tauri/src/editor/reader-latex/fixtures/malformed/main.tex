@@ -1,0 +1,36 @@
+% Synthetic fixture: the mistakes a hand-edited source can hold. Its content is invented.
+\documentclass{article}
+\makeatletter
+\newcommand{\@private}[1]{<#1>}
+\def\@broken#1.#2\end{x}
+\makeatother
+\begin{document}
+\title{Mistakes \emph{unclosed
+\maketitle
+\section{First}
+A stray closing brace } and a stray \end{itemize} here.
+\iffalse This text is disabled. \iftrue Nested. \fi \fi
+\begin{itemize}
+\item One
+\begin{quote}
+Quoted without an end.
+\section{Second}
+Price is 5$ and the formula $x^2 never closes.
+
+A new paragraph with \unknowncommand{kept text} and \textbf{bold.
+
+\begin{equation}
+E = mc^2
+
+\begin{unknownenvironment}
+Text in an unknown environment.
+\end{unknownenvironment}
+\begin{tabular}{ll}
+a & b \\
+\multicolumn{9999999999}{c}{wide} \\
+\begin{figure}
+\includegraphics{gone}
+\caption{Lost
+text after the picture
+\verb|unclosed
+\end{document}

@@ -1,0 +1,86 @@
+% Generated from the saved PaperTok Reader version.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,graphicx,longtable}
+\usepackage{multirow}
+\usepackage[hidelinks,bookmarks=false]{hyperref}
+\newcommand{\ReaderPDF}[2][]{%
+  \ifdefined\pdfximage
+    \ifnum\pdfoutput>0
+      \pdfximage{#2}%
+      \ifnum\pdflastximagepages=1
+        \includegraphics[#1]{#2}%
+      \else
+        \emph{[Figure unavailable. The source PDF has multiple pages.]}%
+      \fi
+    \else
+      \includegraphics[#1]{#2}%
+    \fi
+  \else
+    \emph{[Use pdfLaTeX to include this figure.]}%
+  \fi}
+
+\input{papertok-reader-annotations.tex}
+\begin{document}
+
+\title{A saved article}
+\author{}
+\date{}
+\maketitle
+
+\begin{center}
+\small
+Department of Examples, Sampleton
+\end{center}
+
+\begin{abstract}
+The saved abstract.
+\end{abstract}
+
+\hypertarget{S1}{}\section*{1 Introduction}
+
+Growth follows \(x^{2}\) as shown by \hyperlink{bib.bib1}{1} and \PaperTokPassage{aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}{by \emph{every} sample} in \hyperlink{S1.E3}{(3)}.
+
+\hypertarget{S1.E3}{}\[
+E=mc^{2} \tag*{(3)}
+\]
+
+\begin{itemize}
+\item{} One item.
+\item{} Another item.
+
+With a second paragraph.
+\end{itemize}
+
+\hypertarget{S1.T1}{}\textbf{Table 1} Saved values.
+
+\begin{longtable}{*{3}{p{\dimexpr\linewidth*1/3-2\tabcolsep\relax}}}
+\hline
+\textbf{Name} & \multicolumn{2}{p{\dimexpr\linewidth*2/3-2\tabcolsep\relax}}{\textbf{Values}} \\[0pt]
+\multirow{2}{=}{Toy} & 1 & 2 \\[0pt]
+ & [34] & 4 \\[0pt]
+\hline
+\end{longtable}
+
+\begin{center}
+\hypertarget{S1.F1}{}\hypertarget{S1.F1.sf1}{}\includegraphics[width=\linewidth,height=0.7\textheight,keepaspectratio,alt={A toy plot}]{figure-1.png}
+
+\textbf{(a)} The first panel.
+
+\ReaderPDF[width=\linewidth,height=0.7\textheight,keepaspectratio]{figure-2.pdf}
+
+\textbf{(b)} The second panel.
+
+\textbf{Figure 1} Two saved panels.
+\end{center}
+
+\section*{Notes}
+
+\noindent\hypertarget{fn1}{}\textsuperscript{1} A saved note with a \href{https://example.org/note}{link}.
+
+\section*{References}
+\raggedright
+
+\noindent\hypertarget{bib.bib1}{}\textbf{[1]} A. Example, Saved work, 2020. \url{https://example.org/work}
+
+\end{document}

@@ -8,6 +8,7 @@ import type { ReaderPassages } from '../utils/reader-passages.ts';
 import { READER_NATIVE_PATH, serializeReaderNativeSnapshot, sha256Hex } from '../utils/reader-native-version.ts';
 import { addReaderVersion, canAddReaderVersion, clearReaderNativeBases, pdfPassages, publishPlannedVersion, publishReaderNativeVersion, rememberReaderNativeBase } from './reader-version-publish.ts';
 import { ReaderPublicationError } from './latex-editor.ts';
+import { parseReaderBuild } from '../components/editor/editor-reader-document.ts';
 
 Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
 
@@ -638,6 +639,78 @@ test('a saved text edit retains a large PDF figure even after the original windo
     ...editor, readerDocument: () => Promise.resolve(null),
   }, scope, version, options), { code: 'conflict' });
   assert.equal(calls.length, 1, 'a broken image must not disappear from the saved copy');
+});
+
+test('an edit of a converted build saves its served figures inside the new version', async t => {
+  t.after(() => clearReaderNativeBases());
+  const buildId = 'c'.repeat(64);
+  const file = (letter: string, extension: string) => `${letter.repeat(64)}.${extension}`;
+  const assetBase = `/reader-assets/${'0'.repeat(32)}/${buildId}/`;
+  const files: Record<string, { type: string; bytes: string }> = {
+    [file('1', 'png')]: { type: 'image/png', bytes: 'plot' },
+    [file('2', 'pdf')]: { type: 'application/pdf', bytes: '%PDF-1.7' },
+    [file('3', 'jpg')]: { type: 'image/jpeg', bytes: 'formula' },
+  };
+  const saved = {
+    ...built, buildId, assetBase, fullText: {
+      abstract: [], references: [], notes: [], conversionErrors: 0,
+      body: [
+        { t: 'p', children: [{ t: 'text', text: 'Measurements ' }, { t: 'formula-image', src: `papertok-asset:${file('3', 'jpg')}` }] },
+        { t: 'equation', image: `papertok-asset:${file('1', 'png')}` },
+        { t: 'figure', images: [
+          { src: `papertok-asset:${file('1', 'png')}`, width: 640, height: 480 },
+          { src: `papertok-asset:${file('2', 'pdf')}`, mimeType: 'application/pdf' },
+        ], caption: [] },
+      ],
+    },
+  };
+  let served = files;
+  const requested: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    requested.push(input);
+    const found = served[input.slice(input.lastIndexOf('/') + 1)];
+    return found ? new Response(found.bytes, { headers: { 'content-type': found.type } }) : new Response(null, { status: 404 });
+  });
+
+  const shown = parseReaderBuild(saved, []);
+  const { content } = serializeReaderNativeSnapshot(shown, '');
+  const expectedRevision = await sha256Hex(content);
+  // The turn began with this text on screen. Its figures are read again from the saved build.
+  rememberReaderNativeBase(scope.uid, scope.paperKey, expectedRevision, shown, '', content.length);
+  const version: ReaderVersion = {
+    kind: 'rewrite', title: 'Rephrase', expectedRootFile: READER_NATIVE_PATH, readerBase: { buildId, title: '' },
+    edits: [{ path: READER_NATIVE_PATH, expectedRevision, oldText: 'Measurements', newText: 'Observations' }],
+  };
+  const calls: EditorReaderNativePublication[] = [];
+  let reads = 0;
+  const editor = {
+    readerSelected: async () => saved, readerLatest: async () => saved,
+    readerDocument: async () => { reads += 1; return saved; },
+    publishReaderNative: async (_: EditorScope, publication: EditorReaderNativePublication) => { calls.push(publication); return built; },
+  };
+  await publishReaderNativeVersion(editor, scope, version, options);
+  assert.equal(reads, 1);
+  assert.ok(requested.every(url => url.startsWith(`tauri://localhost${assetBase}`)));
+  const [paragraph, equation, figure] = calls[0].document.body;
+  assert.ok(paragraph.t === 'p' && equation.t === 'equation' && figure.t === 'figure');
+  assert.deepEqual(paragraph.children[1], { t: 'formula-image', src: `data:image/jpeg;base64,${btoa('formula')}` });
+  assert.equal(equation.image, `data:image/png;base64,${btoa('plot')}`);
+  assert.deepEqual(figure.images, [
+    { src: `data:image/png;base64,${btoa('plot')}`, width: 640, height: 480 },
+    { src: `data:application/pdf;base64,${btoa('%PDF-1.7')}`, mimeType: 'application/pdf' },
+  ]);
+
+  // A figure that is gone, is not what it says or is over the converter's limit stops the save.
+  for (const broken of [
+    { ...files, [file('2', 'pdf')]: { type: 'text/html', bytes: '<p>' } },
+    { ...files, [file('1', 'png')]: { type: 'image/png', bytes: 'x'.repeat(16 * 1024 * 1024 + 1) } },
+    { ...files, [file('3', 'jpg')]: { type: 'image/jpeg', bytes: '' } },
+    {},
+  ]) {
+    served = broken;
+    await assert.rejects(publishReaderNativeVersion(editor, scope, version, options), { code: 'other' });
+  }
+  assert.equal(calls.length, 1);
 });
 
 test('replaying an edit to a converted My version after restart uses its original LaTeX revision', async t => {

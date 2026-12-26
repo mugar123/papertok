@@ -249,6 +249,11 @@ pub(crate) fn build(
         (staged, version, revision, selection)
     };
     let stop = || lease.check().is_err();
+    let account = root.parent().ok_or("Missing account folder")?;
+    // Converted before the compiler writes into the folder, so `revision` still names what is
+    // read. A background build only adds the PDF.
+    let text = (!background)
+        .then(|| reader_conversions::convert(account, staged.path(), MAIN, &revision, &stop));
     let mut result = compile::build(staged.path(), MAIN, &stop)?;
     if !result.success {
         return Ok(Some(result));
@@ -256,7 +261,7 @@ pub(crate) fn build(
     let Some(pdf) = result.pdf_base64.as_deref() else {
         return Err("The compiler did not return a PDF.".into());
     };
-    if background {
+    let Some(text) = text else {
         if !store_pdf(app, lease, paper_key, id, pdf)? {
             return Ok(None);
         }
@@ -264,15 +269,9 @@ pub(crate) fn build(
         result.pdf_base64 = None;
         result.log.clear();
         return Ok(Some(result));
-    }
+    };
     // A changed source must produce both representations before it can replace readable text.
-    let text =
-        reader_document::convert_detailed(staged.path(), MAIN, &stop).map_err(|failure| {
-            match failure.detail {
-                Some(detail) => format!("{} {detail}", failure.message),
-                None => failure.message,
-            }
-        })?;
+    let text = text.map_err(|failure| failure.message)?;
     let _guard = lease.lock()?;
     lease.commit(|| {
         selection.check_build_target(&root)?;
@@ -334,14 +333,12 @@ mod tests {
         }
     }
 
-    fn save_preview(root: &Path, dir: &Path, html: &str) -> Result<ReaderBuild> {
-        let version = reader::Text::Version(
-            reader_document::Document {
-                html: html.into(),
-                assets: vec![],
-            },
-            dir.into(),
-        );
+    fn save_preview(
+        root: &Path,
+        dir: &Path,
+        text: reader_conversions::Conversion,
+    ) -> Result<ReaderBuild> {
+        let version = reader::Text::Version(text, dir.into());
         reader::persist(
             root,
             MAIN,
@@ -354,9 +351,13 @@ mod tests {
     }
 
     fn preview(root: &Path, dir: &Path) -> String {
-        save_preview(root, dir, "<html><body><p>Edited.</p></body></html>")
-            .unwrap()
-            .build_id
+        save_preview(
+            root,
+            dir,
+            reader_conversions::Conversion::paragraph("Edited."),
+        )
+        .unwrap()
+        .build_id
     }
 
     #[test]
@@ -438,10 +439,12 @@ mod tests {
         prepare(root, &id, Some(inputs())).unwrap();
         let dir = folder(root, &id).unwrap();
         let initial = files::read(&dir, MAIN).unwrap();
-        let abstract_only = reader_document::Document {
-            html: r#"<html><body><div class="abstract"><p>Summary only.</p></div></body></html>"#
-                .into(),
-            assets: vec![],
+        let abstract_only = || {
+            let mut text = reader_conversions::Conversion::paragraph("Summary only.");
+            let full_text = &mut text.document.full_text;
+            full_text["abstract"] = full_text["body"].take();
+            full_text["body"] = serde_json::json!([]);
+            text
         };
         let compiled = reader::persist(
             root,
@@ -450,7 +453,7 @@ mod tests {
             "import",
             None,
             &built_pdf(),
-            reader::Text::Converted(Ok(abstract_only)),
+            reader::Text::Converted(Ok(abstract_only())),
         )
         .unwrap();
         assert!(reader::pdf(root, Some(&compiled.build_id))
@@ -461,17 +464,10 @@ mod tests {
         assert_eq!(files::read(&dir, MAIN).unwrap().content, initial.content);
 
         files::write(&dir, MAIN, "Edited.", &initial.revision).unwrap();
-        for body in [
-            r#"<div class="maketitle"><h2 class="titleHead">Title</h2></div>"#,
-            r#"<div class="abstract"><p>Summary only.</p></div>"#,
-        ] {
-            let html =
-                format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#);
-            assert!(save_preview(root, &dir, &html).is_err(), "{body}");
-            assert_eq!(reader::selected(root).unwrap().unwrap().build_id, id);
-            assert!(reader::document(root, Some(&id)).unwrap().is_some());
-            assert_eq!(files::read(&dir, MAIN).unwrap().content, "Edited.");
-        }
+        assert!(save_preview(root, &dir, abstract_only()).is_err());
+        assert_eq!(reader::selected(root).unwrap().unwrap().build_id, id);
+        assert!(reader::document(root, Some(&id)).unwrap().is_some());
+        assert_eq!(files::read(&dir, MAIN).unwrap().content, "Edited.");
     }
 
     #[test]

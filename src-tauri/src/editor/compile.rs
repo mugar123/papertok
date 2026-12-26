@@ -28,7 +28,7 @@ pub(super) fn bibliography(
     if !auxiliary.contains("\\bibdata{") || !auxiliary.contains("\\citation{") {
         return Ok(false);
     }
-    reader_document::run(
+    tex_tools::run(
         staging,
         work,
         source,
@@ -38,7 +38,7 @@ pub(super) fn bibliography(
         stop,
     )
     .map_err(|failure| match failure {
-        reader_document::RunFailure::Cancelled => CANCELLED,
+        tex_tools::RunFailure::Cancelled => CANCELLED,
         _ => "The bibliography could not be built. Include its .bib and .bst files, or a compiled .bbl file, then rebuild.",
     })?;
     files::safe_file(work, &format!("{job}.bbl"))?;
@@ -359,9 +359,10 @@ mod tests {
                 .unwrap()
                 .contains("Source bibliography title")
         );
-        let reader = reader_document::convert(project.path(), "main.tex").unwrap();
-        assert!(reader.html.contains("Source bibliography title"));
-        assert!(reader.html.contains("#Xreference"));
+        let reader = converted(project.path());
+        let references = reader["references"].to_string();
+        assert!(references.contains("Source bibliography title"));
+        assert!(references.contains("ref-reference"));
         assert_eq!(
             fs::read_to_string(project.path().join("main.tex")).unwrap(),
             text
@@ -386,6 +387,15 @@ mod tests {
             fs::read_to_string(project.path().join(".research/papertok-build/main.bbl")).unwrap();
         assert!(updated.contains("Updated bibliography title"));
         assert!(!updated.contains("Source bibliography title"));
+    }
+
+    fn converted(root: &Path) -> serde_json::Value {
+        let account = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let revision = reader::source_revision(root, "main.tex").unwrap();
+        reader_conversions::convert(account.path(), root, "main.tex", &revision, &|| false)
+            .unwrap_or_else(|failure| panic!("{}", failure.message))
+            .document
+            .full_text
     }
 
     fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
@@ -465,10 +475,9 @@ mod tests {
             .err()
             .unwrap()
             .contains("bibliography"));
-        assert!(reader_document::convert(project.path(), "main.tex")
-            .err()
-            .unwrap()
-            .contains("bibliography"));
+        assert!(!converted(project.path())
+            .to_string()
+            .contains("PRIVATE BIBLIOGRAPHY"));
     }
 
     #[test]
@@ -525,8 +534,9 @@ mod tests {
         .unwrap();
         let result = build(project.path(), "main.tex", &|| false).unwrap();
         assert!(result.success, "{}", result.log);
-        let reader = reader_document::convert(project.path(), "main.tex").unwrap();
-        assert!(reader.html.contains("A result without citations."));
+        assert!(converted(project.path())["body"]
+            .to_string()
+            .contains("A result without citations."));
     }
 
     #[test]

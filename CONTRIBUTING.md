@@ -78,9 +78,11 @@ Source editing and export work without a compiler. Install MacTeX or BasicTeX
 for manual PDF builds. The build uses `/Library/TeX/texbin/pdflatex` and
 local BibTeX when a required bibliography is missing its `.bbl` file.
 It does not install missing packages or run Biber. Converting LaTeX to Reader
-text, including edits to `my-version.tex`, needs MacTeX with TeX4ht.
-Generated figures also need `dvips` and Ghostscript at `/usr/local/bin/gs`.
-PDF builds use that Ghostscript, when installed, to convert EPS figures.
+text needs no TeX installation. Figures drawn in code, such as TikZ, are compiled
+with the same `pdflatex` when it is installed, and keep only their caption without it.
+PDF builds and the Reader text use Ghostscript, when installed, to convert EPS figures.
+The Rust tests of those figures compile TikZ, pgfplots, circuitikz and bussproofs
+snippets with the `standalone` class, which MacTeX has and BasicTeX lacks.
 See the [editor architecture](ARCHITECTURE.md#the-editor-mac-app)
 for import, compilation and collaboration limits.
 

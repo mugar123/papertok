@@ -426,6 +426,24 @@ test('local figures reject remote and embedded URLs before fetching', async () =
   } finally { cleanup(); globalThis.fetch = original; await close(); }
 });
 
+test('a figure file served by the desktop app is read from its own address and drawn', async () => {
+  const original = globalThis.fetch;
+  const requested: string[] = [];
+  globalThis.fetch = async input => { requested.push(String(input)); return response(); };
+  const { pdf, Page, close } = await loadFigurePdfPage();
+  pdf.documentOptions.numPages = 1;
+  const url = `tauri://localhost/reader-assets/${'0'.repeat(32)}/${'a'.repeat(64)}/${'b'.repeat(64)}.pdf`;
+  try {
+    render(createElement(Page, { sourceUrl: url, caption, label, localAsset: true }));
+    await waitFor(() => assert.equal(pdf.state.started, 1));
+    await act(async () => pdf.openDocument());
+    await waitFor(() => assert.equal(pdf.state.rendering, 1));
+    await act(async () => pdf.finishDrawing());
+    assert.ok(screen.getByRole('img', { name: `${label}: ${caption}` }));
+    assert.deepEqual(requested, [url]);
+  } finally { cleanup(); globalThis.fetch = original; await close(); }
+});
+
 test('a local PDF with multiple pages reports the unsupported file without choosing a page', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => response();

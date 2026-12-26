@@ -4,6 +4,7 @@ import type { FullText } from '../../utils/full-text.ts';
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useScrollFrame } from './use-scroll-frame.ts';
 import { plainText } from '../../utils/full-text.ts';
+import { layOutAround } from './article-groups.ts';
 import { anchor, landOn } from './article-places.ts';
 
 export type OutlineItem = { target: string; depth: number; title: string; label?: string };
@@ -69,18 +70,7 @@ function moveToSection(scroll: HTMLElement, heading: HTMLElement) {
     // At an instant landing there are no intervening frames for Chromium
     // to lay out the blocks near the target. Resolve that small window
     // before measuring the destination, especially for short end sections.
-    const nearby: Element[] = [];
-    const limit = Math.ceil(scroll.clientHeight / 32);
-    for (const edge of ['nextElementSibling', 'previousElementSibling'] as const) {
-      let node = heading[edge];
-      for (let i = 0; node && i < limit; i++, node = node[edge]) {
-        if (node.matches('.ft-p, .ft-list, .ft-equation, .ft-figure')) nearby.push(node);
-      }
-    }
-    for (const node of nearby) node.setAttribute('data-outline-near', '');
-    requestAnimationFrame(() => {
-      for (const node of nearby) node.removeAttribute('data-outline-near');
-    });
+    layOutAround(heading, scroll.clientHeight);
   }
   const landing = { heading, destination, frame: 0 };
   const target = destination();

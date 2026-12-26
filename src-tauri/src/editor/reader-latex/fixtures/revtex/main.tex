@@ -1,0 +1,71 @@
+% Synthetic fixture: a RevTeX article. Its authors, results and references are invented.
+\documentclass[aps,prb,twocolumn,superscriptaddress]{revtex4-2}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{bm}
+\graphicspath{{figures/}}
+\newcommand{\ket}[1]{\left|#1\right\rangle}
+\newcommand{\vk}{\bm{k}}
+\begin{document}
+
+\title{Synthetic spin waves in a \textit{toy} lattice}
+
+\author{Ada Example}
+\email{ada@example.org}
+\affiliation{Department of Invented Physics, Example University}
+\author{Ben Sample}
+\affiliation{Institute of Placeholders, Sampleton}
+\date{\today}
+
+\begin{abstract}
+We compute the spin-wave gap $\Delta$ of a toy lattice and find $\Delta = 2.5~\mathrm{meV}$.
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+Spin waves were proposed in Ref.~\cite{bloch30} and measured later~\cite{neel48,anderson52,kubo52}.
+The ground state is $\ket{\psi}$, see Eq.~(\ref{eq:gap}) and Fig.~\ref{fig:bands}.
+
+\section{Model}
+The Hamiltonian reads
+\begin{equation}
+  H = -J \sum_{\langle i,j \rangle} \bm{S}_i \cdot \bm{S}_j , \label{eq:ham}
+\end{equation}
+and its gap is
+\begin{align}
+  \Delta(\vk) &= 2 J S (1 - \cos \vk), \label{eq:gap} \\
+  \Gamma &= 0 . \nonumber
+\end{align}
+As Sec.~\ref{sec:intro} explains, Eqs.~\eqref{eq:ham} and \eqref{eq:gap} agree.
+
+\begin{figure}[b]
+  \includegraphics[width=\columnwidth]{bands}
+  \caption{\label{fig:bands} The bands of the toy lattice along $\vk$.}
+\end{figure}
+
+\begin{table}
+\caption{\label{tab:gaps}Gaps by lattice.}
+\begin{ruledtabular}
+\begin{tabular}{lc}
+Lattice & $\Delta$ (meV) \\
+\colrule
+Square & 2.5 \\
+Kagome & 0.4 \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\begin{acknowledgments}
+We thank the reviewers of this invented article.
+\end{acknowledgments}
+
+\begin{thebibliography}{9}
+\bibitem{bloch30} F. Bloch, Z. Phys. \textbf{61}, 206 (1930).
+\bibitem{neel48} L. N\'eel, Ann. Phys. \textbf{12}, 137 (1948).
+\bibitem{anderson52} P. W. Anderson, Phys. Rev. \textbf{86}, 694 (1952).
+\bibitem{kubo52} R. Kubo, Phys. Rev. \textbf{87}, 568 (1952).
+\end{thebibliography}
+
+\end{document}

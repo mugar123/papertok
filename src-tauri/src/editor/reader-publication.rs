@@ -169,7 +169,8 @@ impl PublicationError {
         Self::new(code, message, None)
     }
 
-    /// A conversion that could not run to completion; one TeX4ht refused is blamed by `blame`.
+    /// A conversion that could not run to completion; one without readable text is blamed by
+    /// `blame`.
     fn conversion(failure: reader_document::ConversionFailure) -> Self {
         if failure.message == compile::CANCELLED {
             return Self::cancelled();
@@ -179,37 +180,29 @@ impl PublicationError {
         } else {
             "other"
         };
-        Self::new(code, failure.message, failure.detail)
+        Self::new(code, failure.message, None)
     }
 }
 
-/// A step of a publication that the edited copy of the source can fail, in the order the
-/// preflight runs them on the source before the change.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+/// A step of a publication that the edited copy of the source can fail.
+#[derive(Clone, Copy, PartialEq)]
 enum Step {
     /// The annotation source analysis, which refuses commands PaperTok cannot edit safely.
     Analysis,
-    /// The PDF build.
+    /// The PDF build, which the preflight does not try.
     Build,
-    /// The TeX4ht conversion to Reader text.
+    /// The conversion to Reader text.
     Conversion,
 }
 
 impl Step {
-    /// The preflight reason of a source that fails this step.
-    fn reason(self) -> &'static str {
-        match self {
-            Self::Analysis => "source_unsupported",
-            Self::Build => "paper_does_not_build",
-            Self::Conversion => "template_unsupported",
-        }
-    }
-
     /// The step a preflight reason says the source failed.
     fn failed(reason: Option<&str>) -> Option<Self> {
-        [Self::Analysis, Self::Build, Self::Conversion]
-            .into_iter()
-            .find(|step| Some(step.reason()) == reason)
+        match reason? {
+            "source_unsupported" => Some(Self::Analysis),
+            "template_unsupported" => Some(Self::Conversion),
+            _ => None,
+        }
     }
 }
 
@@ -559,8 +552,8 @@ fn finish(
     build: &Build,
     text: reader::Text,
 ) -> Publication<ReaderBuild> {
-    if let reader::Text::Converted(Ok(document)) = &text {
-        reader_document::validate(document)?;
+    if let reader::Text::Converted(Ok(conversion)) = &text {
+        conversion.document.validate()?;
     }
     unchanged(root, prepared)?;
     lease.check()?;
@@ -684,9 +677,9 @@ pub(super) fn publish(
 /// A step the edited copy failed is the paper's fault only when the paper fails it without the
 /// change: then this is `Some` with what TeX or the analysis said, and otherwise `None`, the
 /// change's fault. `known` is the preflight verdict for the source before the change, which
-/// settles each step it reached. Without one, or with one that stopped before this step, that
-/// source is checked once for this step. A check that cannot decide leaves the change to
-/// blame, and a cancel cancels.
+/// settles the analysis and, when it reached it, the conversion. It says nothing of the PDF
+/// build. What it does not settle is checked once on that source. A check that cannot decide
+/// leaves the change to blame, and a cancel cancels.
 fn blame(
     lease: &Session,
     root: &Path,
@@ -699,10 +692,12 @@ fn blame(
     if stop() {
         return Err(PublicationError::cancelled());
     }
+    let failed = known.as_ref().and_then(|known| Step::failed(known.reason));
     let paper = match known {
-        Some(known) if known.convertible => None,
-        Some(known) if Step::failed(known.reason) == Some(step) => Some(known.detail),
-        Some(known) if Step::failed(known.reason).is_some_and(|failed| failed > step) => None,
+        Some(known) if step != Step::Build && failed == Some(step) => Some(known.detail),
+        Some(known) if step != Step::Build && known.convertible => None,
+        // The conversion is only tried on a source the analysis accepted.
+        Some(_) if step == Step::Analysis && failed == Some(Step::Conversion) => None,
         _ => base_fails(lease, root, prepared, document, step, stop),
     };
     // A check stopped by the reader cannot tell which verdict applies.
@@ -740,10 +735,13 @@ fn base_fails(
             .ok()
             .filter(|build| !build.success)
             .map(|build| compile::tex_error(&build.log)),
-        Step::Conversion => match reader_document::convert_detailed(base.path(), document, stop) {
-            Err(failure) if failure.template => Some(failure.detail),
-            _ => None,
-        },
+        // Drawings take time and decide nothing: one that is missing never fails a conversion.
+        Step::Conversion => {
+            match reader_latex::convert(base.path(), document, &reader_latex::NoDrawings, stop) {
+                Err(failure) if failure.template => Some(Some(failure.message)),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -932,7 +930,11 @@ fn convert(
             return Err(PublicationError::cancelled());
         }
         progress("converting");
-        match reader_document::convert_detailed(prepared.source.path(), document, stop) {
+        let account = root
+            .parent()
+            .ok_or_else(|| String::from("Missing account folder"))?;
+        let source = prepared.source.path();
+        match reader_conversions::convert(account, source, document, &prepared.revision, stop) {
             Ok(converted) => return Ok(reader::Text::Converted(Ok(converted))),
             Err(failure) if failure.message == compile::CANCELLED => {
                 return Err(PublicationError::cancelled())
@@ -950,8 +952,8 @@ fn convert(
                 )?;
                 match paper {
                     // The paper does not convert without the change either.
-                    Some(_) => failure.detail.unwrap_or(failure.message),
-                    None => return Err(PublicationError::change_failed(failure.detail)),
+                    Some(_) => failure.message,
+                    None => return Err(PublicationError::change_failed(Some(failure.message))),
                 }
             }
             Err(failure) => return Err(PublicationError::conversion(failure)),
@@ -962,7 +964,6 @@ fn convert(
         None => reader::Text::Converted(Err(reader_document::ConversionFailure {
             message: reason,
             template: true,
-            detail: None,
         })),
     })
 }
@@ -1297,19 +1298,16 @@ mod tests {
 
     const ORIGINAL: &str = "\\documentclass{article}\n\\begin{document}\nOriginal paragraph.\n\\input{results}\n\\end{document}";
 
-    fn fixture() -> source::Staging {
-        fixture_in(&std::env::temp_dir())
+    fn fixture() -> session_tests::Project {
+        fixture_with(session_tests::Project::new(), |_| {})
     }
 
-    /// The fixture in `parent`, where publication also stages its copies.
-    fn fixture_in(parent: &Path) -> source::Staging {
-        fixture_with(parent, |_| {})
-    }
-
-    /// The fixture in `parent`, with `setup` run on the project before its first history
-    /// capture and Reader build.
-    fn fixture_with(parent: &Path, setup: impl FnOnce(&Path)) -> source::Staging {
-        let project = source::Staging::new(parent).unwrap();
+    /// The fixture in `project`, with `setup` run on it before its first history capture and
+    /// Reader build.
+    fn fixture_with(
+        project: session_tests::Project,
+        setup: impl FnOnce(&Path),
+    ) -> session_tests::Project {
         fs::write(project.path().join("main.tex"), ORIGINAL).unwrap();
         fs::write(
             project.path().join("results.tex"),
@@ -1367,17 +1365,18 @@ mod tests {
         }
     }
 
-    fn document() -> Result<reader_document::Document> {
-        Ok(reader_document::Document {
-            html: "<html><body><p>Translated paragraph.</p></body></html>".into(),
-            assets: vec![],
-        })
+    /// A conversion's result, for `reader::persist`.
+    fn converted(
+    ) -> std::result::Result<reader_conversions::Conversion, reader_document::ConversionFailure>
+    {
+        Ok(reader_conversions::Conversion::paragraph(
+            "Translated paragraph.",
+        ))
     }
 
-    /// `document()` as a conversion's result, for `reader::persist`.
-    fn converted(
-    ) -> std::result::Result<reader_document::Document, reader_document::ConversionFailure> {
-        document().map_err(Into::into)
+    /// Whether the Reader text the page receives has `words` in its body.
+    fn body_has(text: &serde_json::Value, words: &str) -> bool {
+        text["fullText"]["body"].to_string().contains(words)
     }
 
     fn persist_converted(root: &Path, document: &str, revision: &str, source: &str) -> ReaderBuild {
@@ -1454,6 +1453,76 @@ mod tests {
     }
 
     #[test]
+    fn figures_travel_with_their_build_through_a_publication_and_its_undo() {
+        let (_account, lease) = account();
+        let project = fixture();
+        let root = project.path();
+        let figures = source::Staging::new(root.parent().unwrap()).unwrap();
+        let with_figure = |bytes: &[u8]| {
+            reader::Text::Converted(Ok(reader_conversions::Conversion::paragraph("Text.")
+                .with_figure(figures.path(), bytes)))
+        };
+        let revision = source_state(root).unwrap().unwrap().revision;
+        let before = b"%PDF-1.7\nfigure before";
+        let prior = reader::persist(
+            root,
+            "main.tex",
+            &revision,
+            "import",
+            None,
+            &build(),
+            with_figure(before),
+        )
+        .unwrap();
+        reader::select(root, Some(&prior.build_id)).unwrap();
+        let stored = |id: &str, bytes: &[u8]| {
+            let name = format!("{}.pdf", digest(bytes));
+            fs::read(
+                reader::directory(root)
+                    .join(format!("{id}.assets"))
+                    .join(name),
+            )
+            .is_ok_and(|saved| saved == bytes)
+        };
+        assert!(stored(&prior.build_id, before));
+
+        let edits = edit(root);
+        let prepared = prepare(root, "main.tex", &edits).unwrap();
+        let hash = request_hash("figures", "main.tex", &edits).unwrap();
+        let after = b"%PDF-1.7\nfigure after";
+        let published = finish(
+            root,
+            &lease,
+            &prepared,
+            "figures",
+            &hash,
+            &build(),
+            with_figure(after),
+        )
+        .unwrap();
+        // Undo needs the figures of the version it goes back to.
+        assert!(stored(&published.build_id, after));
+        assert!(stored(&prior.build_id, before));
+        for id in [&published.build_id, &prior.build_id] {
+            assert!(reader::document(root, Some(id)).unwrap().is_some());
+        }
+
+        let change = published.publication.unwrap();
+        let undone = undo_project(
+            root,
+            &lease,
+            "paper-1",
+            &change.change_id,
+            &published.source_revision,
+        )
+        .unwrap();
+        assert_eq!(undone.selected.unwrap().build_id, prior.build_id);
+        assert!(stored(&prior.build_id, before));
+        assert!(reader::document(root, None).unwrap().is_some());
+        set_account(None).unwrap();
+    }
+
+    #[test]
     fn a_reopened_change_can_read_only_its_previously_selected_document_for_comparison() {
         let (_account, lease) = account();
         let project = fixture();
@@ -1463,8 +1532,7 @@ mod tests {
         let edits = edit(root);
         let prepared = prepare(root, "main.tex", &edits).unwrap();
         let hash = request_hash("cold-comparison", "main.tex", &edits).unwrap();
-        let mut updated = document().unwrap();
-        updated.html = "<html><body><p>New text with an explanation.</p></body></html>".into();
+        let updated = reader_conversions::Conversion::paragraph("New text with an explanation.");
         let published = finish(
             root,
             &lease,
@@ -1492,10 +1560,7 @@ mod tests {
             serde_json::to_value(reader::document(root, Some(&id)).unwrap().unwrap()).unwrap();
         assert_eq!(comparison["buildId"], id);
         assert_eq!(comparison["sourceRevision"], prior.source_revision);
-        assert_eq!(
-            comparison["html"],
-            "<html><body><p>Translated paragraph.</p></body></html>"
-        );
+        assert!(body_has(&comparison, "Translated paragraph."));
         assert!(reader::document(root, Some(&unselected.build_id)).is_err());
         assert!(reader::select(root, Some(&id)).is_err());
         assert!(reader::pdf(root, Some(&id)).is_err());
@@ -2009,10 +2074,8 @@ mod tests {
         let plan_hash = request_hash("reply-1", "main.tex", &edits).unwrap();
         let before = tree(root);
         let prepared = prepare(root, "main.tex", &edits).unwrap();
-        let invalid = reader_document::Document {
-            html: "<html><body><p><a></p></a></body></html>".into(),
-            assets: vec![],
-        };
+        let mut invalid = converted().ok().unwrap();
+        invalid.document.full_text["body"] = serde_json::json!([]);
         assert!(finish(
             root,
             &lease,
@@ -2056,24 +2119,10 @@ mod tests {
         let plan_hash = request_hash("reply-unsaved", "main.tex", &edits).unwrap();
         let before = tree(root);
         let prepared = prepare(root, "main.tex", &edits).unwrap();
-        // Text and figures within the 64 MB document limit, but each newline doubles when the
-        // text is stored as JSON, which then exceeds it.
-        let html = format!(
-            "<html><body><p>Results.{}</p></body></html>",
-            "\n".repeat(TEXT_LIMIT - "<html><body><p>Results.</p></body></html>".len())
-        );
-        let mut figure = b"\x89PNG\r\n\x1a\n".to_vec();
-        figure.resize(10_485_000, 0);
-        let figure = STANDARD.encode(figure);
-        let assets = (0..4)
-            .map(|index| {
-                let path = format!("figure-{index}.png");
-                serde_json::json!({"path": path, "mimeType": "image/png", "base64": figure})
-            })
-            .collect::<Vec<_>>();
-        let oversized: reader_document::Document =
-            serde_json::from_value(serde_json::json!({"html": html, "assets": assets})).unwrap();
-        reader_document::validate(&oversized).unwrap();
+        // Each newline doubles when the text is stored as JSON, which then exceeds the limit.
+        let text = "\n".repeat(reader_document::DOCUMENT_LIMIT as usize / 2);
+        let oversized = reader_conversions::Conversion::paragraph(&text);
+        oversized.document.validate().unwrap();
         let error = finish(
             root,
             &lease,
@@ -2364,7 +2413,7 @@ mod tests {
         // this test's files and processes.
         let parent = source::Staging::new(&std::env::temp_dir()).unwrap();
         let parent_path = platform::canonicalize(parent.path()).unwrap();
-        let project = fixture_in(&parent_path);
+        let project = fixture_with(session_tests::Project::within(&parent_path), |_| {});
         let root = project.path();
         let before = tree(root);
         // About 15 seconds of pdflatex per pass, below the pass limit, so the build still
@@ -2462,7 +2511,7 @@ mod tests {
     }
 
     /// The fixture with an error of its own, so it never builds.
-    fn never_built() -> source::Staging {
+    fn never_built() -> session_tests::Project {
         let project = fixture();
         fs::write(
             project.path().join("main.tex"),
@@ -2481,8 +2530,13 @@ mod tests {
         let project = never_built();
         let root = project.path();
         let before = tree(root);
-        let known = verdict(root, Some("paper_does_not_build"));
-        for known in [None, Some(known)] {
+        // The preflight never builds the PDF, so no verdict of it says that the paper does.
+        for known in [
+            None,
+            Some(verdict(root, None)),
+            Some(verdict(root, Some("template_unsupported"))),
+            Some(verdict(root, Some("source_unsupported"))),
+        ] {
             let error = publish_known(&lease, root, "Translated paragraph.", known)
                 .err()
                 .unwrap();
@@ -2504,14 +2558,6 @@ mod tests {
             );
             assert_eq!(tree(root), before);
         }
-        // A known verdict is trusted without building the paper again.
-        let project = fixture();
-        let root = project.path();
-        let known = verdict(root, Some("paper_does_not_build"));
-        let error = publish_known(&lease, root, "\\undefinedcommandxyz", Some(known))
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "paper_does_not_build", "{error:?}");
         set_account(None).unwrap();
     }
 
@@ -2532,14 +2578,6 @@ mod tests {
             assert_eq!(error.code, "build_failed", "{error:?}");
             assert_eq!(tree(root), before);
         }
-        // A known verdict that the paper builds is trusted without building it again.
-        let project = never_built();
-        let root = project.path();
-        let known = verdict(root, None);
-        let error = publish_known(&lease, root, "Translated paragraph.", Some(known))
-            .err()
-            .unwrap();
-        assert_eq!(error.code, "build_failed", "{error:?}");
         set_account(None).unwrap();
     }
 
@@ -2572,21 +2610,34 @@ mod tests {
         set_account(None).unwrap();
     }
 
-    /// Only TeX4ht defines \HCode, so this compiles to PDF and stops the conversion.
-    /// \catcode would be refused earlier, by the Reader annotation check.
-    const REFUSES_CONVERSION: &str = "\\ifdefined\\HCode\\errmessage{refuses conversion}\\fi";
+    /// What the converter says of a paper without a body.
+    const NO_TEXT: &str = "no text the Reader can show";
 
-    /// The fixture with a line TeX4ht refuses, so it builds but never converts.
-    fn never_converted() -> source::Staging {
-        let project = fixture();
+    /// `text` that pdfTeX prints and the converter leaves out, since only pdfTeX has the
+    /// command it asks for. Alone in the paper, it leaves the Reader no body to show.
+    fn pdf_text(text: &str) -> String {
+        format!("\\ifdefined\\pdftexversion {text}\\fi")
+    }
+
+    /// Leaves the original paragraph as the only text of the fixture's paper.
+    fn keep_one_paragraph(root: &Path) {
+        fs::write(root.join("results.tex"), "% Nothing.").unwrap();
+    }
+
+    /// Hides all the text of the fixture's paper from the converter, so it builds but never
+    /// converts.
+    fn hide_text(root: &Path) {
+        let text = "Original paragraph.\n\\input{results}\n";
         fs::write(
-            project.path().join("main.tex"),
-            ORIGINAL.replace(
-                "\\begin{document}\n",
-                &format!("\\begin{{document}}\n{REFUSES_CONVERSION}\n"),
-            ),
+            root.join("main.tex"),
+            ORIGINAL.replace(text, &pdf_text(text)),
         )
         .unwrap();
+    }
+
+    fn never_converted() -> session_tests::Project {
+        let project = fixture();
+        hide_text(project.path());
         project
     }
 
@@ -2628,7 +2679,7 @@ mod tests {
             published
                 .reader_error
                 .as_deref()
-                .is_some_and(|error| error.contains("refuses conversion")),
+                .is_some_and(|error| error.contains(NO_TEXT)),
             "{:?}",
             published.reader_error
         );
@@ -2648,6 +2699,24 @@ mod tests {
                 Some(detail.unwrap_or(UNCONVERTIBLE))
             );
         }
+        set_account(None).unwrap();
+    }
+
+    #[test]
+    fn assigning_blame_for_a_conversion_renders_no_drawing() {
+        let (_account, lease) = account();
+        let project = fixture_with(session_tests::Project::new(), |root| {
+            let source = ORIGINAL.replace("{article}", "{article}\\usepackage{tikz}");
+            fs::write(root.join("main.tex"), source).unwrap();
+            let line = "\\begin{tikzpicture}\\draw (0,0) -- (2,1);\\end{tikzpicture}";
+            fs::write(root.join("results.tex"), line).unwrap();
+        });
+        let root = project.path();
+        let prepared = prepare(root, "main.tex", &edit(root)).unwrap();
+        let step = Step::Conversion;
+        let paper = blame(&lease, root, &prepared, "main.tex", step, None, &|| false).unwrap();
+        assert_eq!(paper, None);
+        assert!(!root.parent().unwrap().join(".reader-drawings").exists());
         set_account(None).unwrap();
     }
 
@@ -2684,8 +2753,9 @@ mod tests {
         // The verdict is trusted for a change that would not convert either.
         let project = fixture();
         let root = project.path();
+        keep_one_paragraph(root);
         let known = verdict(root, Some("template_unsupported"));
-        let changed = format!("{REFUSES_CONVERSION} Translated paragraph.");
+        let changed = pdf_text("Translated paragraph.");
         let published = publish_known(&lease, root, &changed, Some(known)).unwrap();
         assert_pdf_only(root, &published, "reply-error");
         set_account(None).unwrap();
@@ -2783,8 +2853,9 @@ mod tests {
         let (_account, lease) = account();
         let project = fixture();
         let root = project.path();
+        keep_one_paragraph(root);
         let before = tree(root);
-        let changed = format!("{REFUSES_CONVERSION} Translated paragraph.");
+        let changed = pdf_text("Translated paragraph.");
         for known in [None, Some(verdict(root, None))] {
             let error = publish_known(&lease, root, &changed, known).err().unwrap();
             assert_eq!(error.code, "build_failed", "{error:?}");
@@ -2796,7 +2867,7 @@ mod tests {
                 error
                     .detail
                     .as_deref()
-                    .is_some_and(|detail| detail.contains("refuses conversion")),
+                    .is_some_and(|detail| detail.contains(NO_TEXT)),
                 "{error:?}"
             );
             assert!(!root.join(RECEIPT).exists());
@@ -2998,8 +3069,8 @@ mod tests {
 
     /// The fixture with two highlights: one on the second file's sentence, placed in the
     /// source, and one that spans two paragraphs, which is never placed automatically.
-    fn highlighted() -> source::Staging {
-        fixture_with(&std::env::temp_dir(), |root| {
+    fn highlighted() -> session_tests::Project {
+        fixture_with(session_tests::Project::new(), |root| {
             let row = |id: &str, quote: &str| {
                 serde_json::json!({
                     "id": id, "quote": quote, "color": "yellow", "kind": "user",
@@ -3302,7 +3373,6 @@ mod tests {
             reader::Text::Converted(Err(reader_document::ConversionFailure {
                 message: "The source could not be converted to reader text.".into(),
                 template: true,
-                detail: None,
             })),
         )
         .unwrap();
@@ -3362,7 +3432,7 @@ mod tests {
     }
 
     /// `project` without any Reader build, as a paper is before its first version.
-    fn without_builds(project: source::Staging) -> source::Staging {
+    fn without_builds(project: session_tests::Project) -> session_tests::Project {
         fs::remove_dir_all(project.path().join(".research/papertok-reader")).unwrap();
         project
     }
@@ -3442,18 +3512,11 @@ mod tests {
         }
     }
 
-    fn recovery_project(refuses_conversion: bool) -> source::Staging {
-        fixture_with(&std::env::temp_dir(), |root| {
+    fn recovery_project(refuses_conversion: bool) -> session_tests::Project {
+        fixture_with(session_tests::Project::new(), |root| {
             fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
             if refuses_conversion {
-                fs::write(
-                    root.join("main.tex"),
-                    ORIGINAL.replace(
-                        "\\begin{document}\n",
-                        &format!("\\begin{{document}}\n{REFUSES_CONVERSION}\n"),
-                    ),
-                )
-                .unwrap();
+                hide_text(root);
             }
         })
     }
@@ -3621,26 +3684,19 @@ mod tests {
     #[test]
     fn a_non_template_conversion_failure_saves_the_fallback() {
         let (_account, lease) = account();
-        let name = "paper+extra.tex";
-        let project = source::Staging::new(&std::env::temp_dir()).unwrap();
+
+        let project = without_builds(fixture_with(session_tests::Project::new(), |root| {
+            fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
+            fs::write(root.join("results.tex"), reader_conversions::growing_text()).unwrap();
+        }));
         let root = project.path();
-        fs::write(root.join(name), ORIGINAL).unwrap();
-        fs::write(root.join("results.tex"), "Second file, unchanged.").unwrap();
-        project::open(root).unwrap();
-        project::choose_root_document(root, name).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-        history::capture(root, history::ARXIV_ORIGINAL).unwrap();
-        reader_annotations::sync_for_tests(root, serde_json::json!([]));
-        let failure = reader_document::convert_detailed(root, name, &|| false)
+        let account = root.parent().unwrap();
+        let revision = reader::source_revision(root, "main.tex").unwrap();
+        let failure = reader_conversions::convert(account, root, "main.tex", &revision, &|| false)
             .err()
             .unwrap();
         assert!(!failure.template);
-        let edits = [PlannedReplacement {
-            path: name.into(),
-            expected_revision: files::read(root, name).unwrap().revision,
-            old_text: "Original paragraph.".into(),
-            new_text: "Translated paragraph.".into(),
-        }];
+        let edits = edit(root);
         let sent = record("Original.");
         let saved = publish_project(
             &lease,
@@ -3648,7 +3704,7 @@ mod tests {
             |_| None,
             Proposal {
                 request_id: "non-template",
-                document: name,
+                document: "main.tex",
                 edits: &edits,
             },
             Some(Record {
@@ -3668,11 +3724,18 @@ mod tests {
     fn a_fallback_record_is_saved_only_when_conversion_gives_no_text() {
         let (_account, lease) = account();
         for case in ["converted", "template", "change", "cached"] {
-            let project = without_builds(recovery_project(case == "template"));
+            let project = without_builds(if case == "change" {
+                fixture_with(session_tests::Project::new(), |root| {
+                    fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
+                    keep_one_paragraph(root);
+                })
+            } else {
+                recovery_project(case == "template")
+            });
             let root = project.path();
             let mut edits = edit(root);
             if case == "change" {
-                edits[0].new_text = format!("{REFUSES_CONVERSION} Translated paragraph.");
+                edits[0].new_text = pdf_text("Translated paragraph.");
             }
             let sent = record("Original.");
             let stages = std::cell::RefCell::new(Vec::new());
@@ -3705,10 +3768,7 @@ mod tests {
                 assert_eq!(text["passages"], sent);
             } else {
                 assert!(text.get("passages").is_none());
-                assert!(text["html"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Translated paragraph."));
+                assert!(body_has(&text, "Translated paragraph."));
             }
             let flagged = publish_project(
                 &lease,
@@ -3741,16 +3801,16 @@ mod tests {
     #[test]
     fn attaching_passages_keeps_the_receipt_highlights_and_undo() {
         let (_account, lease) = account();
-        let project = without_builds(recovery_project(true));
+        let project = without_builds(recovery_project(false));
         let root = project.path();
         let stages = std::cell::RefCell::new(Vec::new());
         sync_highlight(root);
         let marked = files::read(root, "results.tex").unwrap().content;
         let edits = edit(root);
         let source = files::read(root, "main.tex").unwrap().content;
-        let built = publish_composed(&lease, root, "plain", &edits, None, &stages)
-            .unwrap()
-            .metadata;
+        // The verdict, since text the converter cannot read could not be highlighted either.
+        let known = verdict(root, Some("template_unsupported"));
+        let built = publish_known(&lease, root, &edits[0].new_text, Some(known)).unwrap();
         assert!(built.pdf_only);
         let id = &built.build_id;
         let revision = &built.source_revision;
@@ -3775,7 +3835,7 @@ mod tests {
         assert_eq!(tree(root), before);
         assert!(attach(root, &lease, id, revision, record("Different.")).is_err());
         assert_eq!(tree(root), before);
-        let replay = publish_composed(&lease, root, "plain", &edits, None, &stages).unwrap();
+        let replay = publish_composed(&lease, root, "reply-error", &edits, None, &stages).unwrap();
         assert!(replay.replayed && replay.metadata.text_available && replay.composed);
         undo_project(root, &lease, "paper-1", &change.change_id, revision).unwrap();
         assert_eq!(files::read(root, "main.tex").unwrap().content, source);
@@ -3800,7 +3860,6 @@ mod tests {
                 reader::Text::Converted(Err(reader_document::ConversionFailure {
                     message: "Template refused.".into(),
                     template: true,
-                    detail: None,
                 })),
             )
             .unwrap()
@@ -4259,7 +4318,7 @@ mod tests {
     }
 
     /// The fixture with a composed version of the main file selected, and its record.
-    fn composed_version(lease: &Session) -> (source::Staging, serde_json::Value) {
+    fn composed_version(lease: &Session) -> (session_tests::Project, serde_json::Value) {
         let project = without_builds(recovery_project(false));
         let sent = record("<html>Published text.</html>");
         let stages = std::cell::RefCell::new(Vec::new());
@@ -4297,7 +4356,9 @@ mod tests {
 
         // The build that installs the mark saves the kept passages as its Reader text.
         let revision = source_state(root).unwrap().unwrap().revision;
-        let text = reader_text(reader_input(root, root, carried), "main.tex");
+        let account = root.parent().unwrap();
+        let input = reader_input(root, root, carried);
+        let text = reader_text(account, input, "main.tex", &revision);
         assert!(matches!(text, reader::Text::Passages(_)));
         let built =
             reader::persist(root, "main.tex", &revision, "import", None, &build(), text).unwrap();
@@ -4468,9 +4529,11 @@ mod tests {
             assert!(reader::selected(root).unwrap().unwrap().pdf_only, "{case}");
 
             // The build converts the LaTeX, as when nothing was composed, and saves it.
-            let text = reader_text(reader_input(root, root, carried.unwrap()), "main.tex");
-            assert!(matches!(text, reader::Text::Converted(Ok(_))), "{case}");
+            let account = root.parent().unwrap();
+            let input = reader_input(root, root, carried.unwrap());
             let revision = source_state(root).unwrap().unwrap().revision;
+            let text = reader_text(account, input, "main.tex", &revision);
+            assert!(matches!(text, reader::Text::Converted(Ok(_))), "{case}");
             let built =
                 reader::persist(root, "main.tex", &revision, "import", None, &build(), text)
                     .unwrap();
@@ -4480,9 +4543,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            assert!(saved["html"]
-                .as_str()
-                .is_some_and(|html| html.contains("Translated paragraph.")));
+            assert!(body_has(&saved, "Translated paragraph."), "{case}");
             assert!(saved.get("passages").is_none(), "{case}");
         }
         set_account(None).unwrap();
@@ -4553,7 +4614,7 @@ mod tests {
     #[test]
     fn a_record_over_a_converted_or_pdf_only_version_is_refused() {
         let (_account, lease) = account();
-        // The fixture's selected build was converted with TeX4ht.
+        // The fixture's selected build has converted text.
         let project = fixture();
         let root = project.path();
         let before = tree(root);
@@ -4890,9 +4951,7 @@ mod tests {
         assert!(published.metadata.text_available);
         let text = selected_text(root);
         assert!(text.get("passages").is_none());
-        assert!(text["html"]
-            .as_str()
-            .is_some_and(|html| html.contains("Translated paragraph.")));
+        assert!(body_has(&text, "Translated paragraph."));
         assert!(reader::passages(root, &published.metadata.build_id)
             .unwrap()
             .unwrap()
@@ -5210,7 +5269,6 @@ mod tests {
             reader::Text::Converted(Err(reader_document::ConversionFailure {
                 message: "pdf only".into(),
                 template: true,
-                detail: None,
             })),
         )
         .unwrap();
@@ -5240,7 +5298,6 @@ mod tests {
             reader::Text::Converted(Err(reader_document::ConversionFailure {
                 message: "pdf only".into(),
                 template: true,
-                detail: None,
             })),
         )
         .unwrap();
