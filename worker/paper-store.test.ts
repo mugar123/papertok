@@ -3295,6 +3295,41 @@ test("a run's embedding passes read on from the last one's cursor, newest first,
   assert.deepEqual(embeddedSince(start), titles(0, 1));
 });
 
+test("an embedding pass over the corpus finds its works without reading their rows", async () => {
+  const { binding, db } = testD1();
+  const { AI } = embeddingModel();
+  // The claims the passes send, with their parameters, to ask SQLite how it runs each.
+  const claims: Array<{ sql: string; params: unknown[] }> = [];
+  const recording = {
+    ...binding,
+    prepare: (sql: string) => {
+      const statement = binding.prepare(sql);
+      if (!/^UPDATE works SET embedding_claimed_until = \? WHERE id IN/.test(sql)) return statement;
+      const bind = statement.bind.bind(statement);
+      return Object.assign(statement, { bind: (...params: unknown[]) => (claims.push({ sql, params }), bind(...params)) });
+    },
+  } as D1Database;
+  const env = { PAPER_STORE: recording, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, AI } as Parameters<typeof embedPending>[0];
+  await ingestPapers(env, Array.from({ length: 4 }, (_, index) => ({
+    paper: {
+      ...arxivRecord, id: `2610.004${index}`, arxivId: `2610.004${index}`, title: `Plan paper ${index}`,
+      published: `2026-10-${String(20 - index).padStart(2, '0')}T00:00:00Z`, allCategories: [], categories: [],
+    },
+    lanes: ['cs.CL'],
+  })), { now: NOW });
+
+  const first = await embedPending(env, 2);
+  await embedPending(env, 2, { after: first.after });
+  assert.equal(claims.length, 2, 'a pass without a cursor and one after it');
+  for (const { sql, params } of claims) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params as Array<string | number>) as Array<{ detail: string }>).map(row => row.detail);
+    const works = plan.filter(detail => /^(SCAN|SEARCH) w\b/.test(detail));
+    assert.equal(works.length, 1, plan.join('\n'));
+    assert.match(works[0], /USING COVERING INDEX/, plan.join('\n'));
+    assert.ok(!plan.some(detail => detail.includes('TEMP B-TREE')), `the index gives the claim's order: ${plan.join('\n')}`);
+  }
+});
+
 test("one reader's lookups embed a small share of the day, and the harvest and other readers keep the rest", async () => {
   const { binding, db } = testD1();
   const { AI } = embeddingModel();

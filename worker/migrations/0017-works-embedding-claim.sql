@@ -1,0 +1,20 @@
+-- The works the embedding claim walks over the whole corpus (`claimUnembedded`
+-- in worker/paper-store.ts), newest first, with each one's claim. Through
+-- works_published the claim read each work's row to reach
+-- `embedding_claimed_until`, which 0006 added after the `paper` JSON, so every
+-- row cost its overflow pages too: a nightly pass over the whole corpus read
+-- 290-970 thousand rows in 8.7-28.5 s, and D1 answered nothing else meanwhile
+-- (2026-12-13 to 2026-12-20). With this index that walk reads no row of
+-- `works`, only the index and `work_vectors`. `id` is in it so the index keeps
+-- the claim's order, newest first and then by id. A claim of named works or of
+-- followed lanes still reads their rows, as few as it names.
+--
+-- works_published stays for the queries that read it. Each insert, deletion,
+-- new `published` and claim or release now writes one more index row, a few
+-- thousand a day, and the index takes about 60 bytes a work.
+--
+-- Building it reads every row of `works` once, overflow pages included, about
+-- as long as one of those passes, and D1 answers nothing else meanwhile: apply
+-- it outside the 02:30 UTC harvest and the readers' busiest hours
+-- (worker/README.md, migrations).
+CREATE INDEX IF NOT EXISTS works_embedding_claim ON works (published DESC, id, embedding_claimed_until);
