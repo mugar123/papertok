@@ -537,7 +537,7 @@ test('the Mac reader automatically recovers a missing figure from the verified P
   assert.equal(pdf.state.textReads, 3, 'two pages searched once and the matching page checked for a crop');
 });
 
-test('only figures in the same open article share their PDF download and page search', async t => {
+test('figures in one open article share their download and page search but have separate render deadlines', async t => {
   const { loadArticle, pdf, close } = await loadFigurePdfPage();
   const original = globalThis.fetch;
   Object.assign(globalThis, { paperTokDesktop: {} });
@@ -564,10 +564,18 @@ test('only figures in the same open article share their PDF download and page se
   assert.equal(pdf.state.textReads, 3);
   assert.equal(requests, 1);
   view.unmount();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   render(article);
-  await waitFor(() => assert.equal(pdf.state.started, 3));
+  await t.waitFor(() => assert.equal(pdf.state.started, 3));
   assert.equal(requests, 2, 'The same cached article must not keep the previous reader’s PDF.');
   await act(async () => pdf.openDocument());
-  await waitFor(() => assert.equal(pdf.state.rendering, 2));
+  await t.waitFor(() => assert.equal(pdf.state.rendering, 2));
   assert.equal(pdf.state.textReads, 5);
+  await act(async () => t.mock.timers.runAll());
+  const timedOut = () => screen.getAllByText('The PDF preview took too long to load.').length;
+  assert.equal(timedOut(), 1);
+  assert.equal(pdf.state.started, 4, 'the waiting figure gets its turn even if the first one times out');
+  await act(async () => t.mock.timers.runAll());
+  assert.equal(timedOut(), 2, 'the second figure can also time out once it starts');
+  assert.equal(requests, 2);
 });
