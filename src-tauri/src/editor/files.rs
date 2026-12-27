@@ -1,5 +1,8 @@
 use super::*;
-use std::{io::Read, path::Component};
+use std::{
+    io::{Read, Write},
+    path::Component,
+};
 
 pub(super) fn private_dir(path: &Path) -> Result<()> {
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
@@ -102,12 +105,17 @@ pub(super) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-pub(super) fn read_if_present(root: &Path, path: &str) -> Result<Option<EditorFile>> {
+pub(super) fn file_if_present(root: &Path, path: &str) -> Result<Option<PathBuf>> {
     match resolve_file(root, path) {
-        Ok(selected) => read_selected(&selected, path).map(Some),
+        Ok(selected) => Ok(Some(selected)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
+}
+pub(super) fn read_if_present(root: &Path, path: &str) -> Result<Option<EditorFile>> {
+    file_if_present(root, path)?
+        .map(|selected| read_selected(&selected, path))
+        .transpose()
 }
 pub(super) fn read(root: &Path, path: &str) -> Result<EditorFile> {
     read_selected(&safe_file(root, path)?, path)
@@ -125,6 +133,13 @@ fn read_selected(selected: &Path, path: &str) -> Result<EditorFile> {
         revision,
     })
 }
+
+pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create_new(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 pub(super) fn write(root: &Path, path: &str, content: &str, expected: &str) -> Result<EditorFile> {
     write_with_reason(root, path, content, expected, "Edit source")
 }
