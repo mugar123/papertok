@@ -638,8 +638,18 @@ The native `editor_publish_reader_version`
 command stages the changes and compiles the PDF before publishing source,
 history and Reader selection together. It rechecks the
 original account lease, root file, complete source snapshot, annotation ownership
-and absence of an Overleaf link before the atomic directory exchange. A failed
+and absence of an Overleaf link before exchanging the project folders. A failed
 PDF build or concurrent-change check leaves the live source unchanged.
+
+[Folder exchange](src-tauri/src/platform.rs) takes one step on macOS and on Linux
+file systems that support `RENAME_EXCHANGE`. On Windows and other Linux file
+systems, PaperTok sets the live folder aside as `.exchange-<name>`, installs
+the candidate and moves the old folder to the staging path. If a stop leaves
+both folders, the next exchange keeps the old one under the first free numbered
+name (`.exchange-<name>.1`, `.exchange-<name>.2`, and so on). These folders
+survive staging cleanup because they can hold the only copy of an edit.
+If the stop leaves only the old folder, the exchange routine can put it back.
+Opening a paper does not run that routine and may download a fresh source first.
 
 [Passage planning](src/services/reader-passages-plan.ts) starts with the HTML
 looked up by arXiv ID (arXiv or ar5iv), or extends the selected version's
@@ -738,7 +748,7 @@ selection from the change's checkpoint before offering Go to change. The latest 
 to determine which versions can be opened in the Reader.
 `editor_reader_undo` checks the original account generation, change ID, source/root,
 annotation snapshot and Overleaf status, then restores source and Reader selection
-in a candidate project and exchanges it atomically. Conflicts preserve the live
+in a candidate project and uses the same folder exchange. Conflicts preserve the live
 project. Its scoped `editor-reader-publication-changed` event carries the change ID,
 Undo availability and selected build, including null when returning to Original.
 Source-only Undo refuses annotation or mixed changes rather than leaving canonical
