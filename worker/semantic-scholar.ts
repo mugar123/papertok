@@ -11,6 +11,7 @@ import {
   sourceCacheParams,
   sourceRequestContext,
   SOURCE_CACHE_SECONDS,
+  SOURCE_UPSTREAM_TIMEOUT_MS,
 } from './provider-runtime.ts';
 
 const RELATED_CACHE_SECONDS = 24 * 60 * 60;
@@ -55,7 +56,8 @@ export async function handleRelated(request: Request, env: WorkerEnv, identity?:
     // because Semantic Scholar is already under pressure -- less time to talk
     // to a provider that is by hypothesis already slow.
     try {
-      return await fetchJsonUpstream(url, env.SEMANTIC_SCHOLAR_API_KEY ? { 'x-api-key': env.SEMANTIC_SCHOLAR_API_KEY } : {});
+      request.signal.throwIfAborted();
+      return await fetchJsonUpstream(url, env.SEMANTIC_SCHOLAR_API_KEY ? { 'x-api-key': env.SEMANTIC_SCHOLAR_API_KEY } : {}, SOURCE_UPSTREAM_TIMEOUT_MS, request.signal);
     } catch (error) {
       if ((error as UpstreamError)?.status === 404) return { recommendedPapers: [], code: PAPER_NOT_INDEXED };
       throw error;

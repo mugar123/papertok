@@ -14,6 +14,15 @@ test('the email settings say nothing is followed only when nothing is', () => {
   assert.equal(emailFollowsNotice([author], false), null);
 });
 
+test('a journal-only reader sees why the digest waits for a different follow', () => {
+  const journal = { type: 'journal' as const, canonicalId: 'S23254222', displayName: 'American Economic Review' };
+  assert.match(emailFollowsNotice([journal], false)!.heading, /digest excludes journal follows/);
+  assert.match(emailFollowsNotice([journal], true)!.body, /starts when you follow a topic, author, institution or project/);
+  assert.equal(emailFollowsNotice([journal, author], false), null);
+  assert.equal(emailFollowsNotice([journal], false, true)?.heading, 'Your email covers your interests');
+  assert.equal(emailFollowsNotice([journal], false, false, true)?.heading, 'Cited your work');
+});
+
 // ENG-163: with no digest follow, the reader's chosen categories fill the email.
 test('the email settings tell a reader with chosen categories and no digest follow that the email covers their interests', () => {
   assert.equal(emailFollowsNotice([], false, true)?.heading, 'Your email covers your interests');

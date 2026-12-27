@@ -1,0 +1,24 @@
+/* An agent's state (agent-state-label.tsx): the old word and the new one share
+   one cell while they cross, so the stamp keeps its place and grows only to
+   the wider of the two. Opacity alone, linear, 160 ms (the agent plan's
+   "detection"). */
+.agent-state {
+  display: inline-grid;
+  align-items: center;
+}
+
+.agent-state > * {
+  grid-area: 1 / 1;
+}
+
+.agent-state-in {
+  animation: appear 160ms linear backwards;
+}
+
+.agent-state-out {
+  animation: agentStateOut 160ms linear both;
+}
+
+@keyframes agentStateOut {
+  to { opacity: 0; }
+}

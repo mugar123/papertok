@@ -20,6 +20,7 @@ export const SECTION_SOURCES: Readonly<Record<string, string>> = Object.freeze({
   papers: 'openalex',
   authors: 'openalex',
   topics: 'openalex',
+  journals: 'openalex',
   institutions: 'ror',
   projects: 'openaire',
 });

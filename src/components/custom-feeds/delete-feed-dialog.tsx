@@ -46,6 +46,7 @@ export default function DeleteFeedDialog({ feedId, uid, focusAfterDelete, onDele
   // A ref as well as `busy`: two presses can land before React re-renders.
   const inFlight = useRef(false);
   const deleted = useRef(false);
+  const cancel = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!feed) onClosed();
@@ -87,11 +88,11 @@ export default function DeleteFeedDialog({ feedId, uid, focusAfterDelete, onDele
         if (!next) onClosed();
       }}
     >
-      <AlertDialogContent className="delete-feed-dialog" aria-busy={busy || undefined} finalFocus={finalFocus}>
+      <AlertDialogContent desktopInitialFocus={cancel} className="delete-feed-dialog" aria-busy={busy || undefined} finalFocus={finalFocus}>
         <AlertDialogTitle render={<h2 />}>{deleteFeedTitle(feed.name)}</AlertDialogTitle>
         <AlertDialogDescription>{DELETE_FEED_SENTENCE}</AlertDialogDescription>
         <div className="delete-feed-actions">
-          <Button variant="outline" disabled={busy} focusableWhenDisabled onClick={() => { if (!inFlight.current) requestClose(); }}>{COPY.cancel}</Button>
+          <Button ref={cancel} variant="outline" disabled={busy} focusableWhenDisabled onClick={() => { if (!inFlight.current) requestClose(); }}>{COPY.cancel}</Button>
           <Button
             variant="destructive"
             disabled={busy}

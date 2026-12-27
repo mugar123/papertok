@@ -1,9 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mapEuropePmcRecord } from './europe-pmc-record.ts';
-import { mapEuropePmcResult } from '../services/europe-pmc-records.ts';
+import { knownCitationCount } from '../models/paper.ts';
+import { PaperBuilder } from '../services/paper-builder.ts';
+import { mapEuropePmcResult, mergeEuropePmcEnrichment } from '../services/europe-pmc-records.ts';
 import { mapEuropePmcSearchResult } from '../services/domain-source-records.ts';
 import { isFeedPublication } from '../services/feed-publication-rules.ts';
+
+test('Europe PMC distinguishes no count from zero in search and later enrichment', () => {
+  const raw = { source: 'MED', id: '42', pmid: '42', title: 'Cell growth' };
+  const existing = PaperBuilder.create({ id: 'pmid:42', pmid: '42', title: raw.title });
+  for (const [result, expected] of [[raw, null], [{ ...raw, citedByCount: '0' }, 0]] as const) {
+    assert.equal(knownCitationCount(mapEuropePmcSearchResult(result)!), expected);
+    const [merged] = mergeEuropePmcEnrichment([existing], { '42': mapEuropePmcResult(result)! });
+    assert.equal(knownCitationCount(merged), expected);
+  }
+});
 
 // The four places where the two copies of this reader had drifted apart. Each
 // assertion here was true on exactly one side before they were merged.

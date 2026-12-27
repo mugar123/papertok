@@ -1,20 +1,15 @@
 import type { OwnList, ListSnapshot } from '../utils/own-lists.ts';
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
-import { hydrateAccountCaches, resetAccountWarmup, warmAccountCaches } from './account-warmup.ts';
-import { ownListsCache } from '../utils/profile-session-caches.ts';
+import { hydrateAccountCaches, readAccountLists, resetAccountWarmup, warmAccountCaches } from './account-warmup.ts';
+import { ownListsCache, reviseOwnLists } from '../utils/profile-session-caches.ts';
 import { readStoredLists, saveStoredLists } from '../utils/user-scoped-storage.ts';
 
 test('hydrateAccountCaches copies this device\'s lists into the session', () => {
   resetAccountWarmup();
   ownListsCache.clear();
-  const storage = {
-    map: new Map<string, string>(),
-    getItem(key: string) { return this.map.has(key) ? this.map.get(key)! : null; },
-    setItem(key: string, value: string) { this.map.set(key, String(value)); },
-    removeItem(key: string) { this.map.delete(key); },
-    get length() { return this.map.size; },
-  };
+  const storage = memoryStorage();
   saveStoredLists('uid-w1', [{ id: 'l1', name: 'Notes', paperIds: ['p1'] }], storage);
 
   hydrateAccountCaches('uid-w1', { storage });
@@ -23,16 +18,6 @@ test('hydrateAccountCaches copies this device\'s lists into the session', () => 
   ownListsCache.clear();
   resetAccountWarmup();
 });
-
-function deviceStorage() {
-  return {
-    map: new Map<string, string>(),
-    getItem(key: string) { return this.map.has(key) ? this.map.get(key)! : null; },
-    setItem(key: string, value: string) { this.map.set(key, String(value)); },
-    removeItem(key: string) { this.map.delete(key); },
-    get length() { return this.map.size; },
-  };
-}
 
 /** A lists query snapshot the server answered. */
 function listsSnapshot(lists: OwnList[]): ListSnapshot {
@@ -47,7 +32,7 @@ function listsSnapshot(lists: OwnList[]): ListSnapshot {
 test('a warm-up that is still current caches and stores the lists it read', async () => {
   resetAccountWarmup();
   ownListsCache.clear();
-  const storage = deviceStorage();
+  const storage = memoryStorage();
 
   await warmAccountCaches('uid-w5', {
     storage,
@@ -70,7 +55,7 @@ test('a warm-up that is still current caches and stores the lists it read', asyn
 test('a warm-up whose read lands after a sign-out writes nothing', async () => {
   resetAccountWarmup();
   ownListsCache.clear();
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   let signedIn: string | null = 'uid-w6';
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -95,7 +80,7 @@ test('a warm-up whose read lands after a sign-out writes nothing', async () => {
 test('a warm-up the sign-out already reset writes nothing either', async () => {
   resetAccountWarmup();
   ownListsCache.clear();
-  const storage = deviceStorage();
+  const storage = memoryStorage();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
 
@@ -113,4 +98,62 @@ test('a warm-up the sign-out already reset writes nothing either', async () => {
 
   ownListsCache.clear();
   resetAccountWarmup();
+});
+
+test('warm-up and overlapping list pickers share one query and reject a snapshot older than a local edit', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'paperTokDesktop');
+  Object.defineProperty(globalThis, 'paperTokDesktop', { value: {}, configurable: true });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'paperTokDesktop', previous);
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+  });
+  const uid = 'overlapping-list-readers';
+  const storage = memoryStorage();
+  const releases: Array<(snapshot: ListSnapshot) => void> = [];
+  const options = {
+    storage,
+    currentUid: () => uid,
+    readLists: () => new Promise<ListSnapshot>(resolve => { releases.push(resolve); }),
+  };
+  const initial = [{ id: 'field', name: 'Before', paperIds: [] }];
+  const edited = [{ id: 'field', name: 'Renamed', paperIds: [] }];
+  saveStoredLists(uid, initial, storage);
+  const warmup = warmAccountCaches(uid, options);
+  const firstMenu = readAccountLists(uid, options);
+  const secondMenu = readAccountLists(uid, options);
+  assert.equal(releases.length, 1);
+  reviseOwnLists(uid, edited);
+  releases[0](listsSnapshot(initial));
+  await Promise.resolve();
+  assert.equal(releases.length, 2);
+  assert.equal(ownListsCache.get(uid)?.[0].name, 'Renamed');
+  releases[1](listsSnapshot(edited));
+  await Promise.all([warmup, firstMenu, secondMenu]);
+  assert.equal(readStoredLists(uid, storage)?.[0].name, 'Renamed');
+  resetAccountWarmup(uid);
+  ownListsCache.delete(uid);
+});
+
+test('a slower picker also receives the query that completed after a rename', async () => {
+  const uid = 'slow-picker-after-rename';
+  const old = [{ id: 'a', name: 'Before', paperIds: [] }];
+  const changed = [{ id: 'a', name: 'After', paperIds: [] }];
+  const replies: Array<(snapshot: ListSnapshot) => void> = [];
+  const options = {
+    storage: memoryStorage(),
+    currentUid: () => uid,
+    readLists: () => new Promise<ListSnapshot>(resolve => { replies.push(resolve); }),
+  };
+  reviseOwnLists(uid, old);
+  const slow = readAccountLists(uid, options);
+  reviseOwnLists(uid, changed);
+  const newer = readAccountLists(uid, options);
+  const latest = listsSnapshot(changed);
+  replies[1](latest);
+  await newer;
+  replies[0](listsSnapshot(old));
+  assert.equal(await slow, latest);
+  assert.equal(ownListsCache.get(uid)?.[0].name, 'After');
+  resetAccountWarmup(uid);
+  ownListsCache.delete(uid);
 });

@@ -26,6 +26,13 @@ const works = JSON.parse(readFileSync(new URL('./open-alex-works.fixture.json', 
 };
 const namedWork = (id: string) => works.named.find(work => work.id?.endsWith(id))!;
 
+test('a library copy retains work institutions after serialization and legacy hydration', () => {
+  const institutions = [{ id: 'https://openalex.org/I97018004', displayName: 'Stanford University' }];
+  const stored = JSON.parse(JSON.stringify(serializeLibraryPaper({ id: '2611.30516', title: 'A paper', institutions })));
+  assert.deepEqual(stored.institutions, institutions);
+  assert.deepEqual(paperLegacyAdapter(stored).institutions, institutions);
+});
+
 // The card the feed builds from an OpenAlex work.
 const feedPaper = (work: OpenAlexWork) => PaperBuilder.deduplicate([new OpenAlexAdapter().mapToStandard(work)])[0];
 const throughFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -37,6 +44,13 @@ const storedCopies = (paper: Paper): Array<[string, Partial<Paper>]> => [
   ['interaction copy', paperLegacyAdapter(throughFirestore(serializeLibraryPaper(paper)))],
   ['savedPapers document', paperLegacyAdapter({ id: paper.id, ...throughFirestore(buildSavedPaperPayload(paper, '2026-10-20T12:00:00.000Z')) })],
 ];
+
+test('like and save payloads omit the reference count OpenAlex reported', () => {
+  const paper = { ...PaperBuilder.create({ id: '2610.11111' }), openAlexReferenceCount: 0 };
+  const liked = serializeInteractionPaper(paper, { personalLibrary: {}, libraryPapers: {} });
+  assert.equal(Object.hasOwn(liked, 'openAlexReferenceCount'), false);
+  assert.equal(Object.hasOwn(buildSavedPaperPayload(paper), 'openAlexReferenceCount'), false);
+});
 
 // PAP-60: OpenAlex files W2120490784 under Genetics, and the feed said
 // Biology. The stored copy dropped the topic, and "Somatic cell nuclear

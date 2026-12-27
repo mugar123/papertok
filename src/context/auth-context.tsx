@@ -34,6 +34,8 @@ export interface AuthContextValue {
   readingPreferences: ReadingPreferences;
   emailDigestPending: boolean;
   profileLoadError: string | null;
+  /** The profile held is the server's answer, not only this device's cache, so a field it lacks (the ORCID iD) is known to be missing. */
+  profileConfirmed: boolean;
   signInProviders: string[];
   institution: ReturnType<typeof normalizeInstitution>;
   /** The ORCID iD an ORCID sign-in proved for this account, or null. */
@@ -44,11 +46,13 @@ export interface AuthContextValue {
   signInWithGoogle: (surface?: string) => Promise<{ isNewUser: boolean; providerId: string }>;
   signInWithGitHub: (surface?: string) => Promise<{ isNewUser: boolean; providerId: string }>;
   linkSignInMethod: typeof linkSignInProvider;
+  openInstitutionSettings: () => void;
   linkInstitution: typeof linkInstitutionAccount;
   completeInstitutionVerification: typeof completeInstitutionVerificationAccount;
   unlinkInstitution: () => Promise<void>;
   completeOrcidConnection: (code: string, state: string) => Promise<OrcidConnection>;
   disconnectOrcid: () => Promise<void>;
+  refreshOrcid: () => Promise<OrcidConnection | null>;
   signOut: () => Promise<void>;
   completeOnboarding: (preferences: string[]) => Promise<void>;
   settleEmailDigestOptIn: () => Promise<void>;
@@ -62,7 +66,9 @@ export interface AuthContextValue {
 /* eslint-disable react-refresh/only-export-components -- the context module exports its provider together with its hook */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthContext } from './contexts.ts';
+import { useConnectionReturn } from '../hooks/use-connection-return.ts';
 import { auth, db } from '../services/firebase.ts';
+import { invalidateAuthorPortrait } from '../services/author-portrait-service.ts';
 import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth';
 import type { RedirectSignInOutcome } from '../services/auth-identity-service.ts';
 import {
@@ -76,7 +82,7 @@ import {
   signInWithProvider,
 } from '../services/auth-identity-service.ts';
 import { trackProductEvent } from '../services/analytics-service.ts';
-import { deleteField, doc, getDoc, getDocFromCache, setDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, getDocFromCache, getDocFromServer, setDoc } from 'firebase/firestore';
 import {
   linkInstitution as linkInstitutionAccount,
   completeInstitutionVerification as completeInstitutionVerificationAccount,
@@ -100,7 +106,7 @@ import { documentIsAuthoritative } from '../utils/cache-authority.ts';
 import { saveStoredOnboarding } from '../utils/user-scoped-storage.ts';
 import { adoptOnboardedProfile, closeAccountSession, openAccountSession } from './account-session.ts';
 import { forgetSettingsAnswers } from '../utils/profile-session-caches.ts';
-import { confirmOnboardingWrite, profileReadOutcome } from './profile-load.ts';
+import { confirmOnboardingWrite, profileReadOutcome, profileServerConfirmed, readAccountProfile } from './profile-load.ts';
 import { writeOptimistically } from './optimistic-write.ts';
 import { clearRewriteCache } from '../services/paper-rewrite-service.ts';
 import { forgetAccountToasts } from '../components/ui/toast.ts';
@@ -139,6 +145,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   // on then and settles this flag.
   const [emailDigestPending, setEmailDigestPending] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [profileConfirmed, setProfileConfirmed] = useState(false);
   // Which doors this account has (F5). Kept in state rather than read from
   // `user.providerData` at render time because linking does not always
   // re-emit an auth state change, and a settings row that still says
@@ -204,6 +211,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       forgetAccountToasts(currentUser?.uid ?? null);
       setLoading(true);
       setProfileLoadError(null);
+      setProfileConfirmed(false);
       setUser(currentUser);
       setFollowedAuthors([]);
       setDeselectedPreferences([]);
@@ -249,16 +257,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
           return true;
         };
 
-        const cached = await settleWithin(
-          getDocFromCache(userRef),
-          PROFILE_CACHE_TIMEOUT_MS,
-        );
-        if (!isCurrent()) return;
-
-        const hydratedFromCache = cached.status === 'fulfilled'
-          && !cached.value.metadata.hasPendingWrites && applyProfile(cached.value);
-        if (hydratedFromCache) setLoading(false);
-
         // The server is the authority on whether the document exists. A
         // remembered onboarding only decided the paint while this read was
         // in flight; it does not get to overrule a missing document.
@@ -278,8 +276,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
         // refuses the cache-served absence the kick flushes, which is not the
         // server's word on whether the document exists; and an answer that
         // lands after the verdict still applies, clearing the error itself.
-        const remote = await settleWithin(
-          patientRead(() => getDoc(userRef), {
+        const { remote, hydratedFromCache } = await readAccountProfile({
+          readCached: () => getDocFromCache(userRef),
+          applyCached: snapshot => {
+            if (!isCurrent() || snapshot.metadata.hasPendingWrites) return false;
+            const hydrated = applyProfile(snapshot);
+            if (hydrated) setLoading(false);
+            return hydrated;
+          },
+          readRemote: () => patientRead(() => getDoc(userRef), {
             attempts: 1,
             ms: PROFILE_NETWORK_TIMEOUT_MS,
             label: 'account profile',
@@ -288,16 +293,19 @@ export function AuthProvider({ children }: PropsWithChildren) {
               if (!isCurrent()) return;
               setProfileLoadError(null);
               applyRemote(snapshot);
+              setProfileConfirmed(profileServerConfirmed({ kind: 'apply', snapshot }));
               setLoading(false);
             },
           }),
-          PROFILE_NETWORK_TIMEOUT_MS,
-        );
+          cacheTimeoutMs: PROFILE_CACHE_TIMEOUT_MS,
+          remoteTimeoutMs: PROFILE_NETWORK_TIMEOUT_MS,
+        });
         if (!isCurrent()) return;
 
         const outcome = profileReadOutcome(remote, hydratedFromCache);
         if (outcome.kind === 'apply') {
           applyRemote(outcome.snapshot);
+          setProfileConfirmed(profileServerConfirmed(outcome));
         } else if (outcome.kind === 'failed') {
           setProfileLoadError(outcome.code);
           if (remote.status === 'rejected' && !isReadTimeout(remote.reason)) {
@@ -368,6 +376,16 @@ export function AuthProvider({ children }: PropsWithChildren) {
     return result;
   }, []);
 
+  const { openInBrowser: openInstitutionSettings } = useConnectionReturn(user?.uid || '', 'Institution', async session => {
+    const snapshot = await patientRead(() => getDocFromServer(doc(db, 'users', session.uid)), {
+      attempts: 1, ms: PROFILE_NETWORK_TIMEOUT_MS, label: 'University verification',
+    });
+    return normalizeInstitution(snapshot.data()?.institution);
+  }, institutionOnReturn => {
+    setInstitution(institutionOnReturn);
+    return true;
+  });
+
   // The Worker writes the field and answers with what it wrote; that answer is
   // applied here, guarded by uid like the profile writes below, so an account
   // switched during verification cannot inherit the other's.
@@ -396,15 +414,29 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const completeOrcidConnection = useCallback(async (code: string, state: string) => {
     const userId = user?.uid;
     const connection = await completeOrcid(code, state);
+    if (orcid) invalidateAuthorPortrait({ orcid: orcid.id });
+    invalidateAuthorPortrait({ orcid: connection.id });
     if (auth.currentUser?.uid === userId) setOrcid(connection);
     return connection;
-  }, [user?.uid]);
+  }, [orcid, user?.uid]);
+
+  const refreshOrcid = useCallback(async () => {
+    const session = auth.currentUser;
+    if (!session) return null;
+    const snapshot = await patientRead(() => getDocFromServer(doc(db, 'users', session.uid)), {
+      attempts: 1, ms: PROFILE_NETWORK_TIMEOUT_MS, label: 'ORCID connection',
+    });
+    const connection = normalizeOrcidConnection(snapshot.data()?.orcid);
+    if (auth.currentUser === session) setOrcid(connection);
+    return connection;
+  }, []);
 
   const disconnectOrcid = useCallback(async () => {
     const userId = user?.uid;
     await disconnectOrcidAccount();
+    if (orcid) invalidateAuthorPortrait({ orcid: orcid.id });
     if (auth.currentUser?.uid === userId) setOrcid(null);
-  }, [user?.uid]);
+  }, [orcid, user?.uid]);
 
   // `user?.uid` rather than `user`: Firebase re-emits `currentUser` on token
   // refresh with the same uid but a new object reference, and that must not
@@ -560,6 +592,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     readingPreferences,
     emailDigestPending,
     profileLoadError,
+    profileConfirmed,
     signInProviders,
     institution,
     orcid,
@@ -567,11 +600,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
     signInWithGoogle,
     signInWithGitHub,
     linkSignInMethod,
+    openInstitutionSettings,
     linkInstitution,
     completeInstitutionVerification,
     unlinkInstitution,
     completeOrcidConnection,
     disconnectOrcid,
+    refreshOrcid,
     signOut,
     completeOnboarding,
     settleEmailDigestOptIn,
@@ -582,7 +617,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     retryProfileLoad,
   }), [
     addedPreferences, completeOnboarding, completeInstitutionVerification, completeOrcidConnection, deselectedPreferences, disconnectOrcid, emailDigestPending, error, followedAuthors, institution, linkInstitution,
-    linkSignInMethod, loading, onboardingComplete, orcid, profileLoadError, readingPreferences,
+    linkSignInMethod, loading, onboardingComplete, openInstitutionSettings, orcid, profileConfirmed, profileLoadError, readingPreferences, refreshOrcid,
     reopenSignIn, retryProfileLoad, setUserPreferences, settleEmailDigestOptIn, signInProviders, signInWithGitHub,
     signInWithGoogle, signOut, toggleFollowAuthor, unlinkInstitution, updatePreferences,
     updateReadingPreferences, user, userPreferences,

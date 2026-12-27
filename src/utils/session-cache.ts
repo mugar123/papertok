@@ -14,36 +14,51 @@
  * entry falls out past `maxEntries`. Module-scoped by design — this is a
  * per-tab session cache, not storage; nothing here survives a reload.
  */
-export function createSessionCache<T = unknown>({ maxEntries = 16 } = {}) {
-  const entries = new Map<string, T>();
+export function createSessionCache<T = unknown>({ maxEntries = 16, budget }: {
+  maxEntries?: number;
+  budget?: { limit: number; measure: (value: T, key: string) => number };
+} = {}) {
+  const entries = new Map<string, { value: T; size: number }>();
+  let total = 0;
+
+  function remove(key: string) {
+    const entry = entries.get(key);
+    if (!entry) return;
+    total -= entry.size;
+    entries.delete(key);
+  }
 
   return {
     get(key: string) {
-      if (!entries.has(key)) return undefined;
-      const value = entries.get(key);
-      // Re-insert so recently used entries are the last to be evicted.
+      const entry = entries.get(key);
+      if (!entry) return undefined;
       entries.delete(key);
-      entries.set(key, value as T);
-      return value;
+      entries.set(key, entry);
+      return entry.value;
     },
     set(key: string, value: T) {
-      entries.delete(key);
-      entries.set(key, value);
-      if (entries.size > maxEntries) {
-        entries.delete(entries.keys().next().value as string);
+      const size = budget?.measure(value, key) ?? 0;
+      remove(key);
+      // A single oversized item should not displace the rest of the cache.
+      if (budget && size > budget.limit) return;
+      entries.set(key, { value, size });
+      total += size;
+      while (entries.size > maxEntries || (budget && total > budget.limit)) {
+        const oldest = entries.keys().next();
+        if (oldest.done) break;
+        remove(oldest.value);
       }
     },
-    delete(key: string) {
-      entries.delete(key);
-    },
+    delete: remove,
     /** Removes every entry whose key `matches`. */
     deleteWhere(matches: (key: string) => boolean) {
-      for (const key of [...entries.keys()]) {
-        if (matches(key)) entries.delete(key);
+      for (const key of entries.keys()) {
+        if (matches(key)) remove(key);
       }
     },
     clear() {
       entries.clear();
+      total = 0;
     },
   };
 }

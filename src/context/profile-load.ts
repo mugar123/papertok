@@ -1,5 +1,6 @@
 import type { SettledWithin } from '../utils/async-timing.ts';
 import { settleWithin } from '../utils/async-timing.ts';
+import { documentIsFromServer } from '../utils/cache-authority.ts';
 
 /**
  * What the server's read of the profile decides. The device's remembered
@@ -15,6 +16,16 @@ export function profileReadOutcome<T>(remote: SettledWithin<T>, hydratedFromCach
   if (remote.status === 'fulfilled') return { kind: 'apply', snapshot: remote.value };
   if (!hydratedFromCache) return { kind: 'failed', code: 'PROFILE_LOAD_FAILED' };
   return { kind: 'keep-cached' };
+}
+
+/**
+ * Whether the profile the account holds after the read settled as `outcome` is
+ * one the server itself sent. Only then is the absence of a field, such as the
+ * ORCID iD, known: a profile kept from this device's cache, or a read the
+ * cache answered, may predate a change made on another device.
+ */
+export function profileServerConfirmed(outcome: { kind: 'apply'; snapshot: { metadata?: { fromCache?: boolean } } } | { kind: 'failed' | 'keep-cached' }) {
+  return outcome.kind === 'apply' && documentIsFromServer(outcome.snapshot);
 }
 
 /**
@@ -38,4 +49,30 @@ export async function confirmOnboardingWrite(write: Promise<unknown>, timeoutMs:
     }
     throw settled.reason;
   }
+}
+
+/**
+ * Start the cache and server together so a slow local read cannot delay the
+ * feed. A successful server answer wins immediately; after a server failure,
+ * the bounded cache read can still supply the account's saved profile.
+ */
+export async function readAccountProfile<T>({ readCached, readRemote, applyCached, cacheTimeoutMs, remoteTimeoutMs }: {
+  readCached: () => Promise<T>;
+  readRemote: () => Promise<T>;
+  applyCached: (snapshot: T) => boolean;
+  cacheTimeoutMs: number;
+  remoteTimeoutMs: number;
+}) {
+  const cached = settleWithin(readCached(), cacheTimeoutMs);
+  const remote = settleWithin(readRemote(), remoteTimeoutMs);
+  const first = await Promise.race([
+    cached.then(result => ({ source: 'cache' as const, result })),
+    remote.then(result => ({ source: 'server' as const, result })),
+  ]);
+  if (first.source === 'server' && first.result.status === 'fulfilled') {
+    return { remote: first.result, hydratedFromCache: false };
+  }
+  const cache = first.source === 'cache' ? first.result : await cached;
+  const hydratedFromCache = cache.status === 'fulfilled' && applyCached(cache.value);
+  return { remote: await remote, hydratedFromCache };
 }

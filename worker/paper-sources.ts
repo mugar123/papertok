@@ -476,7 +476,7 @@ interface SourceSpec {
   // end the lane.
   separateListings?: boolean;
   // Lanes whose listing is OpenAlex's current record of each paper it returns
-  // (OpenAlex's notable listing, weekly): it brings their counts, so the
+  // (OpenAlex's notable listing, weekly): it brings their citation counts, so the
   // enrichment's refresh (paper-enrichment.ts REFRESH_DAYS) passes over the
   // papers a run filed, which a notable lane's rows record (`listed_until`).
   renewsEnrichment?: boolean;
@@ -1224,8 +1224,10 @@ export async function ingestPaperIds(env: SourceEnv, paperIds: string[], { keepU
   if (arxivIds.length) {
     lookups.push(fetchArxivPapers(env, arxivIds).then(papers => papers.map(paper => ({ paper, lanes: [] }))));
   }
-  const deadline = new Promise<'late'>(resolve => setTimeout(() => resolve('late'), deadlineMs));
-  const settled = await Promise.all(lookups.map(lookup => Promise.race([lookup.catch(() => [] as Harvested[]), deadline])));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), deadlineMs); });
+  const settled = await Promise.all(lookups.map(lookup => Promise.race([lookup.catch(() => [] as Harvested[]), deadline])))
+    .finally(() => clearTimeout(timer));
   const found = settled.flatMap(result => (result === 'late' ? [] : result));
   // One reader's like must not put an older paper on top of every reader's day-by-day feed.
   const stored = await ingestPapers(env, found, { keepUntil, now, firstLoad: true });

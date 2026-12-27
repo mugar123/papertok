@@ -16,6 +16,8 @@ import {
   MAX_QUERY_TOPIC_SOURCE_LENGTH,
 } from '../utils/topic-navigation.ts';
 
+export const DIGEST_PAPER_LIMITS: readonly number[] = [3, 5, 10];
+
 export class EmailNotificationServiceError extends Error {
   declare code: string | undefined;
   declare status: number;
@@ -89,7 +91,21 @@ export function serializeUpdateForNotifications(paper: NotificationPaper = {}) {
   };
 }
 
-async function authenticatedRequest<T extends object>(path: string, options: RequestInit = {}) {
+function deliveryTime(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
+}
+
+function readPreferences(value: unknown): Required<NotificationPreferences> {
+  const { enabled, frequency, language, maxPapers, email, lastSentAt, lastTestAt } = (value ?? {}) as Record<string, unknown>;
+  if (typeof enabled !== 'boolean' || frequency !== 'weekly' || language !== 'en'
+      || typeof maxPapers !== 'number' || !DIGEST_PAPER_LIMITS.includes(maxPapers)
+      || typeof email !== 'string' || !email.trim() || !deliveryTime(lastSentAt) || !deliveryTime(lastTestAt)) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return { enabled, frequency, language, maxPapers, email, lastSentAt, lastTestAt };
+}
+
+async function authenticatedRequest(path: string, options: RequestInit = {}) {
   if (!auth.currentUser) throw new EmailNotificationServiceError('EMAIL_AUTH_REQUIRED', 401);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 25_000);
@@ -102,8 +118,11 @@ async function authenticatedRequest<T extends object>(path: string, options: Req
         ...options.headers,
       },
     });
-    const payload = await response.json().catch(() => ({})) as T & { code?: string };
-    if (!response.ok) throw new EmailNotificationServiceError(payload.code || 'EMAIL_UNAVAILABLE', response.status);
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload) {
+      const code = typeof payload?.code === 'string' && payload.code ? payload.code : 'EMAIL_UNAVAILABLE';
+      throw new EmailNotificationServiceError(code, response.status);
+    }
     return payload;
   } catch (error) {
     if (error instanceof EmailNotificationServiceError) throw error;
@@ -114,8 +133,8 @@ async function authenticatedRequest<T extends object>(path: string, options: Req
 }
 
 export async function getEmailNotificationPreferences() {
-  const payload = await authenticatedRequest<{ preferences: Required<NotificationPreferences> }>('/notifications/preferences');
-  return payload.preferences;
+  const payload = await authenticatedRequest('/notifications/preferences');
+  return readPreferences(payload.preferences);
 }
 
 export async function getEmailNotificationHealth() {
@@ -171,11 +190,12 @@ export function hasDigestFollows(follows: readonly Partial<FollowEntity>[]) {
  * Without them the field is left out and the Worker keeps the stored ones.
  */
 export function buildNotificationPreferencesPayload(preferences: NotificationPreferences, follows: Partial<FollowEntity>[] = [], previewItems: NotificationPaper[] = [], { sync = false, interests }: NotificationSaveOptions = {}) {
+  const maxPapers = Number(preferences.maxPapers);
   return {
     ...(sync ? { sync: true } : {}),
     enabled: Boolean(preferences.enabled),
     frequency: 'weekly',
-    maxPapers: [3, 5, 10].includes(Number(preferences.maxPapers)) ? Number(preferences.maxPapers) : 5,
+    maxPapers: DIGEST_PAPER_LIMITS.includes(maxPapers) ? maxPapers : 5,
     // English only: a preference saved as 'es' before the interface went
     // English-only must not keep the emails in Spanish.
     language: 'en',
@@ -188,13 +208,25 @@ export function buildNotificationPreferencesPayload(preferences: NotificationPre
 }
 
 export async function saveEmailNotificationPreferences(preferences: NotificationPreferences, follows: Partial<FollowEntity>[] = [], previewItems: NotificationPaper[] = [], options: NotificationSaveOptions = {}) {
-  const payload = await authenticatedRequest<{ preferences: Required<NotificationPreferences> }>('/notifications/preferences', {
+  const choice = buildNotificationPreferencesPayload(preferences, follows, previewItems, options);
+  const payload = await authenticatedRequest('/notifications/preferences', {
     method: 'PUT',
-    body: JSON.stringify(buildNotificationPreferencesPayload(preferences, follows, previewItems, options)),
+    body: JSON.stringify(choice),
   });
-  return payload.preferences;
+  const saved = readPreferences(payload.preferences);
+  // Sync returns the stored choice. Turning updates off deletes the subscription and resets its paper count.
+  if (!options.sync && (saved.enabled !== choice.enabled || (saved.enabled && saved.maxPapers !== choice.maxPapers))) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return saved;
 }
 
 export async function sendEmailNotificationTest() {
-  return authenticatedRequest<{ ok: boolean; providerId: string | null; paperCount: number; followCount: number; preferences: Required<NotificationPreferences> }>('/notifications/test', { method: 'POST' });
+  const { ok, providerId, paperCount, followCount, preferences } = await authenticatedRequest('/notifications/test', { method: 'POST' });
+  if (ok !== true || (providerId !== null && typeof providerId !== 'string')
+      || typeof paperCount !== 'number' || !Number.isSafeInteger(paperCount) || paperCount < 0
+      || typeof followCount !== 'number' || !Number.isSafeInteger(followCount) || followCount < 0) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return { ok, providerId, paperCount, followCount, preferences: readPreferences(preferences) };
 }

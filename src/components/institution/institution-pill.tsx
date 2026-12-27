@@ -1,5 +1,5 @@
 import type { LinkedInstitution } from '../../services/institution-service.ts';
-import { GraduationCap } from '@phosphor-icons/react';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
 import { institutionLabel } from '../../services/institution-service.ts';
 import './institution.css';
 

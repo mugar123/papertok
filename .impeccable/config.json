@@ -20,6 +20,51 @@
         ],
         "createdAt": "2026-11-13T23:09:07.873Z",
         "reason": "Agent review: lines 114 and 618 are existing semantic error and public-sync status messages, using the status tints and action colors specified in design.md; they are not decorative card accents."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/components/explorer/entity-explorer.css"
+        ],
+        "createdAt": "2026-11-30T12:52:55.262Z",
+        "reason": "Agent review: .explorer-inline-error is a role=status partial-results notice with Try again and semantic amber status tokens, not a decorative card accent; existing HEAD design is preserved."
+      },
+      {
+        "rule": "layout-transition",
+        "value": "*",
+        "files": [
+          "src/components/explorer/entity-explorer.css"
+        ],
+        "createdAt": "2026-11-30T12:52:55.279Z",
+        "reason": "Agent review: the four existing hits intentionally coordinate late navbar space, resize an absolute active-tab indicator without shifting siblings, and expand a measured project summary in document flow. All have reduced-motion overrides; no current regression was established."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/components/reader/paper-reader.css"
+        ],
+        "createdAt": "2026-11-30T14:44:16.894Z",
+        "reason": "Agent review: .rd-notice is an existing role=alert shown only for an incomplete rewrite, with Retry and semantic amber status tokens permitted by design.md; its leading rule signals the warning, not a decorative card accent."
+      },
+      {
+        "rule": "layout-transition",
+        "value": "*",
+        "files": [
+          "src/components/layout/desktop-sidebar.css"
+        ],
+        "createdAt": "2026-11-30T14:44:17.006Z",
+        "reason": "Agent review: these unchanged HEAD transitions implement the synchronized sidebar/page/toolbar movement specified in design.md. The feed scrollport takes its final width once; keyboard actions are immediate and reduced motion removes layout transitions. Preserved as an intentional layout-motion exception, not a claim of compositor-only or measured frame performance."
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "src/components/pdf/full-text-article.tsx"
+        ],
+        "createdAt": "2026-12-02T08:58:41.087Z",
+        "reason": "Agent review: the only current broken-image finding is Formula JSX guarded by if(image), with src={image} after a callback ref. The detector truncates the tag at =>. Formula image callers use validated figureUrl output. The CLI has no extractable value for this rule, so this is its narrowest supported scoped exception."
       }
     ]
   }

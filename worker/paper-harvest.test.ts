@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import type { TestGlobals } from './test-types.ts';
@@ -9,7 +9,8 @@ import { ENRICH_STEPS, carryArxivVectors, runPaperHarvest } from './paper-harves
 import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { handleCorpusFeed } from './paper-feed.ts';
 import { ingestPapers } from './paper-store.ts';
-import { arxivRecordPaper } from './paper-sources.ts';
+import { SourceRefused, arxivRecordPaper } from './paper-sources.ts';
+import { settleOnMockedClock } from './test-support/mocked-clock.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 
@@ -464,6 +465,23 @@ test("accounts registering 40 broad followed searches a day between them do not 
 // reader's, without end.
 test("one account following 40 new searches a day and asking again daily for all of them still leaves another reader's lane refreshed at least once a week", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-19T12:00:00Z') });
+  // The same quota refusal occurs thousands of times. Keep the first stack
+  // for each reason and report how often it occurred across all 24 nights.
+  const warn = console.warn;
+  const refusals = new Map<string, number>();
+  console.warn = (...args: unknown[]) => {
+    const error = args[1];
+    if (error instanceof SourceRefused) {
+      const count = (refusals.get(error.message) ?? 0) + 1;
+      refusals.set(error.message, count);
+      if (count > 1) return;
+    }
+    warn(...args);
+  };
+  t.after(() => {
+    console.warn = warn;
+    for (const [reason, count] of refusals) t.diagnostic(`${count} × ${reason}`);
+  });
   // Every search answers empty: ten units each, one a night for a lane whose
   // weekly listing is not due and three when it is.
   providers(t);
@@ -605,7 +623,11 @@ function failingLedger(ledger: WorkerEnv['REQUEST_QUOTA_LEDGER'], failure: () =>
 // asked nothing; a provider that is down fails every lane alike. Neither says
 // anything about a lane.
 test('outages cost no followed lane a wait: the first night after one refreshes every lane', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-20T12:00:00Z') });
+  // Every refreshed lane must carry the same nightly timestamp, even while
+  // the test advances arXiv retries on a separate timer.
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-20T12:00:00Z') });
+  t.after(() => mock.timers.reset());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const tooMany = () => new Response('Too many requests', { status: 429, headers: { 'retry-after': '3600' } });
   const followedHosts = ['api.openalex.org', 'export.arxiv.org', 'api.openaire.eu'];
   const providerOutages: Record<string, (url: URL) => Response | Promise<Response> | undefined> = {
@@ -642,8 +664,8 @@ test('outages cost no followed lane a wait: the first night after one refreshes 
         // Asked for again every day, so none leaves the harvest.
         db.prepare('UPDATE followed_lanes SET requested_at = ?').run(new Date(at - 3_600_000).toISOString());
         outageNow = night <= outage ? kind : null;
-        t.mock.timers.setTime(at);
-        await runPaperHarvest(env, dailyRun(), workflowStep({ skipLanes: true }).step);
+        mock.timers.setTime(at);
+        await settleOnMockedClock(t, runPaperHarvest(env, dailyRun(), workflowStep({ skipLanes: true }).step));
         refreshed.push((db.prepare('SELECT COUNT(*) AS n FROM lane_state WHERE harvested_through = ?').get(new Date(at).toISOString()) as { n: number }).n);
       }
       outageNow = null;
@@ -966,5 +988,41 @@ test('the arXiv-only reload fills existing works by ID and leaves lane state and
     ['Second paper', icml],
   ]);
   assert.deepEqual(state(), before);
+  assert.deepEqual(db.prepare('SELECT * FROM lane_state').all(), []);
+});
+
+test('the arXiv-only reload reads the UTC dates its payload names', async t => {
+  // At 13:00:03 the harvest holds the arXiv seat, as at 02:30:03 in the test above.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-06T13:00:03Z') });
+  const { env } = corpus();
+  delete env.REQUEST_QUOTA_LEDGER;
+  const asked = providers(t, () => new Response('<OAI-PMH><error code="noRecordsMatch"/></OAI-PMH>'));
+  // Sixty dates, the most one run reads.
+  const event = { ...dailyRun(), payload: { arxivConferenceBackfill: true, backfillFrom: '2026-09-01', backfillUntil: '2026-10-30' } };
+  await runPaperHarvest(env, event, workflowStep().step);
+  assert.ok(asked.length > 0);
+  for (const url of asked) {
+    assert.equal(url.hostname, 'oaipmh.arxiv.org');
+    assert.deepEqual([url.searchParams.get('from'), url.searchParams.get('until')], ['2026-09-01', '2026-10-30']);
+  }
+});
+
+test('the arXiv-only reload refuses a malformed, reversed, future or overlong range before asking arXiv', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-06T13:00:00Z') });
+  const { env, db } = corpus();
+  delete env.REQUEST_QUOTA_LEDGER;
+  const asked = providers(t);
+  for (const payload of [
+    { arxivConferenceBackfill: true, backfillFrom: '2026-9-07', backfillUntil: '2026-10-25' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-02-30', backfillUntil: '2026-03-10' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-10-25', backfillUntil: '2026-09-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-11-20', backfillUntil: '2026-12-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-12-07' },
+    { arxivConferenceBackfill: true, backfillFrom: '2026-09-01', backfillUntil: '2026-10-31' },
+    { backfillFrom: '2026-09-07', backfillUntil: '2026-10-25' },
+  ]) {
+    await assert.rejects(runPaperHarvest(env, { ...dailyRun(), payload }, workflowStep().step), JSON.stringify(payload));
+  }
+  assert.deepEqual(asked, []);
   assert.deepEqual(db.prepare('SELECT * FROM lane_state').all(), []);
 });

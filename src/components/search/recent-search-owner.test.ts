@@ -5,7 +5,7 @@ import { recentsShownTo, shouldRememberQuery } from './recent-search-owner.ts';
 const answered = {
   typed: true, hasSearched: true, resultsTerm: 'Private Alice query', query: 'Private Alice query',
   totalResults: 3, isPending: false, activeSection: 'all' as const,
-  results: { papers: [1, 2], authors: [3], topics: [], institutions: [], projects: [] },
+  results: { papers: [1, 2], authors: [3], topics: [], institutions: [], journals: [], projects: [] },
 };
 
 test('the recents read for one account are not shown to the next', () => {

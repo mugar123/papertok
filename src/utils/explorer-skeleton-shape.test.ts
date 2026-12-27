@@ -71,21 +71,16 @@ test('the stats grid reserves the cells that usually land', () => {
   assert.equal(explorerSkeletonShape('project').stats, 2);
 });
 
-test('the strip under the name differs by what the page puts there', () => {
-  assert.equal(explorerSkeletonShape('author').identity, 'none');
-  assert.equal(explorerSkeletonShape('institution').identity, 'meta');
-  assert.equal(explorerSkeletonShape('project').identity, 'none');
-});
-
-test('every entity the Explorer serves can be followed', () => {
-  for (const type of ['author', 'institution', 'project', 'concept', 'topic']) {
-    assert.equal(explorerSkeletonShape(type).follow, true);
+test('projects, institutions and OpenAlex topics reserve the live facts sheet', () => {
+  for (const type of ['project', 'institution', 'topic']) {
+    assert.equal(explorerSkeletonShape(type).sheet, true);
   }
+  assert.equal(explorerSkeletonShape('author').sheet, false);
 });
 
 test('an unknown type falls back to the plainest shape and still renders', () => {
   const shape = explorerSkeletonShape('source');
-  assert.equal(shape.identity, 'none');
+  assert.equal(shape.sheet, false);
   assert.equal(shape.aside, 'none');
   assert.ok(shape.tabs >= 1);
 });

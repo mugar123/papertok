@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { stubLocalStorage } from '../../tests/dom/local-storage.ts';
 import { writeSourceCache } from '../utils/source-cache.ts';
 import assert from 'node:assert/strict';
 import {
@@ -8,7 +9,6 @@ import {
 } from '../test-support/deadline-harness.ts';
 import {
   CACHE,
-  fetchWithTimeout,
   getPapersByProject,
   getProjectDetails,
   getProjectForPaper,
@@ -21,60 +21,22 @@ test('blank project searches do not request an unfiltered project list', async (
   });
 });
 
-test('the deadline covers an OpenAIRE body that never finishes', async () => {
-  // The worst shape of the family: the response comes back unread and
-  // `searchProjects` reads it some hundred and sixty lines away, so clearing the
-  // timer here left that read with nothing bounding it.
+test('the deadline covers a stalled body for project papers and for a search with a caller signal', async t => {
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', () => timeout(50));
   await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout('https://api.openaire.eu/graph/v3/projects?search=deadline', 50);
-        await response.json();
-      }),
-      'TimeoutError',
-    );
+    assert.equal(await settleWithin(1000, () => getPapersByProject('123456')), 'TimeoutError');
+    const { signal } = new AbortController();
+    assert.equal(await settleWithin(1000, () => searchProjects('deadline', 1, { signal, throwOnError: true })), 'TimeoutError');
   });
 });
 
-test('a caller signal does not take the OpenAIRE deadline away with it', async () => {
-  // `SearchPage` aborts the in-flight project search on the next keystroke. That
-  // signal is a cancellation, not a budget, so it has to add to the deadline
-  // rather than replace it.
+test('cancelling a project search interrupts the pending body read', async () => {
   const cancellation = new AbortController();
   await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout(
-          'https://api.openaire.eu/graph/v3/projects?search=deadline',
-          50,
-          { signal: cancellation.signal },
-        );
-        await response.json();
-      }),
-      'TimeoutError',
-    );
-  });
-});
-
-test('a cancelled project search still reads as a cancellation', async () => {
-  // `searchProjects` keeps quiet when `options.signal` aborted and logs
-  // otherwise. Merging the deadline in must not turn a user cancellation into
-  // something that looks like a timeout.
-  const cancellation = new AbortController();
-  await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout(
-          'https://api.openaire.eu/graph/v3/projects?search=cancelled',
-          60_000,
-          { signal: cancellation.signal },
-        );
-        const body = response.json();
-        cancellation.abort();
-        await body;
-      }),
-      'AbortError',
-    );
+    const request = searchProjects('cancelled', 1, { signal: cancellation.signal, throwOnError: true });
+    setImmediate(() => cancellation.abort());
+    assert.equal(await settleWithin(1000, () => request), 'AbortError');
   });
 });
 
@@ -591,22 +553,8 @@ test('distinct canonical grants sharing a title stay separate and unknown curren
   assert.equal(projects[1].currency, 'EUR');
 });
 
-function installProjectCache(t: import('node:test').TestContext) {
-  const storage = new Map<string, string>();
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  } });
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
-  });
-}
-
 test('project search ignores cached results from before amount normalization', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   const url = `https://api.openaire.eu/graph/v3/projects?${new URLSearchParams({ pageSize: '50', page: '1', search: '"human brain project"' })}`;
   writeSourceCache(url, { projects: [{ ...hbp, funder: 'EC', budget: 0 }], total: 1 });
   const result = await withStubbedFetch(async () => graphResponse([{ ...hbp, granted: { totalCost: 0, fundedAmount: 0 } }]), () => searchProjects('Human Brain Project'));
@@ -614,7 +562,7 @@ test('project search ignores cached results from before amount normalization', a
 });
 
 test('successful project search survives a later outage through persistent cache, then refreshes after expiry', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   let calls = 0;
   await withStubbedFetch(async () => { calls++; return graphResponse(); }, async () => {
     const result = await searchProjects('Human Brain Project');
@@ -638,7 +586,7 @@ test('successful project search survives a later outage through persistent cache
 });
 
 test('project errors and successful empty answers remain retryable', async t => {
-  installProjectCache(t);
+  stubLocalStorage(t);
   let calls = 0;
   await withStubbedFetch(async () => {
     calls++;

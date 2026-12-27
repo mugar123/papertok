@@ -11,11 +11,14 @@ import {
   guestPreviewRows,
   shouldShowGuestGate,
   nextExplorerRowBudget,
+  explorerInitialRowBudget,
   explorerArrivalSteps,
   explorerLandingRowBudget,
   explorerShownBefore,
   entityPapersRequestKey,
   filterAndSortEntityPapers,
+  filterByDateRange,
+  filterByYear,
   countPapersByArea,
   getPaperCitationCount,
   hasKnownPaperCitationCount,
@@ -110,6 +113,31 @@ test('the category filter keeps a row by the area it is labelled with', () => {
   assert.deepEqual(filterAndSortEntityPapers(rows, { filters: { category: 'mech' } }).map(p => p.id), ['mechanical']);
   assert.deepEqual(filterAndSortEntityPapers(rows, { filters: { category: 'eess' } }).map(p => p.id), ['electrical']);
   assert.deepEqual(filterAndSortEntityPapers(rows, { filters: { category: 'cs' } }).map(p => p.id), ['recent-cs']);
+});
+
+// Rows a source did not filter by year (an author found by name is searched in
+// Semantic Scholar and PubMed) are held to the chosen year here.
+test('the year filter keeps the papers of that year and none whose year is unknown', () => {
+  const rows = [
+    ...papers,
+    { id: 'stated-year', title: 'Stated', authors: [], year: 2020 },
+    { id: 'stated-over-date', title: 'Online first', authors: [], year: 2021, published: '2020-12-20' },
+    { id: 'no-year', title: 'Undated', authors: [] },
+  ];
+
+  assert.deepEqual(filterAndSortEntityPapers(rows, { filters: { year: 2020 } }).map(p => p.id), ['older-physics', 'stated-year']);
+  assert.deepEqual(filterAndSortEntityPapers(rows, { filters: { year: 2021 } }).map(p => p.id), ['stated-over-date']);
+  assert.equal(filterAndSortEntityPapers(rows, { filters: { year: null } }).length, rows.length);
+});
+
+test('a year and a date range replace each other, and lifting the year leaves the rest', () => {
+  const filters = { category: 'physics', peerReviewed: true, dateRange: 'last_5_years', year: null };
+
+  const byYear = filterByYear(filters, 2024);
+  assert.deepEqual(byYear, { category: 'physics', peerReviewed: true, dateRange: '', year: 2024 });
+  assert.deepEqual(filterByDateRange(byYear, 'last_year'), { category: 'physics', peerReviewed: true, dateRange: 'last_year', year: null });
+  assert.deepEqual(filterByDateRange(byYear, ''), { category: 'physics', peerReviewed: true, dateRange: '', year: null });
+  assert.deepEqual(filterByYear(filters, null), filters);
 });
 
 test('a cross-listed arXiv paper matches the area of any of its categories', () => {
@@ -264,6 +292,13 @@ test('the list mounts eight rows at a time and never more than it has', () => {
   assert.equal(nextExplorerRowBudget(-1, 0), 0);
 });
 
+test('desktop initial row budget covers the viewport plus buffer while web stays at one chunk', () => {
+  assert.equal(explorerInitialRowBudget({ desktop: false, viewportHeight: 1440 }), EXPLORER_ROW_CHUNK);
+  assert.equal(explorerInitialRowBudget({ desktop: true, viewportHeight: 900 }), 24);
+  assert.ok(explorerInitialRowBudget({ desktop: true, viewportHeight: 1800 }) >= 30);
+  assert.equal(explorerInitialRowBudget({ desktop: true, viewportHeight: 0 }), 24);
+});
+
 const NONE: ReadonlySet<string> = new Set();
 // The rows of `ids` that arrive once the list changes, given what was shown.
 function arrival(ids: string[], change: Parameters<typeof explorerShownBefore>[0]) {
@@ -317,6 +352,36 @@ test('a list shown again by its tab arrives only with what it gained while hidde
   const landedHidden = explorerShownBefore({ shownBefore: NONE, previousRows: [], previousRowsOnScreen: false, reloading: true });
   const opened = explorerShownBefore({ shownBefore: landedHidden, previousRows: ['a', 'b'], previousRowsOnScreen: false, reloading: false });
   assert.deepEqual(explorerArrivalSteps(['a', 'b'], opened), [0, 1]);
+});
+
+test('a cached query change arrives whole for pointer input and stays still for keyboard input', () => {
+  const shown = new Set(['a', 'b']);
+  const pointer = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: false, queryChanged: true, instant: false, nextRows: ['b', 'a'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['b', 'a'], pointer), [0, 1]);
+
+  const keyboard = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: false, queryChanged: true, instant: true, nextRows: ['b', 'a'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['b', 'a'], keyboard), [null, null]);
+
+  // A keyboard reload whose first page came back empty keeps the follow-up page instant too.
+  const waitingKeyboard = explorerShownBefore({
+    shownBefore: shown, previousRows: ['a', 'b'], previousRowsOnScreen: true,
+    reloading: true, queryChanged: true, instant: true, nextRows: ['a', 'b'],
+  });
+  const emptyFirst = explorerShownBefore({
+    shownBefore: waitingKeyboard, previousRows: ['a', 'b'], previousRowsOnScreen: false,
+    reloading: false, instant: true, nextRows: [],
+  });
+  const secondKeyboard = explorerShownBefore({
+    shownBefore: emptyFirst, previousRows: [], previousRowsOnScreen: true,
+    reloading: false, instant: true, nextRows: ['c', 'd'],
+  });
+  assert.deepEqual(explorerArrivalSteps(['c', 'd'], secondKeyboard), [null, null]);
 });
 
 test('a further page mounts its first chunk with it, onto a list whose rows were all mounted', () => {

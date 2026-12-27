@@ -3,10 +3,7 @@ import type { Paper } from '../models/paper.ts';
 import { PaperBuilder } from './paper-builder.ts';
 import { paperFieldsEqual } from '../utils/feed-enrichment.ts';
 
-// iCite's answers as fields of a PubMed paper, for the browser and the
-// Worker's paper store alike.
-
-export function normalizePmid(value: unknown) {
+function normalizePmid(value: unknown) {
   const pmid = String(value || '').trim().replace(/^pmid:/i, '');
   return /^\d{1,12}$/.test(pmid) ? pmid : '';
 }
@@ -43,10 +40,6 @@ export function mergeICiteEnrichment(papers: Paper[], metricsByPmid: Record<stri
     const enrichment = pmid ? metricsByPmid[pmid] : null;
     if (!enrichment) return paper;
     const merged = PaperBuilder.merge(paper, enrichment, 'icite');
-    // Same identity discipline as mergeOpenAlexEnrichment: a no-op merge
-    // (record present but nothing actually differs) must still return the
-    // original object, or memo(PaperCard)'s IntersectionObserver gets torn
-    // down and rebuilt for a card that didn't really change.
     return paperFieldsEqual(merged, paper) ? paper : merged;
   });
 }

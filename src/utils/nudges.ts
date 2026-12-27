@@ -1,19 +1,11 @@
-import { emailServiceState } from './email-health.ts';
+import { EMAIL_NOT_CONFIGURED_CODE, emailServiceState } from './email-health.ts';
 import { PRIVACY_NOTICE_BASELINE_VERSION } from '../legal/privacy-policy.ts';
 
 type NudgeStorage = Pick<Storage, 'getItem' | 'setItem'>;
 /**
- * The small panels that ask for something once and then never again, such as
- * a heads-up that email is down. Everything here is the part that can be
- * decided without a browser — which of them may be shown, which one is shown
- * and what "already answered" means — so the component that renders them is
- * left with rendering.
- *
- * Two rules run through all of it. A nudge is asked once per device and then
- * remembered forever, so the cost of being wrong is not a stray pixel but a
- * person being asked again something they already declined. And a nudge may
- * only claim what somebody has actually confirmed: silence from a health
- * endpoint is not a fault, it is silence.
+ * The feed chooses one notice per visit. An explicit answer dismisses email
+ * reminders on this device and ORCID reminders for the signed-in account.
+ * An email reminder requires a confirmed problem from the health endpoint.
  */
 
 export const NUDGE_DISMISSED_KEY = 'papertok_nudges_dismissed';
@@ -45,12 +37,7 @@ export function readDismissedNudges(storage?: NudgeStorage | null) {
   }
 }
 
-/**
- * Marks one answered, and hands back the list that holds from here on. It
- * returns that list even when the write failed — a private window still gets
- * the panel out of the way for the rest of the visit, which is the part the
- * person asked for.
- */
+/** Keep the dismissal for this visit even if the browser blocks storage. */
 export function rememberNudgeDismissal<T>(id: T, storage?: NudgeStorage | null) {
   const next: (string | T)[] = readDismissedNudges(storage);
   if (!next.includes(id)) next.push(id);
@@ -294,13 +281,9 @@ export function visitChoiceGates({ user, loading, onboardingComplete, pathname }
   return { signedIn, nudge: signedIn && pathname === NUDGE_PATH, privacy: signedIn && isFeedPath(pathname) };
 }
 
-/**
- * Whether a modal (the reader, the PDF viewer, the Similar layer, a list
- * dialog, the search palette) is open in `root`: every one in this app writes
- * `aria-modal="true"`.
- */
+// The desktop reader and citation graph share the toolbar, but still cover the feed a nudge belongs to.
 export function modalIsOpen(root: { querySelector(selector: string): unknown }) {
-  return root.querySelector('[aria-modal="true"]') !== null;
+  return root.querySelector('[aria-modal="true"], .pdf-overlay[data-open], .related-sheet--window[data-open]:not([data-under-reader])') !== null;
 }
 
 /**
@@ -345,6 +328,95 @@ export const PRIVACY_NOTICE_ID = 'privacy-change';
 /** The product-market fit survey (utils/pmf-survey.ts), picked like a nudge and shown like the privacy dialog. */
 export const PMF_SURVEY_ID = 'pmf-survey';
 
+/** The Mac app's announcement of the reader's own agent (agent-intro.ts), shown like the privacy dialog. */
+export const AGENT_INTRO_ID = 'agent-intro';
+
+/** The notice that tells a reader without a connected ORCID iD what connecting gives them. */
+export const ORCID_NUDGE_ID = 'orcid-connect';
+
+const ORCID_NUDGE_KEY_PREFIX = 'papertok_orcidNudgeDismissed:';
+
+// Unlike the device-wide list above, this answer belongs to the account: it is
+// about that account's own profile, so another account signing in on this
+// browser is asked on its own. Like the privacy notice and the survey version,
+// it is kept across sign-outs, so signing in again does not ask again, and an
+// account deletion removes it (forgetOrcidNudge).
+function orcidNudgeKey(uid: string) {
+  return `${ORCID_NUDGE_KEY_PREFIX}${encodeURIComponent(uid)}`;
+}
+
+/** Whether this account has answered the ORCID notice on this browser. Unreadable storage reads as not answered. */
+export function orcidNudgeAnswered(uid: string | null | undefined, storage?: NudgeStorage | null) {
+  if (!uid) return false;
+  try {
+    return resolveStorage(storage)?.getItem(orcidNudgeKey(uid)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Remembers that this account answered the ORCID notice. A failed write leaves the visit's own state as the fallback. */
+export function rememberOrcidNudgeAnswer(uid: string, storage?: NudgeStorage | null) {
+  try {
+    resolveStorage(storage)?.setItem(orcidNudgeKey(uid), '1');
+  } catch {
+    // The visit's choice is spent; the next visit asks again.
+  }
+}
+
+/** For a deleted account: its uid has no business staying in this browser. */
+export function forgetOrcidNudge(uid: string, storage?: (NudgeStorage & Pick<Storage, 'removeItem'>) | null) {
+  try {
+    (storage === undefined ? browserStorage() : storage)?.removeItem(orcidNudgeKey(uid));
+  } catch {
+    // Clearing site data removes it too.
+  }
+}
+
+function calendarDay(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/**
+ * Whether `now` falls on a later calendar day (on this device) than the one
+ * the account was created, so the account's first session is behind it. An
+ * unknown or unreadable creation time is not past it: nothing is offered on a
+ * guess.
+ */
+export function pastFirstSession(accountCreated: string | null | undefined, now: Date) {
+  const created = accountCreated ? new Date(accountCreated) : null;
+  if (!created || Number.isNaN(created.getTime())) return false;
+  return calendarDay(created) < calendarDay(now);
+}
+
+/**
+ * Whether the ORCID notice may be chosen for this visit: the profile loaded
+ * (`readerReady`) and the server confirmed it (`profileConfirmed`, which a
+ * profile painted from this device's cache is not: an iD connected elsewhere
+ * would read as none while the server read is slow or has failed), no iD is
+ * connected, the account has not answered the notice and is past its first
+ * session.
+ */
+export function orcidNudgeOffered({ orcid, readerReady, profileConfirmed, answered = false, accountCreated, now }: { orcid: object | null; readerReady: boolean; profileConfirmed: boolean; answered?: boolean; accountCreated: string | null | undefined; now: Date }) {
+  return readerReady && profileConfirmed && !answered && !orcid && pastFirstSession(accountCreated, now);
+}
+
+/**
+ * The nudges this visit may pick from. The ORCID notice comes last: it is
+ * offered only when neither a problem with email nor the survey is pending, so
+ * those keep the visit's turn and it waits for a later one. An email problem
+ * the reader already dismissed is not pending, or it would use up the visit's
+ * choice on nothing for as long as the outage lasts.
+ */
+export function visitNudgeCandidates({ emailProblem, surveyDue, orcidOffered, dismissed = [] }: { emailProblem: boolean; surveyDue: boolean; orcidOffered: boolean; dismissed?: string[] }) {
+  const emailPending = emailProblem && !dismissed.includes('email-down');
+  return [
+    ...(emailPending ? ['email-down'] : []),
+    ...(surveyDue ? [PMF_SURVEY_ID] : []),
+    ...(orcidOffered && !emailPending && !surveyDue ? [ORCID_NUDGE_ID] : []),
+  ];
+}
+
 /**
  * The picked notice, while it may be on screen. A nudge, once picked on the
  * feed, stays on every route until it is dismissed, as it did before the
@@ -356,12 +428,16 @@ export const PMF_SURVEY_ID = 'pmf-survey';
  * here (`dialogOpen`, from the previous render) stays until the reader closes
  * it or leaves the feed, although opening it recorded it as told. The survey
  * dialog follows the same rules, with `surveyDue` (pmfSurveyDue) in place of
- * `privacyOwed`.
+ * `privacyOwed`, and the agent announcement with `agentIntroOwed`
+ * (agentIntroStatus). The ORCID notice stays on every route but My profile
+ * until the reader connects or answers it, including an answer in another tab,
+ * and only while the reader is signed in and ready (a profile retry hides it).
  */
-export function noticeOnScreen({ picked, signedIn, pathname, privacyOwed, surveyDue = false, dialogOpen = false }: { picked: string | null; signedIn: boolean; pathname: string; privacyOwed: boolean; surveyDue?: boolean; dialogOpen?: boolean }) {
-  if (picked !== PRIVACY_NOTICE_ID && picked !== PMF_SURVEY_ID) return picked;
-  const owed = picked === PRIVACY_NOTICE_ID ? privacyOwed : surveyDue;
-  return signedIn && isFeedPath(pathname) && (owed || dialogOpen) ? picked : null;
+export function noticeOnScreen({ picked, signedIn, pathname, privacyOwed, surveyDue = false, agentIntroOwed = false, dialogOpen = false, orcidConnected = false, orcidAnswered = false }: { picked: string | null; signedIn: boolean; pathname: string; privacyOwed: boolean; surveyDue?: boolean; agentIntroOwed?: boolean; dialogOpen?: boolean; orcidConnected?: boolean; orcidAnswered?: boolean }) {
+  if (picked === ORCID_NUDGE_ID) return !signedIn || orcidConnected || orcidAnswered || pathname.replace(/\/+$/, '').toLowerCase() === '/profile' ? null : picked;
+  const owedFor: Record<string, boolean> = { [PRIVACY_NOTICE_ID]: privacyOwed, [PMF_SURVEY_ID]: surveyDue, [AGENT_INTRO_ID]: agentIntroOwed };
+  if (picked === null || !(picked in owedFor)) return picked;
+  return signedIn && isFeedPath(pathname) && (owedFor[picked] || dialogOpen) ? picked : null;
 }
 
 /** One of the pending ones, at random, or nothing at all. */
@@ -374,10 +450,12 @@ export function pickNudge({ eligible = [], dismissed = [], random = Math.random 
 
 /**
  * What the visit shows: the privacy change when it is owed, which takes the
- * turn before any nudge, otherwise one of the pending nudges, or nothing.
+ * turn before anything else, then the agent announcement when it is owed,
+ * otherwise one of the pending nudges, or nothing.
  */
-export function pickVisitNotice({ privacyOwed, eligible = [], dismissed = [], random }: { privacyOwed: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }) {
-  return privacyOwed ? PRIVACY_NOTICE_ID : pickNudge({ eligible, dismissed, random });
+export function pickVisitNotice({ privacyOwed, agentIntroOwed = false, eligible = [], dismissed = [], random }: { privacyOwed: boolean; agentIntroOwed?: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }) {
+  if (privacyOwed) return PRIVACY_NOTICE_ID;
+  return agentIntroOwed ? AGENT_INTRO_ID : pickNudge({ eligible, dismissed, random });
 }
 
 /**
@@ -418,15 +496,21 @@ export function readingMinutePassed(visit: VisitNotices): VisitNotices {
  * (accountAnswerPending). In the same way, while the account is being asked
  * whether the fit survey was already asked on another device (`surveyPending`),
  * a nudge choice waits for the answer, so the survey is neither dropped from
- * the visit nor chosen on an answer read too early. An owed privacy notice
- * does not wait for it.
+ * the visit nor chosen on an answer read too early. An owed privacy notice or
+ * agent announcement does not wait for it.
+ *
+ * The agent announcement (`agentIntroOwed`, `agentIntroPending`) is chosen on
+ * the same gate and at once, like the privacy change, but only when the
+ * privacy change is not owed: one dialog per visit, the privacy change first.
+ * While the privacy change is owed the announcement's read is not waited for.
  */
-export function chooseVisitNotice(visit: VisitNotices, { gates, privacyOwed, privacyPending = false, surveyPending = false, eligible, dismissed, random }: { gates: { nudge: boolean; privacy: boolean }; privacyOwed: boolean; privacyPending?: boolean; surveyPending?: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }): VisitNotices {
+export function chooseVisitNotice(visit: VisitNotices, { gates, privacyOwed, privacyPending = false, surveyPending = false, agentIntroOwed = false, agentIntroPending = false, eligible, dismissed, random }: { gates: { nudge: boolean; privacy: boolean }; privacyOwed: boolean; privacyPending?: boolean; surveyPending?: boolean; agentIntroOwed?: boolean; agentIntroPending?: boolean; eligible?: string[]; dismissed?: string[]; random?: () => number }): VisitNotices {
   const owed = gates.privacy && privacyOwed;
-  if (visit.choiceMade || (gates.privacy && privacyPending)) return visit;
-  if (!owed && gates.nudge && surveyPending) return visit;
-  if (!visitChoiceDue({ privacyOwed: owed, dwellDone: gates.nudge && visit.dwellDone })) return visit;
-  return { ...visit, choiceMade: true, picked: pickVisitNotice({ privacyOwed: owed, eligible, dismissed, random }) };
+  const introOwed = gates.privacy && agentIntroOwed;
+  if (visit.choiceMade || (gates.privacy && (privacyPending || (!privacyOwed && agentIntroPending)))) return visit;
+  if (!owed && !introOwed && gates.nudge && surveyPending) return visit;
+  if (!visitChoiceDue({ privacyOwed: owed || introOwed, dwellDone: gates.nudge && visit.dwellDone })) return visit;
+  return { ...visit, choiceMade: true, picked: pickVisitNotice({ privacyOwed: owed, agentIntroOwed: introOwed, eligible, dismissed, random }) };
 }
 
 /**
@@ -436,6 +520,11 @@ export function chooseVisitNotice(visit: VisitNotices, { gates, privacyOwed, pri
  */
 export function answerPrivacyNotice(visit: VisitNotices): VisitNotices {
   return visit.picked === PRIVACY_NOTICE_ID ? { ...visit, picked: null } : visit;
+}
+
+/** The visit after the agent announcement closes, however it was closed: the visit's notice is spent. */
+export function answerAgentIntro(visit: VisitNotices): VisitNotices {
+  return visit.picked === AGENT_INTRO_ID ? { ...visit, picked: null } : visit;
 }
 
 /**
@@ -451,5 +540,5 @@ export function answerPrivacyNotice(visit: VisitNotices): VisitNotices {
  */
 export function emailNudgeProblem({ loading = false, health = {} }: { loading?: boolean; health?: { code?: string | null; available?: boolean; configured?: boolean } | null } = {}): 'not-configured' | 'unavailable' | null {
   if (loading || !health?.code || emailServiceState(health) !== 'down') return null;
-  return health.code === 'EMAIL_NOT_CONFIGURED' ? 'not-configured' : 'unavailable';
+  return health.code === EMAIL_NOT_CONFIGURED_CODE ? 'not-configured' : 'unavailable';
 }

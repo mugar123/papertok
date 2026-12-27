@@ -1,20 +1,5 @@
-/* ============================================
-   Mis listas
-
-   Rewritten in the light system. What was here before was the last screen
-   still speaking the dark one: an `h1` painted with a clipped gradient, cards
-   that lifted and dropped a 24px shadow on hover, four `rgba(239,68,68,…)`
-   literals no token could reach, and a `border-radius: 50%`.
-
-   Underneath that, thirty-five class names the component rendered had no rule
-   at all — `lists-eyebrow`, `lists-subtitle`, `lists-badge`, the whole expanded
-   header, every skeleton. They rendered as bare elements.
-
-   Structure here is hairline rules, counts are mono, titles are serif, and a
-   list's colour arrives as `--list-accent` from `list-colors.ts`. Inside an open
-   list two accents are live at once: the header wears the list's colour, each
-   row wears its paper's field (`--area-accent`). They must stay tellable apart.
-   ============================================ */
+/* Keep the list color (--list-accent) on the header and the research field
+   color (--area-accent) on each paper. */
 
 .lists-page {
   /* Explicit, and not `min-width`: `PageTransition` wraps every route in a
@@ -27,9 +12,6 @@
   min-height: 100vh;
   min-height: 100dvh;
   background: var(--bg-primary);
-  /* /lists is a ProtectedRoute in app.tsx's navbarRoutes: always under the
-     app navbar, no standalone mode. Only the top offset uses the nav token —
-     the trailing --space-16 is plain end-of-page breathing room. */
   padding: calc(var(--nav-total) + var(--space-10)) var(--space-6) var(--space-16);
   position: relative;
 }
@@ -495,6 +477,12 @@
   color: var(--list-accent, var(--text-tertiary));
 }
 
+/* The icon's place while a list opened from the agent's chat is read (22px glyph). */
+.lists-expanded-icon--pending {
+  width: 22px;
+  height: 22px;
+}
+
 .lists-expanded-count {
   color: var(--text-tertiary);
   font-family: var(--font-mono);
@@ -660,20 +648,6 @@
   color: var(--tint-red-fg);
 }
 
-.lists-share-status a {
-  max-width: 100%;
-  overflow: hidden;
-  color: var(--accent-sky);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lists-share-status .lists-loading-spinner {
-  width: 14px;
-  height: 14px;
-  border-width: 2px;
-}
-
 .lists-share-limit-note {
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
@@ -806,6 +780,18 @@
   inset: 0;
 }
 
+/* Keep hidden scroll areas out of the tab order. Once the note opens, a swipe
+   over a formula must reach its scroller above the stretched button. */
+.lists-paper-note.is-expandable:not([data-open]) :is(.note-math, .note-equation) {
+  overflow: clip;
+}
+
+.lists-paper-note[data-open] :is(.note-math, .note-equation) {
+  position: relative;
+  z-index: 1;
+  cursor: text;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .lists-paper-note.is-expandable:hover > .lists-paper-more,
   .lists-paper-more:hover {
@@ -888,6 +874,9 @@
    page shoved itself down under whoever was reading it. These three bars carry
    the real elements' own margins and land within a pixel of the finished row. */
 .lists-paper-skeleton {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -1030,12 +1019,7 @@
 
 @media (max-width: 768px) {
   .lists-page {
-    /* Kept (not redundant): the top offset also shrinks --space-8 to
-       --space-6 here, not just the nav token. The bottom value deliberately
-       stays --nav-height-mobile, not --nav-total: there is no bottom-docked
-       bar on this page, so --nav-height-mobile is only ever being reused
-       here as a spacing constant, and --nav-total would wrongly add the TOP
-       safe-area inset to a bottom padding that has nothing to do with it. */
+    /* Using --nav-total below the list would add the top safe area twice. */
     padding: calc(var(--nav-total) + var(--space-6)) var(--space-4)
       calc(var(--nav-height-mobile) + var(--space-8));
   }

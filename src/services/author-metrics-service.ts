@@ -1,4 +1,4 @@
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AUTHOR_METRIC_CONSENT, AUTHOR_METRIC_RECEIPTS, AUTHOR_METRIC_SAVE_PATH, AUTHOR_METRICS_DEFAULT } from '../utils/author-metrics.ts';
 import { auth, db } from './firebase.ts';
 import { authenticatedWorkerFetch, workerSourceUrl } from './worker-api-client.ts';
@@ -7,8 +7,10 @@ function consentRef(uid: string) {
   return doc(db, 'users', uid, AUTHOR_METRIC_CONSENT, 'saves');
 }
 
-export async function readAuthorMetricsConsent(uid: string) {
-  const snapshot = await getDoc(consentRef(uid));
+export async function readAuthorMetricsConsent(uid: string, source: 'default' | 'server' = 'default') {
+  const ref = consentRef(uid);
+  const snapshot = source === 'server' ? await getDocFromServer(ref) : await getDoc(ref);
+  if (source === 'server' && snapshot.metadata.hasPendingWrites) throw new Error('Preference save pending');
   const data = snapshot.data();
   return data?.enabled === undefined ? AUTHOR_METRICS_DEFAULT : data.enabled === true;
 }

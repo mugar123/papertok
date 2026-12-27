@@ -59,12 +59,12 @@ export function getPaperFieldClassification(paper: Partial<Paper>) {
   return area ? { label: area, sourceLabel: '', topic: null } : null;
 }
 
-export function getPaperClassification(paper: Partial<Paper>) {
-  return getPaperFieldClassification(paper) ?? { label: paper.journal || 'Research Paper', sourceLabel: '', topic: null };
+export function getPaperClassification(paper: Partial<Paper>, { fieldOnly = false } = {}) {
+  // Desktop has a separate Published in section. A venue cannot stand in for a missing subject.
+  return getPaperFieldClassification(paper) ?? { label: fieldOnly ? '' : paper.journal || 'Research Paper', sourceLabel: '', topic: null };
 }
 
-export function buildPaperTopicTags(paper: Partial<Paper>, limit = 4) {
-  const classification = getPaperClassification(paper);
+export function buildPaperTopicTags(paper: Partial<Paper>, limit = 4, classification = getPaperClassification(paper)) {
   const primaryTopic = classification.topic;
   const primaryCategory = primaryTopic?.categoryIds?.[0] || (primaryTopic?.reliable ? primaryTopic.id : '');
   const primaryLabel = classification.label;

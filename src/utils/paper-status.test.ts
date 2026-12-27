@@ -5,6 +5,7 @@ import {
   accessStatusForPaper,
   reviewTagForPaper,
   accessTagForPaper,
+  desktopRecordAccess,
   acceptedConferenceText,
 } from './paper-status.ts';
 import { mapOpenAlexWork } from './open-alex-work.ts';
@@ -190,8 +191,33 @@ test('an accepted manuscript at the publisher is still only a version of the pap
   assert.equal(accessTagForPaper({ openAccess: false }, { openCopy: manuscript })!.key, 'openCopy');
 });
 
-test('the chip takes no word from the library: a paywalled paper reads Closed access for everyone', () => {
-  // The library's way in is the button's to name (`PaperCard`).
+test('the desktop record prioritises a public copy even with a university subscription', () => {
+  const title = accessTagForPaper({ openAccess: true });
+  assert.equal(desktopRecordAccess(title, 'Caltech'), title);
+  for (const openCopy of [PUBLISHER_COPY, REPOSITORY_COPY]) {
+    const record = accessTagForPaper({ openAccess: false }, { openCopy });
+    const chip = desktopRecordAccess(record, 'Caltech');
+    assert.equal(chip?.label, 'Open access');
+    assert.equal(chip?.key, 'open');
+    assert.equal(chip?.hint, record?.hint);
+  }
+  assert.equal(accessTagForPaper({}, { openCopy: REPOSITORY_COPY })?.key, 'openCopy');
+});
+
+test('the desktop record names the institution only for confirmed coverage', () => {
+  const closed = accessTagForPaper({ openAccess: false });
+  for (const record of [closed, null]) {
+    const chip = desktopRecordAccess(record, 'Caltech');
+    assert.equal(chip?.key, 'university');
+    assert.equal(chip?.label, 'University access');
+    assert.match(chip?.hint ?? '', /Caltech/);
+  }
+  assert.equal(desktopRecordAccess(closed, null)?.label, 'Closed access');
+  assert.equal(desktopRecordAccess(closed, ''), closed);
+  assert.equal(desktopRecordAccess(null, null), null);
+});
+
+test('the public record keeps the library separate from its access label', () => {
   assert.equal(accessTagForPaper({ openAccess: false })!.label, 'Closed access');
   assert.equal(accessTagForPaper({}), null);
 });

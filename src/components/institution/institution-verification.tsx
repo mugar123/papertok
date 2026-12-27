@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight } from '@phosphor-icons/react';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { useAuth } from '../../context/auth-context.tsx';
 import {
   cancelInstitutionVerification, institutionVerificationLink, pendingInstitutionVerification,

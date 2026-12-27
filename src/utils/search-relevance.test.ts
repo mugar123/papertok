@@ -73,6 +73,16 @@ test('promotes the exact topic or the intent of a suggested search', () => {
   );
 });
 
+test('a journal leads the search for its own name, and a topic of the same name goes before it', () => {
+  const papers = [{ title: 'Nature reserves and their visitors' }];
+  const journals = [{ display_name: 'Nature' }];
+  const lead = (topics: { display_name: string }[]) => resolvePreferredSearchSection({
+    query: 'nature', sectionValues: buildSearchSectionValues({ papers, journals, topics }),
+  });
+  assert.equal(lead([]), 'journals');
+  assert.equal(lead([{ display_name: 'Nature' }]), 'topics');
+});
+
 test('defaults a general scientific query to papers', () => {
   assert.equal(resolvePreferredSearchSection({
     query: 'CRISPR Cas9',
@@ -385,6 +395,18 @@ test('both surfaces vote with the same values, acronyms included', () => {
     }),
     'institutions',
   );
+});
+
+test('an author found by name and institution leads the results of that search', () => {
+  // "Luis lopez USAL" matches no display name; the papers section holds the
+  // author's works, whose titles do not match it either.
+  const sections = (affiliationQuery?: string) => buildSearchSectionValues({
+    papers: [{ title: 'Opportunities and challenges for spintronics in the microelectronics industry' }],
+    authors: [{ id: 'https://openalex.org/A5041699958', display_name: 'Luis Lopez-Diaz', affiliationQuery }],
+  });
+  assert.equal(resolvePreferredSearchSection({ query: 'Luis lopez USAL', sectionValues: sections('Luis lopez USAL') }), 'authors');
+  assert.equal(resolvePreferredSearchSection({ query: 'Luis lopez Universidad de Salamanca', sectionValues: sections('Luis lopez Universidad de Salamanca') }), 'authors');
+  assert.equal(resolvePreferredSearchSection({ query: 'Luis lopez USAL', sectionValues: sections() }), 'papers');
 });
 
 test('the section values drop the holes the sources leave', () => {

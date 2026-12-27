@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toast } from 'sonner';
-import { actionStart, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount } from './toast.ts';
+import { actionStart, confirmCopy, forgetAccountToasts, trackModalOverlay, listenForToastEscape, toastError, toastForAccount } from './toast.ts';
 
 // Sonner announces the dismissal of one toast on the next frame; Node has no frames.
 globalThis.requestAnimationFrame ??= (callback) => Number(setTimeout(() => callback(0), 0));
@@ -43,6 +43,10 @@ class PageElement extends EventTarget {
     this.attributes.add(name);
   }
 
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+
   hasAttribute(name: string) {
     return this.attributes.has(name);
   }
@@ -79,7 +83,7 @@ class PageElement extends EventTarget {
   }
 }
 
-class PageDocument {
+class PageDocument extends EventTarget {
   readonly body: PageElement = new PageElement(this, 'body', null);
   activeElement = this.body;
   private toastList: PageElement | null = null;
@@ -204,14 +208,19 @@ test('Escape keeps the toasts that leave on their own, such as an Undo or a load
  * and Escape there closes the overlay, not the toast. Each overlay's portal
  * takes this ref, which Base UI calls with the portal's element as the overlay
  * opens, and whose returned cleanup it calls once the overlay has left.
- * `startLeaving` marks its popup closed, as Base UI does when the leave starts.
+ * `startLeaving` marks its popup closed, as Base UI does when the leave starts,
+ * and `stay` takes the mark off, as it does a moment after a kept one opens again.
  */
 function openOverlay() {
   const doc = new PageDocument();
   const portal = doc.element('portal');
   const popup = doc.element('dialog-content', portal);
   const close = trackModalOverlay(portal as unknown as HTMLElement)!;
-  return Object.assign(close, { startLeaving: () => { popup.setAttribute('data-closed'); } });
+  return Object.assign(close, {
+    popup: popup as unknown as Node,
+    startLeaving: () => { popup.setAttribute('data-closed'); },
+    stay: () => { popup.removeAttribute('data-closed'); },
+  });
 }
 
 test('opening an overlay puts away the toasts that stay until closed, keeping the ones that leave on their own', () => {
@@ -265,6 +274,7 @@ test('an error of an action taken in the open overlay appears at once', () => {
   const error = toastError('List created, but still private');
   assert.ok(onScreen(error), 'the error is on screen over its own dialog');
   closeSaveDialog();
+  assert.deepEqual(toast.getToasts().map(item => item.id), [error], 'closing the dialog leaves one copy of the error');
   toast.dismiss();
 });
 
@@ -296,7 +306,7 @@ test('an error of an action whose overlay has closed since appears at once', () 
   const startedAt = actionStart();
   closePalette();
   const error = toastError('Could not follow Nature. Try again.', { startedAt });
-  assert.ok(onScreen(error), 'the error is on screen');
+  assert.deepEqual(toast.getToasts().map(item => item.id), [error], 'the error appears once');
   toast.dismiss();
 });
 
@@ -392,19 +402,14 @@ test('auth naming the same reader again keeps the toasts shown for them', () => 
 // names the same reader again while their Follow is still under way.
 test('auth naming the same reader again keeps their errors', () => {
   switchAccount();
+  openOverlay()();
   const onScreenBefore = toastError('The list could not be deleted');
+  assert.ok(onScreen(onScreenBefore), 'the error appears as soon as it is raised');
   const startedAt = actionStart();
   forgetAccountToasts(`reader-${readers}`);
   const error = toastError('Could not follow Nature. Try again.', { startedAt });
   assert.ok(onScreen(onScreenBefore), 'the error already on screen stays');
   assert.ok(onScreen(error), 'the refusal of their own press is shown');
-  toast.dismiss();
-});
-
-test('an error raised with no overlay open appears at once', () => {
-  openOverlay()();
-  const error = toastError('The list could not be deleted');
-  assert.ok(onScreen(error), 'the error toast is on screen');
   toast.dismiss();
 });
 
@@ -497,5 +502,65 @@ test('once the Toaster stops listening, Escape leaves the toast', () => {
   const id = toastError('Could not follow Nature. Try again.');
   press('Escape');
   assert.ok(onScreen(id), 'the toast is still on screen');
+  toast.dismiss();
+});
+
+test('a project confirmation follows the account that started it, even when it has no action', () => {
+  switchAccount();
+  const owner = actionStart();
+  const id = toastForAccount(owner, 'Opened Draft 1', { type: 'success' });
+  assert.ok(id && onScreen(id));
+  assert.ok(toast.getToasts().some(shown => shown.id === id && 'type' in shown && shown.type === 'success'));
+  switchAccount();
+  assert.ok(!onScreen(id));
+  assert.equal(toastForAccount(owner, 'Opened Draft 2', { type: 'success' }), undefined);
+});
+
+// A note that failed belongs to the reader it was written in, not to the reference opened over it since.
+// Back can have just uncovered that reader, whose popup still reads as closed.
+test('an error about what one overlay holds waits for those opened over it and no other', () => {
+  const closeReader = openOverlay();
+  closeReader.startLeaving();
+  const uncovered = actionStart({ within: closeReader.popup });
+  closeReader.stay();
+  const first = toastError('Could not save your note', { startedAt: uncovered });
+  assert.ok(onScreen(first), 'nothing covers the reader');
+  const closeReference = openOverlay();
+  const second = toastError('Could not save your note', { startedAt: actionStart({ within: closeReader.popup }) });
+  assert.ok(!onScreen(second), 'the reference does');
+  closeReference();
+  assert.ok(onScreen(second));
+  closeReader();
+  toast.dismiss();
+});
+
+test('an error waits for a new dialog even if it replaced the original at the same depth', () => {
+  const closeSearch = openOverlay();
+  const startedAt = actionStart();
+  closeSearch();
+  const closeEditor = openOverlay();
+  const id = toastError('Could not follow', { startedAt });
+  assert.equal(onScreen(id), false);
+  closeEditor();
+  assert.ok(onScreen(id));
+  toast.dismiss(id);
+});
+
+test('confirmCopy stacks distinct copy notices and notices separated by another toast while renewing an identical front notice', () => {
+  const doi = confirmCopy('DOI copied');
+  const link = confirmCopy('Link copied');
+  assert.notEqual(doi, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), ['DOI copied', 'Link copied']);
+
+  const renewed = confirmCopy('Link copied');
+  assert.equal(renewed, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), ['DOI copied', 'Link copied']);
+
+  toast.success('Saved to Read later');
+  const later = confirmCopy('Link copied');
+  assert.notEqual(later, link);
+  assert.deepEqual(toast.getToasts().map(shown => 'title' in shown && shown.title), [
+    'DOI copied', 'Link copied', 'Saved to Read later', 'Link copied',
+  ]);
   toast.dismiss();
 });

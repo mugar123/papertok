@@ -19,7 +19,7 @@ export interface EmailNotificationsContextValue {
 /* eslint-disable react-refresh/only-export-components -- the context module exports its provider together with its hook */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { EmailNotificationsContext } from './contexts.ts';
-import { useAuth } from './auth-context.tsx';
+import { type AppUser, useAuth } from './auth-context.tsx';
 import { useFollowing } from './following-context.tsx';
 import { useFollowingUpdates } from './following-updates-context.tsx';
 import { useLanguage } from './language-context.tsx';
@@ -36,7 +36,7 @@ import { emailServiceState } from '../utils/email-health.ts';
 import { digestInterestsToSend, digestProfileInterests, digestShutoffDue, digestShutoffNoticeShown, digestSyncAllowed } from '../utils/digest-shutoff.ts';
 import { getFollowingSignature } from '../utils/following-updates.ts';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '../services/firebase.ts';
+import { auth, db } from '../services/firebase.ts';
 import { normalizeOrcidConnection } from '../services/orcid-connection-service.ts';
 
 const DEFAULT_PREFERENCES: Required<NotificationPreferences> = {
@@ -49,13 +49,30 @@ const DEFAULT_PREFERENCES: Required<NotificationPreferences> = {
   lastTestAt: null,
 };
 
+// Each request reads the current Firebase user. Signing back in with the same uid starts a new session.
+function requireSession(user: AppUser | null) {
+  if (!user || auth.currentUser !== user) throw new EmailNotificationServiceError('EMAIL_AUTH_REQUIRED', 401);
+}
+
 export function EmailNotificationsProvider({ children }: PropsWithChildren) {
   const { user, emailDigestPending, settleEmailDigestOptIn, userPreferences, orcid } = useAuth();
   const { language } = useLanguage();
   const { trackEvent, markActivation } = useAnalyticsConsent();
   const userEmail = user?.email || '';
-  const { followedEntities, loading: followsLoading, error: followsError, confirmed: followsConfirmed } = useFollowing();
-  const { items, loading: updatesLoading } = useFollowingUpdates();
+  const { accountFollows, loading: followsLoading, error: followsError, confirmed: followsConfirmed } = useFollowing();
+  const { items: updates, loading: updatesLoading } = useFollowingUpdates();
+  // A journal can keep a card visible with an old author match until
+  // Following refreshes. Only current account follows can credit it by ID.
+  const items = useMemo(() => updates.flatMap(paper => {
+    const matches = paper._followedEntityMatches;
+    if (!matches?.some(match => typeof match === 'object' && match.type === 'journal')) return [paper];
+    const kept = matches.filter(match => {
+      if (typeof match === 'string') return true;
+      if (match.type === 'journal') return false;
+      return accountFollows.some(follow => follow.type === match.type && follow.canonicalId === match.canonicalId);
+    });
+    return kept.length ? [{ ...paper, _followedEntityMatches: kept }] : [];
+  }), [accountFollows, updates]);
   const [preferences, setPreferences] = useState<Required<NotificationPreferences>>({ ...DEFAULT_PREFERENCES, language, email: userEmail });
   const [loading, setLoading] = useState(Boolean(user));
   const [saving, setSaving] = useState(false);
@@ -72,11 +89,11 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
   });
   const loadedForUser = useRef<string | null>(null);
   const userId = user?.uid || null;
-  const followSignature = useMemo(() => getFollowingSignature(followedEntities), [followedEntities]);
+  const followSignature = useMemo(() => getFollowingSignature(accountFollows), [accountFollows]);
   const previewSignature = useMemo(() => items.slice(0, 20).map(item => item.updateKey || item.id || item.doi).join('|'), [items]);
   const notificationDataReady = !followsLoading && !followsError;
   // No save, sync or opt-in sends an empty follow list.
-  const hasFollows = hasDigestFollows(followedEntities);
+  const hasFollows = hasDigestFollows(accountFollows);
   // The reader's chosen categories fill the digest while nothing it covers is
   // followed (ENG-163). Only their leaf ids reach the Worker.
   // The profile is read once per session by AuthContext, so a tab left open
@@ -125,10 +142,16 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
   // loaded-and-empty. Keyed on the account alone, so the effect below re-running
   // on `language` or `userEmail` cannot re-close the gate and flicker the
   // settings screen.
-  const [loadingAccount, setLoadingAccount] = useState(userId);
-  if (loadingAccount !== userId) {
-    setLoadingAccount(userId);
-    setLoading(Boolean(userId));
+  const [previousUser, setPreviousUser] = useState(user);
+  if (previousUser !== user) {
+    setPreviousUser(user);
+    setSaving(false);
+    setTesting(false);
+    setError(null);
+    if (previousUser?.uid !== user?.uid) {
+      setLoading(Boolean(userId));
+      setPreferences({ ...DEFAULT_PREFERENCES, language, email: userEmail });
+    }
   }
 
   useEffect(() => {
@@ -164,6 +187,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
    * place.
    */
   const applySavedPreferences = useCallback((saved: NotificationPreferences, wasEnabled: boolean) => {
+    requireSession(user);
     const normalized = { ...DEFAULT_PREFERENCES, ...saved, language, email: saved.email || userEmail };
     setPreferences(normalized);
     if (normalized.enabled !== wasEnabled) {
@@ -173,9 +197,10 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       if (normalized.enabled) void markActivation();
     }
     return normalized;
-  }, [language, markActivation, trackEvent, userEmail]);
+  }, [language, markActivation, trackEvent, user, userEmail]);
 
   const savePreferences = useCallback(async (nextPreferences: NotificationPreferences) => {
+    requireSession(user);
     if (!notificationDataReady) throw new EmailNotificationServiceError('EMAIL_DATA_LOADING');
     if (nextPreferences.enabled && !digestCovered) {
       throw new EmailNotificationServiceError('EMAIL_FOLLOWS_REQUIRED', 409);
@@ -187,20 +212,21 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       const wasEnabled = preferences.enabled;
       const saved = await saveEmailNotificationPreferences(
         { ...nextPreferences, language },
-        followedEntities,
+        accountFollows,
         items,
         { interests: sentInterests },
       );
       return applySavedPreferences(saved, wasEnabled);
     } catch (saveError) {
-      setError(saveError);
+      if (auth.currentUser === user) setError(saveError);
       throw saveError;
     } finally {
-      setSaving(false);
+      if (auth.currentUser === user) setSaving(false);
     }
-  }, [applySavedPreferences, digestCovered, digestSendReady, followedEntities, items, language, notificationDataReady, sentInterests, preferences.enabled]);
+  }, [applySavedPreferences, digestCovered, digestSendReady, accountFollows, items, language, notificationDataReady, sentInterests, preferences.enabled, user]);
 
   const sendTest = useCallback(async (nextPreferences: NotificationPreferences = preferences) => {
+    requireSession(user);
     if (!notificationDataReady) throw new EmailNotificationServiceError('EMAIL_DATA_LOADING');
     if (!digestCovered) throw new EmailNotificationServiceError('EMAIL_FOLLOWS_REQUIRED', 409);
     if (!digestSendReady) throw new EmailNotificationServiceError('EMAIL_DATA_LOADING');
@@ -210,23 +236,24 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       const wasEnabled = preferences.enabled;
       const saved = await saveEmailNotificationPreferences(
         { ...nextPreferences, enabled: true, language },
-        followedEntities,
+        accountFollows,
         items,
         { interests: sentInterests },
       );
       const normalized = applySavedPreferences(saved, wasEnabled);
       const result = await sendEmailNotificationTest();
+      requireSession(user);
       if (result.preferences) {
         setPreferences(current => ({ ...current, ...result.preferences }));
       }
       return { ...result, preferences: result.preferences || normalized };
     } catch (testError) {
-      setError(testError);
+      if (auth.currentUser === user) setError(testError);
       throw testError;
     } finally {
-      setTesting(false);
+      if (auth.currentUser === user) setTesting(false);
     }
-  }, [applySavedPreferences, digestCovered, digestSendReady, followedEntities, items, language, notificationDataReady, sentInterests, preferences]);
+  }, [applySavedPreferences, digestCovered, digestSendReady, accountFollows, items, language, notificationDataReady, sentInterests, preferences, user]);
 
   // A yes from the guest welcome, carried out here, to the address the account
   // signs in with: the subscription starts with the first follow, as the
@@ -285,7 +312,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       // this effect stops syncing. The answer skips applySavedPreferences:
       // the reader made no choice in this tab, so there is no
       // newsletter_change to report.
-      saveEmailNotificationPreferences({ ...preferences, language }, followedEntities, items, { sync: true, interests: sentInterests })
+      saveEmailNotificationPreferences({ ...preferences, language }, accountFollows, items, { sync: true, interests: sentInterests })
         .then(saved => {
           if (cancelled) return;
           setPreferences(current => {
@@ -301,7 +328,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       cancelled = true;
       clearTimeout(syncTimeout);
     };
-  }, [digestCovered, digestSendReady, followSignature, followedEntities, followsError, followsLoading, items, language, preferences, previewSignature, sentInterests, updatesLoading, userEmail, userId]);
+  }, [digestCovered, digestSendReady, followSignature, accountFollows, followsError, followsLoading, items, language, preferences, previewSignature, sentInterests, updatesLoading, userEmail, userId]);
 
   // Nothing left for the digest to cover with the digest on: no follow it
   // lists, no chosen category and no production ORCID connection. The Worker refuses an empty subscription and
@@ -323,7 +350,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       attempted: shutoffAttemptedFor.current === userId,
     })) return;
     shutoffAttemptedFor.current = userId;
-    saveEmailNotificationPreferences({ ...preferences, enabled: false, language }, followedEntities, items)
+    saveEmailNotificationPreferences({ ...preferences, enabled: false, language }, accountFollows, items)
       .then(saved => {
         // Like the sync, this skips applySavedPreferences: the reader did not
         // unsubscribe, so there is no newsletter_change to report.
@@ -331,7 +358,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
         setDigestTurnedOffFor(userId);
       })
       .catch(shutoffError => console.warn('Could not turn the digest off with nothing left for it to cover', shutoffError));
-  }, [digestCovered, followedEntities, followsConfirmed, interestsConfirmed, items, language, loading, preferences, userEmail, userId]);
+  }, [accountFollows, digestCovered, followsConfirmed, interestsConfirmed, items, language, loading, preferences, userEmail, userId]);
 
   const localizedPreferences = useMemo(
     () => ({ ...preferences, language }),

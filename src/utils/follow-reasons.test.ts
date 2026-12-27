@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { FollowEntity } from './following.ts';
+import { followsEntity, type FollowEntity } from './following.ts';
 import { getFollowDisplayName } from './follow-display-name.ts';
 import { feedReason } from './feed-reason.ts';
 import { followedOnCard } from './follow-reasons.ts';
@@ -25,10 +25,30 @@ test('a card with several follows names one, authors before topics before instit
   assert.equal(followLabel([match('project')], null, all), 'Because you follow The project');
 });
 
-// A custom feed's journal comes back as a match of its lane, but no journal is
-// followed, so it names no card.
-test('a journal match names no follow', () => {
+test('a journal match without a source id names no follow', () => {
   assert.equal(followLabel([match('journal')], null, all), null);
+});
+
+test('a journal labels a card only while its OpenAlex source is followed', () => {
+  const journal = { type: 'journal' as const, canonicalId: 'S23254222', displayName: 'American Economic Review' };
+  const echoed = { ...journal, displayName: journal.canonicalId };
+  const current = [journal];
+  const label = (matches: FollowEntity[], venueId?: string, surface = 'feed') => {
+    const followed = followedOnCard(matches, null, candidate => followsEntity(current, candidate),
+      candidate => current.find(item => item.canonicalId === candidate.canonicalId), venueId);
+    return feedReason({}, followed, surface, 'Economics')?.text ?? null;
+  };
+  assert.equal(label([echoed]), 'Because you follow American Economic Review');
+  assert.equal(label([echoed], journal.canonicalId, 'following'), 'Because you follow American Economic Review');
+  assert.equal(label([echoed], journal.canonicalId, 'custom_feed'), 'You follow American Economic Review');
+  assert.equal(label([], journal.canonicalId), 'You follow American Economic Review');
+  assert.equal(label([echoed], 'S99'), null);
+  assert.equal(label([{ ...journal, canonicalId: 'S99' }]), null);
+  assert.equal(followLabel([echoed], 'Ada', all), 'You follow Ada');
+  current.pop();
+  assert.equal(label([echoed], journal.canonicalId, 'custom_feed'), null);
+  assert.equal(label([echoed], journal.canonicalId), null);
+  assert.equal(label([], journal.canonicalId), null);
 });
 
 test('a followed author found on the card is named before a request match of another type', () => {

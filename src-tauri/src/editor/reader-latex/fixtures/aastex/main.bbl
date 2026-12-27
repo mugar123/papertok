@@ -1,0 +1,15 @@
+\begin{thebibliography}{}
+\expandafter\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi
+\providecommand{\url}[1]{\href{#1}{#1}}
+\providecommand{\dodoi}[1]{doi:~\href{http://doi.org/#1}{\nolinkurl{#1}}}
+
+\bibitem[{{Astropy Collaboration} {et~al.}(2013){Astropy Collaboration}, {Robitaille}, \& {Tollerud}}]{astropy13}
+{Astropy Collaboration}, {Robitaille}, T.~P., \& {Tollerud}, E.~J. 2013, \aap, 558, A33, \dodoi{10.1000/synthetic.558}
+
+\bibitem[{{Charbonneau} {et~al.}(2000){Charbonneau}, {Brown}, \& {Latham}}]{charbonneau00}
+{Charbonneau}, D., {Brown}, T.~M., \& {Latham}, D.~W. 2000, \apjl, 529, L45
+
+\bibitem[{{Mayor} \& {Queloz}(1995)}]{mayor95}
+{Mayor}, M., \& {Queloz}, D. 1995, \nat, 378, 355
+
+\end{thebibliography}

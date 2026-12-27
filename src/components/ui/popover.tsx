@@ -9,7 +9,8 @@ import { cn } from '../../lib/utils.ts';
  * picker, an export card. Base UI positions it (`--transform-origin` is
  * where it grows from), closes it on outside press and Escape, and keeps
  * focus sane. Transitions, not animations, because a popover the user
- * closes mid-arrival should turn back smoothly.
+ * closes mid-arrival should turn back smoothly. One with no trigger of its
+ * own (the citation map's card beside a picked star) names its `anchor`.
  */
 function Popover(props: ComponentProps<typeof PopoverPrimitive.Root>) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />;
@@ -35,9 +36,11 @@ function PopoverContent({
   alignOffset = 0,
   side = 'bottom',
   sideOffset = 6,
+  anchor,
+  collisionPadding,
   positionerClassName,
   ...props
-}: StyledProps<typeof PopoverPrimitive.Popup> & Pick<ComponentProps<typeof PopoverPrimitive.Positioner>, 'align' | 'alignOffset' | 'side' | 'sideOffset'> & { positionerClassName?: string }) {
+}: StyledProps<typeof PopoverPrimitive.Popup> & Pick<ComponentProps<typeof PopoverPrimitive.Positioner>, 'align' | 'alignOffset' | 'side' | 'sideOffset' | 'anchor' | 'collisionPadding'> & { positionerClassName?: string }) {
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Positioner
@@ -45,6 +48,8 @@ function PopoverContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
+        anchor={anchor}
+        collisionPadding={collisionPadding}
         className={cn('isolate z-[12055]', positionerClassName)}
       >
         <PopoverPrimitive.Popup

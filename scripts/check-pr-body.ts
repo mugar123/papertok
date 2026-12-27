@@ -1,7 +1,7 @@
 // Requires documentation impact, verification and review evidence in the
 // description (.github/pull_request_template.md). Runs from
-// the base branch (.github/workflows/pr-body.yml), so a pull request cannot
-// change the check that judges it.
+// the base commit (.github/workflows/pr-body.yml), so a pull request cannot
+// change the checker that judges it (it can edit the workflow itself).
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

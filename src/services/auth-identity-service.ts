@@ -58,6 +58,7 @@ import {
   signInWithRedirect,
 } from 'firebase/auth';
 import { isInAppPath, offerAuthReturn, peekAuthReturn } from '../utils/auth-return.ts';
+import { desktopProviderResolver } from './desktop-provider.ts';
 import { auth, emulatorGoogleCredential, githubProvider, googleProvider } from './firebase.ts';
 
 /** Firebase provider ids, used as-is: they are what `providerData` reports. */
@@ -110,12 +111,15 @@ function operations(overrides: IdentityOperations = {}): Required<Omit<IdentityO
       [SIGN_IN_PROVIDERS.google]: googleProvider,
       [SIGN_IN_PROVIDERS.github]: githubProvider,
     },
-    popupSignIn: overrides.popupSignIn || signInWithPopup,
+    popupSignIn: overrides.popupSignIn || ((instance: Auth, provider: Parameters<typeof signInWithPopup>[1]) =>
+      signInWithPopup(instance, provider, desktopProviderResolver)),
     redirectSignIn: overrides.redirectSignIn || signInWithRedirect,
     redirectResult: overrides.redirectResult || getRedirectResult,
     tripStorage: overrides.tripStorage === undefined ? sessionTripStorage() : overrides.tripStorage,
-    popupLink: overrides.popupLink || linkWithPopup,
-    popupReauthenticate: overrides.popupReauthenticate || reauthenticateWithPopup,
+    popupLink: overrides.popupLink || ((user: User, provider: Parameters<typeof linkWithPopup>[1]) =>
+      linkWithPopup(user, provider, desktopProviderResolver)),
+    popupReauthenticate: overrides.popupReauthenticate || ((user: User, provider: Parameters<typeof reauthenticateWithPopup>[1]) =>
+      reauthenticateWithPopup(user, provider, desktopProviderResolver)),
     credentialReauthenticate: overrides.credentialReauthenticate || reauthenticateWithCredential,
     additionalUserInfo: overrides.additionalUserInfo || getAdditionalUserInfo,
   };

@@ -78,18 +78,24 @@ export async function readBoundedJson<T = unknown>(
  * `null` rather than a throw because every caller of this treats an unusable
  * download the same way it treats a missing one.
  */
-export async function readBoundedBytes(response: Pick<Response, 'body' | 'arrayBuffer'>, maximumBytes: number) {
+export async function readBoundedBytes(response: Pick<Response, 'body' | 'arrayBuffer'>, maximumBytes: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (!response?.body?.getReader) {
     const bytes = new Uint8Array(await response.arrayBuffer());
+    signal?.throwIfAborted();
     return bytes.byteLength > maximumBytes ? null : bytes;
   }
 
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
   const chunks = [];
   let byteLength = 0;
   try {
     while (true) {
+      signal?.throwIfAborted();
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       byteLength += value.byteLength;
       if (byteLength > maximumBytes) {
@@ -99,6 +105,7 @@ export async function readBoundedBytes(response: Pick<Response, 'body' | 'arrayB
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
   return concatenate(chunks, byteLength);

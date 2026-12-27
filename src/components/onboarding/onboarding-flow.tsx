@@ -1,17 +1,18 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { SignOut } from '@phosphor-icons/react';
+import { SignOut } from '@phosphor-icons/react/dist/csr/SignOut';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useReducedMotion } from 'framer-motion';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useLanguage } from '../../context/language-context.tsx';
 import { CATEGORIES } from '../../data/categories.ts';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import InstitutionLink from '../institution/institution-link.tsx';
+import { isDesktop } from '../../services/desktop.ts';
 import { needsUniversityProof, sendInstitutionVerification } from '../../services/institution-service.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
 import { isInAppPath } from '../../utils/auth-return.ts';
 import { AreaPicker, SubtopicsPicker, WelcomeCopy, WelcomeShell } from '../public/welcome-shell.tsx';
+import useWelcomeStep from '../public/use-welcome-step.ts';
 import { LibraryPreview } from '../public/guest-welcome-preferences.tsx';
 import { GUEST_SEED_PER_AREA, guestSeedCategoriesForAreas, guestSeedSizeForAreas, readGuestInterests } from '../../utils/guest-interests.ts';
 import { USER_PREFERENCES_MAX } from '../../utils/account-onboarding.ts';
@@ -79,16 +80,13 @@ export default function OnboardingFlow() {
   // with it: with one typed it submits the link, without one it finishes.
   const [institutionEmail, setInstitutionEmail] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
-  const still = Boolean(useReducedMotion());
-  const [stepIndex, setStep] = useState(0);
-  const [direction, setDirection] = useState(1);
   const [selectedAreas, setSelectedAreas] = useState(() => new Set(guestSeed ?? []));
   const [selectedTopics, setSelectedTopics] = useState(() => new Set(guestAnswer?.topics ?? []));
   const [expandedAreas, setExpandedAreas] = useState(() => new Set<string>());
   // A welcome's answer starts saving on arrival (the finish screen).
   const [saving, setSaving] = useState(Boolean(guestSeed));
   const [profileError, setProfileError] = useState<string | null>(null);
-  const { completeOnboarding, onboardingComplete, institution, linkInstitution, signOut } = useAuth();
+  const { completeOnboarding, onboardingComplete, institution, openInstitutionSettings, linkInstitution, signOut } = useAuth();
   const { language } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
@@ -97,6 +95,7 @@ export default function OnboardingFlow() {
 
   const asksTopics = !guestSeed;
   const steps = onboardingSteps({ asksTopics });
+  const { stepIndex, direction, still, goTo } = useWelcomeStep(steps.length);
   const step = steps[stepIndex];
 
   // The welcome's rule, the only one: an area with topics ticked stands for
@@ -125,15 +124,6 @@ export default function OnboardingFlow() {
   useEffect(() => {
     if (!arrivedOnboarded) void trackEvent('tutorial_begin', { language });
   }, [arrivedOnboarded, language, trackEvent]);
-
-  const goTo = (nextIndex: number) => {
-    if (saving || nextIndex === stepIndex || nextIndex < 0 || nextIndex >= steps.length) return;
-    setDirection(nextIndex > stepIndex ? 1 : -1);
-    setStep(nextIndex);
-    setProfileError(null);
-    // A screen is a page: it starts at the top.
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  };
 
   const toggleArea = (key: string) => {
     const removing = selectedAreas.has(key);
@@ -172,6 +162,13 @@ export default function OnboardingFlow() {
   const verifyGuestUniversity = async (email: string) => {
     try {
       if (needsUniversityProof(email)) {
+        if (isDesktop()) {
+          toast('Verify your university email in your browser', {
+            description: 'Sign in to the same PaperTok account and choose Verify university email.',
+            action: { label: 'Open settings', onClick: openInstitutionSettings },
+          });
+          return;
+        }
         await sendInstitutionVerification(email);
         toast.success(COPY.university.sent, { description: COPY.university.sentDescription(email) });
       } else {
@@ -256,21 +253,28 @@ export default function OnboardingFlow() {
         : {
           label: saving ? COPY.saving : stepCopy.cta,
           busy: saving,
-          onClick: () => {
+          onClick: event => {
             if (saving) return;
             if (isLast) void handleFinish();
-            else goTo(stepIndex + 1);
+            else goTo(stepIndex + 1, event);
           },
           disabled: primaryDisabled,
         }}
-      back={stepIndex > 0 ? { onClick: () => goTo(stepIndex - 1), label: COPY.back } : null}
+      back={stepIndex > 0 ? {
+        label: COPY.back,
+        onClick: event => {
+          if (saving) return;
+          setProfileError(null);
+          goTo(stepIndex - 1, event);
+        },
+      } : null}
       // Until an institution is linked the university screen can be left
       // without one, whatever is typed; while verification is running it cannot.
       skip={step === 'university' && !institution && !linkBusy
         ? { onClick: () => { if (!saving) void handleFinish(); }, label: COPY.university.skip }
         : null}
     >
-      {step === 'university' && <LibraryPreview still={still} stamp={<PetriStamp />} />}
+      {step === 'university' && <LibraryPreview stamp={<PetriStamp />} />}
 
       <WelcomeCopy
         kicker={petriPose

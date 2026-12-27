@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { AnimatePresence } from 'framer-motion';
-import { EnvelopeSimple } from '@phosphor-icons/react';
+import { isDesktop } from '../../services/desktop.ts';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { EnvelopeSimple } from '@phosphor-icons/react/dist/csr/EnvelopeSimple';
+import { IdentificationBadge } from '@phosphor-icons/react/dist/csr/IdentificationBadge';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
@@ -8,13 +10,20 @@ import { useEmailNotifications } from '../../context/email-notifications-context
 import { useFeed } from '../../context/feed-context.tsx';
 import { useAnalyticsConsent } from '../../context/privacy-context.tsx';
 import { PRIVACY_NOTICE_SHOWN_FROM, PRIVACY_POLICY_EFFECTIVE_AT, PRIVACY_POLICY_VERSION } from '../../legal/privacy-policy.ts';
+import { EMAIL_NOT_CONFIGURED_REASON } from '../../utils/email-health.ts';
 import { ANALYTICS_CONSENT, canSendAnalytics, trackPmfSurvey } from '../../services/analytics-service.ts';
 import { analyticsSessionContext } from '../../services/analytics-session.ts';
 import { auth } from '../../services/firebase.ts';
 import { readAccountPmfSurvey, saveAccountPmfSurvey } from '../../services/pmf-survey-service.ts';
 import { readAccountPrivacyNotice, saveAccountPrivacyNotice } from '../../services/privacy-notice-service.ts';
+import { readAccountAgentIntro, saveAccountAgentIntro } from '../../services/agent-intro-service.ts';
+import { AGENT_INTRO_VERSION, agentIntroStatus, loadAgentIntroRecord, recordAgentIntroShown } from '../../utils/agent-intro.ts';
+import { lazyWithPreload } from '../../utils/lazy-preload.ts';
 import {
+  AGENT_INTRO_ID,
+  answerAgentIntro,
   NUDGE_DWELL_MS,
+  ORCID_NUDGE_ID,
   PMF_SURVEY_ID,
   PRIVACY_NOTICE_ID,
   VISIT_START,
@@ -27,6 +36,8 @@ import {
   loadAccountNotice,
   modalIsOpen,
   noticeOnScreen,
+  orcidNudgeAnswered,
+  orcidNudgeOffered,
   privacyCardsCover,
   privacyDialogOpen,
   privacyNoticeStatus,
@@ -34,8 +45,10 @@ import {
   readingMinutePassed,
   recordPrivacyNoticeShown,
   rememberNudgeDismissal,
+  rememberOrcidNudgeAnswer,
   syncLocalPrivacyNotice,
   visitChoiceGates,
+  visitNudgeCandidates,
   visitReaderReady,
   type AccountNoticeRecord,
   type VisitNotices,
@@ -43,9 +56,12 @@ import {
 import { adoptAccountPmfSurvey, pmfSurveyAreas, pmfSurveyDue, pmfSurveyOffered, pmfSurveyVersionCovers, recordPmfSurveyDay, recordPmfSurveyShown, syncLocalPmfSurvey, type PmfSurveyAnswer, type PmfSurveyShown } from '../../utils/pmf-survey.ts';
 import { setCardsCovered } from '../../utils/visible-time.ts';
 import { pinAnalyticsContext } from '../pdf/viewer-outcome.ts';
-import NudgePanel from './nudge-panel.tsx';
+import { actionStart, sameAccount, toastForAccount } from '../ui/toast.ts';
 import PmfSurvey from './pmf-survey.tsx';
 import PrivacyNotice from './privacy-notice.tsx';
+
+// The Mac app's own chunk: the web never loads it.
+const AgentIntro = lazyWithPreload(() => import('./agent-intro.tsx'));
 
 // The one place that decides whether anybody is told or asked anything, and when.
 //
@@ -75,6 +91,14 @@ import PrivacyNotice from './privacy-notice.tsx';
 // never loads shows neither the dialog nor a nudge. A change of account
 // remounts this component, which clears what was picked for the previous reader.
 //
+// The ORCID notice is the last candidate: offered to a signed-in reader whose
+// profile the server confirmed with no iD connected, from the first visit on a
+// later calendar day than the account's creation, and only when neither an
+// email problem nor the survey is. Its button opens My profile and counts as
+// the answer, which is kept for the account and not the device; a
+// connection made in this tab puts it away, and it is not shown on My profile,
+// where the Connect button is (noticeOnScreen).
+//
 // The product-market fit survey is one of the visit's candidates like a nudge,
 // picked after the minute of reading on the feed, and shown like the privacy
 // dialog: over the feed's cards, never over another modal, only on the feed.
@@ -84,6 +108,15 @@ import PrivacyNotice from './privacy-notice.tsx';
 // where its answers would go nowhere, nor before 0.4 (pmfSurveyOffered). Once open, its version counts as asked
 // for the account, on every device, however it is closed, and it does not
 // open again in the visit. Leaving the feed closes it as a dismissal.
+//
+// In the Mac app, the announcement of the reader's own agent (agent-intro.tsx)
+// is one more dialog of this kind, owed once to each signed-in, onboarded
+// account (utils/agent-intro.ts). It is chosen at once on the feed like the
+// privacy dialog, but only in a visit the privacy change does not take, and
+// opens over the first cards, never over another modal. It is recorded as
+// shown once open, in the account and on this Mac, however it is then closed;
+// its account read, when needed, holds the visit's choice the way the privacy
+// read does, and a failed one releases it.
 
 // The product version this bundle was built from (package.json, through vite.config.ts).
 const APP_VERSION: string = import.meta.env.VITE_APP_VERSION;
@@ -91,15 +124,20 @@ const APP_VERSION: string = import.meta.env.VITE_APP_VERSION;
 const COPY = {
   en: {
     surveyThanks: 'Thanks for answering',
-    dismiss: 'Dismiss and do not show again',
+    dismissHint: 'Closing this reminder dismisses it for future visits.',
+    'orcid-connect': {
+      title: 'Connect your ORCID iD',
+      body: 'See your publications and recent citations.',
+      cta: 'Open My profile',
+    },
     'email-down': {
       'not-configured': {
         title: 'Email updates are paused',
-        body: 'The service is not connected yet, so no digest will go out.',
+        body: `${EMAIL_NOT_CONFIGURED_REASON}.`,
       },
       unavailable: {
         title: 'Email updates are paused',
-        body: 'The email service is not responding right now, so digests are not going out.',
+        body: 'The email service is unavailable, so we can’t send digests right now.',
       },
       cta: 'Settings',
     },
@@ -108,7 +146,7 @@ const COPY = {
 
 function subscribeToModals(onChange: () => void) {
   const observer = new MutationObserver(onChange);
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'data-open'] });
   return () => observer.disconnect();
 }
 
@@ -126,7 +164,7 @@ function subscribeToTabVisibility(onChange: () => void) {
 }
 
 export default function NudgeHost() {
-  const { user, loading: authLoading, onboardingComplete, profileLoadError, userPreferences, readingPreferences } = useAuth();
+  const { user, loading: authLoading, onboardingComplete, profileLoadError, userPreferences, readingPreferences, orcid, profileConfirmed } = useAuth();
   const { health, loading: emailLoading } = useEmailNotifications();
   const location = useLocation();
   const navigate = useNavigate();
@@ -139,8 +177,19 @@ export default function NudgeHost() {
   const [visit, setVisit] = useState<VisitNotices>(VISIT_START);
   const { picked, dwellDone } = visit;
 
+  // The day this visit began, so the account's first session is told apart from later ones.
+  const [visitStart] = useState(() => new Date());
+
   const gates = visitChoiceGates({ user, loading: authLoading, onboardingComplete, pathname: location.pathname });
   const { signedIn } = gates;
+  const readerReady = visitReaderReady({ user, loading: authLoading, onboardingComplete, profileLoadError });
+  // This account's own answer, read on every render like the privacy notice's.
+  const orcidAnswered = useSyncExternalStore(
+    subscribeToOtherTabs,
+    () => orcidNudgeAnswered(user?.uid),
+    () => false,
+  );
+  const orcidOffered = orcidNudgeOffered({ orcid, readerReady, profileConfirmed, answered: orcidAnswered, accountCreated: user?.metadata?.creationTime, now: visitStart });
   const emailProblem = emailNudgeProblem({ loading: emailLoading, health });
   const analyticsOn = useAnalyticsConsent().consent !== ANALYTICS_CONSENT.DENIED;
   const surveyOffered = analyticsOn && canSendAnalytics() && pmfSurveyOffered(APP_VERSION);
@@ -262,6 +311,29 @@ export default function NudgeHost() {
     return () => controller.abort();
   }, [privacyPending, uid]);
 
+  // The agent announcement's standing, read the same way: this Mac's copy, then
+  // the account's record for this uid, asked once a visit.
+  const macApp = isDesktop();
+  const [introAccount, setIntroAccount] = useState<AccountNoticeRecord | null>(null);
+  const [introReadFailedFor, setIntroReadFailedFor] = useState<string | null>(null);
+  const introStatus = useSyncExternalStore(
+    subscribeToOtherTabs,
+    () => agentIntroStatus({ uid, eligible: macApp && signedIn, version: AGENT_INTRO_VERSION, account: introAccount }),
+    () => 'settled' as const,
+  );
+  const introOwed = introStatus === 'owed';
+  const introPending = accountAnswerPending({ status: introStatus, uid, failedFor: introReadFailedFor });
+  const introAsked = introPending && !privacyPending && !privacyOwed && !visit.choiceMade;
+  useEffect(() => {
+    if (!introAsked || !uid) return undefined;
+    const controller = new AbortController();
+    void loadAgentIntroRecord({ uid, read: readAccountAgentIntro, signal: controller.signal }).then(answer => {
+      if (answer === 'failed') setIntroReadFailedFor(uid);
+      else if (answer) setIntroAccount(answer);
+    });
+    return () => controller.abort();
+  }, [introAsked, uid]);
+
   // Picked during render rather than in an effect: this derives state from
   // state, which an effect would turn into a second render pass — and the
   // linter says so, twice. Same shape the guest interests sheet uses.
@@ -270,30 +342,43 @@ export default function NudgeHost() {
     privacyOwed,
     privacyPending,
     surveyPending: surveyAccountPending,
-    eligible: [...(emailProblem ? ['email-down'] : []), ...(surveyDue ? [PMF_SURVEY_ID] : [])],
+    agentIntroOwed: introOwed,
+    agentIntroPending: introPending,
+    eligible: visitNudgeCandidates({ emailProblem: Boolean(emailProblem), surveyDue, orcidOffered, dismissed }),
     dismissed,
   });
   if (chosen !== visit) setVisit(chosen);
 
-  const close = useCallback((id: string) => {
-    setDismissed(rememberNudgeDismissal(id));
-    setVisit(current => ({ ...current, picked: null }));
-  }, []);
+  // Keep checking visibility and other dialogs until the Mac can render the
+  // introduction. A Suspense fallback would count as shown before it appeared.
+  const [introReady, setIntroReady] = useState(false);
+  useEffect(() => {
+    if (picked !== AGENT_INTRO_ID) return;
+    void AgentIntro.preload().then(() => setIntroReady(true), (error: unknown) => {
+      console.warn('Could not load the agent introduction', error);
+    });
+  }, [picked]);
 
   // The dialog waits for the For You feed's first cards (/feed renders this
   // context's list), so it never covers the loading or error screen. Nor does
   // it open over another modal: one still open, or still playing its exit, is
-  // waited for. Modals are watched only while it waits with cards on screen.
+  // waited for. Reminders wait for dialogs and recent actions to leave.
   const cardsShown = useFeed().papers.length > 0;
   // Whether the privacy or survey dialog was open on the previous render.
   const [noticeOpen, setNoticeOpen] = useState(false);
 
-  const readerReady = visitReaderReady({ user, loading: authLoading, onboardingComplete, profileLoadError });
-  const onScreen = noticeOnScreen({ picked, signedIn: readerReady, pathname: location.pathname, privacyOwed, surveyDue, dialogOpen: noticeOpen });
-  const dialogShown = onScreen === PRIVACY_NOTICE_ID || onScreen === PMF_SURVEY_ID;
-  const waiting = dialogShown && cardsShown && !noticeOpen;
-  const subscribe = useCallback((onChange: () => void) => (waiting ? subscribeToModals(onChange) : () => undefined), [waiting]);
-  const modalOpen = useSyncExternalStore(subscribe, () => waiting && modalIsOpen(document), () => false);
+  const onScreen = noticeOnScreen({
+    picked, signedIn: readerReady, pathname: location.pathname, privacyOwed, surveyDue, agentIntroOwed: introOwed,
+    dialogOpen: noticeOpen, orcidConnected: Boolean(orcid), orcidAnswered,
+  });
+  const dialogShown = onScreen === PRIVACY_NOTICE_ID || onScreen === PMF_SURVEY_ID || (onScreen === AGENT_INTRO_ID && introReady);
+  const emailNotice = onScreen === 'email-down' && emailProblem ? COPY.en['email-down'][emailProblem] : null;
+  const orcidNotice = onScreen === ORCID_NUDGE_ID;
+  const watchModals = (dialogShown && cardsShown && !noticeOpen) || Boolean(emailNotice) || orcidNotice;
+  const subscribe = useCallback((onChange: () => void) => (watchModals ? subscribeToModals(onChange) : () => undefined), [watchModals]);
+  const modalOpen = useSyncExternalStore(subscribe, () => watchModals && (
+    modalIsOpen(document) || (Boolean(emailNotice || orcidNotice) && !!document.querySelector('[data-sonner-toast]:not(.pt-reminder)'))
+  ), () => false);
   const tabVisible = useSyncExternalStore(subscribeToTabVisibility, () => document.visibilityState === 'visible', () => false);
   const dialogOpen = privacyDialogOpen({ shown: dialogShown, cardsShown, modalOpen, tabVisible, wasOpen: noticeOpen });
   if (dialogOpen !== noticeOpen) setNoticeOpen(dialogOpen);
@@ -305,6 +390,7 @@ export default function NudgeHost() {
   // Open, the version counts as told for the rest of the visit too.
   const heldNotice = heldAccountNotice({ dialogOpen: privacyOpen, uid, version: PRIVACY_POLICY_VERSION, account: accountNotice });
   if (heldNotice !== accountNotice) setAccountNotice(heldNotice);
+  const introOpen = dialogOpen && onScreen === AGENT_INTRO_ID;
 
   // The cards under the open dialog stop counting their time on screen. When
   // the reader closes it, they count again. When it
@@ -330,6 +416,16 @@ export default function NudgeHost() {
   useEffect(() => {
     recordPrivacyNoticeShown({ uid, dialogOpen: privacyOpen, version: PRIVACY_POLICY_VERSION, saveToAccount: saveAccountPrivacyNotice });
   }, [uid, privacyOpen]);
+
+  // Base UI mounts the popup after the host opens it. A ref can attach more
+  // than once, including in Strict Mode.
+  const introShownFor = useRef<string | null>(null);
+  const presentIntro = useCallback(() => {
+    if (!uid || introShownFor.current === uid) return;
+    introShownFor.current = uid;
+    setIntroAccount({ uid, version: AGENT_INTRO_VERSION });
+    recordAgentIntroShown({ uid, dialogOpen: true, version: AGENT_INTRO_VERSION, saveToAccount: saveAccountAgentIntro });
+  }, [uid, setIntroAccount]);
 
   // The survey's version counts as asked once it is on screen, as the privacy
   // notice's counts as told. When it closes without an answer from the dialog,
@@ -358,6 +454,7 @@ export default function NudgeHost() {
   }, [uid, surveyOpen]);
 
   const closePrivacy = useCallback(() => setVisit(answerPrivacyNotice), []);
+  const closeIntro = useCallback(() => setVisit(answerAgentIntro), []);
 
   const answerSurvey = useCallback((answer: PmfSurveyAnswer) => {
     shownSurvey.current?.answer(answer);
@@ -365,31 +462,47 @@ export default function NudgeHost() {
     if (answer !== 'dismissed') toast.success(COPY.en.surveyThanks);
   }, []);
 
-  const handleSettings = useCallback(() => {
-    close('email-down');
-    void navigate('/settings/notifications');
-  }, [close, navigate]);
-
-  const copy = COPY.en;
-  const emailCopy = emailProblem ? copy['email-down'][emailProblem] : null;
+  const openPage = useEffectEvent((path: string) => { void navigate(path); });
+  useEffect(() => {
+    if (!uid || modalOpen || (!emailNotice && !orcidNotice)) return undefined;
+    const { title, body } = emailNotice ?? COPY.en[ORCID_NUDGE_ID];
+    const startedAt = actionStart();
+    let active = true;
+    const answer = (openDestination: boolean) => {
+      // Sonner also calls onDismiss for programmatic removal. A toast leaving
+      // after sign-out or behind a dialog can still receive a click.
+      if (!active || !sameAccount(startedAt)) return;
+      active = false;
+      if (emailNotice) setDismissed(rememberNudgeDismissal('email-down'));
+      else rememberOrcidNudgeAnswer(uid);
+      setVisit(current => ({ ...current, picked: null }));
+      if (openDestination) openPage(emailNotice ? '/settings/notifications' : '/profile');
+    };
+    const Icon = emailNotice ? EnvelopeSimple : IdentificationBadge;
+    const id = toastForAccount(uid, title, {
+      className: 'pt-reminder',
+      description: <>{body} <span className="visually-hidden">{COPY.en.dismissHint}</span></>,
+      icon: <Icon size={16} aria-hidden="true" />,
+      duration: Infinity,
+      closeButton: true,
+      action: {
+        label: <>{emailNotice ? COPY.en['email-down'].cta : COPY.en[ORCID_NUDGE_ID].cta}<ArrowRight size={14} aria-hidden="true" /></>,
+        onClick: () => answer(true),
+      },
+      onDismiss: shown => { if (!shown.delete) answer(false); },
+    });
+    if (id === undefined) return undefined;
+    return () => {
+      active = false;
+      toast.dismiss(id);
+    };
+  }, [uid, modalOpen, emailNotice, orcidNotice]);
 
   return (
     <>
       <PrivacyNotice open={privacyOpen} onClose={closePrivacy} />
       <PmfSurvey open={surveyOpen} onAnswer={answerSurvey} />
-      <AnimatePresence>
-        {onScreen === 'email-down' && emailCopy && (
-          <NudgePanel
-            key="nudge-email-down"
-            icon={<EnvelopeSimple size={19} />}
-            title={emailCopy.title}
-            body={emailCopy.body}
-            action={{ label: copy['email-down'].cta, onClick: handleSettings }}
-            dismissLabel={copy.dismiss}
-            onDismiss={() => close('email-down')}
-          />
-        )}
-      </AnimatePresence>
+      {introReady && signedIn && <AgentIntro open={introOpen} onPresented={presentIntro} onClose={closeIntro} />}
     </>
   );
 }

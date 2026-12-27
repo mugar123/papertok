@@ -1,0 +1,38 @@
+.app-crash {
+  color-scheme: light;
+  --bg-primary: white;
+  --text-primary: var(--text-on-brand);
+  --text-secondary: var(--text-on-brand);
+  --accent-primary: var(--text-on-brand);
+  --accent-primary-hover: color-mix(in srgb, var(--text-on-brand) 86%, var(--bg-primary));
+  --focus-ring: var(--text-on-brand);
+  --text-inverse: var(--bg-primary);
+  min-height: 100dvh;
+  padding: max(var(--space-8), var(--inset-top)) var(--space-4);
+  display: grid;
+  place-items: center;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.app-crash-content {
+  width: min(100%, 32rem);
+}
+
+.app-crash-details {
+  padding-top: var(--space-3);
+  border-top: 1px solid currentColor;
+  font-size: var(--fs-sm);
+}
+
+.app-crash-details summary {
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+
+.app-crash-details pre {
+  margin-block: var(--space-3);
+  font: var(--fs-xs) / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

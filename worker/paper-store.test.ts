@@ -13,6 +13,7 @@ import {
 } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { FeedTimings } from './feed-timings.ts';
+import { feedCaches } from './feed-cache.ts';
 import { PaperBuilder } from '../src/services/paper-builder.ts';
 import { getAllLeafCategories } from '../src/data/category-taxonomy.ts';
 import { mapAdsPaper } from '../src/services/domain-source-records.ts';
@@ -145,7 +146,26 @@ function corpus() {
   const { binding, db } = testD1();
   return { env: { PAPER_STORE: binding } as Parameters<typeof ingestPapers>[0], db };
 }
-const rows = (db: ReturnType<typeof testD1>['db'], sql: string) => db.prepare(sql).all() as Array<Record<string, unknown>>;
+
+type CorpusDb = ReturnType<typeof testD1>['db'];
+const rows = (db: CorpusDb, sql: string) => db.prepare(sql).all() as Array<Record<string, unknown>>;
+
+function arxivWorkId(db: CorpusDb, paperId: string) {
+  return db.prepare('SELECT work_id FROM work_keys WHERE key = ?').get(`arxiv:${paperId}`)!.work_id;
+}
+
+function embedByKey(db: CorpusDb, key: string, values: number[]) {
+  const result = db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
+    .run(Buffer.from(quantize(values).buffer), key);
+  assert.equal(result.changes, 1, key);
+}
+
+function rankingCache(stored = new Map<string, KeptRanking>()): RankingCache {
+  return {
+    get: async key => stored.get(key) ?? null,
+    put: async (key, ranking) => { stored.set(key, ranking); },
+  };
+}
 
 test('two sources listing one paper make one row under the id readers already hold, filed under both lanes', async () => {
   const { env, db } = corpus();
@@ -373,13 +393,10 @@ test('a daily page goes day by day by arrival, the closest to the likes first wi
   ], { now: NOW, firstLoad: true });
   // Published weeks ago, filed today.
   await ingestPapers(env, [{ paper: paper('2610.00004', '2026-10-02T00:00:00.000Z'), lanes: ['quant-ph'] }], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00001'), vector([1, 0]));
-  insert.run(idOf('2610.00002'), vector([1, 0.05]));
-  insert.run(idOf('2610.00003'), vector([0, 1]));
-  insert.run(idOf('2610.00004'), vector([0, 1]));
+  embedByKey(db, 'arxiv:2610.00001', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00002', [1, 0.05]);
+  embedByKey(db, 'arxiv:2610.00003', [0, 1]);
+  embedByKey(db, 'arxiv:2610.00004', [0, 1]);
   const ask = (positiveIds: string[]) => readFeedPage(env, parseFeedRequest({ categories: ['quant-ph'], order: 'daily', positiveIds, pageSize: 5 }), { now: NOW });
   // Today's arrival first though it is the oldest by date and far from the like.
   assert.deepEqual((await ask(['arxiv:2610.00001'])).map(item => item.id), ['2610.00004', '2610.00003', '2610.00002']);
@@ -395,12 +412,9 @@ test('within a day of a daily page, the paper closest to the likes comes first',
     { paper: paper('2610.00002', '2026-10-05T00:00:00.000Z'), lanes: ['quant-ph'] },
     { paper: paper('2610.00003', '2026-10-15T00:00:00.000Z'), lanes: ['quant-ph'] },
   ], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00001'), vector([1, 0]));
-  insert.run(idOf('2610.00002'), vector([1, 0.05]));
-  insert.run(idOf('2610.00003'), vector([0, 1]));
+  embedByKey(db, 'arxiv:2610.00001', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00002', [1, 0.05]);
+  embedByKey(db, 'arxiv:2610.00003', [0, 1]);
   const ask = (positiveIds: string[]) => readFeedPage(env, parseFeedRequest({ categories: ['quant-ph'], order: 'daily', positiveIds, pageSize: 5 }), { now: NOW });
   assert.deepEqual((await ask(['arxiv:2610.00001'])).map(item => item.id), ['2610.00002', '2610.00003']);
   assert.deepEqual((await ask([])).map(item => item.id), ['2610.00003', '2610.00002'], 'without likes, the later publication first');
@@ -468,9 +482,8 @@ test("a daily walk and another order's walk over the same lanes go on from their
     { paper: paper('2610.00002', '2026-10-20T00:00:00.000Z'), lanes: ['quant-ph'] },
   ], { now: NOW, firstLoad: true });
   await ingestPapers(env, [{ paper: paper('2610.00003', '2026-10-02T00:00:00.000Z'), lanes: ['quant-ph'] }], { now: NOW });
-  const orders = new Map<string, KeptRanking>();
-  const keep = async (key: string, ranking: KeptRanking) => { orders.set(key, ranking); };
-  const cache: RankingCache = { get: async key => orders.get(key) ?? null, put: keep, update: keep };
+  const cache = rankingCache();
+  cache.update = cache.put;
   // Each feed's own seen papers and page numbers.
   const seen = { recent: new Set<string>(), daily: new Set<string>() };
   const pages = { recent: 0, daily: 0 };
@@ -487,14 +500,9 @@ test("a daily walk and another order's walk over the same lanes go on from their
   assert.deepEqual(await page('daily'), ['2610.00001']);
 });
 
-test('a journal article keeps its row reviewed when a later harvest lists a record of it without an answer', async () => {
-  // Synthetic OpenAlex records as the harvest maps them, one harvest each, so
-  // the stored row is the base of each later merge. OpenAlex's record of the
-  // eprint, typed `preprint` under arXiv's DOI while listing the journal's
-  // copy, reopens the article's answer; its record of the journal DOI
-  // without a source gives none.
-  const { env, db } = corpus();
+function reviewRecords(publisher?: string) {
   const journalDoi = '10.1016/j.jinteco.2026.103900';
+  const title = 'Bank capital and the transmission of monetary policy';
   const arxivLocation: OpenAlexLocation = {
     landing_page_url: 'https://arxiv.org/abs/2610.00007',
     is_published: false,
@@ -503,12 +511,15 @@ test('a journal article keeps its row reviewed when a later harvest lists a reco
   const journalLocation: OpenAlexLocation = {
     landing_page_url: `https://doi.org/${journalDoi}`,
     is_published: true,
-    source: { id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal', host_organization_name: 'Elsevier' },
+    source: {
+      id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal',
+      ...(publisher && { host_organization_name: publisher }),
+    },
   };
   const work = (id: string, doi: string, type: string, locations: OpenAlexLocation[]) => mapOpenAlexWork({
     id: `https://openalex.org/${id}`,
     doi: `https://doi.org/${doi}`,
-    title: 'Bank capital and the transmission of monetary policy',
+    title,
     type,
     authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
     publication_date: '2026-10-12',
@@ -518,6 +529,42 @@ test('a journal article keeps its row reviewed when a later harvest lists a reco
   const article = work('W502', journalDoi, 'article', [journalLocation, arxivLocation]);
   const eprint = work('W503', '10.48550/arXiv.2610.00007', 'preprint', [arxivLocation, journalLocation]);
   const withoutSource = work('W507', journalDoi, 'article', [{ ...journalLocation, source: null }, arxivLocation]);
+  const nonRefereedRecord = () => mapAdsPaper({
+    bibcode: '2026JIntE.160j3900E',
+    title: [title],
+    author: ['Economist, Ana'],
+    doi: [journalDoi],
+    identifier: ['arXiv:2610.00007'],
+    property: ['ARTICLE', 'OPENACCESS'],
+    doctype: 'article',
+    pub: 'Journal of International Economics',
+    pubdate: '2026-10-12',
+    year: '2026',
+    abstract: 'Bank capital.',
+  })!;
+  const listing = (doi: string | null) => arxivRecordPaper({
+    arxivId: '2610.00007',
+    title,
+    abstract: 'Bank capital.',
+    authors: ['Ana Economist'],
+    categories: ['econ.GN'],
+    doi,
+    journalRef: null,
+    comments: null,
+    published: '2026-10-12T12:00:00.000Z',
+    updated: '2026-10-12T12:00:00.000Z',
+  });
+  return { journalDoi, arxivLocation, work, article, eprint, withoutSource, nonRefereedRecord, listing };
+}
+
+test('a journal article keeps its row reviewed when a later harvest lists a record of it without an answer', async () => {
+  // Synthetic OpenAlex records as the harvest maps them, one harvest each, so
+  // the stored row is the base of each later merge. OpenAlex's record of the
+  // eprint, typed `preprint` under arXiv's DOI while listing the journal's
+  // copy, reopens the article's answer; its record of the journal DOI
+  // without a source gives none.
+  const { env, db } = corpus();
+  const { journalDoi, article, eprint, withoutSource } = reviewRecords('Elsevier');
   for (const paper of [article, eprint, withoutSource]) await ingestPapers(env, [{ paper, lanes: [] }], { now: NOW });
   const works = rows(db, 'SELECT paper FROM works').map(row => JSON.parse(String(row.paper)));
   assert.equal(works.length, 1);
@@ -533,31 +580,7 @@ test('a row stored before merges kept review evidence does not read reviewed on 
   // journal article. A row built from scratch keeps that denial. Records
   // merged since must not make the row read reviewed where that code did
   // not: it reads unknown, as that code read it.
-  const journalDoi = '10.1016/j.jinteco.2026.103900';
-  const title = 'Bank capital and the transmission of monetary policy';
-  const arxivLocation: OpenAlexLocation = {
-    landing_page_url: 'https://arxiv.org/abs/2610.00007',
-    is_published: false,
-    source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' },
-  };
-  const journalLocation: OpenAlexLocation = {
-    landing_page_url: `https://doi.org/${journalDoi}`,
-    is_published: true,
-    source: { id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal', host_organization_name: 'Elsevier' },
-  };
-  const work = (id: string, doi: string, type: string, locations: OpenAlexLocation[]) => mapOpenAlexWork({
-    id: `https://openalex.org/${id}`,
-    doi: `https://doi.org/${doi}`,
-    title,
-    type,
-    authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }],
-    publication_date: '2026-10-12',
-    primary_location: locations[0],
-    locations,
-  })!;
-  const article = work('W502', journalDoi, 'article', [journalLocation, arxivLocation]);
-  const eprint = work('W503', '10.48550/arXiv.2610.00007', 'preprint', [arxivLocation, journalLocation]);
-  const withoutSource = work('W507', journalDoi, 'article', [{ ...journalLocation, source: null }, arxivLocation]);
+  const { journalDoi, arxivLocation, work, article, eprint, withoutSource, nonRefereedRecord, listing } = reviewRecords('Elsevier');
   const ssrnEntry = work('W513', '10.2139/ssrn.4400000', 'preprint', [{
     landing_page_url: 'https://doi.org/10.2139/ssrn.4400000',
     is_published: false,
@@ -569,31 +592,8 @@ test('a row stored before merges kept review evidence does not read reviewed on 
     is_published: true,
     source: { id: 'https://openalex.org/S222', display_name: 'ACM Economics and Computation', type: 'conference', host_organization_name: 'ACM' },
   }, arxivLocation]);
-  const notRefereed = mapAdsPaper({
-    bibcode: '2026JIntE.160j3900E',
-    title: [title],
-    author: ['Economist, Ana'],
-    doi: [journalDoi],
-    identifier: ['arXiv:2610.00007'],
-    property: ['ARTICLE', 'OPENACCESS'],
-    doctype: 'article',
-    pub: 'Journal of International Economics',
-    pubdate: '2026-10-12',
-    year: '2026',
-    abstract: 'Bank capital.',
-  })!;
-  const arxivListingJournal = arxivRecordPaper({
-    arxivId: '2610.00007',
-    title,
-    abstract: 'Bank capital.',
-    authors: ['Ana Economist'],
-    categories: ['econ.GN'],
-    doi: journalDoi,
-    journalRef: null,
-    comments: null,
-    published: '2026-10-12T12:00:00.000Z',
-    updated: '2026-10-12T12:00:00.000Z',
-  });
+  const notRefereed = nonRefereedRecord();
+  const arxivListingJournal = listing(journalDoi);
   const harvest = async (before: Paper[], after: Paper[], legacy: boolean) => {
     const { env, db } = corpus();
     for (const paper of before) await ingestPapers(env, [{ paper, lanes: [] }], { now: NOW });
@@ -641,25 +641,12 @@ test('a row stored before merges kept review evidence does not read reviewed on 
 // records shaped as the mappers return them.
 test("a batch's row that shows the article's type still reopens the stored row's review answer as its eprint record does", async () => {
   const { env, db } = corpus();
-  const journalDoi = '10.1016/j.jinteco.2026.103900';
-  const title = 'Bank capital and the transmission of monetary policy';
-  const journalLocation: OpenAlexLocation = { is_published: true, landing_page_url: `https://doi.org/${journalDoi}`, source: { id: 'https://openalex.org/S111', display_name: 'Journal of International Economics', type: 'journal' } };
-  const arxivLocation: OpenAlexLocation = { is_published: false, landing_page_url: 'https://arxiv.org/abs/2610.00007', source: { id: 'https://openalex.org/S4306400194', display_name: 'arXiv (Cornell University)', type: 'repository' } };
-  const work = (id: string, doi: string, type: string, locations: OpenAlexLocation[]) => mapOpenAlexWork({
-    id: `https://openalex.org/${id}`, doi: `https://doi.org/${doi}`, title, type, publication_date: '2026-10-12',
-    authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Economist' } }], primary_location: locations[0], locations,
-  })!;
-  const notRefereed = mapAdsPaper({
-    bibcode: '2026JIntE.160j3900E', title: [title], author: ['Economist, Ana'], doi: [journalDoi], identifier: ['arXiv:2610.00007'],
-    property: ['ARTICLE', 'OPENACCESS'], doctype: 'article', pub: 'Journal of International Economics', pubdate: '2026-10-12', year: '2026', abstract: 'Bank capital.',
-  })!;
-  const arxivListing = arxivRecordPaper({ arxivId: '2610.00007', title, abstract: 'Bank capital.', authors: ['Ana Economist'], categories: ['econ.GN'], doi: null, journalRef: null, comments: null, published: '2026-10-12T12:00:00.000Z', updated: '2026-10-12T12:00:00.000Z' });
+  const { article, eprint, withoutSource, nonRefereedRecord, listing } = reviewRecords();
   const stored = () => rows(db, 'SELECT paper FROM works').map(row => JSON.parse(String(row.paper)) as Paper);
-  await ingestPapers(env, [{ paper: arxivListing, lanes: [] }], { now: NOW });
-  await ingestPapers(env, [work('W502', journalDoi, 'article', [journalLocation, arxivLocation]), notRefereed, work('W503', '10.48550/arXiv.2610.00007', 'preprint', [arxivLocation, journalLocation])]
-    .map(paper => ({ paper, lanes: [] })), { now: NOW });
+  await ingestPapers(env, [{ paper: listing(null), lanes: [] }], { now: NOW });
+  await ingestPapers(env, [article, nonRefereedRecord(), eprint].map(paper => ({ paper, lanes: [] })), { now: NOW });
   assert.deepEqual(stored().map(paper => [paper.publicationType, paper.peerReviewed]), [['article', true]]);
-  await ingestPapers(env, [{ paper: work('W507', journalDoi, 'article', [{ ...journalLocation, source: null }, arxivLocation]), lanes: [] }], { now: NOW });
+  await ingestPapers(env, [{ paper: withoutSource, lanes: [] }], { now: NOW });
   assert.deepEqual(stored().map(paper => [paper.publicationType, paper.peerReviewed]), [['article', undefined]]);
 });
 
@@ -699,12 +686,9 @@ test('a page ranks its lanes by the liked papers, says what each was found under
     { paper: paper('2610.00002', 'Close to the liked paper', '2026-10-02T00:00:00.000Z'), lanes: ['q-bio.BM'] },
     { paper: paper('2610.00003', 'Far from it but newer', '2026-10-20T00:00:00.000Z'), lanes: ['q-bio.BM', 'author:A123'] },
   ], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id;
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  insert.run(idOf('2610.00001') as number, vector([1, 0]));
-  insert.run(idOf('2610.00002') as number, vector([1, 0.05]));
-  insert.run(idOf('2610.00003') as number, vector([0, 1]));
+  embedByKey(db, 'arxiv:2610.00001', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00002', [1, 0.05]);
+  embedByKey(db, 'arxiv:2610.00003', [0, 1]);
   const query = parseFeedRequest({
     categories: ['q-bio.BM'],
     follows: [{ type: 'author', canonicalId: 'https://openalex.org/A123', displayName: 'Ana Pérez' }],
@@ -717,7 +701,7 @@ test('a page ranks its lanes by the liked papers, says what each was found under
   assert.deepEqual(page[1]._followedEntityMatches, [{ type: 'author', canonicalId: 'https://openalex.org/A123', displayName: 'Ana Pérez' }]);
   assert.equal(page[0]._followedEntityMatches, undefined);
   // The like, due to leave on 2026-10-28, is kept while readers rank by it.
-  assert.equal(rows(db, `SELECT liked_until FROM works WHERE id = ${idOf('2610.00001')}`)[0].liked_until, '2026-11-21T03:00:00.000Z');
+  assert.equal(rows(db, `SELECT liked_until FROM works WHERE id = ${arxivWorkId(db, '2610.00001')}`)[0].liked_until, '2026-11-21T03:00:00.000Z');
   await evictAll(env, Date.parse('2026-11-01T00:00:00Z'));
   assert.deepEqual(rows(db, "SELECT key FROM work_keys WHERE key = 'arxiv:2610.00001'").length, 1, 'past its date, still ranked by');
 });
@@ -734,14 +718,11 @@ test("a paper closest to one of the reader's publications says so, and one close
     { paper: paper('2610.00003', 'Close to the publication', '2026-10-03T00:00:00.000Z'), lanes: ['q-bio.BM'] },
     { paper: paper('2610.00005', 'Opposite to the publication', '2026-10-01T00:00:00.000Z'), lanes: ['q-bio.BM'] },
   ], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id;
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  insert.run(idOf('2610.00001') as number, vector([1, 0]));
-  insert.run(idOf('2610.00004') as number, vector([0, 1]));
-  insert.run(idOf('2610.00002') as number, vector([1, 0.05]));
-  insert.run(idOf('2610.00003') as number, vector([0.05, 1]));
-  insert.run(idOf('2610.00005') as number, vector([0, -1]));
+  embedByKey(db, 'arxiv:2610.00001', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00004', [0, 1]);
+  embedByKey(db, 'arxiv:2610.00002', [1, 0.05]);
+  embedByKey(db, 'arxiv:2610.00003', [0.05, 1]);
+  embedByKey(db, 'arxiv:2610.00005', [0, -1]);
   const ask = (seedIds?: string[]) => readFeedPage(env, parseFeedRequest({
     categories: ['q-bio.BM'], positiveIds: ['2610.00001', '2610.00004'], pageSize: 5, ...(seedIds ? { seedIds } : {}),
   }), { now: NOW });
@@ -769,7 +750,7 @@ test("a paper closest to one of the reader's publications says so, and one close
   await paged(1);
   const [entry] = [...kept.values()];
   const firstRank = entry.ranks[0]!;
-  assert.equal(firstRank.workId, idOf(first.id.replace(/^arxiv:/, '')));
+  assert.equal(firstRank.workId, arxivWorkId(db, first.id.replace(/^arxiv:/, '')));
   assert.equal(first._semanticFromSeed, true, 'the first card is the one close to the publication');
   assert.equal(firstRank.fromSeed, true);
   assert.equal(firstRank.semanticScore, first._semanticScore);
@@ -890,8 +871,7 @@ async function qualityCorpus() {
     paper: lanePaper(id, titles[index], published), lanes: id === liked ? [] : ['cs.LG'],
   })), { now: NOW });
   for (const id of [...ids, liked]) {
-    db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
-      .run(quantize(id === liked ? [1, 0] : [3, 4]), `arxiv:${id}`);
+    embedByKey(db, `arxiv:${id}`, id === liked ? [1, 0] : [3, 4]);
   }
   const groups = [{ categories: ['cs.LG'], weight: 1 }];
   const read = (body: Parameters<typeof parseFeedRequest>[0], now = NOW) =>
@@ -962,7 +942,7 @@ test('only the recent main feed uses quality, until exactly 90 days after public
 test('a main feed resumed after the quality change keeps the served paper and ranks the rest again', async () => {
   const { env, ids, groups, addQuality } = await qualityCorpus();
   const stored = new Map<string, KeptRanking>();
-  const cache: RankingCache = { get: async key => stored.get(key) ?? null, put: async (key, ranking) => { stored.set(key, ranking); } };
+  const cache = rankingCache(stored);
   const page = async (number: number) => (await readFeedPage(env, parseFeedRequest({ groups, pageSize: 1, page: number }), { now: NOW, cache })).map(paper => paper.id);
   assert.deepEqual(await page(0), [ids[0]]);
   // The digest the deployed Worker gave this request before it read quality.
@@ -1063,11 +1043,8 @@ test('an exact request keeps on the page the papers the reader liked', async () 
     { paper: lanePaper('2610.00051', 'The liked paper', '2026-10-01T00:00:00.000Z'), lanes: ['quant-ph'] },
     { paper: lanePaper('2610.00052', 'Another paper of the lane', '2026-10-20T00:00:00.000Z'), lanes: ['quant-ph'] },
   ], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  insert.run(idOf('2610.00051'), vector([1, 0]));
-  insert.run(idOf('2610.00052'), vector([0, 1]));
+  embedByKey(db, 'arxiv:2610.00051', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00052', [0, 1]);
   const served = async (excludedIds: string[]) => (await readFeedPage(env, parseFeedRequest({
     categories: ['quant-ph'], exact: true, positiveIds: ['2610.00051'], excludedIds, order: 'relevance',
   }), { now: NOW })).map(item => item.id);
@@ -1083,12 +1060,9 @@ test('an exact daily request goes day by day by arrival and keeps the liked pape
     { paper: lanePaper('2610.00092', 'A paper of the first load', '2026-10-20T00:00:00.000Z'), lanes: ['quant-ph'] },
   ], { now: NOW, firstLoad: true });
   await ingestPapers(env, [{ paper: lanePaper('2610.00093', 'A paper that arrived today', '2026-10-05T00:00:00.000Z'), lanes: ['quant-ph'] }], { now: NOW });
-  const idOf = (paperId: string) => rows(db, `SELECT work_id FROM work_keys WHERE key = 'arxiv:${paperId}'`)[0].work_id as number;
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  insert.run(idOf('2610.00091'), vector([1, 0]));
-  insert.run(idOf('2610.00092'), vector([1, 0.05]));
-  insert.run(idOf('2610.00093'), vector([0, 1]));
+  embedByKey(db, 'arxiv:2610.00091', [1, 0]);
+  embedByKey(db, 'arxiv:2610.00092', [1, 0.05]);
+  embedByKey(db, 'arxiv:2610.00093', [0, 1]);
   const page = await readFeedPage(env, parseFeedRequest({ categories: ['quant-ph'], exact: true, order: 'daily', positiveIds: ['2610.00091'] }), { now: NOW });
   assert.deepEqual(page.map(item => item.id), ['2610.00093', '2610.00092', '2610.00091']);
 });
@@ -1117,9 +1091,8 @@ test('two exact walks that differ only in their categories go on from their own 
     { paper: lanePaper('2610.00063', 'A string compactification', '2026-10-21T00:00:00.000Z'), lanes: ['hep-th'] },
     { paper: lanePaper('2610.00064', 'A holographic dual', '2026-10-20T00:00:00.000Z'), lanes: ['hep-th'] },
   ], { now: NOW });
-  const orders = new Map<string, KeptRanking>();
-  const keep = async (key: string, ranking: KeptRanking) => { orders.set(key, ranking); };
-  const cache: RankingCache = { get: async key => orders.get(key) ?? null, put: keep, update: keep };
+  const cache = rankingCache();
+  cache.update = cache.put;
   // Each feed's own seen papers and page numbers.
   const seen = { 'quant-ph': new Set<string>(), 'hep-th': new Set<string>() };
   const pages = { 'quant-ph': 0, 'hep-th': 0 };
@@ -1216,8 +1189,7 @@ test("journal articles and preprints compete by relevance without a per-page min
     ...[...preprints, likedPreprint, likedArticle].map(paper => ({ paper, lanes: [] })),
     ...articles.map(paper => ({ paper, lanes: ['area:physics'] })),
   ], { now: NOW });
-  const embed = (id: string, values: number[]) => db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
-    .run(Buffer.from(quantize(values).buffer), `id:${id.toLowerCase()}`);
+  const embed = (id: string, values: number[]) => embedByKey(db, `id:${id.toLowerCase()}`, values);
   [...preprints, likedPreprint].forEach(paper => embed(paper.id, [1, 0]));
   [...articles, likedArticle].forEach(paper => embed(paper.id, [0, 1]));
 
@@ -1394,7 +1366,7 @@ test('a paper without an abstract is embedded by its title alone, not by the wor
   const withoutAbstract = mapOpenAlexWork({ ...physicsWork, abstract_inverted_index: null })!;
   assert.equal(withoutAbstract.abstract, 'No abstract available.');
   await ingestPapers(env, [{ paper: withoutAbstract, lanes: ['area:physics'] }, { paper: arxivRecord, lanes: [] }], { now: NOW });
-  assert.equal(await embedPending(env, 10), 2);
+  assert.equal((await embedPending(env, 10)).embedded, 2);
   // Newest first: the article is from 2026-10-21, the preprint from 2026-10-10.
   assert.deepEqual(embedded, ['High-harmonic Generation Spectroscopy in van der Waals Materials', 'Sparse attention for long documents\n\nWe make attention sparse.']);
 });
@@ -1499,11 +1471,7 @@ test("a reader's later pages read the order the first page ranked, and only thei
     paper: { ...arxivRecord, id: `2610.0010${index}`, arxivId: `2610.0010${index}`, title: `Paper ${index} on attention`, allCategories: [], categories: [], published: `2026-10-1${index}T00:00:00.000Z` },
     lanes: ['cs.CL'],
   })), { now: NOW });
-  const stored = new Map<string, unknown>();
-  const cache = {
-    get: async (key: string) => (stored.get(key) as never) ?? null,
-    put: async (key: string, ranking: unknown) => { stored.set(key, ranking); },
-  };
+  const cache = rankingCache();
   const first = await readFeedPage(env, parseFeedRequest({ categories: ['cs.CL'], pageSize: 2 }), { now: NOW, cache });
   assert.deepEqual(first.map(paper => paper.id), ['2610.00105', '2610.00104']);
   // Whatever the lanes hold now, the session's next page follows the order it was shown.
@@ -1591,8 +1559,7 @@ async function physicsAndEconomics() {
   // `share` of the liked paper's direction and the rest on a dimension of its own:
   // two physics preprints are never close enough for the diversity pass to reorder them.
   const direction = (dimension: number, share: number) => Array.from({ length: 32 }, (_, index) => (index === 0 ? share : index === dimension ? Math.sqrt(1 - share ** 2) : 0));
-  const embed = (id: string, values: number[]) => store.db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
-    .run(Buffer.from(quantize(values).buffer), `id:${id.toLowerCase()}`);
+  const embed = (id: string, values: number[]) => embedByKey(store.db, `id:${id.toLowerCase()}`, values);
   embed(liked.id, direction(0, 1));
   physics.forEach((paper, index) => embed(paper.id, direction(index + 1, 0.44 + 0.06 * index)));
   economics.forEach((paper, index) => embed(paper.id, direction(index + 10, index === economics.length - 1 ? 1 : 0)));
@@ -1694,8 +1661,7 @@ test("an area's journal article goes to the group asking for most of the area's 
     ...physicsWork, id: `https://openalex.org/W820010${index}`, doi: `https://doi.org/10.7566/jpsj.98.${index}`, title: `A physics journal article, part ${index + 1}`, publication_date: `2026-10-${21 - index}`,
   })!);
   await ingestPapers(env, [{ paper: liked, lanes: [] }, ...articles.map(paper => ({ paper, lanes: ['area:physics'] }))], { now: NOW });
-  const embed = (id: string, values: number[]) => db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
-    .run(Buffer.from(quantize(values).buffer), `id:${id.toLowerCase()}`);
+  const embed = (id: string, values: number[]) => embedByKey(db, `id:${id.toLowerCase()}`, values);
   // The subarea's like is a copy of the oldest article: ranked by it, that article would lead.
   embed(liked.id, [1, 0, 0, 0, 0]);
   articles.forEach((paper, index) => embed(paper.id, index === articles.length - 1 ? [1, 0, 0, 0, 0] : [0, ...Array.from({ length: 4 }, (_, dimension) => (dimension === index ? 1 : 0))]));
@@ -1730,8 +1696,7 @@ test('a group without likes takes its categories in turns, each newest first, an
   const neural = [240, 480].map((hours, index) => leafPreprint(`2609.7200${index + 1}`, 'cs.NE', hours));
   const rejected = leafPreprint('2609.79999', 'cs.RO', 900);
   await ingestPapers(store.env, [...learning, ...language, ...neural, rejected].map(paper => ({ paper, lanes: [] })), { now: NOW });
-  const embed = (id: string) => store.db.prepare('INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?')
-    .run(Buffer.from(quantize([1, 0, 0]).buffer), `id:${id.toLowerCase()}`);
+  const embed = (id: string) => embedByKey(store.db, `id:${id.toLowerCase()}`, [1, 0, 0]);
   embed(rejected.id);
   embed(learning[0].id);
   const [lg1, lg2, lg3, lg4, lg5, lg6] = learning.map(paper => paper.id);
@@ -1761,8 +1726,7 @@ test("a paper found only in an area's journal lane keeps the place its date give
 
 test("a later page with the same interest groups reads the first page's order, and one with another weight ranks again", async () => {
   const { env, db, liked } = await physicsAndEconomics();
-  const stored = new Map<string, KeptRanking>();
-  const cache: RankingCache = { get: async key => stored.get(key) ?? null, put: async (key, ranking) => { stored.set(key, ranking); } };
+  const cache = rankingCache();
   const request = (page: number, weights: number[]) => parseFeedRequest({ categories: ['quant-ph', 'econ.GN'], positiveIds: [liked], groups: interestGroups([liked], weights), page, pageSize: 4 });
   const first = (await readFeedPage(env, request(0, [1, 2]), { now: NOW, cache })).map(paper => paper.id);
   db.exec('DELETE FROM work_lanes');
@@ -1803,7 +1767,7 @@ test("after the groups' ranking is deployed, a page of groups that is not daily 
       groups: { groups: interestGroups([liked]) },
     }[name];
     const stored = new Map<string, KeptRanking>();
-    const cache: RankingCache = { get: async key => stored.get(key) ?? null, put: async (key, ranking) => { stored.set(key, ranking); } };
+    const cache = rankingCache(stored);
     const request = (page: number) => parseFeedRequest({ ...body, positiveIds: [liked], page, pageSize: 4 });
     await readFeedPage(env, request(0), { now: NOW, cache });
     // The first page's order as the Worker before kept it.
@@ -1914,7 +1878,8 @@ test("a page that asks for notable papers gets the unseen ones of the reader's c
 
 // ADS's listing cannot leave out retracted papers; the enrichment is what
 // learns that OpenAlex marks one retracted (README step 5).
-test('a notable paper ADS listed is not offered until the enrichment has asked OpenAlex about it', async () => {
+test('a notable paper ADS listed becomes offerable after enrichment and cache expiration', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const { env, db } = await notableCorpus();
   const listed = mapAdsPaper({
     bibcode: '2018Natur.556...74Z', title: ['Quantized Majorana conductance'], author: ['Zhang, Hao'],
@@ -1927,7 +1892,85 @@ test('a notable paper ADS listed is not offered until the enrichment has asked O
   assert.ok(!(await offered()).includes('1710.10701'), 'not offered before the enrichment');
   assert.equal((await offered()).length, 3, 'the notable papers OpenAlex listed still are');
   db.prepare("UPDATE works SET enriched_at = ? WHERE paper ->> '$.arxivId' = '1710.10701'").run(new Date(NOW).toISOString());
+  t.mock.timers.tick(59 * 60_000);
+  assert.ok(!(await offered()).includes('1710.10701'), 'the cached eligibility is still in use');
+  t.mock.timers.tick(60_000);
   assert.ok((await offered()).includes('1710.10701'), 'offered once enriched and not retracted');
+});
+
+test('a retraction after the cached notable lane was read stays out of the returned cards', async t => {
+  const { env, db } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const id = 'openalex:W4309674289';
+  const initial = await readFeedPage(env, request, { now: NOW });
+  assert.deepEqual(initial.filter(paper => paper._notable).map(paper => paper.id), [id, 'openalex:W2493916176', 'openalex:W2107743791']);
+
+  const timings = new FeedTimings();
+  const count = t.mock.method(timings, 'count');
+  const since = timings.since.bind(timings);
+  t.mock.method(timings, 'since', (...args: Parameters<FeedTimings['since']>) => {
+    if (args[0] === 'wave1') {
+      db.exec(`BEGIN;
+        UPDATE works SET paper = json_set(paper, '$.publicationStatus', 'retracted') WHERE paper ->> '$.id' = '${id}';
+        DELETE FROM work_lanes WHERE work_id IN (SELECT id FROM works WHERE paper ->> '$.id' = '${id}');
+        COMMIT;`);
+    }
+    since(...args);
+  });
+  const page = await readFeedPage(env, request, { now: NOW, timings });
+  assert.deepEqual(count.mock.calls.map(call => call.arguments).filter(([name]) => name === 'notableCacheHits' || name === 'notable'), [
+    ['notableCacheHits', 1], ['notable', 3],
+  ]);
+  assert.deepEqual(page, initial.filter(paper => paper.id !== id));
+});
+
+test('an ADS record merged into a notable row after its eligibility was cached keeps the paper off the cards until the enrichment', async () => {
+  const { env, db } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const id = 'openalex:W2493916176';
+  const initial = await readFeedPage(env, request, { now: NOW });
+  assert.ok(initial.some(paper => paper.id === id && paper._notable));
+  // The lane rows stay as they were, so the cached eligibility still holds the paper.
+  db.exec(`UPDATE works SET paper = json_set(paper, '$.adsBibcode', 'synthetic'), enriched_at = NULL WHERE paper ->> '$.id' = '${id}'`);
+  const held = await readFeedPage(env, request, { now: NOW });
+  assert.ok(!held.some(paper => paper.id === id), 'not offered before the enrichment, cached eligibility or not');
+  db.prepare(`UPDATE works SET enriched_at = ? WHERE paper ->> '$.id' = '${id}'`).run(new Date(NOW).toISOString());
+  const enriched = await readFeedPage(env, request, { now: NOW });
+  assert.ok(enriched.some(paper => paper.id === id && paper._notable), 'offered again once enriched');
+});
+
+test('a notable eligibility entry that is not a set counts as a miss, and the page still has its notable card', async () => {
+  const { env } = await notableCorpus();
+  const request = parseFeedRequest({ categories: ['cs.LG'], seen: feedSeenFilter([]), notable: 3 });
+  const notable = feedCaches(env.PAPER_STORE!).notable;
+  const get = notable.get.bind(notable);
+  // Every entry reads back as something other than a set of work ids.
+  notable.get = ((key: string, now: number) => (get(key, now) === undefined ? undefined : {})) as typeof notable.get;
+  try {
+    await readFeedPage(env, request, { now: NOW });
+    const page = await readFeedPage(env, request, { now: NOW });
+    assert.equal(page.filter(paper => paper._notable).length, 3);
+  } finally {
+    notable.get = get;
+  }
+});
+
+test('a paper retracted while a kept order holds it is passed over, and the walk sends the next one', async () => {
+  const { env } = corpus();
+  const ids = ['2610.00001', '2610.00002', '2610.00003', '2610.00004'];
+  const fixture = (id: string, index: number) => ({ id, title: `Synthetic fixture paper ${id}`, published: `2026-10-${21 - index}`, categories: ['cs.LG'], provider: 'arxiv' }) as Paper;
+  await ingestPapers(env, ids.map((id, index) => ({ paper: fixture(id, index), lanes: ['cs.LG'] })), { now: NOW });
+  const orders = new Map<string, KeptRanking>();
+  const cache = rankingCache(orders);
+  cache.update = cache.put;
+  const page = async (number: number, seen: string[]) => (await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG'], page: number, pageSize: 1, seen: feedSeenFilter(seen), skipsSeen: true }), { now: NOW, cache }))
+    .map(paper => paper.id);
+  assert.deepEqual(await page(0, []), [ids[0]]);
+  // The next paper of the kept order is retracted: it leaves its lane, and its row stays.
+  await ingestPapers(env, [{ paper: { ...fixture(ids[1], 1), publicationStatus: 'retracted' }, lanes: ['cs.LG'] }], { now: NOW });
+  assert.equal(orders.size, 1, 'the order is still kept');
+  assert.deepEqual(await page(1, [ids[0]]), [ids[2]], 'the walk goes on past it instead of sending an empty page');
+  assert.deepEqual(await page(2, [ids[0], ids[2]]), [ids[3]]);
 });
 
 test('a reader who has seen every notable paper, a request that does not say what was seen or one that asks for none gets none', async () => {
@@ -1942,11 +1985,7 @@ test('a reader who has seen every notable paper, a request that does not say wha
   // The category's own lane lists the notable papers too: an order ranked with
   // notable papers leaves them out of its ranks.
   await ingestPapers(env, NOTABLE.map(paper => ({ paper, lanes: ['cs.LG'] })), { now: NOW, keepUntil: '2026-11-05T03:00:00.000Z' });
-  const stored = new Map<string, unknown>();
-  const cache = {
-    get: async (key: string) => (stored.get(key) as never) ?? null,
-    put: async (key: string, ranking: unknown) => { stored.set(key, ranking); },
-  };
+  const cache = rankingCache();
   const first = await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG'], pageSize: 30, seen: feedSeenFilter([]), notable: 3 }), { now: NOW, cache });
   assert.equal(first.filter(paper => paper._notable).length, 3);
   // The page size is part of the key too: only the notable request differs.
@@ -1989,6 +2028,27 @@ async function notableRead({ env, db }: ReturnType<typeof corpus>, lanes: string
 }
 const yearOf = (id: string) => id.slice('openalex:W'.length, 'openalex:W'.length + 4);
 const DAY = 86_400_000;
+
+test('notable eligibility is scoped to the UTC day, lane and slice ids', async () => {
+  const store = corpus();
+  const laneA = 'notable:cs.LG';
+  const laneB = 'notable:cs.CL';
+  const [paper, other] = NOTABLE;
+  const now = Date.parse('2026-10-22T23:59:59Z');
+  await ingestPapers(store.env, [{ paper, lanes: [laneA, laneB] }], { now, keepUntil: LISTED_UNTIL });
+  const offeredIds = async (lane: string, at = now) => (await notableRead(store, [lane], at)).map(work => work.id);
+  assert.deepEqual(await offeredIds(laneA), [paper.id]);
+
+  // Same ids in both lanes and on both sides of midnight. Only the previous
+  // day's lane A result can reuse eligibility from before the metadata changed.
+  store.db.exec("UPDATE works SET paper = json_set(paper, '$.adsBibcode', 'synthetic'), enriched_at = NULL");
+  assert.deepEqual(await offeredIds(laneA), [paper.id]);
+  assert.deepEqual(await offeredIds(laneB), []);
+  assert.deepEqual(await offeredIds(laneA, now + 1_000), []);
+
+  await ingestPapers(store.env, [{ paper: other, lanes: [laneA] }], { now, keepUntil: LISTED_UNTIL });
+  assert.deepEqual(await offeredIds(laneA), [other.id]);
+});
 
 test('a page reads each notable lane by year: 25 of every year, a slice that moves on each UTC day, so every notable is offered within four days', async () => {
   const store = corpus();
@@ -2226,8 +2286,7 @@ test('the app shows one card in fifteen notable from corpus pages of fifteen and
   // Cards the follows (up to six) and exploration (up to ten) add to each page.
   for (const added of [[0], [6], [16], [6, 16, 0, 10, 3, 16]]) {
     // Later pages read the order the first one ranked, as the Worker's cache keeps it.
-    const orders = new Map<string, unknown>();
-    const cache = { get: async (key: string) => (orders.get(key) as never) ?? null, put: async (key: string, ranking: unknown) => { orders.set(key, ranking); } };
+    const cache = rankingCache();
     const feed: Array<{ id: string; _notable?: boolean }> = [];
     for (let page = 0; page < 6; page += 1) {
       const corpusPage = await readFeedPage(env, parseFeedRequest({
@@ -2295,7 +2354,12 @@ async function notableLeavesCorpus(leaves = LEAVES) {
     lanes: [`notable:${leaf}`],
   }))));
   await ingestPapers(store.env, listed, { now: NOW, keepUntil: LISTED_UNTIL });
-  return store;
+  function embed(paperId: string, values: number[]) {
+    const result = store.db.prepare("INSERT INTO work_vectors (work_id, embedding) SELECT id, ? FROM works WHERE paper ->> '$.id' = ?")
+      .run(Buffer.from(quantize(values).buffer), paperId);
+    assert.equal(result.changes, 1, paperId);
+  }
+  return { ...store, embed };
 }
 
 test("a reader without likes gets the notable years in turns, newest first, and the asked leaves in turns, while their own papers stay newest first", async () => {
@@ -2377,18 +2441,15 @@ test("a notable paper another asked leaf reaches first still waits for its turn 
 });
 
 test('with a like, the notable cards follow the closest papers, whatever their year or leaf', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   // Closest first, in an order neither the years nor the leaves give; their
   // likeness to each other stays under the diversity pass's threshold.
   const closest = ['W201811', 'W202420', 'W201610', 'W202511', 'W202120'];
   closest.forEach((id, index) => {
     const values = [0.8 - index * 0.15, 0, 0, 0, 0, 0];
     values[index + 1] = Math.sqrt(1 - values[0] ** 2);
-    insert.run(idOf(`openalex:${id}`), vector(values));
+    embed(`openalex:${id}`, values);
   });
   const answer = await readFeedPage(env, parseFeedRequest({ categories: LEAVES, positiveIds: ['2610.00059'], pageSize: 15, seen: feedSeenFilter([]), notable: 5 }), { now: NOW });
   assert.deepEqual(answer.filter(paper => paper._notable).map(paper => paper.id), closest.map(id => `openalex:${id}`));
@@ -2398,11 +2459,8 @@ test('with a like, the notable cards follow the closest papers, whatever their y
 // in turns, so it leaves out the liked, rejected and excluded ones on its own
 // path.
 test('with a like, a notable paper the reader liked or rejected, or the app excludes, is not offered, and the next closest ones are', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   // The five closest to the like, closest first. The reader likes the first,
   // rejects the second and the app excludes the third: three of 2025's, which
   // would lead the papers that tie even if their vectors were not read.
@@ -2410,7 +2468,7 @@ test('with a like, a notable paper the reader liked or rejected, or the app excl
   closest.forEach((id, index) => {
     const values = [0.8 - index * 0.15, 0, 0, 0, 0, 0];
     values[index + 1] = Math.sqrt(1 - values[0] ** 2);
-    insert.run(idOf(`openalex:${id}`), vector(values));
+    embed(`openalex:${id}`, values);
   });
   const answer = await readFeedPage(env, parseFeedRequest({
     categories: LEAVES, positiveIds: ['2610.00059', 'openalex:W202511'], negativeIds: ['openalex:W202521'], excludedIds: ['openalex:W202510'],
@@ -2424,32 +2482,26 @@ test('with a like, a notable paper the reader liked or rejected, or the app excl
 });
 
 test('with a like, the notable papers it cannot tell apart stay newest first rather than taking the years in turns', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   // Only one notable paper has a vector; the others tie.
-  insert.run(idOf('openalex:W201811'), vector([0.8, 0.6, 0, 0, 0, 0]));
+  embed('openalex:W201811', [0.8, 0.6, 0, 0, 0, 0]);
   const answer = await readFeedPage(env, parseFeedRequest({ categories: LEAVES, positiveIds: ['2610.00059'], pageSize: 15, seen: feedSeenFilter([]), notable: 5 }), { now: NOW });
   assert.deepEqual(answer.filter(paper => paper._notable).map(paper => paper.year), [2018, 2025, 2025, 2025, 2025]);
 });
 
 test('with a like, the diversity pass orders near copies of the notable papers as it does the page, ties newest first', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   // A 2025 paper and a 2019 one are one vector, as close to the like as each
   // other: the 2025 one comes first, though without likes the years' turns
   // offer the 2019 one first. 2024's is closer to the like than 2016's but
   // also closer to them, so the diversity pass puts 2016's next and 2019's last.
   const copy = [0.9, 0.436, 0, 0, 0, 0];
-  insert.run(idOf('openalex:W202510'), vector(copy));
-  insert.run(idOf('openalex:W201911'), vector(copy));
-  insert.run(idOf('openalex:W202420'), vector([0.88, 0.2, 0.43, 0, 0, 0]));
-  insert.run(idOf('openalex:W201610'), vector([0.85, 0, 0, 0.527, 0, 0]));
+  embed('openalex:W202510', copy);
+  embed('openalex:W201911', copy);
+  embed('openalex:W202420', [0.88, 0.2, 0.43, 0, 0, 0]);
+  embed('openalex:W201610', [0.85, 0, 0, 0.527, 0, 0]);
   const answer = await readFeedPage(env, parseFeedRequest({ categories: LEAVES, positiveIds: ['2610.00059'], pageSize: 15, seen: feedSeenFilter([]), notable: 5 }), { now: NOW });
   assert.deepEqual(answer.filter(paper => paper._notable).slice(0, 4).map(paper => paper.id), ['openalex:W202510', 'openalex:W201610', 'openalex:W202420', 'openalex:W201911']);
 });
@@ -2457,19 +2509,16 @@ test('with a like, the diversity pass orders near copies of the notable papers a
 // Pablo's ruling of 2026-11-13: with a like, the notable cards follow the
 // interest groups, as the page does.
 test("with a like, each interest group ranks its own notable papers by its own likes, a group without likes takes its years in turns, and the groups take turns by weight", async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   // cs.LG's notable papers closest to the like first; cs.CV's 2025 paper is
   // closer still, but cs.CV's group has no like to rank it by.
   [['W201811', 0.8], ['W202410', 0.65], ['W201610', 0.5]].forEach(([id, share], index) => {
     const values = [Number(share), 0, 0, 0, 0, 0];
     values[index + 1] = Math.sqrt(1 - Number(share) ** 2);
-    insert.run(idOf(`openalex:${id}`), vector(values));
+    embed(`openalex:${id}`, values);
   });
-  insert.run(idOf('openalex:W202520'), vector([0.95, 0, 0, 0, 0, 0.312]));
+  embed('openalex:W202520', [0.95, 0, 0, 0, 0, 0.312]);
   const notable = async (weights: number[]) => (await readFeedPage(env, parseFeedRequest({
     groups: [
       { categories: ['cs.LG'], exampleCategories: ['cs.LG'], positiveIds: ['2610.00059'], weight: weights[0] },
@@ -2482,18 +2531,15 @@ test("with a like, each interest group ranks its own notable papers by its own l
 });
 
 test("each liked group's notable papers are ranked by that group's likes alone, not by another group's", async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
-  insert.run(idOf('2610.00058'), vector([0, 0, 0, 0, 0, 1]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
+  embed('2610.00058', [0, 0, 0, 0, 0, 1]);
   // cs.LG's 2024 paper is closer to cs.CV's like (0.85) than its 2018 paper
   // is to cs.LG's (0.8), and cs.CV's 2024 paper is close to cs.LG's like
   // alone (0.9): ranked by every like, each would lead its group.
-  insert.run(idOf('openalex:W201811'), vector([0.8, 0.6, 0, 0, 0, 0]));
-  insert.run(idOf('openalex:W202410'), vector([0.5, 0, 0.166, 0, 0, 0.85]));
-  insert.run(idOf('openalex:W202420'), vector([0.9, 0, 0, 0.436, 0, 0]));
+  embed('openalex:W201811', [0.8, 0.6, 0, 0, 0, 0]);
+  embed('openalex:W202410', [0.5, 0, 0.166, 0, 0, 0.85]);
+  embed('openalex:W202420', [0.9, 0, 0, 0.436, 0, 0]);
   const answer = await readFeedPage(env, parseFeedRequest({
     groups: [
       { categories: ['cs.LG'], exampleCategories: ['cs.LG'], positiveIds: ['2610.00059'], weight: 1 },
@@ -2510,9 +2556,8 @@ test("each liked group's notable papers are ranked by that group's likes alone, 
 // The cards a fresh load excludes count as turns already passed for a group
 // without likes too, though the group beside it leaves them out before ranking.
 test('a fresh load continues the years in turns of a group without likes beside a group with likes', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)').run(idOf('2610.00059'), Buffer.from(quantize([1, 0, 0, 0, 0, 0]).buffer));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
   const shown: string[] = [];
   const excludedIds: string[] = [];
   const years: Array<Array<number | null | undefined>> = [];
@@ -2539,9 +2584,8 @@ test('a fresh load continues the years in turns of a group without likes beside 
 const AREA_LEAVES = ['cs.LG', 'econ.GN'];
 const AREA_LIKES = ['2610.00059', '2610.00058'];
 async function notableAreasCorpus() {
-  const { env, db } = await notableLeavesCorpus(AREA_LEAVES);
-  const embed = db.prepare("INSERT INTO work_vectors (work_id, embedding) SELECT id, ? FROM works WHERE paper ->> '$.id' = ?");
-  AREA_LIKES.forEach((id, index) => embed.run(Buffer.from(quantize(index === 0 ? [1, 0] : [0, 1]).buffer), id));
+  const { env, embed } = await notableLeavesCorpus(AREA_LEAVES);
+  AREA_LIKES.forEach((id, index) => embed(id, index === 0 ? [1, 0] : [0, 1]));
   return env;
 }
 const areaGroups = (positiveIds: string[][], weights = [1, 1]) => AREA_LEAVES.map((category, index) => (
@@ -2982,19 +3026,16 @@ test("every order of the groups and of each group's categories leaves each notab
 // A rejection says nothing about the years the reader wants: "Not interested"
 // on a card with a vector left every notable card of the newest year (ENG-166 review).
 test('with only rejections, the notable papers take the years in turns, the near copies of the rejected papers last, the nearest last of all', async () => {
-  const { env, db } = await notableLeavesCorpus();
-  const idOf = (paperId: string) => rows(db, `SELECT id FROM works WHERE paper ->> '$.id' = '${paperId}'`)[0].id as number;
-  const insert = db.prepare('INSERT INTO work_vectors (work_id, embedding) VALUES (?, ?)');
-  const vector = (values: number[]) => Buffer.from(quantize(values).buffer);
-  insert.run(idOf('2610.00059'), vector([1, 0, 0, 0, 0, 0]));
-  insert.run(idOf('2610.00058'), vector([0, 1, 0, 0, 0, 0]));
+  const { env, embed } = await notableLeavesCorpus();
+  embed('2610.00059', [1, 0, 0, 0, 0, 0]);
+  embed('2610.00058', [0, 1, 0, 0, 0, 0]);
   // Five papers are offered, in the years' turns: one of 2025, 2024, 2023 and
   // 2022, then 2025's other one. The first is a copy of the first rejection,
   // the third a near copy of the second, the fourth far from both.
   const offered = ['W202511', 'W202421', 'W202311', 'W202221', 'W202510'];
-  insert.run(idOf('openalex:W202511'), vector([1, 0, 0, 0, 0, 0]));
-  insert.run(idOf('openalex:W202311'), vector([0, 0.9, 0.436, 0, 0, 0]));
-  insert.run(idOf('openalex:W202221'), vector([0, 0, 1, 0, 0, 0]));
+  embed('openalex:W202511', [1, 0, 0, 0, 0, 0]);
+  embed('openalex:W202311', [0, 0.9, 0.436, 0, 0, 0]);
+  embed('openalex:W202221', [0, 0, 1, 0, 0, 0]);
   const excludedIds = LEAVES.flatMap((_, leaf) => WINDOW_YEARS.flatMap(year => [0, 1].map(rank => `W${year}${leaf + 1}${rank}`)))
     .filter(id => !offered.includes(id)).map(id => `openalex:${id}`);
   const answer = await readFeedPage(env, parseFeedRequest({ categories: LEAVES, negativeIds: ['2610.00059', '2610.00058'], excludedIds, pageSize: 15, seen: feedSeenFilter([]), notable: 5 }), { now: NOW });
@@ -3069,9 +3110,8 @@ test('a page goes on from where the last walk stopped, so the papers seen before
   db.exec('COMMIT');
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => paperId(from + index));
   // The order as the Worker's cache keeps it for the session.
-  const orders = new Map<string, KeptRanking>();
-  const keep = async (key: string, ranking: KeptRanking) => { orders.set(key, ranking); };
-  const cache: RankingCache = { get: async key => orders.get(key) ?? null, put: keep, update: keep };
+  const cache = rankingCache();
+  cache.update = cache.put;
   // The session's seen papers, oldest first: yesterday's views (the top 15 of
   // today's ranking), then 2,000 later ones (follows, exploration, notable cards).
   const later = (from: number) => Array.from({ length: 2_000 }, (_, index) => `later-${from + index}`);
@@ -3147,10 +3187,51 @@ test('two embedding passes at once embed each paper once', async () => {
     lanes: ['cs.CL'],
   })), { now: NOW });
   // The daily run's pass, and a followed lanes' run started beside it.
-  const embedded = await Promise.all([embedPending(env, 256), embedPending(env, 256)]);
+  const embedded = (await Promise.all([embedPending(env, 256), embedPending(env, 256)])).map(page => page.embedded);
   assert.equal(embedded[0] + embedded[1], 64);
   assert.equal(texts.length, 64);
   assert.equal(new Set(texts).size, 64);
+});
+
+test("a run's embedding passes read on from the last one's cursor, newest first, and embed each paper once", async () => {
+  const { binding, db } = testD1();
+  const { AI, texts } = embeddingModel();
+  const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, AI } as Parameters<typeof embedPending>[0];
+  // Ten papers over five days, two a day: equal dates are ordered by id.
+  await ingestPapers(env, Array.from({ length: 10 }, (_, index) => ({
+    paper: {
+      ...arxivRecord, id: `2610.003${index}`, arxivId: `2610.003${index}`, title: `Cursor paper ${index}`,
+      published: `2026-10-${String(20 - Math.floor(index / 2)).padStart(2, '0')}T00:00:00Z`, allCategories: [], categories: [],
+    },
+    lanes: ['cs.CL'],
+  })), { now: NOW });
+  // Newest first, then by id, as the store orders them.
+  const order = (db.prepare(`SELECT id, paper ->> '$.title' AS title FROM works ORDER BY published DESC, id`).all() as Array<{ id: number; title: string }>);
+  const titles = (from: number, to: number) => new Set(order.slice(from, to).map(row => row.title));
+  const embeddedSince = (start: number) => new Set(texts.slice(start).map(text => text.split('\n')[0]));
+
+  const first = await embedPending(env, 3);
+  assert.equal(first.embedded, 3);
+  assert.deepEqual(embeddedSince(0), titles(0, 3));
+  assert.equal(first.after?.id, order[2].id, 'the cursor is the third newest paper');
+  // A paper above the cursor that lost its vector waits for a pass without a cursor.
+  db.prepare('DELETE FROM work_vectors WHERE work_id = ?').run(order[0].id);
+  db.prepare('UPDATE works SET embedding_claimed_until = NULL WHERE id = ?').run(order[0].id);
+  let after: typeof first.after = first.after;
+  const passes: number[] = [];
+  for (;;) {
+    const start = texts.length;
+    const page = await embedPending(env, 3, { after });
+    if (!page.embedded) break;
+    assert.deepEqual(embeddedSince(start), titles(3 + passes.length * 3, 6 + passes.length * 3), 'each pass takes the next three after the cursor');
+    passes.push(page.embedded);
+    after = page.after;
+  }
+  assert.deepEqual(passes, [3, 3, 1]);
+  assert.equal(texts.length, 10, 'each paper once');
+  const start = texts.length;
+  assert.equal((await embedPending(env, 3)).embedded, 1, 'a pass without a cursor starts from the newest again');
+  assert.deepEqual(embeddedSince(start), titles(0, 1));
 });
 
 test("one reader's lookups embed a small share of the day, and the harvest and other readers keep the rest", async () => {
@@ -3180,7 +3261,7 @@ test("one reader's lookups embed a small share of the day, and the harvest and o
   }
   assert.ok(readerEmbedded > 0 && readerEmbedded <= 100, `one reader embedded ${readerEmbedded}`);
   assert.equal(await embedWorks(env, refused, 'reader-2'), 10, "another reader's lookup of the same papers is embedded");
-  assert.equal(await embedPending(env, 64), 64, 'the harvest still embeds');
+  assert.equal((await embedPending(env, 64)).embedded, 64, 'the harvest still embeds');
 });
 
 test("many readers together embed a capped share of the day, and the daily run keeps the rest", async () => {
@@ -3204,7 +3285,7 @@ test("many readers together embed a capped share of the day, and the daily run k
   }
   assert.ok(asked > 0 && asked < ids.length - 64, `readers embedded ${asked} of ${ids.length}`);
   assert.equal(await embedWorks(env, ids.slice(asked, asked + 10), 'reader-late'), 0, "past the readers' share, nobody's likes are embedded");
-  assert.equal(await embedPending(env, 64), 64, 'the harvest still embeds');
+  assert.equal((await embedPending(env, 64)).embedded, 64, 'the harvest still embeds');
 });
 
 test("runs for new follows embed within their own share of the day, and the daily run keeps the rest", async () => {
@@ -3224,12 +3305,12 @@ test("runs for new follows embed within their own share of the day, and the dail
   let followRuns = 0;
   for (let lane = 0; lane < 20; lane += 1) {
     for (let embedded = -1; embedded !== 0;) {
-      embedded = await embedPending(env, 256, { lanes: [`query:search ${lane}`] });
+      embedded = (await embedPending(env, 256, { lanes: [`query:search ${lane}`] })).embedded;
       followRuns += embedded;
     }
   }
   assert.ok(followRuns > 0 && followRuns < 3_000, `follow runs embedded ${followRuns} of 3,000`);
-  assert.equal(await embedPending(env, 256), 256, 'the daily run still embeds');
+  assert.equal((await embedPending(env, 256)).embedded, 256, 'the daily run still embeds');
 });
 
 // The feed's request ceiling, counted by the real ledger. `ask` answers
@@ -3666,11 +3747,7 @@ function sequentialRoundTrips(t: TestContext, binding: D1Database) {
   };
 }
 
-// A main feed page reads, in one round trip, the works its ids name with the
-// vectors of its likes and rejections, its candidates and its notable lanes;
-// in the next, the candidates' vectors beside the notable check; then it walks
-// past the seen papers and reads its own rows.
-test('a main feed page, with likes or without, waits on four D1 round trips one after another', async t => {
+async function pageReadBaseline() {
   const { env, likes, rejections } = coldPageCorpus();
   const body = { categories: ['cs.LG', 'cs.CL'], excludedIds: ['2610.00001'], seen: feedSeenFilter(['2610.00002']), skipsSeen: true, notable: 3, pageSize: 15 };
   const requests = {
@@ -3684,8 +3761,30 @@ test('a main feed page, with likes or without, waits on four D1 round trips one 
     rejections: ids(await readFeedPage(env, parseFeedRequest(requests.rejections), { now: NOW })),
     cold: ids(await readFeedPage(env, parseFeedRequest(requests.cold), { now: NOW })),
   };
+  return { env, requests, ids, unheld };
+}
+
+// A main feed page reads, in one round trip, the works its ids name with the
+// vectors of its likes and rejections, its candidates and its notable lanes;
+// then it reads missing vectors or notable eligibility, walks past the seen
+// papers and reads its own rows.
+test('a main feed page skips the second D1 wave when notable eligibility is warm and it needs no vectors', async t => {
+  const { env, requests, ids, unheld } = await pageReadBaseline();
   const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
   for (const name of ['liked', 'rejections', 'cold'] as const) {
+    const held = await rounds(readFeedPage(env, parseFeedRequest(requests[name]), { now: NOW }));
+    assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
+    assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
+    assert.equal(held.rounds, name === 'cold' ? 3 : 4, name);
+  }
+});
+
+test('a main feed page on cold caches, with likes or without, waits on four D1 round trips one after another', async t => {
+  const { env, requests, ids, unheld } = await pageReadBaseline();
+  const rounds = sequentialRoundTrips(t, env.PAPER_STORE!);
+  for (const name of ['liked', 'rejections', 'cold'] as const) {
+    // Another binding drops this one's feed caches, so the request starts cold.
+    feedCaches({} as D1Database);
     const held = await rounds(readFeedPage(env, parseFeedRequest(requests[name]), { now: NOW }));
     assert.equal(held.answer.length, 18, `${name}: 15 papers and 3 notable ones`);
     assert.deepEqual(ids(held.answer), unheld[name], `${name}: the same papers as a page whose calls nothing holds`);
@@ -4151,6 +4250,7 @@ test('a page without likes reads the vectors of its newest candidates only, and 
 });
 
 test('deciding vectors account for quality even when a rejected copy is last by date', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
   const { env, db, rejections } = coldPageCorpus();
   // Quality can put the oldest paper in the diversity pool until its vector
   // reveals that it duplicates the rejection.
@@ -4165,6 +4265,7 @@ test('deciding vectors account for quality even when a rejected copy is last by 
   const cache: RankingCache = { get: async () => null, put: async (_key, ranking) => { kept.push(ranking); } };
   await readFeedPage(env, parseFeedRequest(request), { now: NOW, cache });
   const partialReads = count();
+  t.mock.timers.tick(60_000);
   await readFeedPage(env, parseFeedRequest({ ...request, seen: feedSeenFilter([]), skipsSeen: true }), { now: NOW, cache });
   assert.ok(partialReads < count() - partialReads, 'the numbered page skipped vectors');
   const through = kept[0].decided;
@@ -4198,8 +4299,10 @@ test('a slow page without likes times every round of its vector reads as vectors
   const body = { categories: ['cs.LG', 'cs.CL'], negativeIds: rejections };
   // The newest 600 decide the page and the diversity pool.
   assert.deepEqual(await line({ ...body, page: 3, pageSize: 5 }), { vectors: 400, wave1: 400, rounds: 1, read: 546 });
+  t.mock.timers.tick(60_000);
   // Ranks 930 to 960: the newest 1,030 do not decide them, and a second round reads the rest.
   assert.deepEqual(await line({ ...body, page: 31, pageSize: 30 }), { vectors: 800, wave1: 400, rounds: 2, read: 1_273 });
+  t.mock.timers.tick(60_000);
   // A like reads every candidate's vector in one round.
   assert.deepEqual(await line({ ...body, positiveIds: rejections.slice(0, 1), negativeIds: rejections.slice(1), page: 31, pageSize: 30 }), { vectors: 400, wave1: 400, rounds: 1, read: 1_273 });
   // Without a like or a rejection, no candidate vector is read.
@@ -4296,20 +4399,56 @@ test('a daily page without likes ranks what a read of every vector gives', async
 
 // A like ranks every candidate by its closeness, and a page that skips seen
 // papers can walk past any rank: both read every candidate's vector, as before.
-test('a page with likes, or one that skips seen papers, reads every candidate vector as before', async t => {
+test('a warm feed serves the same cards and order while skipping D1 reads for present candidate vectors', async t => {
   const { env, likes, rejections } = coldPageCorpus();
   const rows = vectorRowsRead(t, env.PAPER_STORE!);
-  await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG', 'cs.CL'], positiveIds: likes.slice(0, 1), negativeIds: rejections, pageSize: 5 }), { now: NOW });
-  assert.equal(rows(), 1_273 + 1 + 3);
-  await readFeedPage(env, parseFeedRequest({ categories: ['cs.LG', 'cs.CL'], negativeIds: rejections, seen: feedSeenFilter([]), skipsSeen: true, pageSize: 5 }), { now: NOW });
-  assert.equal(rows(), 2 * (1_273 + 3) + 1);
+  const request = parseFeedRequest({
+    categories: ['cs.LG', 'cs.CL'], positiveIds: likes.slice(0, 1), negativeIds: rejections,
+    seen: feedSeenFilter([]), skipsSeen: true, notable: 3, pageSize: 5,
+  });
+  const cold = await readFeedPage(env, request, { now: NOW });
+  assert.equal(cold.length, 8);
+  assert.equal(cold.filter(paper => paper._notable).length, 3);
+  assert.equal(rows(), 1_273 + 60 + 1 + 3);
+  const timings = new FeedTimings();
+  const count = t.mock.method(timings, 'count');
+  const warm = await readFeedPage(env, request, { now: NOW, timings });
+  assert.deepEqual(warm, cold);
+  assert.equal(rows(), 1_273 + 60 + 2 * (1 + 3));
+  assert.deepEqual(count.mock.calls.map(call => call.arguments).filter(([name]) => name.endsWith('CacheHits')), [
+    ['notableCacheHits', 1], ['vectorCacheHits', 1_333],
+  ]);
+});
+
+test('candidate vectors expire after deletion or replacement, and missing vectors are read again', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { env, db } = corpus();
+  await ingestPapers(env, recentPapers(3), { now: NOW });
+  const [liked, removed, added] = recentIds(0, 3);
+  const setVector = db.prepare("INSERT OR REPLACE INTO work_vectors (work_id, embedding) SELECT id, ? FROM works WHERE paper ->> '$.id' = ?");
+  setVector.run(quantize([1, 0]), liked);
+  setVector.run(quantize([1, 0]), removed);
+  const request = parseFeedRequest({ categories: ['cs.LG'], positiveIds: [liked] });
+  const scores = async () => Object.fromEntries((await readFeedPage(env, request, { now: NOW })).map(paper => [paper.id, paper._semanticScore]));
+  assert.deepEqual(await scores(), { [removed]: 1, [added]: 0 });
+
+  db.prepare("DELETE FROM work_vectors WHERE work_id IN (SELECT id FROM works WHERE paper ->> '$.id' = ?)").run(removed);
+  setVector.run(quantize([1, 0]), added);
+  assert.deepEqual(await scores(), { [removed]: 1, [added]: 1 });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 1 });
+
+  setVector.run(quantize([0, 1]), added);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 1 });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await scores(), { [removed]: 0, [added]: 0 });
 });
 
 // ─── Keyword lanes (`query:<text>`) ───
 
 const KAGOME = 'query:kagome superconductors';
 // The rank each paper of a lane holds, by the id readers hold.
-const ranksOf = (db: ReturnType<typeof testD1>['db'], lane: string) => Object.fromEntries((db.prepare(
+const ranksOf = (db: CorpusDb, lane: string) => Object.fromEntries((db.prepare(
   "SELECT w.paper ->> '$.id' AS id, l.rank FROM work_lanes l JOIN works w ON w.id = l.work_id WHERE l.lane = ?",
 ).all(lane) as Array<{ id: string; rank: number | null }>).map(row => [row.id, row.rank]));
 
@@ -4448,10 +4587,9 @@ test("a ranked paper older than the lane's share of candidates is still offered"
 test('a rejection alone does not move a keyword feed off its rank order', async () => {
   const { db, served } = await kagomeFeed();
   // The best match is a near copy of the rejected paper: without likes it stays first.
-  const insert = db.prepare("INSERT INTO work_vectors (work_id, embedding) SELECT work_id, ? FROM work_keys WHERE key = ?");
-  insert.run(Buffer.from(quantize([1, 0]).buffer), `arxiv:${LAST_WEEK}`);
-  insert.run(Buffer.from(quantize([1, 0]).buffer), `arxiv:${FROM_2015}`);
-  insert.run(Buffer.from(quantize([0, 1]).buffer), `arxiv:${FROM_2021}`);
+  embedByKey(db, `arxiv:${LAST_WEEK}`, [1, 0]);
+  embedByKey(db, `arxiv:${FROM_2015}`, [1, 0]);
+  embedByKey(db, `arxiv:${FROM_2021}`, [0, 1]);
   assert.deepEqual(await served({ follows: [KAGOME_FOLLOW], order: 'relevance', negativeIds: [LAST_WEEK] }), [FROM_2015, FROM_2021, LAST_WEEK]);
 });
 

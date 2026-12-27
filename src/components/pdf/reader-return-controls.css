@@ -1,0 +1,20 @@
+.reader-return-controls { display: flex; align-items: center; gap: var(--space-1); }
+.pdf-topbar > .reader-return-controls { grid-area: 1 / 3; justify-self: end; }
+.navbar-reader-slot .pdf-topbar > .reader-return-controls { grid-area: 1 / 1; justify-self: start; }
+.pdf-topbar:has(.reader-return-controls) > :is(.pdf-title, .rd-reading-tabs) { grid-area: 1 / 2; }
+.pdf-fallback:has(.cited-paper-summary) {
+  position: static;
+  transform: none;
+  flex: 1;
+  overflow-y: auto;
+  width: 100%;
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-primary);
+}
+.pdf-fallback .cited-paper-summary { text-align: start; margin: 0 auto var(--space-6); }
+@media (pointer: coarse) {
+  .reader-return-controls .desktop-citation-control { min-width: 44px; min-height: 44px; }
+}

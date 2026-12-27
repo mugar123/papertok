@@ -1,11 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { loadEmailNotificationService } from '../../tests/dom/component-modules.ts';
 import {
   buildNotificationPreferencesPayload,
   hasDigestFollows,
   serializeFollowForNotifications,
   serializeUpdateForNotifications,
 } from './email-notification-service.ts';
+
+test('a successful email response must confirm complete weekly preferences, including when a sync finds an unsubscribe', async t => {
+  const { emailService: service, auth, close } = await loadEmailNotificationService();
+  t.after(close);
+  auth.currentUser = { uid: 'reader', getIdToken: async () => 'test' };
+  const preferences = {
+    email: 'reader@example.org', enabled: true, frequency: 'weekly', language: 'en', maxPapers: 3,
+    lastSentAt: null, lastTestAt: '2026-10-19T07:30:00.000Z',
+  };
+  let response: unknown = { preferences };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  assert.deepEqual(await service.getEmailNotificationPreferences(), preferences);
+  assert.deepEqual(await service.saveEmailNotificationPreferences(preferences), preferences);
+  const disabled = { ...preferences, enabled: false, maxPapers: 5, lastTestAt: null };
+  response = { preferences: disabled };
+  assert.deepEqual(await service.saveEmailNotificationPreferences(preferences, [], [], { sync: true }), disabled);
+  assert.deepEqual(await service.saveEmailNotificationPreferences({ enabled: false, maxPapers: 3 }), disabled);
+  const unavailable = { name: 'EmailNotificationServiceError', code: 'EMAIL_UNAVAILABLE' };
+  await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+  response = { preferences: { ...preferences, maxPapers: 10 } };
+  await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+
+  const malformed = [
+    { enabled: 'false' }, { maxPapers: 0 }, { language: 'es' }, { frequency: 'daily' },
+    { email: '' }, { lastSentAt: false }, { lastTestAt: 'invalid' },
+  ].map(fields => ({ preferences: { ...preferences, ...fields } }));
+  for (const invalid of [null, {}, { preferences: {} }, ...malformed]) {
+    response = invalid;
+    await assert.rejects(service.getEmailNotificationPreferences(), unavailable);
+    await assert.rejects(service.saveEmailNotificationPreferences(preferences), unavailable);
+  }
+  const receipt = { ok: true, paperCount: 0, followCount: 0, providerId: null, preferences };
+  response = receipt;
+  assert.deepEqual(await service.sendEmailNotificationTest(), receipt);
+  for (const fields of [{ ok: false }, { preferences: {} }, { paperCount: -1 }, { providerId: 1 }]) {
+    response = { ...receipt, ...fields };
+    await assert.rejects(service.sendEmailNotificationTest(), unavailable);
+  }
+});
 
 test('a preview names its paper\'s field the way the card does, or not at all', () => {
   // The digest inks each paper with its field, so it needs the card's answer.

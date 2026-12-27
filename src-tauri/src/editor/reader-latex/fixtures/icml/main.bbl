@@ -1,0 +1,14 @@
+\begin{thebibliography}{2}
+\providecommand{\natexlab}[1]{#1}
+
+\bibitem[Auer et~al.(2002)Auer, Cesa-Bianchi, and Fischer]{auer02}
+Auer, P., Cesa-Bianchi, N., and Fischer, P.
+\newblock Finite-time analysis of the multiarmed bandit problem.
+\newblock \emph{Machine Learning}, 47\penalty0 (2):\penalty0 235--256, 2002.
+
+\bibitem[Lai \& Robbins(1985)Lai and Robbins]{lai85}
+Lai, T.~L. and Robbins, H.
+\newblock Asymptotically efficient adaptive allocation rules.
+\newblock \emph{Advances in Applied Mathematics}, 6\penalty0 (1):\penalty0 4--22, 1985.
+
+\end{thebibliography}

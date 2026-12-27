@@ -10,7 +10,7 @@ import { JSDOM } from 'jsdom';
  */
 const BROWSER_GLOBALS = [
   'window', 'document', 'navigator', 'location', 'history', 'localStorage', 'sessionStorage',
-  'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement', 'SVGElement',
+  'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement', 'SVGElement', 'Image',
   'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'StorageEvent', 'MutationObserver',
   'DocumentFragment', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame',
 ] as const;

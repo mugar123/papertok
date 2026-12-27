@@ -1,16 +1,22 @@
+import type { DocumentData } from 'firebase/firestore';
 import type { Paper } from '../models/paper.ts';
+import type { MetadataRequest } from './list-paper-metadata-plan.ts';
 import { knownCitationCount, paperLegacyAdapter, readStoredClassification, storedAbstractSource, storedClassification, withJournalOf, withPublicationEvidenceOf, withRetractionOf } from '../models/paper.ts';
 import { mergedPaperEvidence } from '../models/paper-evidence.ts';
+import { mergeAuthorIdentities } from './paper-author-identities.ts';
+import { copyOfRecordWithoutCopy } from './reading-library.ts';
 
-/**
- * `copy` with `other`'s authors when `other`, a copy of the same paper, lists
- * more. Each writer keeps its own number: a `savedPapers` document kept five
- * names, and none when a card's authors were `{ name }` objects; a record
- * without a copy keeps three; an interaction's copy twenty.
- */
-const withAuthorsOf = (copy: Partial<Paper>, other: Partial<Paper> | undefined) => (
-  other?.authors && other.authors.length > (copy.authors?.length ?? 0) ? { ...copy, authors: other.authors } : copy
-);
+// Saved documents keep names. An interaction can still identify the same
+// authors even when its byline is shorter or arrives first.
+function withAuthorsOf(copy: Partial<Paper>, other: Partial<Paper> | undefined) {
+  if (!other?.authors?.length || copy.authors === other.authors) return copy;
+  const current = copy.authors ?? [];
+  const [byline, incoming] = other.authors.length > current.length
+    ? [other.authors, current] : [current, other.authors];
+  const authors = incoming.some(author => typeof author !== 'string' && (author.id || author.orcid))
+    ? mergeAuthorIdentities(byline, incoming, { affiliations: false }) : byline;
+  return authors === current ? copy : { ...copy, authors };
+}
 
 /**
  * The field a copy holds, as a stored copy keeps it. A copy read back as a
@@ -56,7 +62,7 @@ const filledFrom = (copy: Partial<Paper>, other: Partial<Paper> | undefined) => 
  * (`otherCopy`: the `savedPapers` document read back, or the interaction's
  * copy as the library read it on load, which a write in this session can
  * have replaced since). The interaction's copy fills the links and the text,
- * the authors when it lists more, and the field when the other has none.
+ * author identities, missing names and the field when the other has none.
  *
  * The credit for the text (ENG-109) is the one the copy holding that text
  * gives it. The two copies can hold different texts, and taking the other
@@ -75,7 +81,6 @@ export function listPaperFromCopies(libraryCopy: Partial<Paper>, otherCopy: Part
     abstract: libraryCopy.abstract || otherCopy.abstract,
     summary: libraryCopy.summary || otherCopy.summary,
     concepts: libraryCopy.concepts?.length ? libraryCopy.concepts : otherCopy.concepts,
-    authors: withAuthorsOf(otherCopy, libraryCopy).authors,
   };
   // The text the paper shows: its abstract once a copy was read back as a
   // paper, else the summary, as `paperLegacyAdapter` reads a copy.
@@ -165,4 +170,13 @@ export function listPaperNeedsRead(copies: (Partial<Paper> | undefined)[], saved
  */
 export function listPaperNeedsFieldRead(copies: (Partial<Paper> | undefined)[], savedAnswered: boolean) {
   return !savedAnswered && !listPaperNeedsRead(copies, savedAnswered) && !copies.some(copyHoldsField);
+}
+
+/** A list paper from its `savedPapers` document or its lighter interaction record. */
+export function paperFromMetadataDoc(source: MetadataRequest['source'], paperId: string, data: DocumentData) {
+  return paperLegacyAdapter(source === 'saved'
+    ? { id: paperId, ...data }
+    : data.paper
+      ? { id: paperId, ...data.paper }
+      : copyOfRecordWithoutCopy(paperId, data));
 }

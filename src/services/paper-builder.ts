@@ -1,6 +1,7 @@
 import { givesArxivCategories } from './arxiv-records.ts';
 import { hasUsableAIAbstract } from '../utils/ai-explanation-access.ts';
 import { matchesAuthorName } from '../utils/author-name-match.ts';
+import { mergeAuthorIdentities } from '../utils/paper-author-identities.ts';
 import { isJournalArticleSource, listedDois } from '../utils/publication-status.ts';
 import { normalizeArxivId, normalizeDoi } from '../utils/public-navigation.ts';
 
@@ -202,16 +203,7 @@ function holdsEveryAnswer(record: Pick<Partial<Paper>, 'sources'>) {
   return !hasMerged(record) || record.sources?.peerReviewedByDoiComplete === true;
 }
 
-/**
- * Builder class for creating unified Paper objects from various adapters
- * and merging metadata from multiple sources.
- */
 export class PaperBuilder {
-  /**
-   * Constructs a new Paper object from base data
-   * @param {Partial<Paper>} data
-   * @returns {Paper}
-   */
   static create(data: Omit<Partial<Paper>, 'arxivId' | 'journal'> & { arxivId?: string | null; journal?: string | null }): Paper {
     // arXiv is the one source whose silence really does mean preprint. For
     // everyone else a missing type is a gap in the record, and writing
@@ -219,7 +211,6 @@ export class PaperBuilder {
     const publicationType = data.publicationType
       || ((data.sources?.primary === 'arxiv' || data.provider === 'arxiv') ? 'preprint' : undefined);
 
-    // Normalize DOI
     let doi = data.doi;
     if (doi && doi.startsWith('https://doi.org/')) {
       doi = doi.replace('https://doi.org/', '');
@@ -227,12 +218,22 @@ export class PaperBuilder {
     // Canonical ID preference: Original ID > DOI
     // Using Original ID ensures arXiv IDs remain stable for internal fetching and navigation.
     const canonicalId = data.id || doi || `unknown-${Date.now()}`;
+    let language: string | undefined;
+    if (typeof data.language === 'string' && data.language) {
+      try {
+        [language] = Intl.getCanonicalLocales(data.language);
+      } catch (error) {
+        // An invalid provider tag gives us no language for the title or abstract.
+        if (!(error instanceof RangeError)) throw error;
+      }
+    }
     const evidence = storedPaperEvidence(data);
     const trialRegistration = evidence.trialRegistration ?? trialRegistrationFromAbstract(data.abstract);
     return {
       id: canonicalId,
       sources: data.sources || { primary: 'unknown', enrichedBy: [] },
       title: data.title || 'Untitled',
+      ...(language && { language }),
       abstract: data.abstract || 'No abstract available.',
       ...(data.abstractSource && { abstractSource: data.abstractSource }),
       ...evidence,
@@ -307,33 +308,12 @@ export class PaperBuilder {
     };
   }
 
-  /**
-   * Merges partial metadata from an enrichment source into an existing Paper.
-   * @overload
-   * @param {Paper} existingPaper 
-   * @param {Partial<Paper>} enrichmentData
-   * @param {string} [sourceName]
-   * @returns {Paper} A new merged Paper object
-   */
-  /**
-   * Partial records keep their missing fields; merge does not call create.
-   * @overload
-   * @param {Partial<Paper> & Pick<Paper, 'sources'>} existingPaper
-   * @param {Partial<Paper>} enrichmentData
-   * @param {string} [sourceName]
-   * @returns {Partial<Paper> & Pick<Paper, 'sources'>}
-   */
-  /**
-   * @param {Partial<Paper> & Pick<Paper, 'sources'>} existingPaper
-   * @param {Partial<Paper>} enrichmentData
-   * @param {string} [sourceName]
-   */
+  /** Partial records skip the defaults that create would apply. */
   static merge(existingPaper: Paper, enrichmentData: Partial<Paper>, sourceName?: string): Paper;
   static merge(existingPaper: Partial<Paper> & Pick<Paper, 'sources'>, enrichmentData: Partial<Paper>, sourceName?: string): Partial<Paper> & Pick<Paper, 'sources'>;
   static merge(existingPaper: Partial<Paper> & Pick<Paper, 'sources'>, enrichmentData: Partial<Paper>, sourceName?: string) {
     const merged = withPaperEvidenceOf({ ...existingPaper }, enrichmentData);
 
-    // Update traceability
     if (sourceName && !merged.sources.enrichedBy.includes(sourceName)) {
       merged.sources = {
         ...merged.sources,
@@ -350,7 +330,6 @@ export class PaperBuilder {
       || merged.publicationStatus === 'preprint'
       || rowRecordsType === 'preprint';
 
-    // Normalize DOI from enrichment if existing doesn't have it
     let newDoi = enrichmentData.doi;
     if (newDoi && newDoi.startsWith('https://doi.org/')) {
       newDoi = newDoi.replace('https://doi.org/', '');
@@ -461,7 +440,6 @@ export class PaperBuilder {
     const otherWorkingPaper = enrichmentData.workingPaper === true
       && enrichmentData.peerReviewed === false && !sameRecord;
 
-    // Merge string fields (prefer existing if they are solid, but enrichment might have better data like journal name)
     // A working paper that keeps its `false` takes neither the other record's
     // journal (its name or its OpenAlex id) nor its publisher: like that
     // record's DOI, they would put the journal version's venue on the
@@ -484,7 +462,6 @@ export class PaperBuilder {
     if (!merged.license && enrichmentData.license) merged.license = enrichmentData.license;
     if (!merged.accessSource && enrichmentData.accessSource) merged.accessSource = enrichmentData.accessSource;
     
-    // Merge numbers
     // Adapters speak `citationsCount` and only `create` translates it, so a raw
     // duplicate arriving through `deduplicate` carried its count in the name
     // this branch never read. A count its own record calls unknown (the 0 of
@@ -498,6 +475,9 @@ export class PaperBuilder {
     if (enrichmentData.referenceCount !== undefined) {
       merged.referenceCount = Math.max(merged.referenceCount || 0, enrichmentData.referenceCount);
     }
+    if (enrichmentData.openAlexReferenceCount !== undefined) {
+      merged.openAlexReferenceCount = Math.max(merged.openAlexReferenceCount ?? 0, enrichmentData.openAlexReferenceCount);
+    }
 
     // An author with an OpenAlex id opens their page in one request; without
     // one the explorer has to find them again from the name, which measured
@@ -507,36 +487,18 @@ export class PaperBuilder {
     // The id is GRAFTED, never substituted: OpenAlex writes "Cuello, N." where
     // arXiv writes "Nicolás Cuello", and taking its list whole would rewrite
     // the names on a card seconds after it painted, in a different order. So
-    // the name a paper already has is matched against the enrichment and only
-    // the id travels. An author the enrichment does not name, or does not
-    // disambiguate, is left exactly as it was.
+    // the name a paper already has is matched against the enrichment. A work
+    // affiliation also fills a gap when an unambiguous name match and
+    // non-conflicting ids identify its author; byline position alone cannot supply it.
     if (enrichmentData.authors?.length) {
       if (!merged.authors?.length) {
         merged.authors = enrichmentData.authors;
       } else {
-        const candidates = enrichmentData.authors as Array<PaperAuthor>;
-        // Same work, same order on both sides: when the lists are the same
-        // length the POSITION is the identity, and the name only confirms it.
-        // Otherwise a name may carry an id only when exactly one candidate
-        // matches it — "J. Smith" against two Smiths keeps the slow door
-        // rather than opening the wrong one (2026-09-09 review).
-        const byPosition = candidates.length === merged.authors.length;
-        merged.authors = merged.authors.map((author, index) => {
-          if (typeof author === 'string' || author?.id) return author;
-          const positional = byPosition ? candidates[index] : null;
-          if (positional?.id && matchesAuthorName(author?.name, positional?.name)) {
-            return { ...author, id: positional.id };
-          }
-          const matches = candidates.filter(candidate => candidate?.id
-            && matchesAuthorName(author?.name, candidate?.name));
-          return matches.length === 1 ? { ...author, id: matches[0].id } : author;
-        });
+        merged.authors = mergeAuthorIdentities(merged.authors, enrichmentData.authors);
       }
     }
 
-    // Merge arrays
     if (enrichmentData.concepts && enrichmentData.concepts.length > 0) {
-      // Deduplicate concepts by ID
       const existingConceptIds = new Set((merged.concepts || []).map(c => c.id));
       const newConcepts = enrichmentData.concepts.filter(c => !existingConceptIds.has(c.id));
       merged.concepts = [...(merged.concepts || []), ...newConcepts];
@@ -793,7 +755,6 @@ export class PaperBuilder {
     }
     markRecordsType(merged, recordsType);
 
-    // Open Access logic
     if (enrichmentData.openAccess !== undefined) {
       // If enrichment says it's NOT open access, but our base model thinks it IS (e.g. arXiv),
       // we usually trust the base model for preprints. But if it's a journal article, we might
@@ -849,7 +810,6 @@ export class PaperBuilder {
    * `deduplicate` groups by them; the Worker's paper store files works by them.
    */
   static identityKeys(paper: Partial<Paper>): string[] {
-    // 1. Determine stable deduplication keys before the title heuristic.
     let doiKey = paper.doi ? paper.doi.toLowerCase().trim() : null;
     if (doiKey && doiKey.startsWith('https://doi.org/')) {
       doiKey = doiKey.replace('https://doi.org/', '');
@@ -912,8 +872,6 @@ export class PaperBuilder {
   /**
    * Deduplicates and merges an array of papers coming from different adapters.
    * Uses stable provider identifiers before Title + First Author as a fallback heuristic.
-   * @param {Array<Partial<Paper> | null | undefined> | null | undefined} papers
-   * @returns {Paper[]} Deduplicated and merged array
    */
   static deduplicate(papers: Array<Partial<Paper>|null|undefined>|null|undefined): Paper[] {
     if (!papers || papers.length === 0) return [];
@@ -925,8 +883,6 @@ export class PaperBuilder {
 
       const allKeys = this.identityKeys(paper);
 
-      // 2. Every group any of our keys already points at.
-      //
       // A record carrying two identifiers is the BRIDGE between groups that had
       // no key in common — arXiv under its id, Crossref under its DOI, and the
       // OpenAlex work that knows both. Taking only the first matching key merged
@@ -960,7 +916,6 @@ export class PaperBuilder {
         if (!owner || !otherWorks.includes(owner)) mergedMap.set(key, value);
       });
 
-      // 3. Merge or Add
       if (groups.length > 0) {
         // Fold the groups into each other first, then the incoming record.
         // We use merge to combine them. The first group is the base, everything
@@ -978,7 +933,6 @@ export class PaperBuilder {
         // Ensure both keys point to the same merged object to prevent future duplicates missing the link
         point(merged);
       } else {
-        // Create base paper using the builder to normalize
         const basePaper = this.create(paper);
         point(basePaper);
         

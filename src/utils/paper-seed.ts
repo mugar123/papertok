@@ -5,6 +5,7 @@ import { withPublicationEvidenceOf } from '../models/paper.ts';
 import { getArxivArchiveArea } from '../data/category-taxonomy.ts';
 import { hasUsableAIAbstract } from './ai-explanation-access.ts';
 import { LEGACY_STORED_SUMMARY_CAP, SAVED_SUMMARY_CAP, STORED_AUTHOR_CAP, STORED_SUMMARY_CAP } from './reading-library.ts';
+import { mergeAuthorIdentities } from './paper-author-identities.ts';
 
 /**
  * Whether the copy of a paper a link handed over is worth painting as the
@@ -58,7 +59,7 @@ export function hydratedAuthors(seedAuthors: Paper['authors'] | null | undefined
   if (!present(seedAuthors)) return providerAuthors;
   const providerCount = Array.isArray(providerAuthors) ? providerAuthors.length : 0;
   if (seedAuthors!.length >= STORED_AUTHOR_CAP && providerCount > seedAuthors!.length) return providerAuthors;
-  return seedAuthors;
+  return providerCount ? mergeAuthorIdentities(seedAuthors!, providerAuthors!) : seedAuthors;
 }
 
 /**
@@ -111,6 +112,7 @@ export function hydrateSeededPaper(seed: Partial<Paper> | null | undefined, hydr
     categories: classification.categories,
     allCategories: classification.allCategories ?? classification.categories,
     primaryTopic: fresh('primaryTopic'),
+    institutions: fresh('institutions'),
     doi: keep('doi'),
     arxivId: keep('arxivId'),
     journal: keep('journal'),

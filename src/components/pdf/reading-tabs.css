@@ -1,22 +1,28 @@
 /* The viewer's two tabs sit where the bar's title would. */
-.rd-reading-tabs { position: relative; justify-self: center; }
+.rd-reading-tabs { justify-self: center; }
+.rd-reading-control { position: relative; }
 /* The raised chip under the chosen tab; it slides on a switch, quickly, since tabs change often. */
 .rd-reading-chip {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  inset-block: 0.25rem;
   left: 0;
+  /* Drawn 100px wide and scaled to the tab (reading-tabs.tsx, CHIP_WIDTH); the scale starts at its left edge. */
+  width: 100px;
+  transform-origin: 0 50%;
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   box-shadow: var(--shadow-sm);
   pointer-events: none;
 }
-.rd-reading-tabs[data-placed] .rd-reading-chip {
-  transition: transform 200ms var(--ease-out), width 200ms var(--ease-out);
+.rd-reading-control:not([data-placed]) .rd-reading-chip { visibility: hidden; }
+.rd-reading-control[data-placed] .rd-reading-chip {
+  transition: transform var(--motion-base) var(--ease-out);
 }
+/* Moved by the arrow keys: it lands at once, as the key does. */
+.rd-reading-control[data-placed] .rd-reading-chip[data-instant] { transition: none; }
 /* The chip draws the pressed tab's background, so the tab itself stays clear over it. */
-.rd-reading-tabs .rd-reading-tab { position: relative; z-index: 1; }
-.rd-reading-tabs .rd-reading-tab[data-pressed] { background: transparent; box-shadow: none; }
+.rd-reading-control [data-slot='toggle-group-item'] { position: relative; z-index: 1; }
+.rd-reading-control[data-placed] [data-slot='toggle-group-item'][data-pressed] { background: transparent; box-shadow: none; }
 @media (prefers-reduced-motion: reduce) {
-  .rd-reading-tabs[data-placed] .rd-reading-chip { transition: none; }
+  .rd-reading-control[data-placed] .rd-reading-chip { transition: none; }
 }

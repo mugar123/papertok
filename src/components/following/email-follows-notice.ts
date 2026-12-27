@@ -22,6 +22,14 @@ export function emailFollowsNotice(follows: readonly Partial<FollowEntity>[], di
       body: 'Until you follow a topic, author, institution or project, the weekly email brings notable new papers in the subjects you chose.',
     };
   }
+  if (follows.some(follow => follow.type === 'journal')) {
+    return {
+      heading: 'The digest excludes journal follows',
+      body: digestPending
+        ? 'You asked for the digest when you joined. It starts when you follow a topic, author, institution or project.'
+        : 'Follow a topic, author, institution or project to get email updates.',
+    };
+  }
   return {
     heading: 'Nothing followed yet',
     body: digestPending

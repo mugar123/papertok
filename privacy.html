@@ -48,7 +48,7 @@
 
     <main class="lp-doc">
       <h1>Privacy policy</h1>
-      <p class="lp-updated">Last updated 26 November 2026 (revision 16).</p>
+      <p class="lp-updated">Last updated 6 December 2026.</p>
 
       <p class="lp-lede">
         PaperTok is an application for discovering and reading scientific research. This
@@ -104,8 +104,8 @@
               <td>Kept, but no longer shown to anyone</td>
             </tr>
             <tr>
-              <td>Lists, saved papers and highlights</td>
-              <td>Your use of the app</td>
+              <td>Lists, saved papers and highlights, including the highlights and notes your agent made in the Mac app</td>
+              <td>Your use of the app, and your agent in the Mac app unless you turn that off in Settings → Agents</td>
               <td>So your library is still there next time</td>
             </tr>
             <tr>
@@ -232,13 +232,14 @@
       </p>
 
       <p>
-        If you link a university, Firebase emails a verification link to your university
-        address. This browser temporarily stores that address and the pending request,
+        If we need to verify your university address, we email you a link.
+        In the Mac app, start this check from PaperTok Settings in your browser.
+        The browser temporarily stores that address and the pending request,
         scoped to your PaperTok account. The request expires after one hour and is cleared
         on its next use. Cancellation, account changes and completion also clear it.
-        An address given on the welcome, before you have an account, waits in this browser
-        with your other welcome answers. It is sent once your account is created and
-        cleared then, or when you log out first.
+        If you enter an address on the welcome screen and select Create your account,
+        PaperTok keeps it with your other answers on this device until you finish signing
+        up. Editing an answer or signing out clears that saved copy.
         Your profile stores the verified institution,
         not the secondary address. A temporary Firebase proof account is deleted after
         verification where possible; an existing account is preserved.
@@ -265,14 +266,14 @@
 
       <h2>What is public and what is not</h2>
       <p>
-        By default your activity is private. The only thing you can make public now is a
-        list, by publishing it. A published list can be reached by anyone with the link,
+        By default your activity is private. You can make a list public by publishing it,
+        and you can publish an author photo as described below. A published list can be reached by anyone with the link,
         search engines included. You can stop sharing it at any time from My lists; from
         then on it is no longer served, although a search engine may take a while to update
         its copy.
       </p>
       <p>
-        Comments and public profiles from earlier versions of PaperTok are no longer shown
+        Comments and reader profiles from earlier versions of PaperTok are no longer shown
         to anyone, although a search engine may take a while to drop a copy it made
         earlier.
       </p>
@@ -296,7 +297,7 @@
         PaperTok an access key, which is stored encrypted and is only used when you press
         <strong>Send to Zotero</strong> while reading a paper. Each send gives Zotero the paper's
         citation (title, authors, date, identifiers, abstract and link) and the highlights and
-        notes you made on that paper, as one note. Highlights made by the AI are not sent.
+        notes you made on that paper, as one note. Highlights made by the AI, and those your agent made in the Mac app, are not sent.
         The note labels each quote as coming from the paper's original text or from a specific
         reading level of PaperTok's AI summary. If the source is unknown, the note says so. Disconnecting
         in <strong>Settings → Profile</strong> deletes the key, and you can also revoke it at
@@ -305,10 +306,18 @@
 
       <h2>ORCID</h2>
       <p>
+        To limit requests to connect ORCID, Cloudflare counts them under a hashed account
+        identifier that changes by action and hour. It also counts requests to disconnect made
+        when no iD is connected. Disconnecting a connected iD is not counted. The counters are
+        scheduled for deletion one hour after the UTC day ends.
+      </p>
+      <p>
         Connecting ORCID from <strong>My profile</strong> takes you to orcid.org, where you sign
         in and allow PaperTok to read your ORCID iD. ORCID then gives PaperTok your iD and the
         name on your ORCID record, and PaperTok keeps the two with your account; only your
-        account can read them. ORCID also gives an access token, which PaperTok does not store.
+        account can read that connection record. Publishing an author photo associates the
+        photo with your public ORCID iD, as described below. ORCID also gives an access token,
+        which PaperTok does not store.
         While you are on orcid.org, PaperTok keeps a hash of a one-time value that works for 15
         minutes; connecting, disconnecting or deleting your account deletes it.
         My profile lists the public works of your ORCID record and is shown only to you. Your
@@ -330,9 +339,53 @@
         list; following a coauthor there adds them to your follows, as following any author
         does. My profile suggests feed interests from the topics of your loaded publications.
         You can review them in the interests editor. Only saving that selection updates your feed interests.
-        Disconnecting in <strong>My profile</strong> deletes your iD, your name
-        and those two lists from your account. PaperTok stays among the trusted
+        While ORCID is connected, PaperTok also uses your public works to order
+        <strong>For you</strong>: it keeps with your account up to 10 of them, by their
+        DOI, arXiv or OpenAlex identifier and field, to find papers close to your own
+        research, and the identifiers of up to 1,000 of your works, so that your own
+        papers are not shown to you there. Only your account can read them. Your
+        browser sends the identifiers of those 10 works with each request for For
+        you, as it does with the papers you like, and leaves out your own papers
+        itself.
+        Disconnecting in <strong>My profile</strong> deletes your iD, your name,
+        those two lists and the works kept for For you from your account. PaperTok stays among the trusted
         organizations in your ORCID account settings until you remove it there.
+      </p>
+
+      <h2>Author photos</h2>
+      <p>
+        Author profiles and paper bylines may show a public portrait matched to an ORCID or
+        OpenAlex identifier, or to a unique Wikimedia item whose full name and institutional
+        ROR identifier match the author's OpenAlex record. PaperTok keeps the image source,
+        identity evidence, credit, applicable license or publication basis, dimensions and
+        verification date. Wikimedia images keep their attribution and include Creative Commons
+        and public-domain portraits. When external profile discovery is enabled, PaperTok's
+        server reads public ORCID links and public linked institutional or personal homepages
+        (skipping social networks and directories), custom avatars on linked GitHub accounts,
+        and Gravatar images checked by SHA-256 hash of public verified ORCID email addresses
+        without storing or returning the email. A name alone, a default avatar, or an image
+        carrying a restrictive license is not displayed.
+      </p>
+      <p>
+        When uploads are enabled, connecting the corresponding production ORCID account lets
+        you publish a photo on that author's profile. The cropped photo and its credit become
+        public, including in paper bylines. PaperTok stores the image in Cloudflare R2 and
+        keeps the account identifier, ORCID, ownership claim, publication permission and
+        upload date in server-only Firestore records. Other users cannot read those ownership
+        records or edit the photo. The public photo is associated with the author's ORCID iD;
+        it does not expose your PaperTok account identifier. The uploaded file's optional metadata is removed.
+        You can replace or remove your uploaded photo. Disconnecting ORCID or deleting your
+        account revokes access to it; storage cleanup is retried if deletion fails. An open
+        page checks an uploaded photo again after one minute, or when it becomes visible.
+        A pending cleanup record loses its account identifier, ORCID and connection date
+        before uncertain storage cleanup is retried. Its random storage key and cleanup
+        state can remain after account deletion until that operation is settled. Previously
+        downloaded copies cannot be recalled. An independently published public portrait may
+        still appear after you remove your upload.
+      </p>
+      <p>
+        Provider-hosted images are loaded from their source, which receives your IP address;
+        uploaded photos are served by PaperTok. Portrait lookups are not analytics events.
       </p>
 
       <h2>Email updates</h2>
@@ -460,10 +513,12 @@
         Face, Unpaywall and OpenCitations, among others.
       </p>
       <p>
-        Those queries <strong>do not leave from your browser</strong>: they go through an
-        intermediate server on Cloudflare, so those repositories never receive your IP
-        address from a search or lookup (figures and PDFs are the exception, described
-        below). That server counts requests to respect each source's limits. For a
+        Most of those queries <strong>do not leave from your browser</strong>: they go
+        through an intermediate server on Cloudflare, so the repository does not receive your
+        IP address. Exceptions include figures, PDFs, the Mac app’s checks of arXiv submission
+        histories, and the searches and lookups your browser
+        sends straight to Crossref, DataCite, Europe PMC, INSPIRE, OpenAIRE, ORCID, ROR and
+        Wikimedia. That server counts requests to respect each source's limits. For a
         signed-in reader it also counts them per account, under a hashed account identifier
         it keeps for up to three days.
       </p>
@@ -522,10 +577,13 @@
         scheduled for one minute after that day ends.
       </p>
       <p>
-        The text of a paper comes through that server too, but its figures do not: your
-        browser loads each figure, and a PDF shown in the reader on a computer, directly
-        from the repository that hosts it (arXiv, PubMed Central or Europe PMC), which
-        receives your IP address as with any image on the web.
+        The text of a paper comes through that server. Your browser or the Mac app loads
+        figures and desktop PDFs directly from the repository that hosts them (arXiv,
+        PubMed Central or Europe PMC). When a figure is missing or fails to load, the Mac
+        app may automatically request its images and the paper’s PDF. If the text does
+        not identify a version, the app may also check the submission history on arXiv.
+        These requests share your IP address and the requested paper or image identifier
+        with the repository, even when the figure cannot be recovered.
       </p>
       <p>
         Pages for an author, an institution, a journal or a topic, and an author's preview in
@@ -550,6 +608,43 @@
         counts. Each store's deletion is scheduled for at most
         three days after the first request it receives, and Cloudflare can run that deletion
         late.
+      </p>
+      <p>
+        Institution search and institution details use the <strong>Research Organization
+        Registry (ROR)</strong>, which your browser asks directly, not through PaperTok's
+        server. When you search in the search page or the search palette, your browser sends
+        ROR the search text: for a search of three or more words, to recognise an institution
+        named in it, and, when the results show institutions, to find matching ones. This can
+        include text you change or abandon before the results appear. Institution pages ask
+        ROR for the institution by its ROR identifier; author pages and author search results
+        ask for the author's institution by that identifier or, when it has none, by its name,
+        and so does opening an institution from a project's participants or an author's
+        career. While you are signed in, the app
+        also asks ROR for each institution you follow, by its identifier. When you read a
+        paper whose institutions PaperTok does not know, your browser sends ROR each
+        affiliation as the paper prints it, to recognise the institution it names.
+      </p>
+      <p>
+        Other lookups also go from your browser straight to the source.
+        <strong>DataCite</strong> receives the DOI of a paper whose card stays on screen for
+        about a second, to list its datasets, software and versions. <strong>OpenAIRE</strong>
+        receives the DOI or arXiv identifier of such a paper, to show the project that funded
+        it, the text of each search in the search page or the search palette that shows all
+        results or projects, which can include text you change or abandon, to find matching
+        projects, and the identifier of a
+        project whose page you open or that you follow. When the feed reopens the cards it
+        saved on this device, <strong>Crossref</strong> receives the DOIs of those found
+        through OpenAlex, to find books and book reviews among them, <strong>Europe PMC</strong>
+        the PubMed identifiers of those still missing an abstract, and <strong>INSPIRE</strong>
+        the DOIs of physics papers among them that have no abstract. When OpenAlex cannot
+        answer for an institution's page or an institution you follow, Crossref also receives
+        that institution's name and any search you make on that page. Author pages for an
+        author with an ORCID iD ask <strong>ORCID</strong>'s public API for that record.
+      </p>
+      <p>
+        These sources receive the search text, names or identifiers looked up, your IP
+        address and the headers your browser sends with any request, such as its user agent;
+        PaperTok sends nothing about your account.
       </p>
       <p>
         Your feed comes from a shared catalogue that server keeps: once a day it collects new
@@ -590,7 +685,7 @@
         together, without your identity.
       </p>
       <p>
-        Paper explanations and rewrites are generated by a Claude language model, run by
+        PaperTok’s built-in explanations and summaries use a Claude language model, run by
         Anthropic. Anthropic may process the request in any region it serves, including
         outside the European Union. That model receives the paper's text and the language and
         level you choose, never your identity or your email.
@@ -617,16 +712,47 @@
         also marks that paper, without your account, so the feed can show its audio is ready.
       </p>
       <p>
+        On Mac, <strong>Explain selection</strong> sends the selected words and paper context
+        to your own agent and its provider. For a saved summary, that context is the
+        selected passage and the paper’s abstract if available. The chat on your Mac
+        keeps the passage and its location. If you allow the agent to edit the paper
+        and ask about the original article, PaperTok may also send the agent and its
+        provider one short matching excerpt from an existing LaTeX project. The
+        agent can suggest where a note belongs. It cannot change the paper or add
+        notes during this request. If the agent answered in a separate session,
+        PaperTok can include your question, the selected passage and the explanation
+        in your next message to the same agent in this chat.
+        If you choose <strong>Add as note</strong>, PaperTok
+        saves the answer beside the passage in your account as an AI note and checks
+        whether it can place that note in the source. The suggested file location
+        stays in memory on your Mac.
+      </p>
+      <p>
         In PaperTok's Mac app you can chat, beside a paper, with an AI agent installed on that
         Mac: Claude Code, Codex or Antigravity. The app starts the agent you choose with the
         sign-in you already use in it, and PaperTok's servers never receive that sign-in. Your
         messages, the text of the paper you have open when you send one, the name and notes of
-        the project the chat belongs to and the titles of up to eight other chats in the same
+        the project the chat belongs to, the names of up to 40 files and folders you added to
+        it, and the titles of up to eight other chats in the same
         project, or under No project, go to that agent, and from it to its provider
         (Anthropic, OpenAI or Google), under your own account with them and their terms.
+        With editor access, your next message in that chat can tell the agent
+        what happened to a version it offered if the chat recorded the outcome.
+        This can include an Undo. If the Reader is showing the added version and
+        has marked passages as available only in the PDF, the message can include
+        that count. Sending a follow-up instead of answering the offer withdraws
+        it without reporting a decision to the agent.
         The agent works in the project's folder on that
-        Mac, so it can also read the other chats, notes and paper copies kept there; Codex can
-        also read other files on the Mac, as it can when you use it on its own.
+        Mac, so it can also read the other chats, notes, paper copies and added files kept
+        there; Codex can also read other files on the Mac, as it can when you use it on its own.
+      </p>
+      <p>
+        You can add files and folders to a project with the Mac's file picker. The app copies
+        them into the project's folder on that Mac, leaving out hidden files and links; the
+        files you picked stay where they were. The agent can read those copies, and what it
+        reads goes to its provider under your account with them, like the rest of the chat.
+        Removing a file from the project moves its copy to the Trash on that Mac, where it
+        stays until you empty the Trash, also if you later delete the project or the account.
       </p>
       <p>
         PaperTok's servers do not receive your messages. They receive the searches and lookups
@@ -635,18 +761,126 @@
         the temporary key described above, which by default lets it read your lists and feeds,
         find similar papers and citations, create private lists and custom feeds, and add
         papers to your private lists. You can turn each of these off in Settings → Agents;
-        with all of them off, the agent can only search for papers, look them up and find
+        with all of them off, that server only lets the agent search for papers, look them up and find
         open-access copies.
       </p>
       <p>
-        The Mac app keeps your chats, your project notes and a copy of the text of the papers
-        you chatted about, at most the latest 50 per project, in its own folder on that Mac,
-        separately for each account. Signing out does not delete them. A chat cannot be deleted
-        on its own: a project's chats, notes and paper copies go when you delete the project in
-        the Mac app, and chats under No project stay until you delete your account from
+        If you allow it in Settings → Agents, which is on by default, the agent can also
+        highlight passages and add short notes to them in the open paper's Reader text,
+        even when some passages are only in the PDF. Those highlights and notes are saved with your own
+        highlights in your PaperTok account, marked as made by your agent; a note it adds is
+        text written by its AI model. The agent is told the words it highlighted and the
+        section they are in, and, when it picks a passage you already highlighted, that you
+        did. These Reader tools cannot list your existing highlights, remove them or write over them.
+        With editor access enabled, the agent can also read the saved Reader annotation details
+        described below.
+        While the paper is open, you can undo from the chat what it highlighted, unless you
+        have since added a note of your own to it; you can also delete it like any of your
+        highlights. Usage analytics does not record the highlights it makes.
+      </p>
+      <p>
+        The Mac app keeps your chats, your project notes, a copy of the text of the papers
+        you chatted about, at most the latest 50 per project, and the copies of the files you
+        added, in its own folder on that Mac,
+        separately for each account. Signing out does not delete them. Each chat keeps the outcomes it
+        records for versions the agent offered. These can include adding a version,
+        keeping it in the chat, discarding it or withdrawing the offer. Once you add a
+        version, the reply can keep the paper and build identifiers, whether the
+        Reader has shown the version, whether Reader text is available and how
+        many highlights PaperTok could not place. PaperTok uses these identifiers
+        to match the reply to that version when you try again and to record
+        an Undo on the matching reply.
+        A failed addition can leave a reason and an error message in the chat,
+        such as the LaTeX error from the build log. For an added version with Reader
+        text, the chat keeps the number of passages marked as only in the PDF
+        when it receives that count for the version it offered. A chat cannot be deleted
+        on its own: a project's chats, notes, paper copies and added files go when you delete
+        the project in the Mac app, and chats under No project stay until you delete your account from
         Settings in the Mac app, which deletes that account's folder on that Mac, or until you
         remove the folder yourself. Each agent also keeps a record of your sessions where its
         software keeps it, and PaperTok does not delete it.
+      </p>
+
+      <p>
+        The Mac LaTeX editor stores source projects, their figures and local copies of your Reader notes on
+        this Mac, separately for each PaperTok account. It also keeps compiled PDFs,
+        edited Reader text with its figures, and local version history in that account's project. These generated documents and local history files
+        are not included in source exports or sent to Overleaf. A local list keeps project
+        details: paper identifiers, titles, authors, available abstracts, publication and
+        citation information, source links and the last project activity time. This list
+        belongs to your account on this Mac and lets you reopen source projects from the
+        sidebar. Details of a paper you only view wait in memory until a source project
+        exists; changing accounts discards those pending details. Downloading source from arXiv sends
+        the paper identifier and your IP address to arXiv. Imported projects are copied;
+        the originals stay where you selected them. Preparing a reconstruction keeps the
+        full reader text, its parsed structure, known conversion gaps, available figures
+        and a record of their sources in that local project. Downloading its figures sends
+        the requested image URL and your IP address to the image host. Signing out leaves
+        the local copies, including the project list.
+        Deleting your account in the Mac app removes that account's editor copies on this Mac.
+        Exported archives and copies on other devices are not removed.
+      </p>
+      <p>
+        When you add a version based on Reader text, PaperTok saves a separate LaTeX
+        project on this Mac and prepares its PDF in the background. PaperTok can print
+        the saved text to PDF locally when the LaTeX tools cannot render it. You can
+        export this project from My version. PaperTok does not sync it to Overleaf.
+      </p>
+      <p>
+        Opening the original project in the editor incorporates your saved Reader passage notes and highlights into
+        the LaTeX source when their passages can be placed safely. Notes become numbered
+        footnotes in the compiled PDF, and highlights keep their colors. In the edited Reader,
+        your notes appear through the Reader's note controls. If PaperTok cannot
+        verify a single location, you can place the passage in Editor. The generated source files containing
+        those notes and highlights are included in source exports. Sync and live editing
+        send that source, including Reader notes and highlights, to Overleaf, where project
+        collaborators can read it. The local annotation record that connects them to your
+        Reader stays in the project's private metadata. The original annotations remain in
+        your PaperTok account; editing LaTeX does not change them there. General paper and
+        project notes have no selected passage and are not inserted as footnotes. Any older
+        source-only notes remain in private local metadata and are not included in exports
+        or sent to Overleaf.
+      </p>
+      <p>
+        Listen reads the selected version of a paper. Edited Reader text uses voices installed
+        on your Mac and is not sent to PaperTok's audio service. Your Mac tries to identify each
+        passage’s language to choose a voice. When you send a message to your agent
+        while viewing an edited version, the message includes the available Reader text,
+        including any edited title shown in the article. Your agent may send that text
+        to its provider under that provider’s terms. When the edited
+        version has no Reader text, the published original's text is included instead.
+      </p>
+      <p>
+        Connecting Overleaf stores its session on this Mac in your account's private editor
+        folder. When you link a project, synchronize it or enable live collaboration, Overleaf
+        receives requests from your IP address and the project content and edits you send.
+        Other people with access to that Overleaf project can see those edits and comments.
+        Stopping live editing ends that connection and keeps the saved session. Signing out
+        of Overleaf in PaperTok removes its saved session; neither action deletes the project
+        on Overleaf. Signing out of PaperTok stops live editing but keeps the local source
+        and saved Overleaf session for that account. Deleting your account in the Mac app
+        also removes its saved Overleaf session on this Mac.
+      </p>
+      <p>
+        When you ask your agent to work in the editor, it can read and edit the open paper's
+        LaTeX project through PaperTok's local tools, including translating text.
+        Source text it reads goes to that agent's provider under your own
+        account. Build logs returned by its tools also go to that provider and may include
+        source excerpts. This includes Reader notes and highlights copied into source that
+        the agent reads. With editor access, your next message after an offer for
+        the Reader tells the agent the outcome only when the chat has recorded one
+        for that version. A follow-up sent instead of answering the offer withdraws
+        it and sends no decision. If the change causes PaperTok’s
+        source check, PDF build or conversion to Reader text to fail, the
+        message can include up to 400 characters of the error. This excerpt
+        can contain text from the paper’s source. Opening the source
+        project also gives the agent the saved annotation
+        quotes, notes, colors and placement status, including annotations not yet placed in
+        LaTeX. Those annotation details go to the agent's provider even when they have not
+        been inserted into source. Its existing Reader tools can create passage notes and highlights
+        in your account. Editor source, notes, drafts, project details and Overleaf
+        sessions are not sent to PaperTok analytics. PaperTok does not cloud-sync editor
+        projects, their local history, drafts or the project list.
       </p>
 
       <h2>Who it is shared with</h2>
@@ -658,13 +892,15 @@
         <li><strong>Google</strong> (Firebase Authentication, Firestore) — accounts and app data.</li>
         <li><strong>Vercel</strong> — hosting, page-view analytics, and relaying analytics requests to PostHog.</li>
         <li><strong>PostHog</strong> — product-use analytics and error reports, on servers in the European Union.</li>
-        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage and read-aloud audio.</li>
+        <li><strong>Cloudflare</strong> (Workers, KV, Durable Objects, R2) — the intermediate server, email-update storage, read-aloud audio and author-uploaded photos.</li>
         <li><strong>Cartesia</strong> and <strong>ElevenLabs</strong> — the paragraph text they turn into speech when you listen to a paper in the reader.</li>
         <li><strong>Resend</strong> — sending the emails.</li>
-        <li><strong>Anthropic</strong> — writing the AI summaries and passage explanations, from the paper's text.</li>
-        <li><strong>Anthropic, OpenAI or Google</strong> — only if you chat with your own agent in the Mac app: your messages, the paper's text, the project's name and notes and the titles of other chats, which the agent you chose sends to its provider under your own account with them.</li>
+        <li><strong>Anthropic</strong> — writing PaperTok’s built-in summaries and explanations from the paper's text.</li>
+        <li><strong>Anthropic, OpenAI or Google</strong> — when you chat with your own agent in the Mac app, including through <strong>Explain selection</strong>. They receive your messages, selected passages, the paper's text when available, the project's name, notes and file names, what the agent reads of the files you added and the titles of other chats. With editor access, this also includes source text, build logs and saved Reader annotation details returned by its tools. When the chat has recorded an outcome for a version the agent offered, the next message with editor access can include that outcome and a short error excerpt if the change failed the source check, PDF build or conversion to Reader text. The agent you chose sends these to its provider under your own account with them.</li>
         <li><strong>Zotero</strong> — only if you connect it: the papers and highlights you send to your library.</li>
-        <li><strong>ORCID</strong> — only if you connect it: signing in there to confirm your iD, and the public works of your ORCID record, which your browser loads from ORCID directly.</li>
+        <li><strong>ORCID</strong> — the iD of an author whose page you open, and, only if you connect it, signing in there to confirm your iD and the public works of your ORCID record; your browser loads both from ORCID directly. When external portrait discovery is enabled, PaperTok's server also asks ORCID for public profile links, identity evidence and public email addresses (hashed with SHA-256 to check Gravatar without storing or returning the email), and may fetch public linked profile pages, GitHub and Gravatar.</li>
+        <li><strong>ROR</strong> (Research Organization Registry) — the search text and the names and identifiers of the institutions looked up, which your browser sends to it directly.</li>
+        <li><strong>Crossref, DataCite, Europe PMC, INSPIRE and OpenAIRE</strong> — paper and project identifiers, institution names and, for OpenAIRE and Crossref, search text, which your browser sends to them directly.</li>
         <li><strong>arXiv, PubMed Central, Europe PMC and Wikimedia</strong> — figures, PDFs, and Wikipedia summaries and pictures that your browser loads from them directly.</li>
       </ul>
 
@@ -676,15 +912,18 @@
         papers and the lists of papers you viewed, your preferences, the record of the latest
         policy announcement you were shown, the record of the latest app version the survey
         was shown for, the record of the latest Mac app agent announcement you were shown,
-        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, and the sign-in account, along
+        the email subscription, your Zotero connection, your ORCID connection with the works you marked on My profile, the author photo you published, and the sign-in account, along
         with what earlier versions of PaperTok kept for you: your
         public profile, the photo you uploaded, the people you followed, your comments, the
         content reports you filed and those filed about your comments. The feed order the
         server keeps for you (see Scientific sources and AI features) is not deleted with
         the account: that cache cannot be searched by account, so the order expires on its
         own, at most 2 hours after your last page.
-        The folder the Mac app keeps for your chats with your own agent (see Scientific
-        sources and AI features) is on your Mac, not in your account: deleting the account on
+        Author-photo storage cleanup may retain an opaque storage key and cleanup state
+        without your account identifier or ORCID until a pending write or deletion is
+        settled, as described in Author photos.
+        The folder the Mac app keeps for your chats with your own agent and the files you added
+        to projects (see Scientific sources and AI features) is on your Mac, not in your account: deleting the account on
         the web or on another device does not reach it. Deleting the account from Settings in
         the Mac app tries to remove that Mac's folder; if it cannot, the rest of the deletion
         still completes and the folder stays until you remove it.
@@ -739,7 +978,11 @@
         site's data. It also keeps a copy of the app version you were last shown the survey
         for, which your account keeps too, so the survey is shown once per version on any
         device; the copy stays in this browser also after you sign out, and is removed when
-        you clear the site's data or delete the account from Settings in this browser. While usage analytics is
+        you clear the site's data or delete the account from Settings in this browser.
+        PaperTok records whether you answered the ORCID invitation only in this browser,
+        under your account identifier, so it can skip the invitation. The record stays
+        after sign-out. Clearing the site's data or deleting the account from Settings in
+        this browser removes it. While usage analytics is
         enabled, PostHog also keeps an
         identifier and your choice in a cookie and in local storage, as described under
         Analytics. When the browser blocks the Google or GitHub sign-in window, the tab goes
@@ -750,16 +993,51 @@
         version whose announcement your account was shown, so it does not ask your account
         again, also after you sign out and in again. Clearing the site's data removes the
         copy, and so does deleting the account from Settings in this browser.
-        The Mac app keeps two more things under your account identifier: your agent settings
-        (which agents are on, the agent new chats start with, the model you picked for each,
-        what you allow them in Settings, any program location you set by hand, the project you
-        were last in and the chat panel's width), which signing out clears, and a copy of the latest version of its agent announcement your account was
+        The Mac app keeps more under your account identifier, and signing out clears it: your
+        agent settings (which agents are on, the agent new chats start with, the model you
+        picked for each, what you allow them in Settings, any program location you set by hand,
+        the project you were last in and the chat panel's width); a record for each paper you
+        read, liked, saved or put in Read later, with its identifiers, your note and tags on it
+        and whether it is saved or in Read later; copies of the highlights of the papers you
+        opened, yours, the AI's and your agent's; the order you put your
+        lists in; the names, order and selected topics, authors, journals and keywords of your
+        custom feeds, so their tabs are ready when the app opens while it checks your account;
+        and whether your saves count toward weekly totals for authors, whether
+        Zotero is connected and whether Overleaf is signed in, so the app can show them while
+        it checks your account. It also
+        keeps a copy of the latest version of its agent announcement your account was
         shown, so it does not ask your account again, which stays after you sign out and is
         removed when you delete the account from Settings in the Mac app.
       </p>
       <p>
-        This browser saves your welcome interests until they are saved to a new account, an account with existing interests loads, or you
-        sign out or switch accounts.
+        The Mac editor keeps unsaved drafts in the app's local storage under your account
+        identifier, with a record for each paper and source project. These records contain
+        file paths, the saved versions the edits started from, unsaved text and drafts set
+        aside after a conflict. Closing the reader, quitting the app and signing out keep
+        them, so the same account can recover its work. A conflicting draft waits for your
+        choice before it can be saved. Saving an edit moves its text into the local source
+        project; discarding a draft removes it. Deleting the account from Settings in the
+        Mac app removes that account's drafts, and clearing the app's local storage removes
+        them too. Drafts are not sent to Overleaf until they become saved edits and you
+        synchronize or have enabled live editing. The editor reports when local storage
+        cannot keep a newer draft. The sidebar also remembers, under your account identifier,
+        whether its Editor list is expanded; that choice stays after sign-out.
+        Deleting the account removes that choice.
+      </p>
+      <p>
+        When you upgrade from the previous Mac app, PaperTok Preview tries to copy
+        display preferences, the order of your lists and papers, editor drafts and agent settings from the old app’s
+        WebKit storage on this Mac. It copies agent permissions and leaves out custom
+        program locations and sign-in sessions. Sign in again and select any custom
+        programs in Settings. If the import fails and you choose Skip Permanently,
+        Preview will not try to import those settings or drafts again.
+        Signing out, clearing Preview’s local storage or deleting
+        your account in Preview leaves the original WebKit data in place.
+      </p>
+      <p>
+        This device keeps your submitted welcome answers until you edit an answer,
+        save them to a new account, load an account with existing interests, sign out
+        or switch accounts.
         It also keeps a copy of your signed-in interest preferences under your account
         identifier so they are ready when you return. Signing out clears that copy.
       </p>

@@ -48,6 +48,50 @@ test('a formula KaTeX rejects stays visible as its source, and is not retried on
   }
 });
 
+test('a note preserves line breaks, literal markup and prices around inline and display math', async () => {
+  await loadKatex();
+  const text = '<draft>  60% & \\%\n$5–$10 for $x^2$. Then\n$$\\int_0^1 x\\,dx$$';
+  const html = renderToStaticMarkup(React.createElement(ScientificText, { source: 'note' }, text));
+  assert.ok(html.includes('&lt;draft&gt;  60% &amp; \\%\n$5–$10 for '));
+  assert.equal((html.match(/<math /g) ?? []).length, 2);
+  assert.ok(html.includes('encoding="application/x-tex">x^2</annotation>'));
+  assert.ok(html.includes('encoding="application/x-tex">\\int_0^1 x\\,dx</annotation>'));
+  assert.equal((html.match(/display="block"/g) ?? []).length, 1);
+});
+
+test('unclosed or invalid note formulas remain text without hiding valid math or enabling links', async () => {
+  await loadKatex();
+  const text = '\\[unfinished\n$\\notARealCommand$ then \\(\\alpha_2\\). $\\href{https://example.org}{link}$ <img src="local">';
+  const html = renderToStaticMarkup(React.createElement(ScientificText, { source: 'note' }, text));
+  assert.ok(html.includes('\\[unfinished\n'));
+  assert.ok(html.includes('$\\notARealCommand$'));
+  assert.ok(html.includes('encoding="application/x-tex">\\alpha_2</annotation>'));
+  assert.doesNotMatch(html, /<(?:a|img)\b/);
+});
+
+test('a note bounds TeX dimensions independently of the public formula cache', async () => {
+  await loadKatex();
+  const text = '$\\rule{250em}{0.2em}$';
+  const note = () => renderToStaticMarkup(React.createElement(ScientificText, { source: 'note' }, text));
+  const bounded = note();
+  assert.ok(bounded.includes('<math '));
+  assert.doesNotMatch(bounded, /width:250em/);
+  assert.match(renderToStaticMarkup(React.createElement(ScientificText, null, text)), /width:250em/);
+  assert.equal(note(), bounded);
+});
+
+test('a numeric expression with a space before its closing dollar keeps the next formula separate', async () => {
+  await loadKatex();
+  const text = '$1 + 2 = 3 $ then $x + y$ and $1-2$. Cost $5, measure $2 x $ then $y$.';
+  const html = renderToStaticMarkup(React.createElement(ScientificText, { source: 'note' }, text));
+  assert.match(html, /encoding="application\/x-tex">1 \+ 2 = 3\s*<\/annotation>/);
+  assert.ok(html.includes('encoding="application/x-tex">x + y</annotation>'));
+  assert.ok(html.includes('encoding="application/x-tex">1-2</annotation>'));
+  assert.ok(html.includes('Cost $5, measure '));
+  assert.match(html, /encoding="application\/x-tex">2 x\s*<\/annotation>/);
+  assert.ok(html.includes('encoding="application/x-tex">y</annotation>'));
+});
+
 test('ScientificText is memoised', () => {
   assert.equal(ScientificText.$$typeof, Symbol.for('react.memo'), 'a card re-rendering for its own reasons must not re-walk the text');
 });

@@ -80,6 +80,26 @@ export function registerStallRecovery(recover: StallRecovery | null | undefined)
   };
 }
 
+function runStallRecovery(recover: StallRecovery, attempt: number) {
+  try {
+    const outcome = recover(attempt) as { catch?: (reject: () => void) => unknown } | null | undefined;
+    if (outcome && typeof outcome.catch === 'function') outcome.catch(() => {});
+  } catch {
+    // A recovery that throws has nothing to add to a read that is
+    // already being waited out.
+  }
+}
+
+/**
+ * Asks the registered recovery to rebuild the stream now, for a caller that has
+ * already waited longer than `DEFAULT_STALL_MS` on something `patientRead` does
+ * not time: a listener's first server answer. Offline there is no stream to
+ * rebuild, so nothing is asked.
+ */
+export function recoverStalledStream() {
+  if (defaultStallRecovery && !isOffline()) runStallRecovery(defaultStallRecovery, 1);
+}
+
 export class ReadTimedOutError extends Error {
   declare timedOut: boolean;
   declare label: string;
@@ -389,13 +409,7 @@ export function patientRead<T>(makeAttempt: () => T | PromiseLike<T>, options: P
         stallTimer = setTimer(() => {
           stallTimer = null;
           if (stopped || checkOffline()) return;
-          try {
-            const outcome = onStall(attemptNumber) as { catch?: (reject: () => void) => unknown } | null | undefined;
-            if (outcome && typeof outcome.catch === 'function') outcome.catch(() => {});
-          } catch {
-            // A recovery that throws has nothing to add to a read that is
-            // already being waited out.
-          }
+          runStallRecovery(onStall, attemptNumber);
         }, stallMs);
       }
       clearTimer(timer!);

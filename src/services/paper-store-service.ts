@@ -76,9 +76,10 @@ export interface CorpusPageRequest {
    */
   waitForLikes?: boolean;
   /**
-   * A request of a load that fills a list with no cards shown, which the
-   * reader waits for (waitsAsFirstScreen in src/context/feed-corpus-requests.ts): it may take
-   * FIRST_SCREEN_TIMEOUT_MS instead of STORE_TIMEOUT_MS. Not sent.
+   * A request of a load the reader waits on directly — a first screen or a
+   * next-page load (waitsAsFirstScreen / waitsForMainPage in
+   * src/context/feed-corpus-requests.ts): it may take FIRST_SCREEN_TIMEOUT_MS
+   * (10 s) instead of STORE_TIMEOUT_MS (3.5 s). Not sent.
    */
   firstScreen?: boolean;
 }

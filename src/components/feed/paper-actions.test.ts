@@ -25,3 +25,13 @@ test('Send to Zotero, when the reader has it, sits after Not interested and befo
   assert.deepEqual(paperActions({ ...handlers, zotero }).map(action => action.id), ['about', 'read', 'skip', 'zotero', 'bibtex', 'ris']);
   assert.deepEqual(paperActions(handlers).map(action => action.id), ['about', 'read', 'skip', 'bibtex', 'ris']);
 });
+
+test('while the account’s reads are unknown the menu offers neither Mark as read nor Mark as unread', () => {
+  const ids = paperActions({ ...handlers, isRead: null }).map(action => action.id);
+  assert.deepEqual(ids, ['about', 'skip', 'bibtex', 'ris']);
+});
+
+test('the Mac app\'s Cite menu leads with copying the entry; other surfaces keep the two files alone', () => {
+  assert.deepEqual(paperActions({ ...handlers, copyCitation: true }).map(action => action.id), ['about', 'read', 'skip', 'cite-copy', 'bibtex', 'ris']);
+  assert.deepEqual(paperActions(handlers).map(action => action.id), ['about', 'read', 'skip', 'bibtex', 'ris']);
+});

@@ -10,7 +10,7 @@ import tailwindcss from '@tailwindcss/vite'
 import posthogSourceMaps from '@posthog/rollup-plugin'
 import { VitePWA } from 'vite-plugin-pwa'
 import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { describeDeployFlagDrift, findDeployFlagDrift } from './src/utils/deploy-flags.ts'
 import { installStartupGuard } from './src/startup-guard.ts'
@@ -20,9 +20,6 @@ import { installStartupGuard } from './src/startup-guard.ts'
 // dist/index.html references. Since papertok.app the site is served from the
 // domain root, not from the /papertok/ project path GitHub Pages imposed.
 const BASE_PATH = '/'
-// build.outDir is not overridden anywhere in this config, so it is Vite's
-// default: 'dist' relative to this file's own directory.
-const DIST_DIR = join(fileURLToPath(new URL('.', import.meta.url)), 'dist')
 // The product version each release sets in package.json (0.3.0, 0.4.0). The app's
 // survey asks again for each one (src/utils/pmf-survey.ts).
 const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
@@ -84,23 +81,13 @@ function verifyProductionEnv(mode: string) {
 // pay well over a megabyte to make the second one fast, which is exactly
 // the mobile cost this branch's audit calls dominant.
 //
-// But "the entry JS/CSS" undersold the boot set: dist/index.html also
-// modulepreloads ~24 further chunks (firebase, the Scopus proxy client,
-// every context provider, ...) that a first visit fetches unconditionally
-// too, before the service worker has even claimed the page -- so on visit 2
-// the CacheFirst runtime rule below found them, matched them, and MISSED,
-// paying the full network fetch anyway. Those chunks are the boot set as
-// much as the entry file is; they just don't share its filename pattern
-// (`firebase-DkzlGfZ-.js` doesn't glob the way `index-*.js` does), so listing
-// them by hand would silently rot the next time the chunk graph reshuffles.
-// `bootSetManifestTransform` below reads the actual <script>/modulepreload/
-// stylesheet references out of the built dist/index.html and adds whichever
-// of them the glob patterns here didn't already catch -- the boot set, by
-// construction, without re-admitting katex (it is not
-// referenced from index.html) and without hardcoding chunk names that
-// change on every content-hash rebuild.
+// A first visit also fetches the chunks preloaded by dist/index.html,
+// including Firebase and the icons used at startup. The entry glob misses
+// those files. Their names and number change with the module graph, so
+// bootSetManifestTransform reads the script, modulepreload and stylesheet
+// references from the built page instead of listing chunks by hand.
 //
-// The icons, the manifest, and just 7 of the ~49 font files (Inter 400/500/
+// The app's install icons, the manifest, and 7 of the ~49 font files (Inter 400/500/
 // 600/700 + IBM Plex Mono 400/500/600, latin subset) round out the glob
 // here; everything else -- katex, the other 42 font
 // files, every lazy route chunk -- is left to the CacheFirst runtime rule
@@ -126,9 +113,7 @@ const PRECACHE_GLOB_PATTERNS = [
 // so this can read the real, just-built dist/index.html instead of
 // re-deriving its reference list as a second glob. It adds whichever
 // script/modulepreload/stylesheet targets PRECACHE_GLOB_PATTERNS above
-// didn't already catch (the ~24 further boot-set chunks -- see the comment
-// above), and leaves everything else (katex, every lazy
-// route chunk: none of them referenced from index.html) alone.
+// missed. A lazy import alone does not add a page reference.
 function bootSetManifestTransform(distDir: string): ManifestTransform {
   // The one <script type="module"> is the entry chunk; used below only to
   // assert it survived into the final manifest, independent of whatever
@@ -216,6 +201,12 @@ export default defineConfig(({ command, mode }) => {
       react(),
       tailwindcss(),
       VitePWA({
+        integration: {
+          configureOptions(config, options) {
+            const dir = resolve(config.root, config.build.outDir)
+            options.workbox = { ...options.workbox, manifestTransforms: [bootSetManifestTransform(dir)] }
+          },
+        },
         registerType: 'autoUpdate',
         // We call `registerSW` ourselves in main.jsx so we control exactly
         // when registration happens; the plugin's own auto-injected
@@ -237,7 +228,6 @@ export default defineConfig(({ command, mode }) => {
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: PRECACHE_GLOB_PATTERNS,
-          manifestTransforms: [bootSetManifestTransform(DIST_DIR)],
           // A hand-written addition alongside the fully generated sw.js --
           // generateSW's own template has no hook for custom install logic,
           // but workbox-build passes this straight through to a plain
@@ -353,6 +343,14 @@ export default defineConfig(({ command, mode }) => {
     ],
     build: {
       rollupOptions: {
+        output: {
+          // Group the icons already needed at startup so shared glyphs don't
+          // each add a preload. Keep route-only icons lazy and React separate.
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [{ name: 'icons', tags: ['$initial'], test: /[\\/]@phosphor-icons[\\/]/ }],
+          },
+        },
         // Two pages, one build: the app and the privacy policy (which stops
         // being a loose file in public/ so that it can share the app's tokens
         // and self-hosted faces instead of copying them).

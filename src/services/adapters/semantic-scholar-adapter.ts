@@ -21,6 +21,7 @@ export interface SemanticScholarRecord {
 
 import { fetchWorkerSourceJson } from '../worker-api-client.ts';
 import { semanticScholarIsPreprint } from '../../utils/publication-status.ts';
+import { matchesAuthorName } from '../../utils/author-name-match.ts';
 
 const SEMANTIC_SCHOLAR_PAGE_SIZE = 25;
 
@@ -58,7 +59,11 @@ export class SemanticScholarAdapter {
 
       if (!data?.data) return { papers: [], total: 0 };
 
-      return { papers: data.data.map(item => this.mapToStandard(item)), total: data.total || 0 };
+      // This endpoint searches paper text, even when the caller requested an author.
+      const records = filters.type === 'author'
+        ? data.data.filter(item => item.authors?.some(author => matchesAuthorName(query.replace(/"/g, '').trim(), author.name)))
+        : data.data;
+      return { papers: records.map(item => this.mapToStandard(item)), total: filters.type === 'author' ? records.length : data.total || 0 };
     } catch (e) {
       console.error("Error fetching from Semantic Scholar:", e);
       return { papers: [], total: 0 };

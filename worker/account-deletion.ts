@@ -21,6 +21,7 @@ interface DeletionOptions { admin?: DeletionAdmin; fetchImpl?: typeof fetch; idT
  * removed are deleted: nothing shows them any more.
  */
 
+import { readBoundedJson } from './bounded-body.ts';
 import { verifyFirebaseIdentity, WorkerAuthError } from './firebase-auth.ts';
 import {
   clearFieldsWrite,
@@ -31,7 +32,8 @@ import {
   mergeWrite,
   FirestoreAdminError,
 } from './firestore-admin.ts';
-import { purgeEmailSubscription } from './email-notifications.ts';
+import { endEmailSubscription, purgeEmailSubscription } from './email-notifications.ts';
+import { revokeUploadedAuthorPortrait } from './author-portrait-upload.ts';
 
 export const ACCOUNT_DELETE_PATH = '/account/delete';
 
@@ -103,17 +105,10 @@ function bearerToken(request: Request) {
 }
 
 async function readConfirmBody(request: Request) {
-  const declared = Number(request.headers.get('content-length') || 0);
-  if (declared > 4096) throw new AccountDeletionError('PAYLOAD_TOO_LARGE', 413);
-  const buffer = await request.arrayBuffer();
-  if (buffer.byteLength > 4096) throw new AccountDeletionError('PAYLOAD_TOO_LARGE', 413);
-  const text = new TextDecoder().decode(buffer);
-  let body: { confirm?: unknown } | null;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    throw new AccountDeletionError('INVALID_BODY', 400);
-  }
+  const body = await readBoundedJson<{ confirm?: unknown } | null>(request, 4096, {
+    tooLarge: () => new AccountDeletionError('PAYLOAD_TOO_LARGE', 413),
+    invalid: () => new AccountDeletionError('INVALID_BODY', 400),
+  });
   if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true) {
     throw new AccountDeletionError('CONFIRMATION_REQUIRED', 400);
   }
@@ -306,12 +301,12 @@ async function deleteAuthAccount(env: WorkerEnv, idToken: string | undefined, { 
   throw new AccountDeletionError('AUTH_DELETE_FAILED', 502);
 }
 
-async function purgeAfterAuthDelete(env: WorkerEnv, uid: string, keys: Set<string>) {
+async function onceMoreAfterAuthDelete(cleanup: () => Promise<unknown>) {
   try {
-    await purgeEmailSubscription(env, uid, keys);
+    await cleanup();
   } catch {
     await new Promise(resolve => { setTimeout(resolve, KV_SAME_KEY_WRITE_INTERVAL_MS); });
-    await purgeEmailSubscription(env, uid, keys);
+    await cleanup();
   }
 }
 
@@ -328,8 +323,9 @@ export async function runAccountDeletionSlice(admin: DeletionAdmin, uid: string,
   const userName = admin.name(userPath);
   const userDoc = await admin.getDocument(userPath);
   if (userDoc && userDoc.authorMetricsDeleting !== true) {
-    await commitBestEffort(admin, [mergeWrite(userName, { authorMetricsDeleting: true })]);
+    await admin.commit([mergeWrite(userName, { authorMetricsDeleting: true })]);
   }
+  await revokeUploadedAuthorPortrait(uid, env, admin);
   if (await deleteComments(admin, uid)) {
     return { complete: false, stage: 'comments' };
   }
@@ -386,12 +382,13 @@ export async function runAccountDeletionSlice(admin: DeletionAdmin, uid: string,
   // failure here would tell the reader a deleted account still exists. The log
   // only says which cleanup failed and why: it names no account, subscription
   // or share, so whatever that cleanup missed stays behind untraced.
-  const [purge, sweep, fenceCleanup] = await Promise.allSettled([
-    purgeAfterAuthDelete(env, uid, subscriptionKeys),
+  const [end, purge, sweep, fenceCleanup] = await Promise.allSettled([
+    onceMoreAfterAuthDelete(() => endEmailSubscription(env, uid)),
+    onceMoreAfterAuthDelete(() => purgeEmailSubscription(env, uid, subscriptionKeys)),
     deleteUserTree(admin, uid),
     commitBestEffort(admin, [deleteWrite(userName)]),
   ]);
-  for (const [cleanup, outcome] of [['subscription purge', purge], ['user tree sweep', sweep], ['account deletion fence', fenceCleanup]] as const) {
+  for (const [cleanup, outcome] of [['subscription end', end], ['subscription purge', purge], ['user tree sweep', sweep], ['account deletion fence', fenceCleanup]] as const) {
     if (outcome.status === 'rejected') {
       const reason = outcome.reason as { code?: unknown; name?: unknown } | null;
       console.error(`Account deletion: ${cleanup} after the Auth delete failed`, String(reason?.code || reason?.name || 'unknown'));

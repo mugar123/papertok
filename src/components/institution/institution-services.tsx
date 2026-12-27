@@ -2,7 +2,8 @@ import type { LinkedInstitution } from '../../services/institution-service.ts';
 type ServicesAnswer = Awaited<ReturnType<typeof findInstitutionServices>>;
 type InstitutionPlatform = NonNullable<ServicesAnswer>['services'][number];
 import { Collapsible } from '@base-ui/react/collapsible';
-import { CaretDownIcon, ArrowUpRightIcon } from '@phosphor-icons/react';
+import { CaretDownIcon } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { groupInstitutionServices } from './institution-service-groups.ts';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
@@ -107,7 +108,7 @@ function ServiceGroup({ group }: { group: ReturnType<typeof groupInstitutionServ
                         {!service.platformId && 'Platform or publication sample · '}{subtitleFor(service)}
                       </span>
                     </span>
-                    <ArrowUpRightIcon size={16} aria-hidden="true" />
+                    <ExternalLinkIcon diagonal size={16} aria-hidden="true" />
                     <span className="sr-only">{COPY.newTab}</span>
                   </a>
                 ) : (
@@ -134,6 +135,8 @@ export default function InstitutionServices({ institution }: { institution: Link
   const { domain, entityId = null, rorId = null } = institution;
   const subject = `${domain}|${entityId}|${rorId}`;
   const kickerId = useId();
+  const kickerRef = useRef<HTMLHeadingElement | null>(null);
+  const retryRef = useRef<HTMLButtonElement | null>(null);
   const [attempt, setAttempt] = useState(0);
   // The last answer and what it answered; a stale one is never shown for
   // another institution, and while a retry runs the previous one stays put.
@@ -150,7 +153,10 @@ export default function InstitutionServices({ institution }: { institution: Link
     // again is enough; `attempt` is what re-runs this.
     void findInstitutionServices({ domain, entityId, rorId })
       .then((value) => {
-        if (current) setAnswer({ subject: `${domain}|${entityId}|${rorId}`, attempt, value });
+        if (!current) return;
+        // Move focus before Retry disappears, or the dialog restores it to the popup.
+        if (value && retryRef.current && document.activeElement === retryRef.current) kickerRef.current?.focus();
+        setAnswer({ subject: `${domain}|${entityId}|${rorId}`, attempt, value });
       });
     return () => { current = false; };
   }, [domain, entityId, rorId, attempt]);
@@ -187,22 +193,12 @@ export default function InstitutionServices({ institution }: { institution: Link
   // an hour, so pressing again would replay it.
   const canRetry = Boolean(failed);
 
-  // A retry that succeeds takes its own button away, and with it the focus
-  // the press had. The heading takes it instead, so a keyboard user lands on
-  // the list that answered rather than on the dialog's edge.
-  const kickerRef = useRef<HTMLHeadingElement | null>(null);
   // Each answer replaces what stood in the same place — the placeholder rows,
   // a failure, the list — so the window settles from one height to the next
   // instead of jumping by it.
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const prefersReducedMotion = useReducedMotion();
   useHeightSettle(bodyRef, [state], { enabled: !prefersReducedMotion });
-  const focusAfterRetry = useRef(false);
-  useEffect(() => {
-    if (loading || !focusAfterRetry.current) return;
-    focusAfterRetry.current = false;
-    if (!canRetry) kickerRef.current?.focus();
-  }, [loading, canRetry]);
 
   return (
     <section className="institution-services" aria-labelledby={kickerId} aria-busy={loading || undefined}>
@@ -245,11 +241,11 @@ export default function InstitutionServices({ institution }: { institution: Link
               type="button"
               variant="outline"
               size="sm"
+              ref={retryRef}
               className="institution-services-retry"
               aria-disabled={loading || undefined}
               onClick={() => {
                 if (loading) return;
-                focusAfterRetry.current = true;
                 setAttempt(value => value + 1);
               }}
             >

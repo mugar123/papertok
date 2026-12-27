@@ -1,4 +1,4 @@
-/* App-level layout styles */
+@import './styles/desktop.css';
 
 #root {
   min-height: 100vh;

@@ -1,4 +1,4 @@
-import type { PaperFollowMatch } from '../src/models/paper.ts';
+import type { Paper, PaperFollowMatch } from '../src/models/paper.ts';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -10,7 +10,7 @@ import type { FollowEntity } from '../src/utils/following.ts';
 import type { FeedPlan } from '../src/context/feed-corpus-requests.ts';
 import type { PaperStoreError } from './paper-store.ts';
 import { handleCorpusFeed, lookupOrder } from './paper-feed.ts';
-import { CORPUS_DAYS, database, evictExpired, ingestPapers, parseFeedRequest, quantize } from './paper-store.ts';
+import { CORPUS_DAYS, database, evictExpired, ingestPapers, parseFeedRequest, quantize, rewriteWorks } from './paper-store.ts';
 import { arxivRecordPaper } from './paper-sources.ts';
 import { mapOpenAlexWork } from '../src/utils/open-alex-work.ts';
 import { fetchFollowedEntityCandidates } from '../src/context/feed-follows.ts';
@@ -21,6 +21,7 @@ import { handleRequest } from './router.ts';
 import { feedSeenFilter, feedSeenIds } from '../src/utils/seen-paper-filter.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
+import { stubProviderFetch } from './test-support/provider-fetch.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
 
@@ -52,7 +53,8 @@ test("the corpus's copy of a paper comes back by any id the app holds for it, in
   await assert.rejects(ask({ categories: [] }), { code: 'LANES_REQUIRED' });
 });
 
-test("a reader's new follows are harvested at once up to 20 a day, however many a request brings; past them the follow waits for the nightly run, and no reader is recorded with it", async () => {
+test("a reader's new follows are harvested at once up to 20 a day, however many a request brings; past them the follow waits for the nightly run, and no reader is recorded with it", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   // Authors known by name only: each is an arXiv search, which spends no share of OpenAlex.
   const author = (index: number) => ({ type: 'author', canonicalId: `name-${index}`, displayName: `Author ${index}` });
@@ -155,7 +157,8 @@ test("a lane asked for daily stays followed while other readers ask daily, befor
 
 // The app sends every follow with each page, so new lanes the allowance refused
 // all together would come back refused in every request that day.
-test("a reader near the day's allowances still adds, and has harvested at once, the new lanes that fit", async () => {
+test("a reader near the day's allowances still adds, and has harvested at once, the new lanes that fit", async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   const authors = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({
     type: 'author', canonicalId: `name-${from + index}`, displayName: `Author ${from + index}`,
@@ -179,7 +182,8 @@ test("a reader near the day's allowances still adds, and has harvested at once, 
   assert.equal(registered().includes('author-name:author 50'), false);
 });
 
-test('two follows that name one lane count once against the allowances and are harvested once', async () => {
+test('two follows that name one lane count once against the allowances and are harvested once', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { db, runs, ask } = store();
   // Two authors known by the same name: one arXiv search.
   await ask({ follows: [
@@ -198,19 +202,11 @@ test('two follows that name one lane count once against the allowances and are h
 });
 
 test('the page answers before a liked paper without a vector is embedded, and the Worker embeds it afterwards', async t => {
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
   // Identity Toolkit knows the token; nothing else is reachable.
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname === 'identitytoolkit.googleapis.com') return Response.json({ users: [{ localId: 'reader-1' }] });
     throw new Error(`unexpected request to ${url.hostname}`);
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   const { env } = store();
   let embeddings = 0;
@@ -254,20 +250,12 @@ test('a liked paper arXiv answers after 2 s is still filed by the lookup after t
   // at once, whatever the wall clock says.
   const period = ARXIV_PACE_PERIOD_MS;
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: (2 * Math.floor(Date.now() / (2 * period)) + 1) * period + 1_000 });
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
   let arxivAsked = 0;
   // arXiv answers three seconds after it is asked.
-  globalThis.fetch = (async () => {
+  stubProviderFetch(t, async () => {
     arxivAsked += 1;
     await new Promise(resolve => setTimeout(resolve, 3_000));
     return new Response(SLOW_LIKE, { headers: { 'content-type': 'application/atom+xml' } });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   // Before a lookup reaches arXiv, the ledger hashes its subjects with
   // `crypto.subtle`, which answers from a thread pool after however much real
@@ -2143,44 +2131,46 @@ test('a page is served when the quota ledger throws, and the line it logs names 
   assert.doesNotMatch(warned.mock.calls.flatMap(call => call.arguments).join(' '), /reader-1/);
 });
 
-test('a successful feed response exposes the version of the Worker that served it', async t => {
-  const previousFetch = globalThis.fetch;
-  const previousCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async input => {
+test('ranked pages and ID lookups expose the Worker version and omit the reference count the stored row keeps', async t => {
+  stubProviderFetch(t, async input => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname === 'identitytoolkit.googleapis.com') return Response.json({ users: [{ localId: 'feed-version-test' }] });
     throw new Error(`unexpected request to ${url.hostname}`);
-  };
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = previousFetch;
-    if (previousCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = previousCaches;
   });
-  const { env, db } = store();
+  const { env, db, ask } = store();
   t.after(() => db.close());
   env.FIREBASE_WEB_API_KEY = 'test';
   env.CF_VERSION_METADATA = { id: 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57', tag: '', timestamp: '2026-10-31T14:31:34Z' };
   await ingestPapers(env, [{ paper: stored, lanes: [] }]);
-  const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
-    method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ ids: ['2610.11111'] }),
-  }), env);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
-  assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
-  const body = await response.json<{ papers: Array<{ id: string }> }>();
-  assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+  // The count reaches the row as the nightly enrichment writes it.
+  const row = () => db.prepare('SELECT id, paper FROM works').get() as { id: number; paper: string };
+  const before = JSON.parse(row().paper) as Paper;
+  await rewriteWorks(env, [{ id: row().id, before, after: { ...before, openAlexReferenceCount: 12 } }]);
+  for (const query of [{ ids: [stored.id] }, { categories: ['cs.CL'] }]) {
+    const response = await handleRequest(new Request('https://api.papertok.app/store/papers', {
+      method: 'POST', headers: { origin: 'https://papertok.app', authorization: `Bearer ${fakeIdToken({ uid: 'feed-version-test' })}`, 'content-type': 'application/json' },
+      body: JSON.stringify(query),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-papertok-worker-version'), 'bc13c637-c9af-4b4e-92a2-c4b3e9380a57');
+    assert.equal(response.headers.get('access-control-expose-headers'), 'retry-after, x-papertok-worker-version');
+    const body = await response.json<{ papers: Array<{ id: string }> }>();
+    assert.deepEqual(body.papers.map(paper => paper.id), ['2610.11111']);
+    assert.equal(Object.hasOwn(body.papers[0], 'openAlexReferenceCount'), false);
+    const { papers } = await ask(query, 'feed-version-test');
+    assert.deepEqual(papers.map(paper => [paper.id, Object.hasOwn(paper, 'openAlexReferenceCount')]), [['2610.11111', false]]);
+  }
+  assert.equal((JSON.parse(row().paper) as Paper).openAlexReferenceCount, 12);
 });
 
 // --- ENG-224: what one account may add to the store in a day -----------------
 
 // OpenAlex's record of one work by id (synthetic), and how often it was asked.
 function openAlexLookups(t: TestContext) {
+  // Each test spends a single UTC day's allowance.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const asked: string[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     const id = url.pathname.split('/').pop()!;
     asked.push(id);
@@ -2192,12 +2182,6 @@ function openAlexLookups(t: TestContext) {
       publication_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
       authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Ana Pérez' } }],
     });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   return asked;
 }
@@ -2290,8 +2274,10 @@ test('all accounts together add at most 6,000 papers the store lacked in a day b
     periodKey: `store-new-papers:day:${new Date().toISOString().slice(0, 10)}`,
     subject: 'uid:others', subjectLimit: 6_000, globalLimit: 6_000, amount: 5_998,
   });
-  assert.equal((await ask({ ids: ['W7000001', 'W7000002', 'W7000003'] })).papers.length, 2);
-  assert.deepEqual(asked, ['W7000001', 'W7000002']);
+  const { papers } = await ask({ ids: ['W7000003', 'W7000001', 'W7000002'] });
+  // OpenAlex requests run concurrently. The reader gets the papers in the order asked.
+  assert.deepEqual(papers.map(paper => paper.id), ['openalex:W7000003', 'openalex:W7000001']);
+  assert.deepEqual(asked.toSorted(), ['W7000001', 'W7000003']);
   assert.deepEqual((await ask({ ids: ['W7000004'] }, 'reader-2')).papers, []);
   assert.equal(asked.length, 2);
 });

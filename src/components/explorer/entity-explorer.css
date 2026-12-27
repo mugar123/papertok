@@ -23,46 +23,9 @@
    notch, which the bar already covers. Border-box, so `min-height: 100dvh`
    and the error's `min-height: 100dvh` keep meaning the whole screen with the
    padding inside them. Without the bar nothing here applies. */
-/* And the band OPENS; it does not appear.
-
-   `appChrome` does not arrive with the page. `/explorer/:type/:id` is
-   deliberately not behind ProtectedRoute (app.tsx) so a signed-out reader gets
-   it too, which makes this the one page that paints real content while the auth
-   gate is still open — and the class lands mid-flight. Measured 2026-09-07 over
-   CDP, production build, real signed-in session, cold, 1280×900: the class
-   arrived at t=909 and this padding-top went 0 → 56px in ONE frame, 217ms into
-   the hero body's own `useHeightSettle` (360ms then) — two vertical movements of the
-   same rows on the same frames, one eased and one cut. On a phone the same
-   frame also dropped `.explorer-hero`'s padding to --space-4, a second cut in
-   the opposite direction.
-
-   The settle cannot absorb it: it animates `height` on `.explorer-hero-content`
-   (use-height-settle.ts), which owns a BOTTOM edge, and this is a top edge on an
-   ancestor — above even the hero's Back button. Moving it into the settle means
-   moving the settle to the outer box, which entity-explorer.tsx measured and
-   rejected (the tab strip snapped 515 → 451 in one frame). So the offset is not
-   moved; it is given a clock.
-
-   The clock is the bar's own `fadeIn` (navbar.css), copied byte for byte,
-   because this is the same event: the bar fades in over exactly these 240ms, so
-   the page clears the band on the frames the bar is filling it.
-
-   Declared HERE and not on the base rules, which matters three ways. A
-   transition is read from the after-change style, so it runs when the class
-   lands and not when it leaves — the reverse flip (a profile error after a
-   cached hydration drops `showNavbar`) keeps today's single frame instead of
-   holding an empty band open, which is the artefact app.tsx:124-130 records
-   having measured. A signed-out page never matches these selectors, so its own
-   top edge stays instant through rotations and the mobile URL bar. And
-   `.explorer--app` is on the skeleton and error roots too
-   (entity-explorer.tsx), so all three are covered by one declaration.
-
-   Every other path pays nothing by construction: a transition never runs
-   against an element's first computed style, so a tap from the feed — which
-   mounts the container already carrying the class — and an explorer-to-explorer
-   hop — which remounts the route on `key={location.pathname}` — animate
-   nothing. Only a flip on a container already on screen does, which is the
-   defect and nothing else. */
+/* The public page can render before sign-in resolves. Transition the padding
+   when the navbar appears so the page moves with it. Keeping the transition on
+   .explorer--app makes the gap close immediately if the navbar disappears. */
 .explorer--app {
   padding-top: var(--nav-total);
   transition: padding-top 0.24s var(--ease-out);
@@ -84,6 +47,8 @@
    around it slid. */
 .explorer--app .explorer-toolbar-wrapper {
   top: var(--nav-total);
+  /* Brought into view (a year chosen on the chart), it stops where it sticks. */
+  scroll-margin-top: var(--nav-total);
   transition: top 0.24s var(--ease-out);
 }
 
@@ -156,7 +121,10 @@
   position: relative;
   flex-shrink: 0;
   padding: var(--space-5) var(--space-5) var(--space-6);
-  padding-top: max(var(--space-5), env(safe-area-inset-top));
+  /* Below the Mac app's title band when there is no sidebar (--inset-top,
+     desktop-sidebar.css), so a visitor's Back and Share are not under the
+     window's buttons and its drag region; elsewhere it is the safe area. */
+  padding-top: max(var(--space-5), var(--inset-top));
   background: var(--bg-primary);
   overflow: hidden;
   z-index: 1;
@@ -222,6 +190,10 @@
   margin-top: var(--space-2);
 }
 
+.ehc-about[data-arriving] {
+  animation: fadeIn var(--motion-base) linear backwards;
+}
+
 .ehc-about-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -285,7 +257,8 @@
    and shoved the ORCID card that had already landed. Nothing in this column
    may give way: the box clips at the bottom while it grows, which is the
    reveal the settle exists for. */
-.explorer-hero-content > * {
+.explorer-hero-content > *,
+.explorer-hero-content > .ehc-layout > .ehc-layout-main > * {
   flex-shrink: 0;
 }
 
@@ -539,25 +512,6 @@
   transform: translateX(-50%);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .ehc-timeline-done {
-    animation: timelineDraw var(--motion-base) var(--ease-out) backwards;
-  }
-
-  /* Today lands as the line reaches it, not before. */
-  .ehc-timeline-dot--now {
-    animation: timelineDotIn 0.2s var(--ease-out) 0.25s backwards;
-  }
-}
-
-@keyframes timelineDraw {
-  from { transform: scaleX(0); }
-}
-
-@keyframes timelineDotIn {
-  from { opacity: 0; transform: scale(0.85); }
-}
-
 @media (max-width: 480px) {
   .ehc-timeline-now {
     display: none;
@@ -571,7 +525,7 @@
 }
 
 /* An institution's sheet is two boxes, its figures and its links. */
-.explorer-container--institution .ehc-project-sheet {
+:is(.explorer-container--institution, .explorer-skeleton--institution) .ehc-project-sheet {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -580,23 +534,28 @@
   background: none;
 }
 
-.explorer-container--institution .ehc-project-sheet > * {
+:is(.explorer-container--institution, .explorer-skeleton--institution) .ehc-project-sheet > * {
   overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--bg-card);
 }
 
-.explorer-container--institution .ehc-project-sheet > .ehc-stats-grid,
-.explorer-container--institution .ehc-project-sheet > .ehc-stats-grid:has(.ehc-stat-box--impact) {
+:is(.explorer-container--institution, .explorer-skeleton--institution) .ehc-project-sheet > .ehc-stats-grid,
+:is(.explorer-container--institution, .explorer-skeleton--institution) .ehc-project-sheet > .ehc-stats-grid:has(.ehc-stat-box--impact) {
   grid-auto-rows: 1fr;
   margin-bottom: 0;
   border: 1px solid var(--border-default);
 }
 
 /* The last row's bottom border falls under the box's own. */
-.explorer-container--institution .ehc-project-sheet .ehc-stat-box {
+:is(.explorer-container--institution, .explorer-skeleton--institution) .ehc-project-sheet .ehc-stat-box {
   margin-bottom: -1px;
+}
+
+/* Relations and links arrive with the institution record; the hero owns their fade. */
+.explorer-container--institution :is(.project-participants, .project-links-menu) {
+  animation: none;
 }
 
 /* An institution's related institutions start level with the top of its links box: the two
@@ -647,10 +606,6 @@
     grid-row: 3;
     align-self: start;
   }
-
-  .ehc-layout--sheet .ehc-layout-main > .project-participants > * {
-    animation: rise var(--motion-base) var(--ease-out) 0.18s backwards;
-  }
 }
 
 /* The skeleton is the page's first paint, and the page transition already
@@ -684,6 +639,18 @@
   animation: none;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-platform]:not([data-platform='macos']) .explorer-container:not(.is-born-resolved, .explorer-container--author) .explorer-hero-content:not(.is-skeleton),
+  :root[data-platform]:not([data-platform='macos']) .explorer-container--author:not(.is-born-resolved, .has-seed-name) .ehc-header {
+    animation: settle 160ms var(--ease-out);
+  }
+}
+
+/* The Mac app keeps the skeleton on top while it dissolves (desktop-explorer.css, "The page arriving"). */
+:root[data-platform='macos'] .explorer-container :is(.explorer-hero-content, .ehc-header, .ehc-header .ehc-visual-slot, .ehc-header .ehc-info > *) {
+  animation: none;
+}
+
 :is(.explorer-container--author, .explorer-skeleton--author) .ehc-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -699,22 +666,34 @@
   display: contents;
 }
 
-.explorer-skeleton--author .ex-skel-type {
-  display: none;
-}
-
-:is(.explorer-container--author, .explorer-skeleton--author) .ehc-visual-slot {
-  width: 56px;
-  height: 56px;
-  flex-basis: 56px;
-}
-
 .explorer-container .ehc-icon {
   border-radius: 50%;
 }
 
 .explorer-container--author .ehc-wiki-image img {
   object-position: center 20%;
+}
+
+.ehc-photo-credit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.ehc-photo-credit a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+.ehc-photo-credit svg {
+  flex-shrink: 0;
 }
 
 .ehc-initials {
@@ -792,9 +771,9 @@
 }
 
 .ehc-activity-bars {
-  flex: 1;
+  flex: none;
   align-items: end;
-  min-height: 96px;
+  height: 96px;
   margin: 12px 0 6px;
 }
 
@@ -803,9 +782,6 @@
   min-height: 2px;
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: color-mix(in srgb, var(--area-accent, var(--accent-primary)) 70%, transparent);
-  transform-origin: bottom;
-  animation: activityGrow 0.3s var(--ease-out) backwards;
-  animation-delay: calc(var(--i) * 20ms);
   transition: background-color var(--transition-fast);
 }
 
@@ -829,10 +805,6 @@
   .ehc-activity-bars span:hover {
     background: var(--area-accent, var(--accent-primary));
   }
-}
-
-@keyframes activityGrow {
-  from { transform: scaleY(0.05); }
 }
 
 .ehc-activity-counts {
@@ -871,6 +843,9 @@
   flex: 1 1 340px;
   min-width: 0;
 }
+
+/* The Mac skeleton's: alone in the hero, a column, where that basis would be its height. */
+.explorer-hero-content > .ehc-main { flex: none; }
 
 .ehc-hero-aside {
   display: flex;
@@ -913,7 +888,7 @@
 .ehc-wiki-image {
   width: 72px;
   height: 72px;
-  border-radius: 50%;
+  border-radius: var(--radius-full);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -932,18 +907,13 @@
   background: var(--bg-sunken);
 }
 
-/* A logo is usually drawn on white (a JPG has no transparency): the circle is white too, so no box shows inside it. */
-.explorer-container--institution .ehc-wiki-image:not(:has(img[data-icon])) {
-  box-shadow: 0 0 0 1px var(--border-subtle);
-}
-.explorer-container--institution .ehc-wiki-image img:not([data-icon]) {
-  background: var(--bg-figure-plate);
-}
-
-/* A site icon is already a tile of its own: it fills the slot as a rounded square, not a circle. */
-.ehc-wiki-image:has(img[data-icon]) {
+/* Author portraits share the institution logo's frame. */
+:is(.explorer-container--institution, .explorer-container--author) .ehc-wiki-image {
   border-radius: 16px;
   box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.explorer-container--institution .ehc-wiki-image img {
+  background: var(--bg-figure-plate);
 }
 .ehc-wiki-image img[data-icon] {
   padding: 0;
@@ -984,6 +954,13 @@
 
 .ehc-name-line { display: flex; align-items: flex-start; gap: var(--space-2); flex: 1 1 auto; min-width: 0; }
 
+.ehc-orcid-slot {
+  flex: none;
+  width: max(24px, 0.8em);
+  min-height: max(24px, 0.8em);
+  font-size: clamp(1.5rem, 3vw, 2rem);
+}
+
 .ehc-orcid-stamp {
   flex: none;
   display: grid;
@@ -1001,7 +978,7 @@
   width: 0.8em;
   height: 0.8em;
   rotate: -12deg;
-  animation: ehcOrcidStamp 260ms var(--ease-out) 200ms backwards;
+  animation: settle 160ms var(--ease-out) backwards;
 }
 
 .ehc-orcid-stamp-text {
@@ -1015,13 +992,7 @@
   outline-offset: 2px;
 }
 
-@keyframes ehcOrcidStamp {
-  from { opacity: 0; scale: 1.4; }
-}
-
 .ehc-title-row .follow-toggle { flex: 0 0 auto; }
-
-/* The follow control is the shared ui/follow-toggle (its own stylesheet). */
 
 /* In the follow control's place when an author was found by name only: the
    page may mix people who share it, so there is nothing to follow. */
@@ -1088,12 +1059,6 @@
 .ehc-author-institution--unknown {
   color: var(--text-tertiary);
   cursor: default;
-}
-
-.ehc-author-institution-error {
-  margin: 4px 0 0;
-  color: var(--tint-red-fg);
-  font-size: var(--fs-xs);
 }
 
 /* Tags / Concepts */
@@ -1222,7 +1187,10 @@
   margin-top: 2px;
 }
 
+/* Keep the score and its possible wrapped status in the same box while
+   OpenAlex answers. Otherwise the adjacent author chart changes height too. */
 .ehc-stat-top {
+  min-height: calc(1.05rem * 1.1 + 4px + 0.625rem * 1.3 + 6px);
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -1252,13 +1220,6 @@
   right: 8px;
 }
 
-/* The rows are the paragraph's own line box, not a spacing guess.
-   `.ehc-wiki p` is clamped to `max-height: 4.8em` at `line-height: 1.6` — three
-   lines, 24px each, 72px exactly — so three 24px rows reserve the prose to the
-   pixel and the bars ride centred inside them. Before this the shapes measured
-   45px and the block leaned on a `min-height: 92px` to look about right, while
-   what actually arrived was 155px: the description landing pushed the whole
-   list down by the difference, on a fetch that finishes after the entity's. */
 .ehc-wiki-skeleton {
   width: 100%;
   display: grid;
@@ -1267,10 +1228,6 @@
   gap: 0;
   padding: 0;
 }
-
-/* The two rows under the prose. Same line box, so the reservation stays one
-   rule rather than a stack of magic numbers. */
-.ehc-wiki-skeleton-toggle { width: 96px; }
 
 .ehc-wiki-skeleton span {
   position: relative;
@@ -1368,8 +1325,10 @@
 /* ─── Toolbar (sticky) ─── */
 .explorer-toolbar-wrapper {
   position: sticky;
-  top: 0;
-  z-index: 100;
+  /* Full-window pages share the native title band; the app bar overrides this above. */
+  top: var(--inset-top);
+  scroll-margin-top: var(--inset-top);
+  z-index: calc(var(--z-nav) - 2);
   /* Opaque, not frosted: the list scrolls under it (design.md, no blur). */
   background: var(--bg-primary);
 }
@@ -1454,6 +1413,10 @@
   padding: 0 var(--space-5) var(--space-3);
 }
 
+.ee-chip-item {
+  display: inline-flex;
+}
+
 .ee-chip {
   display: inline-flex;
   align-items: center;
@@ -1481,6 +1444,14 @@
 .ee-chip:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* The year chosen on the Mac app's chart. Monospace tabular figures keep its
+   width stable when switching between years; enter/exit motion is shared across
+   all active filter chips in EntityExplorer. */
+.ee-chip--year {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .ex-skel-seg { flex: none; width: 168px; height: 42px; border-radius: var(--radius-lg); }
@@ -1632,13 +1603,6 @@
   padding-inline: max(var(--space-5), (100% - var(--page-width)) / 2 + var(--space-5));
 }
 
-.explorer-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--space-5);
-  scroll-behavior: smooth;
-}
-
 /* The rules span the whole content width, like the header and the tabs above
    them; only the prose inside a row is held to a measure. A cap on the row
    itself pinned the entire list to the left of a wide screen — 820px of list
@@ -1662,14 +1626,15 @@
    A list of papers arrives the way the search palette's answer does
    (search-command.css, "The answer arriving"): in reading order, one step
    after another, and from the eighth step on all together, so the part of a
-   page below the fold does not keep moving. The papers a further page brings
-   arrive the same way, where the loader stood or between the rows they sort
-   among; rows already shown stay still (`explorerShownBefore`).
+   page below the fold does not keep moving. The papers or authors a further
+   page brings arrive the same way, where the skeleton at the foot stood or
+   between the rows they sort among; rows already shown stay still
+   (`explorerShownBefore`).
 
    Each row starts at a fifth of its opacity, about the weight of the skeleton
-   row or the loader it replaces, and mounts in the frame they leave (a
-   further page's first chunk mounts with the page, `explorerLandingRowBudget`),
-   so no frame between them is blank. Opacity runs on a straight line and the
+   row it replaces. A further page's first chunk mounts with the page
+   (`explorerLandingRowBudget`), so no frame between skeleton and rows is
+   blank. Opacity runs on a straight line and the
    travel on the curve: on opacity the curve reads as a flash with a tail.
    `backwards` holds the first frame through the delay and leaves nothing
    applied once the row lands.
@@ -1678,11 +1643,18 @@
    the row's own animation. Measured 2026-11-26 in Chrome and in WebKit: rows
    that mounted below the fold ran their animation there, and none of them
    was left at its first frame when scrolled to. */
-.explorer-grid > .list-row[data-arriving] {
+:is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
   animation:
     exRowDevelop var(--motion-base) linear backwards,
     exRowRise 320ms var(--ease-out-expo) backwards;
   animation-delay: calc(min(var(--arrival-step, 0), 8) * 32ms);
+}
+
+/* Held at its first frame until the row has been painted (`useRowArrival`).
+   More specific than the rule above and the reduced-motion one, whose
+   `animation` shorthand would otherwise set the play state back to running. */
+:is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving][data-arrival-held] {
+  animation-play-state: paused;
 }
 
 @keyframes exRowDevelop {
@@ -1694,6 +1666,11 @@
 }
 
 
+:root[data-platform] .explorer-grid > .list-row:not(.ex-skel-row) {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 .ee-author-card:focus-visible,
 .project-summary-box:focus-visible,
 .ehc-meta [role="link"]:focus-visible {
@@ -1702,30 +1679,8 @@
 }
 
 /* ─── Skeleton loading ───
-
-   The shapes matter as much as the motion. The list used to be three
-   featureless 160px blocks sitting in `.explorer-list`, a container the real
-   rows never occupy: when the data landed, the page rebuilt itself under the
-   reader. These trace the row that is actually arriving — the field label and
-   the metrics on one line, the title beneath it, the authors under that — in
-   the real `.explorer-grid`, so the shimmer is replaced by text of the same
-   shape in the same place.
-
-   The sweep is a solid block plus a translating gradient on `::after`, the way
-   the feed's `SkeletonCard` and the Wikipedia paragraph above already wait —
-   not the `shimmer` keyframes from `variables.css`, which animate
-   `background-position`. That is a paint property: every one of the fifty-odd
-   shapes an author's skeleton is made of was repainted on every frame, on the
-   main thread, for as long as the profile took to answer — including the
-   0.3 s in which the page transition was sliding the whole sheet in. A
-   transform on a pseudo-element is the same light for free: the block never
-   repaints, only the highlight layer moves, and it moves on the compositor.
-
-   None of the shapes owns a `::before`/`::after` of its own. The one that is
-   already positioned — `.ehc-icon` inside its visual slot — stays absolute,
-   that rule being the more specific, and the highlight positions against it
-   either way. `overflow: hidden` clips the sweep to each shape's own radius,
-   the avatar's circle included. */
+   Lay out the placeholders in the same grid as the results. Moving a gradient
+   on ::after avoids repainting every row on each frame. */
 .ex-skel {
   position: relative;
   overflow: hidden;
@@ -1744,6 +1699,12 @@
 
 @keyframes exSkelSweep {
   to { transform: translateX(105%); }
+}
+
+/* A skeleton row or card is not a control. The foot's rows stay on screen
+   while more pages exist, so they take no hover, press or pointer. */
+.ex-skel-row {
+  pointer-events: none;
 }
 
 /* A row of the list before it has any words in it, on the live row's own
@@ -1768,64 +1729,62 @@
   .ex-skel-title + .ex-skel-title { display: none; }
 }
 
+/* The foot of a list with more pages (`ExplorerListFoot`): a few skeleton
+   rows or cards, ruled off from the last real one like any row after another.
+   Their light runs only while the page loads; the rows it brings mount where
+   they stood and arrive ("The rows arriving"). */
+.list-row + .explorer-list-foot > .ex-skel-row:first-child::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--space-2);
+  right: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.explorer-list-foot:not([data-loading]) .ex-skel::after {
+  animation: none;
+}
+
 /* The stat cells keep their own box and rules — flattening each one into a
    single shimmer block merged the four into one grey slab, which is not what
    arrives. Inside, a number and its label, at the sizes the real ones set. */
-.ex-skel-stat-value { width: 46px; height: 17px; }
-.ex-skel-stat-label { width: 68px; height: 9px; margin-top: 5px; }
+.ex-skel-stat-value { width: 46px; height: calc(1.05rem * 1.1); }
+.ex-skel-stat-label { width: 68px; height: calc(0.6875rem * 1.2); }
 
-/* The impact cell's detail, one bar inside the live `.ehc-stat-detail` box so
-   the reservation is the box's own min-height and cannot drift from it.
-   `display: block` because this bar is NOT a flex item: its parent is the
-   `.ehc-stat-detail` span, not `.ehc-stat-box`. The sibling bars get their
-   width and height for free by being blockified as flex children of the box;
-   this one would stay inline and ignore both. */
-
-/* The follow button. Every entity the Explorer serves can be followed, so this
-   is spine, not variant — and leaving it out was taking 32px out of the hero on
-   all three kinds of page. */
-.ex-skel-follow {
-  width: 96px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  margin-top: var(--space-4);
+/* The loading chart uses the live chart's plot and year-label height. */
+.ex-skel-plot {
+  height: 112px;
+  margin-top: 12px;
 }
 
-/* ── The sweep ──
-   One shimmer cycle, phase-shifted down the page in the order the hero is
-   built, so the light travels through the shape that is arriving instead of
-   every block pulsing in unison. It costs nothing — `animation-delay` on an
-   infinite loop shifts the phase, it does not hold anything back — and it is
-   what makes the three skeletons legible as three different pages before a
-   single word has loaded: the wave passes through a chip row on an author,
-   through credentials, a relations strip and a paragraph on an institution,
-   and reaches the tabs almost immediately on a project.
+.explorer-skeleton--author .ehc-activity-head .ex-skel-stat-label {
+  height: calc(0.6875rem * 1.3);
+  margin-top: 0;
+}
 
-   The delays sit on `::after`, which is where the animation is; on the block
-   they would delay nothing. */
+/* Phase the shimmer from the hero into its list. The animated layer is
+   ::after, so delays on the block itself would have no effect. */
 .explorer-skeleton .ex-skel-type::after { animation-delay: 0s; }
 .explorer-skeleton .ehc-icon.ex-skel::after,
 .explorer-skeleton .ex-skel-name::after { animation-delay: 0.03s; }
 .explorer-skeleton .ehc-info .ex-skel-sub::after { animation-delay: 0.06s; }
 .explorer-skeleton .ehc-stats-grid .ex-skel::after { animation-delay: 0.21s; }
-.explorer-skeleton .ex-skel-follow::after { animation-delay: 0.24s; }
 .explorer-skeleton .ex-skel-search::after { animation-delay: 0.33s; }
 
 /* The list picks the wave up where the chrome left it, instead of restarting
-   the count at zero and reading as a second, unrelated animation. */
-.explorer-skeleton .ex-skel-row:nth-child(1) .ex-skel::after { animation-delay: 0.36s; }
-.explorer-skeleton .ex-skel-row:nth-child(2) .ex-skel::after { animation-delay: 0.39s; }
-.explorer-skeleton .ex-skel-row:nth-child(3) .ex-skel::after { animation-delay: 0.42s; }
-.explorer-skeleton .ex-skel-row:nth-child(4) .ex-skel::after { animation-delay: 0.45s; }
-.explorer-skeleton .ex-skel-row:nth-child(5) .ex-skel::after { animation-delay: 0.48s; }
+   the count at zero and reading as a second, unrelated animation. Only the
+   rows drawn with the page (`data-opening`), which keep it while they wait. */
+.ex-skel-row[data-opening]:nth-child(1) .ex-skel::after { animation-delay: 0.36s; }
+.ex-skel-row[data-opening]:nth-child(2) .ex-skel::after { animation-delay: 0.39s; }
+.ex-skel-row[data-opening]:nth-child(3) .ex-skel::after { animation-delay: 0.42s; }
+.ex-skel-row[data-opening]:nth-child(4) .ex-skel::after { animation-delay: 0.45s; }
+.ex-skel-row[data-opening]:nth-child(5) .ex-skel::after { animation-delay: 0.48s; }
 
-/* The project summary's rows (ProjectSummarySkeleton borrows the Wikipedia
-   block's line box: three lines and a toggle) ride the same sweep, phased
-   through their own spans. */
+/* The project summary's three prose lines continue the same sweep. */
 .explorer-skeleton .ehc-wiki-skeleton span:nth-child(1)::after { animation-delay: 0.27s; }
 .explorer-skeleton .ehc-wiki-skeleton span:nth-child(2)::after { animation-delay: 0.3s; }
 .explorer-skeleton .ehc-wiki-skeleton span:nth-child(3)::after { animation-delay: 0.33s; }
-.explorer-skeleton .ehc-wiki-skeleton span:nth-child(4)::after { animation-delay: 0.36s; }
 
 /* The authors tab of an institution: a round tile, a name, an affiliation. */
 .ex-skel-avatar { width: 40px; height: 40px; border-radius: var(--radius-full); }
@@ -1833,12 +1792,14 @@
 
 /* The chrome that always arrives, at the heights it arrives at, so the list
    below does not move when it does. */
-.ex-skel-search { width: 100%; height: 38px; border-radius: var(--radius-md); }
+.ex-skel-search { width: 100%; height: 42px; border-radius: var(--radius-md); }
+.ex-skel-filter { width: 8rem; height: 32px; border-radius: var(--radius-md); }
+.ex-skel-filter-label > * { visibility: hidden; }
 
 /* Header shapes, so the hero does not jump either. */
 .ex-skel-type { width: 64px; height: 21px; }
-.ex-skel-name { width: 240px; max-width: 80%; height: 26px; margin-bottom: var(--space-3); }
-.ex-skel-sub { height: 12px; margin-bottom: 8px; }
+.ex-skel-name { width: 240px; max-width: 80%; height: calc(clamp(1.5rem, 3vw, 2rem) * 1.12); }
+.ex-skel-sub { height: 18px; }
 .ex-skel-sub--medium { width: 70%; }
 .ex-skel-sub--short { width: 40%; }
 
@@ -1880,7 +1841,6 @@
   font-size: var(--fs-sm);
 }
 
-/* ─── Overlay ─── */
 /* ─── Animations ─── */
 /* No vertical travel, on purpose.
    The hero used to rise 20px into place — right when content arrives out of
@@ -1888,7 +1848,9 @@
    for the whole wait. Sliding into an occupied position reads as the page
    jumping, and undoes the one thing a structural skeleton is for: that nothing
    moves when the words land. What is left is the crossfade, which is the only
-   honest description of what actually happens. */
+   honest description of what actually happens.
+   In the Mac app the words do rise, 8px, but under a skeleton that stays and
+   dissolves over them (desktop-explorer.css, "The page arriving"). */
 /* It starts at 0.35, not at 0, and that is the whole trick.
    The skeleton and the content are separate branches of the component, so React
    swaps them in a single frame — and an entrance beginning at zero meant that
@@ -1906,25 +1868,11 @@
   to { opacity: 1; }
 }
 
-/* The rows keep a little rise: each one replaces a shape of its own size, so
-   the movement is local and reads as settling rather than as the list
-   arriving. Halved all the same — 12px was tuned against an empty page. */
-/* Same reasoning for the rows, and the same starting opacity: each one takes
-   the place of a shape of its own size, so it resolves in place rather than
-   arriving. The 6px of rise is what is left of a 12px travel that was tuned
-   against an empty page. */
-@keyframes staggerFadeUp {
-  0% { opacity: 0.35; transform: translateY(6px); }
-  100% { opacity: 1; transform: translateY(0); }
-}
-
-/* `both`, not `forwards` over an `opacity: 0` — the paper rows' reasoning,
-   applied here too. With the base at zero, a card that was still waiting out
-   its share of the stagger was invisible, so the list blinked in from nothing
-   one card after another. */
-.ee-author-card.staggerFadeUp {
-  animation: staggerFadeUp var(--motion-base) var(--ease-out) both;
-  animation-delay: calc(min(var(--i, 0), 4) * 40ms);
+/* The route transition carries a revisited profile and its existing facts together. */
+.explorer-container[data-resumed] :is(.ehc-activity-bars span, .ehc-orcid-stamp svg,
+  .ehc-timeline, .ehc-stat-box, .ehc-stat-value,
+  .project-links-menu, .project-summary-box, .project-participants, .project-participants-trigger, .project-participants > *) {
+  animation: none;
 }
 
 /* ─── Filters ───
@@ -2053,7 +2001,7 @@
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);
   cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform 0.16s ease-out;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform 150ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2226,19 +2174,8 @@
   }
 }
 
-/* ─── Sentinel ─── */
-.ehc-sentinel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  padding: 40px 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-}
-
-/* The sentinel's place and voice, for a list that waits for "Keep looking".
+/* ─── "Keep looking" ───
+   The sentinel's place and voice, for a list that waits for "Keep looking".
    The status is always mounted and takes no room while it is empty. */
 .explorer-list-more-status {
   margin: 0;
@@ -2256,19 +2193,6 @@
   display: flex;
   justify-content: center;
   padding: 0 var(--space-5) 40px;
-}
-
-/* The feed's loader, a size down. */
-.ehc-sentinel .petri {
-  width: 4.5rem;
-  height: 4.4rem;
-  margin: 0;
-}
-
-/* She stands at the foot of the list from the start; only the flask moves,
-   and only while a page is loading. */
-.ehc-sentinel .petri .onboarding-petri-body {
-  animation: none;
 }
 
 .ehc-spinner {
@@ -2341,75 +2265,25 @@
   color: var(--text-tertiary);
 }
 
-/* ── What OpenAIRE fills in, arriving ──
-   The chips, the summary, the topics and the organisations all mount in the one
-   frame the project details land, onto a hero that is already on screen with
-   its name. Unanimated that is four blocks appearing at once at full opacity,
-   which is exactly what "all at once" feels like — the height settle grows the
-   box around them, but the content inside it was never ramping.
-
-   They rise from nothing rather than from the 0.35 `staggerFadeUp` starts at.
-   That starting point is right for a row replacing a shape of its own size;
-   these three land where there was nothing, and starting them half-visible is
-   the pop the comment on `settle` warns about. The summary box is the
-   exception below: it DOES have a reservation to resolve into.
-
-   `backwards`, not `both`. Only the delay needs covering — without a fill the
-   wait is spent at the base opacity, which is 1, so each block would flash at
-   full strength and then animate. A FORWARDS fill is what must not be here: a
-   filling animation keeps its last keyframe applied for good, and measured in
-   the page (2026-09-11) the computed transform then stays `matrix(1, 0, 0, 1,
-   0, 0)` — an identity matrix, NOT `none`, whatever the keyframe says. A
-   permanent transform makes `.project-participants` a containing block and a
-   stacking context for the framer `layout` grid inside it, whose projection
-   measures against its ancestors. With `backwards` the element returns to its
-   base style the moment the animation ends, and the base declares no transform
-   at all. Checked before writing this: none of the four carries a base
-   transform of its own, so animating `transform` here cannot stamp on one.
-
-   Staggered by 60ms down the page, on the height settle's own curve rather
-   than the hero's expo-out. Two reasons, both already written down here: the
-   settle deliberately left the expo-out because it spent too much of its
-   displacement in one frame and "the page has to land, not appear"; and the
-   page transition measured clean on expo-out and still felt like a cut. These
-   blocks animate INSIDE the settling box, so they move on its clock and its
-   curve. On the expo-out this was at 97% opacity by the halfway mark — the
-   measurement that says "abrupt" before anyone looks at it. */
-.project-participants {
-  animation: rise var(--motion-base) var(--ease-out) backwards;
-}
-
-.project-participants { animation-delay: 0.18s; }
-
-/* The rest of what the details fill in: the stat cells and the link menu beside
-   the name. They lead the cascade, because they sit above the four blocks.
-
-   Opacity only, and from 0.35 rather than from nothing. Both sit INSIDE the
-   header, which never went away — the cells replace two shimmering reserved
-   ones and the menu joins a line that is already there — so they sharpen into
-   place rather than arrive, and 8px of travel would read as the header row
-   itself moving. `settle` is the treatment this file already uses for a
-   stat value whose number lands late. */
+/* One details response resolves together; the hero owns the height change. */
+.project-participants,
+.project-participants-trigger,
 .explorer-container--project .ehc-stat-box,
-.project-links-menu {
+.project-links-menu,
+.project-summary-box,
+.ehc-timeline {
   animation: settle var(--motion-base) var(--ease-out) backwards;
 }
 
-/* Left to right across the row, tighter than the blocks below: these are small
-   and side by side, so the same 60ms would read as them queueing up. */
-.explorer-container--project .ehc-stat-box:nth-child(2) { animation-delay: 0.03s; }
-.explorer-container--project .ehc-stat-box:nth-child(3) { animation-delay: 0.06s; }
-.explorer-container--project .ehc-stat-box:nth-child(4) { animation-delay: 0.09s; }
-.explorer-container--project .ehc-stat-box:nth-child(n + 5) { animation-delay: 0.12s; }
+/* With no seeded name, the entire resolved hero already has one fade. */
+.explorer-container--project:not(.is-born-resolved) :is(.ehc-stat-box,
+  .project-links-menu, .project-summary-box, .project-participants, .project-participants-trigger, .ehc-timeline),
+.explorer-container--project .ehc-stat-box[aria-hidden] {
+  animation: none;
+}
 
 /* Expandable summary — the standfirst again, with the field rule. */
 .project-summary-box {
-  /* The one block with a skeleton underneath it, so it takes the rows'
-     treatment: resolving in place from 0.35 rather than arriving from nothing.
-     `backwards` holds it at that 0.35 through its delay, so the reserved box never
-     blinks empty between the shimmer leaving and the words landing. */
-  animation: staggerFadeUp var(--motion-base) var(--ease-out) backwards;
-  animation-delay: 0.06s;
   border-radius: var(--radius-sm);
   cursor: default;
 }
@@ -2434,6 +2308,7 @@
 .project-summary-toggle {
   display: flex;
   align-items: center;
+  min-height: 1.3em;
   gap: 4px;
   margin-top: 8px;
   padding: 0;
@@ -2636,7 +2511,7 @@
 @media (max-width: 768px) {
   .explorer-hero {
     padding: var(--space-4) var(--space-4) var(--space-5);
-    padding-top: max(var(--space-4), env(safe-area-inset-top));
+    padding-top: max(var(--space-4), var(--inset-top));
   }
 
   .explorer--app .explorer-hero {
@@ -2706,8 +2581,7 @@
     white-space: nowrap;
   }
 
-  .explorer-content,
-  .explorer-list {
+  .explorer-content {
     padding: var(--space-4);
   }
 }
@@ -2722,16 +2596,20 @@
   }
 }
 
-/* The project summary's reservation borrows `.ehc-wiki-skeleton`'s rows, and
-   those are sized in `em` against the paragraph they stand in for: the wiki
-   block sets 0.9375rem on `.ehc-wiki`, but the summary box sets its size on
-   the `p` inside it, not on the box. Set here, so 1.6em is the same 24px line
-   the live summary wraps at — three of them and the toggle, 96px in a box
-   padded 16/16/10, 122 to the pixel. */
+/* Reserve three 1rem/1.65 prose lines, then the live toggle's own line box. */
 .project-summary-box--reserved {
-  font-size: 0.9375rem;
-  line-height: 1.6;
+  font-size: 1rem;
+  line-height: 1.65;
   cursor: default;
+}
+
+.project-summary-box--reserved .ehc-wiki-skeleton {
+  grid-auto-rows: 1.65em;
+}
+
+.project-summary-box--reserved .project-summary-toggle .ex-skel {
+  width: 7em;
+  height: 1em;
 }
 
 /* Inside the LIVE hero (not the page skeleton, which already turns off
@@ -2758,9 +2636,7 @@
    at length about for a page. */
 .project-summary-toggle:active:not(:disabled),
 .project-show-more:active:not(:disabled),
-.ee-filter-chip:active:not(:disabled),
-.ee-filter-reset:active:not(:disabled),
-.ee-filter-apply:active:not(:disabled) {
+.ee-filter-chip:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -2768,16 +2644,15 @@
    given as a fresh shorthand: `transition` is a shorthand, so a later rule
    naming only `transform` would silently drop their colour fades. That trap is
    documented in `layout/theme-toggle.css`. Only the controls that declare no
-   transition at all get one of their own, below. */
+   transition at all get one of their own, below. `.ee-filter-reset` and
+   `.ee-filter-apply` are `<Button>`s and already inherit `buttonVariants`'s
+   native `scale` press and colour transitions. */
 .project-summary-toggle,
-.project-show-more,
-.ee-filter-reset,
-.ee-filter-apply {
-  transition: transform 0.16s ease-out;
+.project-show-more {
+  transition: transform 150ms var(--ease-out);
 }
 
-/* The rows: the same value their own hover uses (`:888`, `:1511`, `:1825`),
-   out from behind the pointer gate so a thumb gets it too. */
+/* Keep press feedback outside the hover query for touchscreens. */
 .explorer-grid > .list-row:not(.ex-skel-row):active,
 .ee-author-card:active,
 .project-participant-card:active:not(:disabled) {
@@ -2802,16 +2677,16 @@
   /* The error screen's entrance (`settle`) goes with the rest. */
   .explorer-error,
   .ehc-wiki-skeleton span::after,
+  .ehc-about[data-arriving],
   .project-summary-box,
   .project-summary-box p,
   .project-summary-toggle svg,
-  /* The four blocks the project details fill in: they land instantly instead
-     of rising. Nothing is lost — the height settle they arrive inside is
-     switched off under this query too. */
+  .ehc-timeline,
+  /* The details and their containing hero settle together, without motion. */
   .project-participants,
+  .project-participants-trigger,
   .explorer-container--project .ehc-stat-box,
   .project-links-menu,
-  .ee-author-card.staggerFadeUp,
   .ex-skel,
   .ex-skel::after,
   .ehc-stat-value.is-settled,
@@ -2832,17 +2707,9 @@
     animation: none;
   }
 
-  /* Reduced motion means less movement, not less feedback: these keep their
-     colour transitions and lose only the travel. */
-  .ee-author-card.staggerFadeUp {
-    animation: none;
-    opacity: 1;
-    transform: none;
-  }
-
-  /* The paper rows keep their fade out of the skeleton or the loader, all at
+  /* The rows and the author cards keep their fade out of the skeleton, all at
      once and without the rise. */
-  .explorer-grid > .list-row[data-arriving] {
+  :is(.explorer-grid > .list-row, .ee-authors-grid > .ee-author-card)[data-arriving] {
     animation: exRowDevelop var(--motion-base) linear backwards;
   }
 
@@ -2851,9 +2718,7 @@
      keeping feedback here. */
   .project-summary-toggle:active:not(:disabled),
   .project-show-more:active:not(:disabled),
-  .ee-filter-chip:active:not(:disabled),
-  .ee-filter-reset:active:not(:disabled),
-  .ee-filter-apply:active:not(:disabled) {
+  .ee-filter-chip:active:not(:disabled) {
     transform: none;
   }
 }

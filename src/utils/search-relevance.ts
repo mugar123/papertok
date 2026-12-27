@@ -1,11 +1,11 @@
 import type { Paper } from '../models/paper.ts';
-import type { EntityMetrics, OpenAlexAuthor, OpenAlexInstitution, OpenAlexTopic } from '../services/adapters/open-alex-types.ts';
+import type { EntityMetrics, OpenAlexAuthor, OpenAlexInstitution, OpenAlexJournal, OpenAlexTopic } from '../services/adapters/open-alex-types.ts';
 
 import { knownCitationCount } from '../models/paper.ts';
 
 // An unknown section scores 99 in getSearchSectionOrder, so a section missing
 // from here silently sinks to the bottom of every search forever.
-const DEFAULT_SECTION_ORDER = ['papers', 'topics', 'authors', 'institutions', 'projects'];
+const DEFAULT_SECTION_ORDER = ['papers', 'topics', 'authors', 'institutions', 'journals', 'projects'];
 
 /**
  * The words that make a piece of text an organisation.
@@ -385,8 +385,9 @@ export function buildSearchSectionValues({
   authors = [],
   institutions = [],
   topics = [],
+  journals = [],
   projects = [],
-}: { papers?: Partial<Paper>[]; authors?: Partial<OpenAlexAuthor>[]; institutions?: Partial<OpenAlexInstitution>[]; topics?: Partial<OpenAlexTopic>[]; projects?: Array<{ acronym?: string | null; title?: string }> } = {}) {
+}: { papers?: Partial<Paper>[]; authors?: Partial<OpenAlexAuthor>[]; institutions?: Partial<OpenAlexInstitution>[]; topics?: Partial<OpenAlexTopic>[]; journals?: Partial<OpenAlexJournal>[]; projects?: Array<{ acronym?: string | null; title?: string }> } = {}) {
   const clean = (values: unknown[]) => values.filter(Boolean);
   return {
     papers: clean(papers.map(paper => paper.title)),
@@ -395,8 +396,12 @@ export function buildSearchSectionValues({
       concept.label,
       concept.label,
     ])),
-    authors: clean(authors.flatMap(authorSearchValues)),
+    // An author found by name and institution answered the whole query, so
+    // that query is a value Authors votes with: "Luis lopez USAL" matches no
+    // display name, and would otherwise lead with the papers.
+    authors: clean(authors.flatMap(author => [...authorSearchValues(author), author.affiliationQuery])),
     institutions: clean(institutions.flatMap(institutionSearchValues)),
+    journals: clean(journals.map(journal => journal.display_name)),
     projects: clean(projects.flatMap(project => [project.acronym, project.title])),
   };
 }
@@ -434,10 +439,10 @@ export function resolvePreferredSearchSection({
   const projectQuery = intent === 'projects';
 
   const exactPriority = organisationQuery
-    ? ['institutions', 'topics', 'authors', 'projects', 'papers']
+    ? ['institutions', 'topics', 'authors', 'journals', 'projects', 'papers']
     : projectQuery
-      ? ['projects', 'topics', 'authors', 'institutions', 'papers']
-      : ['topics', 'authors', 'institutions', 'projects', 'papers'];
+      ? ['projects', 'topics', 'authors', 'institutions', 'journals', 'papers']
+      : ['topics', 'authors', 'institutions', 'journals', 'projects', 'papers'];
 
   const exactSection = exactPriority.find(section => (
     availableSections.has(section)

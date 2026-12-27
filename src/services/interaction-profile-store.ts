@@ -1,5 +1,6 @@
+import { isDesktop } from './desktop.ts';
 import type { QueryConstraint } from 'firebase/firestore';
-import type { InteractionProfile, StoredInteractionProfile, InteractionDocumentData } from '../utils/interaction-profile.ts';
+import type { InteractionProfile, StoredInteractionProfile, InteractionDocument, InteractionDocumentData } from '../utils/interaction-profile.ts';
 type ReadKind = 'aggregate' | 'interactions' | 'library' | 'driftCheck';
 interface ReadStats extends Record<ReadKind, number> { log: Array<{ kind: ReadKind; count: number; at: string }>; reset(): string; readonly interactionDataTotal: number; }
 
@@ -37,7 +38,7 @@ import { documentIsAuthoritative, queryIsAuthoritative } from '../utils/cache-au
 import { serializeInteractionProfile } from '../utils/interaction-profile.ts';
 import { mapWithConcurrency } from '../utils/map-with-concurrency.ts';
 import { FIRESTORE_IN_FILTER_MAX } from '../utils/firestore-limits.ts';
-import { planLibraryBatches } from '../utils/list-paper-metadata-plan.ts';
+import { orderLibraryBatchIndices, planLibraryBatches, restoreBatchOrder } from '../utils/list-paper-metadata-plan.ts';
 import { decodeInteractionDocId, encodeInteractionDocId } from '../utils/interaction-doc-id.ts';
 
 export const INTERACTION_PROFILE_COLLECTION = 'aggregates';
@@ -216,6 +217,12 @@ export function flushAllInteractionProfiles() {
   return Promise.all([...pendingFlushes.keys()].map(flushInteractionProfileNow));
 }
 
+export interface LibraryPreview {
+  paperId?: string;
+  paperIds?: readonly string[];
+  onBatch: (records: InteractionDocument[]) => void;
+}
+
 /**
  * Fetches the library records for a bounded list of paper ids.
  *
@@ -234,7 +241,7 @@ export function flushAllInteractionProfiles() {
  * `fromCache` is true if ANY batch was served locally: absence is only
  * trustworthy when every batch heard back from the server.
  */
-export async function fetchLibraryRecords(userId: string, paperIds: string[]) {
+export async function fetchLibraryRecords(userId: string, paperIds: string[], preview?: LibraryPreview) {
   if (!userId || !paperIds?.length) return { records: [], fromCache: false };
   // Ids are encoded into document names first (utils/interaction-doc-id.ts), so
   // a pre-2007 arXiv id is a batch member like any other; the plan still keeps
@@ -243,15 +250,25 @@ export async function fetchLibraryRecords(userId: string, paperIds: string[]) {
   const { batches } = planLibraryBatches(paperIds.map(encodeInteractionDocId), LIBRARY_BATCH_SIZE);
   if (batches.length === 0) return { records: [], fromCache: false };
 
-  const settled = await mapWithConcurrency(batches, LIBRARY_READ_CONCURRENCY, async (batch) => {
+  // Start batches containing the visible preview ids early so every visible
+  // row lands in the first wave. Restore original batch positions before
+  // assembling the library, since DOI aliases use the first match.
+  const wanted = [
+    ...(preview?.paperIds ?? []),
+    ...(preview?.paperId ? [preview.paperId] : []),
+  ].map(encodeInteractionDocId).filter(Boolean);
+  const order = orderLibraryBatchIndices(batches, wanted);
+  const orderedSettled = await mapWithConcurrency(order, LIBRARY_READ_CONCURRENCY, async (batchIndex) => {
+    const batch = batches[batchIndex];
     const snapshot = await getDocs(
       query(interactionsRef(userId), where(documentId(), 'in', batch)),
     );
-    return {
-      fromCache: snapshot.metadata.fromCache,
-      records: snapshot.docs.map(item => ({ id: decodeInteractionDocId(item.id), data: item.data() })),
-    };
+    const fromCache = snapshot.metadata.fromCache || (isDesktop() && snapshot.metadata.hasPendingWrites);
+    const records = snapshot.docs.map(item => ({ id: decodeInteractionDocId(item.id), data: item.data() }));
+    if (!fromCache && batches.length > 1) preview?.onBatch(records);
+    return { fromCache, records };
   });
+  const settled = restoreBatchOrder(order, orderedSettled);
   // A bounded pool cannot abandon its in-flight workers the way Promise.all
   // does, so failures arrive settled. The caller's contract is unchanged: one
   // failed batch means the answer is not trustworthy, and it must reject rather

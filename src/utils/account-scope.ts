@@ -54,10 +54,6 @@ export const INITIAL_ACCOUNT_SCOPE = Object.freeze({ account: null, generation: 
  *
  * Returns `previous` BY IDENTITY when nothing changed, so a caller can compare
  * with `!==` and only adjust state when it must.
- *
- * @param {{account: string|null, generation: number}} previous
- * @param {{uid?: string|null, authLoading?: boolean}} auth
- * @returns {{account: string|null, generation: number}}
  */
 export function nextAccountScope(previous: { account: string|null; generation: number; }, { uid, authLoading }: { uid?: string|null; authLoading?: boolean; } = {}): { account: string|null; generation: number; } {
   const scope = previous || INITIAL_ACCOUNT_SCOPE;
@@ -79,9 +75,6 @@ export function nextAccountScope(previous: { account: string|null; generation: n
  * The key itself. The account is deliberately NOT in it: including it would put
  * the adoption back in the key and undo the fix. The generation already changes
  * on every real account change, which is the only thing the key must react to.
- *
- * @param {{generation: number}} scope
- * @returns {string}
  */
 export function accountScopeKey(scope: { generation: number; }): string {
   return `account-${(scope || INITIAL_ACCOUNT_SCOPE).generation}`;

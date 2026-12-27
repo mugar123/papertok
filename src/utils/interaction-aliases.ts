@@ -30,6 +30,21 @@ export function normalizedProviderId(raw: unknown) {
   return value;
 }
 
+export type InteractionIdFor = (paper: Partial<Paper>, purpose?: 'saved' | 'saveIdentity') => string | undefined;
+
+export function preferredSaveId(paper: Partial<Paper> | undefined, interactionId = paper?.id) {
+  const doi = canonicalDoiOf(paper) ?? canonicalDoiOf(interactionId);
+  if (doi) return `doi:${doi}`;
+  const arxiv = canonicalArxivIdOf(paper) ?? canonicalArxivIdOf(interactionId);
+  return arxiv ? `arxiv:${arxiv}` : normalizedProviderId(interactionId);
+}
+
+/** Match a DOI or arXiv card to the same queue as a provider card missing those fields. */
+export function saveIdentity(paper: Partial<Paper>, interactionIdFor: InteractionIdFor) {
+  const id = preferredSaveId(paper);
+  return normalizedProviderId(interactionIdFor({ id }, 'saveIdentity') ?? id);
+}
+
 /**
  * Every identity a paper object answers to: its own id in normalized form,
  * `doi:` + its DOI, `arxiv:` + its arXiv id. An id that is itself a DOI or
@@ -45,6 +60,22 @@ export function paperIdentities(paper: Partial<Paper> | null | undefined) {
   const arxivId = canonicalArxivIdOf(paper) || canonicalArxivIdOf({ arxivId: paper.id });
   if (arxivId) identities.add(`arxiv:${arxivId}`);
   return [...identities];
+}
+
+/** Firestore matches the exact spelling written by the card or its provider. */
+export function storedIdentityKeys(identities: string[]) {
+  const keys = new Set(identities);
+  for (const key of identities) {
+    if (key.startsWith('doi:') || key.startsWith('arxiv:')) {
+      keys.add(key.slice(key.indexOf(':') + 1));
+    } else if (/^openalex:W\d+$/.test(key)) {
+      const work = key.slice('openalex:'.length);
+      keys.add(work);
+      keys.add(`https://openalex.org/${work}`);
+      keys.add(`http://openalex.org/${work}`);
+    }
+  }
+  return [...keys];
 }
 
 /**
@@ -91,12 +122,14 @@ export function resolveInteractionId(paper: Partial<Paper> | null | undefined, i
 export function interactionMarksOf(
   paper: Partial<Paper>,
   marks: { liked: Set<string>; saved: Set<string>; read: Set<string> },
-  interactionIdFor: (paper: Partial<Paper>) => string | undefined,
+  interactionIdFor: InteractionIdFor,
 ) {
   const id = interactionIdFor(paper);
+  const savedId = interactionIdFor(paper, 'saved');
   return {
+    saveIdentity: saveIdentity(paper, interactionIdFor),
     isLiked: Boolean(id && marks.liked.has(id)),
-    isSaved: Boolean(id && marks.saved.has(id)),
+    isSaved: Boolean(savedId && marks.saved.has(savedId)),
     isRead: Boolean(id && marks.read.has(id)),
   };
 }

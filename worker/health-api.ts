@@ -39,7 +39,7 @@ export function getConfigurationHealth(env: WorkerEnv) {
     publishingConfigured,
     features: {
       ai: aiConfigured,
-      orcid: Boolean(configuredOrcidHost(env)),
+      orcid: quotaConfigured && Boolean(configuredOrcidHost(env)),
       zotero: isZoteroConfigured(env),
       scopus: scopusConfigured,
       email: emailConfigured && emailLedgerConfigured && emailSubscriptionsConfigured,
@@ -58,9 +58,6 @@ export function getConfigurationHealth(env: WorkerEnv) {
   };
 }
 
-const EMAIL_HEALTH_CACHE_SECONDS = 5 * 60;
-const SCOPUS_HEALTH_CACHE_SECONDS = 10 * 60;
-const OPENALEX_HEALTH_CACHE_SECONDS = 10 * 60;
 const OPENALEX_BUDGET_CACHE_SECONDS = 60;
 const OPENALEX_BUDGET_UNAVAILABLE_CACHE_SECONDS = 10;
 
@@ -70,10 +67,12 @@ const OPENALEX_BUDGET_UNAVAILABLE_CACHE_SECONDS = 10;
 // request that arrives while a probe runs would probe too. A few per window
 // let the locations real traffic comes from refresh their entry.
 const HEALTH_PROBES = {
-  email: { windowSeconds: EMAIL_HEALTH_CACHE_SECONDS, limit: 6 },
-  openalex: { windowSeconds: OPENALEX_HEALTH_CACHE_SECONDS, limit: 6 },
-  scopus: { windowSeconds: SCOPUS_HEALTH_CACHE_SECONDS, limit: 1 },
+  email: { windowSeconds: 5 * 60, limit: 6 },
+  openalex: { windowSeconds: 10 * 60, limit: 6, check: checkOpenAlexHealth },
+  // One Scopus probe can spend three calls, one per view.
+  scopus: { windowSeconds: 10 * 60, limit: 1, check: checkScopusHealth },
 };
+type HealthProbe = keyof typeof HEALTH_PROBES;
 
 // Null admits the probe. Otherwise the answer is sent without asking the
 // provider and is never cached, so the next probe admitted in this location
@@ -81,7 +80,7 @@ const HEALTH_PROBES = {
 // a 503: these keys are paid or rate-limited and do not run unledgered. A
 // spent window is a 429, like the other ledger refusals, because index.ts
 // reports every 5xx to PostHog as an error and a burst would file one each.
-async function refuseHealthProbe(probe: keyof typeof HEALTH_PROBES, origin: string, env: WorkerEnv) {
+async function refuseHealthProbe(probe: HealthProbe, origin: string, env: WorkerEnv) {
   const { windowSeconds, limit } = HEALTH_PROBES[probe];
   const now = Date.now();
   const window = Math.floor(now / (windowSeconds * 1000));
@@ -106,43 +105,30 @@ async function refuseHealthProbe(probe: keyof typeof HEALTH_PROBES, origin: stri
   });
 }
 
-export async function handleEmailHealth(request: Request, env: WorkerEnv) {
-  const origin = request.headers.get('origin') || '';
-  // Keep provider probes off the hot path and share the result at the edge.
-  const cacheKey = canonicalCacheKey(request);
-  const cached = await caches.default.match(cacheKey);
-  if (cached) return serveCached(cached, origin, env);
-  const refused = await refuseHealthProbe('email', origin, env);
-  if (refused) return refused;
-  const [health, schedule] = await Promise.all([
-    checkEmailProviderHealth(env),
-    getEmailScheduleHealth(env),
-  ]);
-  const ledger = getEmailDeliveryLedgerHealth(env);
-  const operational = health.available && schedule.fresh && ledger.ok;
-  const response = json({ ...health, schedule, ledger }, operational ? 200 : 503, {
-    ...corsHeaders(origin, env),
-    'cache-control': `public, max-age=60, s-maxage=${EMAIL_HEALTH_CACHE_SECONDS}`,
-  });
-  try {
-    await caches.default.put(cacheKey, response.clone());
-  } catch {
-    // An uncacheable health response is still a valid answer.
+async function checkHealth(probe: HealthProbe, env: WorkerEnv) {
+  if (probe === 'email') {
+    const [health, schedule] = await Promise.all([
+      checkEmailProviderHealth(env),
+      getEmailScheduleHealth(env),
+    ]);
+    const ledger = getEmailDeliveryLedgerHealth(env);
+    return { data: { ...health, schedule, ledger }, operational: health.available && schedule.fresh && ledger.ok };
   }
-  return response;
+  const data = await HEALTH_PROBES[probe].check(env);
+  return { data, operational: data.available };
 }
 
-export async function handleOpenAlexHealth(request: Request, env: WorkerEnv) {
+export async function handleProviderHealth(request: Request, env: WorkerEnv, probe: HealthProbe) {
   const origin = request.headers.get('origin') || '';
   const cacheKey = canonicalCacheKey(request);
   const cached = await caches.default.match(cacheKey);
   if (cached) return serveCached(cached, origin, env);
-  const refused = await refuseHealthProbe('openalex', origin, env);
+  const refused = await refuseHealthProbe(probe, origin, env);
   if (refused) return refused;
-  const health = await checkOpenAlexHealth(env);
-  const response = json(health, health.available ? 200 : 503, {
+  const { data, operational } = await checkHealth(probe, env);
+  const response = json(data, operational ? 200 : 503, {
     ...corsHeaders(origin, env),
-    'cache-control': `public, max-age=60, s-maxage=${OPENALEX_HEALTH_CACHE_SECONDS}`,
+    'cache-control': `public, max-age=60, s-maxage=${HEALTH_PROBES[probe].windowSeconds}`,
   });
   try {
     await caches.default.put(cacheKey, response.clone());
@@ -176,29 +162,6 @@ export async function handleOpenAlexBudget(request: Request, env: WorkerEnv) {
     await caches.default.put(cacheKey, response.clone());
   } catch {
     // An uncacheable report is still a valid answer.
-  }
-  return response;
-}
-
-export async function handleScopusHealth(request: Request, env: WorkerEnv) {
-  const origin = request.headers.get('origin') || '';
-  // The probe costs up to three Scopus calls, one per view it tries. The edge
-  // cache spares repeat requests in one location; the probe ceiling is what
-  // bounds concurrent misses and the other locations.
-  const cacheKey = canonicalCacheKey(request);
-  const cached = await caches.default.match(cacheKey);
-  if (cached) return serveCached(cached, origin, env);
-  const refused = await refuseHealthProbe('scopus', origin, env);
-  if (refused) return refused;
-  const health = await checkScopusHealth(env);
-  const response = json(health, health.available ? 200 : 503, {
-    ...corsHeaders(origin, env),
-    'cache-control': `public, max-age=60, s-maxage=${SCOPUS_HEALTH_CACHE_SECONDS}`,
-  });
-  try {
-    await caches.default.put(cacheKey, response.clone());
-  } catch {
-    // An uncacheable health response is still a valid answer.
   }
   return response;
 }

@@ -4,6 +4,7 @@ import type { FollowInput } from './following.ts';
 import { hasUsableAIAbstract } from './ai-explanation-access.ts';
 import { areaKeyForCategory, areaKeyForPaper, leavesForOpenAlexTopic } from './area-accent.ts';
 import { getAllLeafCategories, getKnownCategoryLabel } from '../data/category-taxonomy.ts';
+import { matchesJournalFollow } from './follow-reasons.ts';
 import { isDormantCategory, selectedAreaSubareas } from './interest-memory.ts';
 import { usableOpenAlexConcepts } from './open-alex-concepts.ts';
 
@@ -48,6 +49,7 @@ export const DEFAULT_RECOMMENDATION_WEIGHTS = Object.freeze({
   followedTopic: 35,
   followedInstitution: 30,
   followedProject: 45,
+  followedJournal: 35,
   maxFollowBoost: 70,
   maxAffinity: 100,
   maxRecency: 5,
@@ -227,21 +229,22 @@ export function getFollowedEntitySignals(paper: Partial<Paper>, followedEntities
   const topicCandidates = paperTopicSignals(paper);
   const authors = paper.authors || [];
   const institutions = paper.institutions || paper.openAlex?.institutions || [];
-  const projects = [
-    ...(paper.projectIds || []),
-    ...(paper._followedEntityMatches || []),
-  ];
+  // A journal can share its title with a topic or project.
+  const otherMatches = paper._followedEntityMatches?.filter(match => typeof match !== 'object' || match?.type !== 'journal') ?? [];
+  const projects = [...(paper.projectIds || []), ...otherMatches];
   const matches = { author: false, topic: false, institution: false, project: false };
+  let journal = false;
 
   followedEntities.forEach((follow) => {
     if (follow.type === 'author') matches.author ||= authors.some(matchesSignal(follow));
     if (follow.type === 'topic') {
       matches.topic ||= followedTopicAliases(follow)
         .some(topicAlias => topicCandidates.some(matchesSignal(topicAlias)))
-        || (paper._followedEntityMatches || []).some(matchesSignal(follow));
+        || otherMatches.some(matchesSignal(follow));
     }
     if (follow.type === 'institution') matches.institution ||= institutions.some(matchesSignal(follow));
     if (follow.type === 'project') matches.project ||= projects.some(matchesSignal(follow));
+    if (follow.type === 'journal') journal ||= matchesJournalFollow(follow.canonicalId || follow.id, paper.venueId, paper._followedEntityMatches);
   });
 
   const raw = {
@@ -249,9 +252,10 @@ export function getFollowedEntitySignals(paper: Partial<Paper>, followedEntities
     topic: matches.topic ? weights.followedTopic : 0,
     institution: matches.institution ? weights.followedInstitution : 0,
     project: matches.project ? weights.followedProject : 0,
+    journal: journal ? weights.followedJournal : 0,
   };
   return {
-    matches,
+    matches: journal ? { ...matches, journal } : matches,
     raw,
     total: Math.min(weights.maxFollowBoost, Object.values(raw).reduce((sum, value) => sum + value, 0)),
   };

@@ -1,14 +1,19 @@
 import type { KeyboardEvent, MouseEvent, PointerEvent, ReactElement } from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, PencilSimple, Trash } from '@phosphor-icons/react';
+import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../ui/context-menu.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
 import { actionStart, toastError } from '../ui/toast.ts';
 import { createLongPress } from '../feed/long-press.ts';
+import { usePrefetchCustomFeed } from './use-custom-feed-papers.ts';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
-import { feedMovedAnnouncement, feedTabMoves, tabAfterDelete, type holdOutcome } from '../../utils/feed-tab-menu.ts';
+import { desktopPlatform, isDesktop } from '../../services/desktop.ts';
+import { clickOpensFeedTabMenu, feedMovedAnnouncement, feedTabMoves, tabAfterDelete, type holdOutcome } from '../../utils/feed-tab-menu.ts';
 import { allFeedTabs, customFeedIdFromPath } from '../../utils/feed-tabs.ts';
 // The phone's drawer rows are the rail menus' (52px, share-panel.css).
 import '../feed/share-panel.css';
@@ -36,7 +41,8 @@ const COPY = {
  *
  * - A right click opens the menu under the tab, and so do the keyboard's menu
  *   key and Shift+F10 on the focused tab. Those are handled here rather than
- *   left to the browser, which sends nothing for them on a Mac.
+ *   left to the browser, which sends nothing for them on a Mac. The desktop
+ *   app also opens the menu on a double click, and on macOS on a Control-click.
  * - On a phone (`useIsPhone`) a finger held on the tab for half a second
  *   opens the commands as a drawer of 52px rows. Wider touch screens hold the
  *   tab through the context menu's own long press.
@@ -64,7 +70,15 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
 }) {
   const { feeds, moveFeed, openFeedEditor, confirmDeleteFeed } = useCustomFeeds();
   const { pathname } = useLocation();
-  const isPhone = useIsPhone();
+  const desktop = isDesktop();
+  const prefetch = usePrefetchCustomFeed();
+  const prepare = () => {
+    if (!desktop || customFeedIdFromPath(pathname) === feedId) return;
+    const feed = feeds.find(candidate => candidate.id === feedId);
+    if (feed) void prefetch(feed);
+  };
+  const phoneWidth = useIsPhone();
+  const isPhone = phoneWidth && !desktop;
   const moves = feedTabMoves(feeds, feedId);
   const linkRef = useRef<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -191,7 +205,16 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
           // Typed for the <div> it would draw; it draws the tab's <a>.
           ref={(node) => { linkRef.current = node; }}
           render={link}
+          onPointerEnter={prepare}
+          onFocus={prepare}
           onKeyDown={openFromKeyboard}
+          onClickCapture={(event: MouseEvent) => {
+            if (!clickOpensFeedTabMenu(event, desktopPlatform())) return;
+            // The link handles the first click. Its second click would refresh the feed.
+            event.preventDefault();
+            event.stopPropagation();
+            setMenuOpen(true);
+          }}
           {...(isPhone ? {
             onPointerDown: pressForHold,
             onPointerMove: (event: PointerEvent) => holdRef.current?.onPointerMove(event),
@@ -201,19 +224,20 @@ export default function FeedTabMenu({ feedId, name, link, onHold, onAnnounce }: 
           } : {})}
         />
         <ContextMenuContent anchor={linkRef} side="bottom" sideOffset={4} aria-label={name} finalFocus={returnFocus}>
-          <ContextMenuItem onClick={() => { chosen.current = 'edit'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+E" onClick={() => { chosen.current = 'edit'; }}>
             <PencilSimple size={16} aria-hidden="true" />
             {COPY.edit}
           </ContextMenuItem>
-          <ContextMenuItem disabled={!moves.left} onClick={() => { chosen.current = 'left'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+ArrowLeft" disabled={!moves.left} onClick={() => { chosen.current = 'left'; }}>
             <ArrowLeft size={16} aria-hidden="true" />
             {COPY.left}
           </ContextMenuItem>
-          <ContextMenuItem disabled={!moves.right} onClick={() => { chosen.current = 'right'; }}>
+          <ContextMenuItem aria-keyshortcuts="Meta+ArrowRight" disabled={!moves.right} onClick={() => { chosen.current = 'right'; }}>
             <ArrowRight size={16} aria-hidden="true" />
             {COPY.right}
           </ContextMenuItem>
-          <ContextMenuItem className="feed-tab-menu-danger" onClick={() => { chosen.current = 'delete'; }}>
+          {desktop && <hr role="separator" />}
+          <ContextMenuItem aria-keyshortcuts="Meta+Backspace" className="feed-tab-menu-danger" onClick={() => { chosen.current = 'delete'; }}>
             <Trash size={16} aria-hidden="true" />
             {COPY.delete}
           </ContextMenuItem>

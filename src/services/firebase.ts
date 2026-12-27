@@ -21,6 +21,7 @@ import {
 import { connectFirestoreEmulator, disableNetwork, enableNetwork, getFirestore } from 'firebase/firestore';
 import { isOffline, registerStallRecovery } from '../utils/bounded-read.ts';
 import { createStreamRecovery } from '../utils/stream-recovery.ts';
+import { desktopProviderResolver } from './desktop-provider.ts';
 import { deferPopupRedirectResolver, preparePopupRedirectResolver } from './popup-redirect-resolver.ts';
 
 const firebaseConfig = {
@@ -46,7 +47,7 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 // Firebase's popup resolver, without its start-up load (popup-redirect-resolver.ts).
-export const popupRedirectResolver = deferPopupRedirectResolver(browserPopupRedirectResolver);
+export const popupRedirectResolver = desktopProviderResolver ? undefined : deferPopupRedirectResolver(browserPopupRedirectResolver);
 // What `getAuth` sets up, with a popup resolver that loads its scripts after
 // Auth reports the session instead of before (popup-redirect-resolver.ts).
 // Popup and redirect calls pass no resolver, so they use this one. Passing
@@ -122,7 +123,9 @@ if ((import.meta as ImportMeta & { env?: { MODE?: string } }).env?.MODE === 'emu
 // measured). This is the app's only way to rebuild it: a `patientRead` whose
 // attempt is still unanswered at DEFAULT_STALL_MS asks for it, the hostages
 // flush as the "not now" it already waits out, and the retry meets the new
-// stream. Registered once, here, so no screen has to know about streams.
+// stream. The Mac app's highlights watcher asks too (`recoverStalledStream`),
+// once, when its listener first misses its deadline. Registered once, here, so no screen
+// has to know about streams.
 registerStallRecovery(createStreamRecovery({
   disable: () => disableNetwork(db),
   enable: () => enableNetwork(db),

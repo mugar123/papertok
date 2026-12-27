@@ -17,10 +17,10 @@ const Tooltip = TooltipPrimitive.Root;
 const TooltipTrigger = TooltipPrimitive.Trigger;
 
 /** Same frame as the popover (ui/popover.jsx), a size down, growing from the trigger. */
-function TooltipContent({ className, align = 'center', ...props }: StyledProps<typeof TooltipPrimitive.Popup> & { align?: 'start' | 'center' | 'end' }) {
+function TooltipContent({ className, side = 'top', align = 'center', ...props }: StyledProps<typeof TooltipPrimitive.Popup> & Pick<ComponentProps<typeof TooltipPrimitive.Positioner>, 'side' | 'align'>) {
   return (
     <TooltipPrimitive.Portal>
-      <TooltipPrimitive.Positioner side="top" align={align} sideOffset={6} className="isolate z-[12060]">
+      <TooltipPrimitive.Positioner side={side} align={align} sideOffset={6} className="isolate z-[12060]">
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
           className={cn(

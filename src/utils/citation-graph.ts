@@ -44,10 +44,6 @@ export function normalizeCitationRows(rows: CitationRow[] | null | undefined, re
   });
 }
 
-/**
- * @param {Array<import('../models/paper.ts').Paper | null>} papers
- * @returns {import('../models/paper.ts').Paper[]}
- */
 export function deduplicateCitationGraphPapers(papers: Array<import('../models/paper.ts').Paper|null>, limit = 8): import('../models/paper.ts').Paper[] {
   const seen = new Set<string>();
   return (Array.isArray(papers) ? papers : []).filter(paper => {

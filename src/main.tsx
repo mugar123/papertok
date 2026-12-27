@@ -1,3 +1,5 @@
+import { desktopPlatform, desktopZoomFactor, isDesktop } from './services/desktop.ts'
+import { handleDesktopLinkClick } from './services/desktop-links.ts'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { MotionConfig } from 'framer-motion'
@@ -119,25 +121,28 @@ applyReloadPolicy()
 // its own tag on an entry it never pushed (use-overlay-history.ts).
 clearStaleOverlayMarker({ history: window.history, location: window.location })
 
-registerSW({
-  onRegisteredSW(_url, registration) {
-    watchServiceWorkerUpdates(registration)
-  },
-  // Replaces the plugin's own reload on `activated`. The activation watch
-  // below decides instead.
-  onNeedReload() {},
-})
-// Read here, in the entry module: this is the entry chunk's URL, which names
-// the build. In any other module it could name a shared chunk.
-const entryUrl = import.meta.url
-try {
-  watchWorkerActivations(navigator.serviceWorker, () => {
-    void noteDeployActivated(entryUrl)
+// Electron loads versioned assets from the signed app bundle.
+if (!isDesktop()) {
+  registerSW({
+    onRegisteredSW(_url, registration) {
+      watchServiceWorkerUpdates(registration)
+    },
+    // Replaces the plugin's own reload on `activated`. The activation watch
+    // below decides instead.
+    onNeedReload() {},
   })
-} catch {
-  // A browser that blocks service workers may throw when
-  // `navigator.serviceWorker` is read. That must not stop the boot, and there
-  // is no deploy to watch.
+  // Read here, in the entry module: this is the entry chunk's URL, which names
+  // the build. In any other module it could name a shared chunk.
+  const entryUrl = import.meta.url
+  try {
+    watchWorkerActivations(navigator.serviceWorker, () => {
+      void noteDeployActivated(entryUrl)
+    })
+  } catch {
+    // A browser that blocks service workers may throw when
+    // `navigator.serviceWorker` is read. That must not stop the boot, and there
+    // is no deploy to watch.
+  }
 }
 
 // The phone-side record of the tab bar's taps (diagnostics/tap-diagnostics.ts):
@@ -155,6 +160,20 @@ try {
   }
 } catch {
   // No session storage: no diagnostics either.
+}
+
+if (isDesktop()) {
+  document.documentElement.dataset.platform = desktopPlatform() ?? 'macos'
+  // Capture before Base UI handles the event, including menus rendered in portals.
+  window.addEventListener('keydown', () => document.documentElement.setAttribute('data-keyboard', ''), true)
+  window.addEventListener('pointerdown', () => document.documentElement.removeAttribute('data-keyboard'), true)
+  // The traffic lights keep their native size when the page zooms out.
+  const sizeWindowControls = () => {
+    document.documentElement.style.setProperty('--window-control-scale', String(Math.max(1, 1 / desktopZoomFactor())))
+  }
+  sizeWindowControls()
+  window.addEventListener('resize', sizeWindowControls)
+  document.addEventListener('click', handleDesktopLinkClick)
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

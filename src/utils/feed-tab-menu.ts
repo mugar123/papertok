@@ -1,4 +1,5 @@
 import { feedPositionSentence, type CustomFeed } from './custom-feeds.ts';
+import type { DesktopPlatform } from '../types/desktop.d.ts';
 
 type NamedFeed = Pick<CustomFeed, 'id' | 'name'>;
 
@@ -51,6 +52,20 @@ export function tabAfterDelete(tabKeys: readonly string[], deletedKey: string): 
 export function holdOutcome(pressedTab: string | null, tab: string, lineStill: () => boolean): 'none' | 'held' | 'refused' {
   if (pressedTab !== tab) return 'none';
   return lineStill() ? 'held' : 'refused';
+}
+
+/**
+ * Whether a click on a feed's tab opens its menu instead of following the
+ * link. In the desktop app a plain double click does. Control-click does only
+ * on macOS, where it is the system's secondary click; elsewhere it stays with
+ * the link. `platform` is null in a browser, where no click opens the menu.
+ */
+export function clickOpensFeedTabMenu(
+  click: Pick<MouseEvent, 'button' | 'detail' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+  platform: DesktopPlatform | null,
+): boolean {
+  if (!platform || click.button !== 0 || click.altKey || click.metaKey || click.shiftKey) return false;
+  return click.ctrlKey ? platform === 'macos' : click.detail === 2;
 }
 
 /**

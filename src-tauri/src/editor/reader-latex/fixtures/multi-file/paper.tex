@@ -1,0 +1,19 @@
+% Synthetic fixture: an article split across folders. Its content is invented.
+\documentclass{article}
+\usepackage{graphicx,import}
+\input{setup/macros}
+\graphicspath{{img/}{images/}}
+\begin{document}
+\title{Split \project}
+\maketitle
+\include{sections/intro}
+\input sections/method.tex
+\subimport{sections/deep/}{results}
+\input{sections/missing}
+\input{../../secret}
+\input{/etc/passwd}
+\input{linked}
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+This text follows the end of the document.

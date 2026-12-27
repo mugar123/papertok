@@ -1,6 +1,6 @@
 import type { Paper, PaperAuthor } from '../models/paper.ts';
 type AuthorInput = string | (Partial<PaperAuthor> & { openAlexId?: string }) | null | undefined;
-export interface PaperReference { type: string; value: string; }
+export interface PaperReference { type: 'openalex' | 'doi' | 'pmid' | 'arxiv'; value: string; }
 
 import { getPublicEntityPath } from './public-navigation.ts';
 import { UNNAMED_SOURCE } from './open-alex-work.ts';
@@ -33,6 +33,7 @@ export function authorDisplayName(author: AuthorInput) {
 
 const ORCID = /(\d{4}-\d{4}-\d{4}-\d{3}[\dX])$/i;
 const ARXIV_ID = /^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(?:v\d+)?$/i;
+const OPENALEX_WORK = /^(?:openalex:|https:\/\/openalex\.org\/)?(W\d+)$/i;
 
 export function authorOrcid(author: AuthorInput) {
   const raw = typeof author === 'string' ? '' : String(author?.orcid || '').trim();
@@ -41,11 +42,13 @@ export function authorOrcid(author: AuthorInput) {
 
 /**
  * The paper an author was clicked from, as the explorer can look it up on
- * OpenAlex to find which author entity wrote it: a DOI first, then a PubMed id,
- * then an arXiv id. Takes the paper, or (for older callers) its id.
+ * OpenAlex to find which author entity wrote it: its OpenAlex id, then a DOI,
+ * PubMed id or arXiv id. Takes the paper, or (for older callers) its id.
  */
 export function paperReferenceFor(paperOrId: Partial<Paper> | string | null | undefined): PaperReference | null {
   if (paperOrId && typeof paperOrId === 'object') {
+    const openAlexId = String(paperOrId.openAlexId || paperOrId.id || '').trim().match(OPENALEX_WORK)?.[1];
+    if (openAlexId) return { type: 'openalex', value: openAlexId.toUpperCase() };
     const doi = String(paperOrId.doi || '').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '');
     if (/^10\.\d{4,9}\/\S+$/.test(doi)) return { type: 'doi', value: doi.toLowerCase() };
     const pmid = String(paperOrId.pmid || '').trim();
@@ -55,6 +58,8 @@ export function paperReferenceFor(paperOrId: Partial<Paper> | string | null | un
     return paperReferenceFor(paperOrId.id);
   }
   const raw = String(paperOrId || '').trim();
+  const openAlexId = raw.match(OPENALEX_WORK)?.[1];
+  if (openAlexId) return { type: 'openalex', value: openAlexId.toUpperCase() };
   const prefixed = raw.match(/^(doi|pmid|arxiv):(.+)$/i);
   if (prefixed) {
     const type = prefixed[1].toLowerCase();
@@ -67,7 +72,7 @@ export function paperReferenceFor(paperOrId: Partial<Paper> | string | null | un
 }
 
 // arXiv keeps the `?arxivId=` the explorer has always read (and old links
-// carry); a DOI or a PubMed id rides as `?paper=doi:…` / `?paper=pmid:…`.
+// carry); other identifiers ride as `?paper=openalex:…`, `doi:…` or `pmid:…`.
 function paperQuery(reference: PaperReference | null) {
   if (!reference) return '';
   return reference.type === 'arxiv'
@@ -110,15 +115,19 @@ export function authorExplorerPath(author: AuthorInput, paper: Partial<Paper> | 
   // may not have linked to any entity yet, so the paper travels with it: it
   // is what still finds them there (review of 2026-09-25).
   const reference = openAlexId ? null : paperReferenceFor(paper);
+  const arxivReference = reference?.type === 'openalex'
+    ? paperReferenceFor(typeof paper === 'object' && paper ? paper.arxivId || paper.id : paper)
+    : null;
+  const query = paperQuery(reference) + (arxivReference?.type === 'arxiv' ? `&${paperQuery(arxivReference)}` : '');
   if (publicMode) {
     const path = getPublicEntityPath('author', identity || name, { includeName: Boolean(identity), name }) || '';
-    return path ? withQuery(path, paperQuery(reference)) : '';
+    return path ? withQuery(path, query) : '';
   }
   if (identity) {
-    return withQuery(`/explorer/author/${identity}${name ? `?name=${encodeURIComponent(name)}` : ''}`, paperQuery(reference));
+    return withQuery(`/explorer/author/${identity}${name ? `?name=${encodeURIComponent(name)}` : ''}`, query);
   }
   if (!name) return '';
-  return withQuery(`/explorer/author/${encodeURIComponent(name)}`, paperQuery(reference));
+  return withQuery(`/explorer/author/${encodeURIComponent(name)}`, query);
 }
 
 /**

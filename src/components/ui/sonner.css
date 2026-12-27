@@ -1,0 +1,301 @@
+/* In the collapsed stack only the front notice can take focus. An exiting
+   action must leave the tab order as soon as its result is dismissed. */
+:root .toaster [data-sonner-toast]:is([data-removed='true'], [data-expanded='false'][data-front='false']) {
+  interactivity: inert;
+}
+
+@supports not (interactivity: inert) {
+  :root .toaster [data-sonner-toast]:is([data-removed='true'], [data-expanded='false'][data-front='false']) {
+    visibility: hidden;
+  }
+}
+
+/* On the web, Alt+T and hover expose every live result. Each notice occupies one shared
+   grid cell, reserving its measured offset for scroll height. Sonner still
+   draws the movement with its own transform. */
+:root:not([data-platform]) .toaster:has(> [data-expanded='true']) {
+  display: grid;
+  grid-template-columns: 100%;
+  align-items: start;
+  --notice-room: calc(100dvh - var(--nav-total));
+  max-height: calc(var(--notice-room) - var(--space-4));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+:root:not([data-platform]) .toaster [data-sonner-toast][data-expanded='true']:not([data-removed='true']) {
+  position: relative;
+  grid-area: 1 / 1;
+  top: calc(-1 * var(--offset, 0px));
+  margin-top: var(--offset, 0px);
+  width: 100%;
+  pointer-events: auto;
+  outline-offset: -3px;
+  touch-action: pan-y;
+}
+
+:root .toaster [data-sonner-toast][data-expanded='true'][data-mounted='true'][data-visible='false']:not([data-removed='true']) {
+  opacity: 1;
+}
+
+:root .toaster [data-sonner-toast][data-styled='true'] {
+  min-height: 36px;
+  padding: 5px 5px 5px 12px;
+  gap: 8px;
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  transition-duration: 220ms;
+  transition-timing-function: var(--ease-out-expo);
+}
+
+:root .toaster [data-sonner-toast][data-y-position='top']:not([data-mounted='true']) {
+  --y: translateY(-6px);
+}
+
+:root .toaster [data-sonner-toast] [data-icon] {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+:root .toaster [data-sonner-toast][data-type='success'] [data-icon] {
+  color: var(--accent-success);
+}
+
+:root .toaster [data-sonner-toast][data-type='error'] [data-icon] {
+  color: var(--accent-rose);
+}
+
+:root .toaster [data-sonner-toast] [data-title] {
+  font-weight: 600;
+}
+
+:root .toaster [data-sonner-toast] [data-description] {
+  color: var(--text-secondary);
+}
+
+/* The action follows the control type scale. */
+:root .toaster [data-sonner-toast][data-styled='true'] [data-button] {
+  min-height: 26px;
+  height: auto;
+  max-width: 45%;
+  margin-left: var(--space-2);
+  padding: 4px 10px;
+  white-space: normal;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: 600 0.75rem/1 var(--font-body);
+}
+
+:root .toaster [data-sonner-toast][data-styled='true'] [data-close-button] {
+  position: static;
+  width: 26px;
+  height: 26px;
+  order: 1;
+  flex-shrink: 0;
+  transform: none;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+:root .toaster [data-sonner-toast].pt-reminder[data-styled='true'] {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 26px;
+  grid-template-areas:
+    "icon content close"
+    ".    action  action";
+  align-items: start;
+  row-gap: var(--space-1);
+  padding: 10px var(--space-2) var(--space-2) var(--space-3);
+
+  /* Reflow the longer description if the window narrows after Alt+T. */
+  &:not([data-removed='true']) { height: auto; }
+  & [data-content] { grid-area: content; }
+  & [data-icon] { grid-area: icon; margin-top: 2px; }
+  & [data-description] { text-wrap: pretty; }
+  & [data-close-button] { grid-area: close; margin-top: -3px; }
+
+  & [data-button] {
+    grid-area: action;
+    justify-self: start;
+    gap: 6px;
+    max-width: 100%;
+    margin: 0 0 0 -6px;
+    padding-inline: 5px;
+    background: transparent;
+    border-color: transparent;
+  }
+}
+
+@media (max-width: 600px) {
+  :root .toaster[data-sonner-toaster] {
+    width: calc(100% - var(--mobile-offset-left, var(--space-2)) - var(--mobile-offset-right, var(--space-2)));
+  }
+  :root .toaster [data-sonner-toast] { width: 100%; }
+}
+
+/* Only the web feed uses the free space beside the controls. In the
+   desktop shell the stack keeps one fixed top-right anchor on every screen. */
+@supports (right: anchor(--paper-actions left)) and (height: anchor-size(--paper-actions height)) {
+  .pc--visible > .pc-side-actions { anchor-name: --paper-actions; }
+  @media (max-height: 660px) {
+    :root:not([data-platform]) .toaster[data-sonner-toaster][data-x-position='right'] {
+      right: calc(anchor(--paper-actions left, var(--space-2)) + var(--space-2));
+      left: var(--space-2);
+      width: auto;
+      max-width: var(--width, 24rem);
+      margin-left: auto;
+    }
+    :root:not([data-platform]) .toaster[data-sonner-toaster] [data-sonner-toast] { width: 100%; }
+  }
+  /* The rail is vertically centred. Stop the expanded stack above it.
+     Without a rail the entire height below the toolbar is available. */
+  @media (height > 660px) {
+    :root:not([data-platform]) .toaster[data-sonner-toaster]:has(> [data-expanded='true']) {
+      max-height: calc(min(var(--notice-room), (var(--notice-room) - anchor-size(--paper-actions height, -100dvh)) / 2) - var(--space-4));
+    }
+  }
+}
+
+/* Sonner records a card's height as it arrives. Keep the same width
+   when a neighbour leaves or the reader expands the stack with Alt+T. */
+:root[data-platform] .toaster[data-sonner-toaster] {
+  height: var(--front-toast-height, 0px);
+
+  &:has(> [data-expanded='true']) {
+    height: var(--stack-height, var(--front-toast-height, 0px));
+    max-height: max(2.375rem, calc(var(--notice-room) - var(--space-4)));
+  }
+
+  &[data-scrollable] {
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+
+    [data-sonner-toast] {
+      touch-action: pan-y;
+      outline-offset: -3px;
+    }
+  }
+
+  &:focus-within [data-sonner-toast][data-expanded='true']:not([data-removed='true']) {
+    &, & > * { transition: none; }
+  }
+
+  [data-expanded='true']:not([data-removed='true']) { pointer-events: auto; }
+  [data-front='false'][data-expanded='false'] { opacity: 0; }
+
+  [data-sonner-toast][data-styled='true'] {
+    --notice-ink: var(--tint-blue-fg);
+    min-height: 36px;
+    width: 100%;
+    max-width: 100%;
+    padding: 5px 8px;
+    gap: 10px;
+    border-radius: var(--radius-xl);
+    color: var(--text-primary);
+    background-color: var(--row);
+    border-color: var(--border-default);
+    box-shadow: var(--shadow-floating);
+    font: var(--body);
+
+    &[data-type='success'] { --notice-ink: var(--tint-green-fg); }
+    &[data-type='error'] { --notice-ink: var(--tint-red-fg); }
+    &[data-type='warning'] { --notice-ink: var(--tint-amber-fg); }
+    &[data-type='loading'] { --notice-ink: var(--text-secondary); }
+    &:has([data-description]), &[data-type='error'] { padding-block: 8px; }
+    &:not(:has([data-icon])) { padding-left: var(--space-3); }
+    [data-icon] {
+      display: grid;
+      place-items: center;
+      place-content: center;
+      width: 24px;
+      height: 24px;
+      margin: 0;
+      border-radius: var(--radius-md);
+      background: color-mix(in srgb, var(--notice-ink) 12%, transparent);
+      color: var(--notice-ink);
+    }
+    [data-icon] svg { margin: 0; }
+    [data-content] { min-width: 0; overflow-wrap: anywhere; }
+    [data-title] { font: 550 .8125rem/1.4 var(--font-body); }
+    [data-description] { color: var(--text-secondary); font: var(--caption); }
+    [data-button], [data-close-button] {
+      border-radius: var(--radius-md);
+      border: 0;
+      margin: 0;
+      min-height: 24px;
+      color: var(--text-secondary);
+      background: transparent;
+      font: var(--control);
+    }
+    [data-button] {
+      padding: 4px 9px;
+      background: var(--selected);
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+      justify-content: center;
+    }
+    [data-close-button] { width: 24px; height: 24px; }
+    &.pt-reminder {
+      grid-template-columns: 24px minmax(0, 1fr) 26px;
+      row-gap: var(--space-2);
+      [data-button] { max-width: 100%; }
+      [data-close-button] { margin-top: -1px; }
+    }
+    @media (hover: hover) {
+      :is([data-button],[data-close-button]):hover {
+        color: var(--text-primary);
+        background-color: color-mix(in srgb, var(--text-primary) 10%, var(--row));
+      }
+    }
+    &[data-swiping='false'] {
+      transition: transform 400ms ease, opacity 400ms ease;
+    }
+    &[data-removed='true'][data-swipe-out='false'] {
+      --y: translateY(calc(var(--offset, 0px) - 6px));
+      transition-duration: 140ms;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      /* Sonner disables every transition with !important. Keep the fade only. */
+      transition: opacity 140ms ease !important;
+      &[data-removed='true'][data-swipe-out='false'] { --y: translateY(var(--offset, 0px)); }
+      [data-icon] > svg { animation: none; }
+    }
+  }
+}
+
+/* One fixed top-right anchor on every desktop view, clear of the window
+   title bar and independent of route, toolbar, card size or overlay. */
+:root[data-platform] .toaster[data-sonner-toaster][data-x-position='right'] {
+  --notice-top: calc(max(var(--title-height), var(--inset-top)) + var(--space-2));
+  --notice-room: calc(100dvh - var(--notice-top));
+  top: var(--notice-top);
+  right: var(--offset-right, var(--space-4));
+  left: auto;
+  width: min(var(--width, 20rem), 100vw - 2 * var(--space-4));
+  app-region: no-drag;
+  [data-sonner-toast] { app-region: no-drag; }
+}
+
+@media (hover: hover) {
+  :root .toaster [data-sonner-toast][data-styled='true'] :is([data-button], [data-close-button]):hover {
+    color: var(--text-primary);
+    background: var(--bg-secondary);
+    border-color: var(--border-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root .toaster [data-sonner-toast][data-styled='true'],
+  :root .toaster [data-sonner-toast] > * {
+    transition-duration: 0s;
+  }
+
+  :root .toaster [data-sonner-toast][data-y-position='top']:not([data-mounted='true']) {
+    --y: translateY(0);
+  }
+}

@@ -1,7 +1,5 @@
-/* src/legal/static-page.css
- * Everything a static page of the site shares: the self-hosted faces, the
- * app's tokens, the bar, the buttons, the foot, focus, and two utilities.
- * Imported by privacy.css and landing.css; imports nothing from global.css. */
+/* Static pages load the shared tokens and fonts independently of the app’s
+   global styles. */
 @import '@fontsource-variable/newsreader/opsz.css';
 @import '@fontsource/inter/400.css';
 @import '@fontsource/inter/500.css';
@@ -15,23 +13,12 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg-primary); color: var(--text-primary); font-family: var(--font-body); -webkit-font-smoothing: antialiased; }
 
-/* WCAG 2.4.11 Focus Not Obscured (Minimum): .lp-bar is `position: sticky;
-   top: 0` with an opaque background over every static page that imports
-   this file — once stuck, it sits over whatever scrolls underneath it, the
-   same as a fixed header would. Without this, the browser's own "scroll the
-   newly-focused element into view" (a Tab press, or activating the skip
-   link) can stop the moment the element's top edge merely clears y=0, which
-   is still UNDER the bar rather than below it — a keyboard user's focus
-   would be genuinely there, just invisible. `scroll-padding-top` matching
-   the bar's own height is what every major browser already honours for
-   exactly this "scroll into view, but leave room for a sticky header" case,
-   not only for scroll-snap. */
+/* Leave room for the sticky header when Tab or a skip link scrolls a focused
+   element into view (WCAG 2.4.11). */
 html { scroll-padding-top: var(--nav-height); }
 
 /* Focus: ink, the app's own ring (variables.css --focus-ring), never hidden. */
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-
-/* First in the DOM, invisible until it has focus, above every fixed bar. */
 
 .lp-bar { position: sticky; top: 0; z-index: var(--z-nav); height: var(--nav-height); display: flex; align-items: center; justify-content: space-between; padding: 0 40px; background: var(--bg-primary); border-bottom: 1px solid var(--border-subtle); }
 .lp-wordmark { font: var(--fw-bold) 0.9375rem/1 var(--font-heading); letter-spacing: -0.02em; color: var(--text-primary); text-decoration: none; }

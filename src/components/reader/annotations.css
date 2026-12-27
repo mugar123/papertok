@@ -97,13 +97,13 @@
 }
 
 /* ── The marks these leave in the text ── */
-/* The model's annotation does not take the pen: a second saturated yellow would
-   claim the reader wrote it. An ink underline says "something is attached here"
-   without pretending to be a highlight. */
+/* Keep the agent's underline when the reader chooses a pen colour on Mac. */
 .rd-mark--ai {
   background: var(--bg-secondary);
   box-shadow: inset 0 -2px 0 var(--accent-primary);
 }
+
+.rd-mark--ai[data-color] { background-color: var(--rd-pen); }
 
 /* The pen laying the colour down, left to right, at the speed of a stroke. It
    is the only thing that says "saved" — a toast would say it worse. */
@@ -114,7 +114,7 @@
   animation: rdPenDown 260ms var(--ease-out-expo) backwards;
 }
 
-.rd-mark--ai[data-fresh] {
+.rd-mark--ai[data-fresh]:not([data-color]) {
   background-image: linear-gradient(var(--bg-secondary), var(--bg-secondary));
 }
 
@@ -140,8 +140,10 @@
 [data-passage-color="rose"] .rd-mark--pending.rd-mark--pending.rd-mark--pending { background: var(--accent-rose-soft); color: inherit; box-shadow: inset 0 -2px 0 var(--accent-rose); }
 
 /* A saved highlight answers the pointer: an ink rule rises under it, since a click opens its note. */
-.rd-doc .rd-mark[data-highlight-id]:not([data-proposed], .rd-mark--pending) {
-  transition: box-shadow 150ms var(--ease-out);
+@media (prefers-reduced-motion: no-preference) {
+  .rd-doc .rd-mark[data-highlight-id]:not([data-proposed], .rd-mark--pending) {
+    transition: box-shadow 150ms var(--ease-out);
+  }
 }
 @media (hover: hover) and (pointer: fine) {
   .rd-doc .rd-mark--user[data-highlight-id]:not([data-proposed], .rd-mark--pending):hover { box-shadow: inset 0 -2px 0 var(--accent-primary); }
@@ -151,16 +153,11 @@
 @media (prefers-reduced-motion: reduce) {
   .rd-mark[data-fresh] {
     animation: none;
-  }
-
-  .rd-doc .rd-mark[data-highlight-id] { transition: none; }
-
-  .rd-mark[data-fresh] {
     background-color: var(--rd-pen);
     background-image: none;
   }
 
-  .rd-mark--ai[data-fresh] {
+  .rd-mark--ai[data-fresh]:not([data-color]) {
     background-color: var(--bg-secondary);
   }
 }

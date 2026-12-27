@@ -91,13 +91,6 @@
   font: 600 0.75rem/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
-.rd-listen-preparing {
-  padding-bottom: var(--space-2);
-  font: 500 0.75rem/1 var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-  text-align: center;
-}
 
 /* The seconds written inside the circular arrow. */
 .rd-listen-skip { position: relative; }

@@ -23,8 +23,11 @@ checkout. Do not record credentials or authenticated responses.
 | `offline-routes-probe.mjs` | Starts Vite preview from `dist/`, installs the service worker, stops the server, then checks offline app routes and static pages. |
 | `firestore-probe-plugin.mjs` | Vite diagnostic plugin for inspecting local Firestore requests. |
 
-Browser probes use Chrome over CDP. `CHROME`, `ORIGIN`, `PORT` and `PROFILE_DIR`
-are supported only where the script declares them. Use current path routes such
+The feed, Explorer and transition probes use the launcher and Chrome DevTools
+Protocol client in `chrome-probe.mjs`. Keep it beside the probes when copying
+them. The offline check starts its own browser and preview server. `CHROME`
+selects the browser executable. `ORIGIN`, `PORT` and `PROFILE_DIR` apply only
+where each script declares them. Use current path routes such
 as `/explorer/author/A5006398227`; older probe headers may still show hash routes
 or selectors that need checking against the current interface.
 

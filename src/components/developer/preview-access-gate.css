@@ -1,0 +1,39 @@
+/* The screens in front of PaperTok Preview (preview-access-gate.tsx). They stand
+   outside the shell, under the same window band as the welcome (desktop-sidebar.css). */
+.preview-gate {
+  box-sizing: border-box;
+  min-height: 100dvh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: calc(var(--inset-top) + var(--space-4)) var(--space-4) var(--space-4);
+  background: var(--panel);
+  color: var(--text-secondary);
+  font: var(--body);
+}
+
+/* A check that ends at once shows nothing, so the app does not flash a wait. */
+.preview-gate-wait {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  animation: fadeIn 200ms var(--ease-out) 320ms both;
+}
+
+.preview-gate-wait > .petri {
+  width: 80px;
+  height: 80px;
+}
+
+.preview-gate-wait p { margin: 0; }
+
+.preview-gate .empty-state-body { overflow-wrap: anywhere; }
+.preview-gate .empty-state-actions button { height: 32px; font: var(--control); }
+
+.preview-gate-error {
+  max-width: 36ch;
+  margin: 0;
+  color: var(--tint-red-fg);
+  text-align: center;
+}

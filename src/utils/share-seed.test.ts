@@ -43,8 +43,8 @@ test('the seed is read from the element the Worker writes it into', () => {
 test('a page with a paper is indexable, and its head reads as plain text', () => {
   const metadata = publicPaperMetadata(PAPER, `/paper/${KEY}`);
   assert.equal(metadata.noIndex, undefined);
-  assert.deepEqual(metadata.title, { en: 'On commensurations of pro-C groups' });
-  assert.equal(metadata.description.en, PAPER.abstract);
+  assert.equal(metadata.title, 'On commensurations of pro-C groups');
+  assert.equal(metadata.description, PAPER.abstract);
   assert.equal(metadata.route, `/paper/${KEY}`);
   assert.equal(metadata.ogType, 'article');
 });

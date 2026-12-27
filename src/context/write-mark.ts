@@ -4,7 +4,12 @@
  * mark off a paper in a saved list, and the screen changes once the write is
  * accepted, not before.
  */
-export interface MarkWriteOptions { throwOnError: boolean; afterWrite?: boolean }
+export interface MarkWriteOptions {
+  throwOnError: boolean;
+  afterWrite?: boolean;
+  /** Confirm the one accepted removal that took a row off screen. */
+  onRemoved?: () => void;
+}
 
 /**
  * Whether a change starts from the mark on. A removal from a saved list
@@ -297,7 +302,7 @@ export type MarkChanges = ReturnType<typeof markChanges>;
  * paper back inside a set other toggles may have changed meanwhile, the feed
  * callers only log a refusal, and the Lists page needs `afterWrite`.
  */
-export async function writeMark({ show, undo, write, failure, afterWrite = false, throwOnError = false, stillSignedIn, changes, markKey, from, to, isOn }: {
+export async function writeMark({ show, undo, write, failure, afterWrite = false, throwOnError = false, onRemoved, stillSignedIn, changes, markKey, from, to, isOn }: {
   show: (takesBack: boolean) => void;
   /** Returns false when applying the undo leaves state unchanged. */
   undo?: () => void | false;
@@ -306,6 +311,7 @@ export async function writeMark({ show, undo, write, failure, afterWrite = false
   failure: string;
   afterWrite?: boolean;
   throwOnError?: boolean;
+  onRemoved?: () => void;
   stillSignedIn: () => boolean;
   /** From `markChanges`, shared by every change to the marks. */
   changes: MarkChanges;
@@ -348,6 +354,7 @@ export async function writeMark({ show, undo, write, failure, afterWrite = false
     if (value === to) {
       show(false);
       moved();
+      if (afterWrite && !refusal) onRemoved?.();
     } else if (value === from && undo) {
       if (undo() !== false) moved();
     }

@@ -1,0 +1,6 @@
+/* The word beside Releases in the sidebar (desktop-sidebar.tsx) while a Preview update waits. */
+.ds-news {
+  margin-left: auto;
+  color: var(--accent-secondary);
+  font: var(--caption);
+}

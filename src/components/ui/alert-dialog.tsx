@@ -1,9 +1,10 @@
 import type { StyledProps } from './props.ts';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, RefObject } from 'react';
 
 import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog';
 import { cn } from '../../lib/utils.ts';
 import { Button } from './button.tsx';
+import { popupFocus } from './popup-focus.ts';
 import { trackModalOverlay } from './toast.ts';
 
 /**
@@ -34,12 +35,13 @@ function AlertDialogOverlay({ className, ...props }: StyledProps<typeof AlertDia
   );
 }
 
-function AlertDialogContent({ className, overlayClassName, ...props }: StyledProps<typeof AlertDialogPrimitive.Popup> & { overlayClassName?: string }) {
+function AlertDialogContent({ className, overlayClassName, initialFocus, desktopInitialFocus, ...props }: StyledProps<typeof AlertDialogPrimitive.Popup> & { overlayClassName?: string; desktopInitialFocus?: RefObject<HTMLElement | null> }) {
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay className={overlayClassName} />
       <AlertDialogPrimitive.Popup
         aria-modal="true"
+        initialFocus={popupFocus(initialFocus, desktopInitialFocus)}
         data-slot="alert-dialog-content"
         className={cn(
           'fixed left-1/2 top-1/2 z-[12051] w-full max-w-md -translate-x-1/2 -translate-y-1/2',

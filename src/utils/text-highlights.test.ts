@@ -34,6 +34,68 @@ test('maps a quote starting at the second percent through a font wrapper', () =>
   ]);
 });
 
+test('an explicit occurrence stays on the selected words across formatting and never falls back to another mention', () => {
+  const quote = 'sample measurement';
+  const text = String.raw`A \textbf{sample measurement}, another sample measurement, and the last sample measurement.`;
+  const [selected] = resolveHighlightRanges(text, [{ quote, occurrence: 1 }]);
+  assert.equal(selected.start, 'A sample measurement, another '.length);
+  assert.deepEqual(resolveHighlightRanges(quote, [{ quote, occurrence: 1 }]), []);
+  const together = resolveHighlightRanges(text, [{ quote, occurrence: 1, source: 'user' }, { quote, occurrence: 1, source: 'user' }]);
+  assert.deepEqual(together.map(range => range.start), [selected.start]);
+});
+
+test('a saved selection of a visible font command includes its command and both braces', () => {
+  const quote = '\\textbf{$10}';
+  const text = 'cost $5 and ' + quote + ' rebate for every buyer';
+  const start = text.indexOf(quote);
+  const end = start + quote.length;
+  const anchor = buildRangeAnchor(text, start, end);
+  assert.equal(anchor?.quote, quote);
+  for (const occurrence of [undefined, 0]) {
+    const [range] = resolveHighlightRanges(text, [{ ...anchor, source: 'user', occurrence }]);
+    assert.deepEqual([range?.start, range?.end], [start, end]);
+  }
+});
+
+test('the occurrence counts the literal font commands kept around dollar amounts', () => {
+  const quote = '\\textbf{$10} rebate for every buyer';
+  const text = 'cost $5 and ' + quote + ' with ' + quote;
+  const [second] = resolveHighlightRanges(text, [{ quote, occurrence: 1 }]);
+  assert.equal(second?.start, text.lastIndexOf(quote));
+  assert.deepEqual(resolveHighlightRanges(text, [{ quote, occurrence: 2 }]), []);
+});
+
+test('the first saved occurrence keeps its original formatting when an earlier mention has the same words', () => {
+  const text = 'An earlier sample measurement, then a different \\textbf{sample measurement}.';
+  const visible = normalizeLatexText(text);
+  const start = visible.lastIndexOf('sample measurement');
+  const end = start + 'sample measurement'.length;
+  const anchor = buildRangeAnchor(text, start, end);
+  assert.equal(anchor?.quote, '\\textbf{sample measurement}');
+  for (const occurrence of [undefined, 0, 1]) {
+    const [range] = resolveHighlightRanges(text, [{ ...anchor, occurrence, source: 'user' }]);
+    assert.deepEqual([range?.start, range?.end], [start, end]);
+  }
+});
+
+test('an explicit first occurrence never moves to an unmarked repetition', () => {
+  const text = 'The control group improved and the control group persisted.';
+  const ranges = resolveHighlightRanges(text, [
+    { quote: 'The control group improved', source: 'user', id: 'original' },
+    { quote: 'control group', source: 'user', id: 'first', occurrence: 0 },
+  ]);
+  assert.deepEqual(ranges.map(range => [range.id, range.start]), [['original', 0], ['first', 4]]);
+});
+
+test('a first occurrence keeps a literal closing brace and drops a font command’s closing brace', () => {
+  const text = String.raw`The \textbf{set} is good and the set {S} is good.`;
+  const normalized = normalizeLatexText(text);
+  for (const [quote, expected] of [['set} is good', 'set is good'], ['} is good.', '} is good.']]) {
+    const [range] = resolveHighlightRanges(text, [{ quote, occurrence: 0 }]);
+    assert.equal(normalized.slice(range.start, range.end), expected);
+  }
+});
+
 test('keeps an exact percent quote on its original occurrence', () => {
   const text = String.raw`First literal %% boundary. Second literal \%\% boundary.`;
   const plan = buildHighlightPlan(text, [{ quote: String.raw`literal \%\% boundary` }]);
@@ -207,8 +269,10 @@ test('a quote saved before font commands were unwrapped keeps the mention it mar
   const plain = { quote: 'alpha beta gamma', source: 'user', id: 'plain' };
   const wrapped = { quote: '\\textbf{alpha beta} gamma', source: 'user', id: 'wrapped' };
   for (const order of [[plain, wrapped], [wrapped, plain]]) {
-    const ranges = resolveHighlightRanges(text, order);
-    assert.deepEqual(ranges.map(range => [range.id, range.start, range.end]), [['wrapped', 4, 20], ['plain', 40, 56]]);
+    for (const occurrence of [undefined, 0]) {
+      const ranges = resolveHighlightRanges(text, order.map(item => ({ ...item, occurrence })));
+      assert.deepEqual(ranges.map(range => [range.id, range.start, range.end]), [['wrapped', 4, 20], ['plain', 40, 56]]);
+    }
   }
   const [range] = resolveHighlightRanges('We call it the \\textbf{HERMES harness}. Later, the HERMES harness runs fast.', [{ quote: 'the HERMES harness', source: 'user' }]);
   assert.deepEqual([range.start, range.end], [38, 56]);
@@ -345,7 +409,13 @@ test('a selection whose words an earlier formula also holds marks the selected w
     const end = start + 'agent harness'.length;
     const anchor = buildRangeAnchor(text, start, end);
     assert.equal(anchor?.quote, 'agent harness');
-    for (const highlight of [{ quote: anchor?.quote, pending: true }, { quote: anchor?.quote, source: 'user' }, { quote: anchor?.quote, source: 'ai' }]) {
+    for (const highlight of [
+      { quote: anchor?.quote, pending: true },
+      { quote: anchor?.quote, source: 'user' },
+      { quote: anchor?.quote, source: 'ai' },
+      { quote: anchor?.quote, source: 'user', occurrence: 0 },
+      { quote: anchor?.quote, source: 'user', occurrence: 1 },
+    ]) {
       const marked = buildHighlightPlan(text, [highlight]).filter(item => item.kind);
       assert.deepEqual(marked.map(item => [item.start, item.end]), [[start, end]], formula);
     }

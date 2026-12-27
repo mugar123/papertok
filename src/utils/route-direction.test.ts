@@ -39,19 +39,6 @@ test('the first entry in history is an arrival, not a return', () => {
 
 import { directionForHistoryIndex } from './route-direction.ts';
 
-/**
- * React Router 7.18 reported POP for every navigation here — measured on the
- * tab bar under the HashRouter the app mounted until 2026-09-18: a NavLink
- * push and a `navigate('/')` both arrived as POP with the history index at 1
- * and 2. Read through the type, every page entered as a return and the cards
- * never composed.
- *
- * The index is the signal the router cannot get wrong: it grows on a push,
- * shrinks on a step back, and holds on a replace. That is why swapping the
- * HashRouter for a BrowserRouter left every assertion below standing — the
- * two are the same `getUrlBasedHistory` underneath, and this function has
- * never read a URL at all.
- */
 test('the history index decides: up is forward, down is back, level is a replace', () => {
   const memory = {};
   assert.equal(directionForHistoryIndex(0, memory), 0, 'the first entry is an arrival');
@@ -60,6 +47,15 @@ test('the history index decides: up is forward, down is back, level is a replace
   assert.equal(directionForHistoryIndex(1, memory), -1, 'a step back returns');
   assert.equal(directionForHistoryIndex(1, memory), -1, 'and stays put while the same entry re-renders');
   assert.equal(directionForHistoryIndex(2, memory), 1, 'forward through history arrives again');
+});
+
+test('a profile opened after the reader closes can reuse the index of the last Back', () => {
+  const memory = {};
+  directionForHistoryIndex(2, memory);
+  assert.equal(directionForHistoryIndex(1, memory, 'POP'), -1);
+  assert.equal(directionForHistoryIndex(1, memory, 'PUSH'), 1);
+  assert.equal(directionForHistoryIndex(1, memory, 'POP'), 1, 'a render of that entry keeps its direction');
+  assert.equal(directionForHistoryIndex(0, memory, 'POP'), -1);
 });
 
 test('a reload deep in history is still an arrival, and a replace is not a step', () => {

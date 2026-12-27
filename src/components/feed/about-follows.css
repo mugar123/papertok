@@ -1,6 +1,6 @@
 /* Institutions in "About this paper": ruled rows like Topics and
-   Funding, the name on the left and the Follow control (ui/follow-toggle.css)
-   on the right. */
+   Funding, the name on the left, which opens the institution's page, and the
+   Follow control (ui/follow-toggle.css) on the right. */
 .pc-follow-list {
   margin: 0;
   padding: 0;
@@ -25,12 +25,57 @@
   overflow-wrap: anywhere;
 }
 
-.pc-follow-more {
-  align-self: flex-start;
+/* The name is the row's way in: as wide as the row lets it be, with the arrow
+   Topics and Funding end on, here beside the name because Follow holds the end. */
+.pc-follow-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
 }
 
-.pc-follow-refusal {
-  margin: 0;
-  color: var(--text-primary);
-  font: var(--fs-sm)/1.4 var(--font-body);
+.pc-follow-open > span {
+  min-width: 0;
+}
+
+.pc-follow-open > svg {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: color 120ms ease-out, translate 160ms var(--ease-out);
+}
+
+.pc-follow-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pc-follow-open:hover > span {
+    text-decoration: underline;
+  }
+
+  .pc-follow-open:hover > svg {
+    color: var(--text-primary);
+    translate: 2px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-follow-open > svg {
+    transition: color 120ms ease-out;
+  }
+
+  .pc-follow-open:hover > svg {
+    translate: none;
+  }
+}
+
+.pc-follow-more {
+  align-self: flex-start;
 }

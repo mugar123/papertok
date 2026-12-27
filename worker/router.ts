@@ -1,8 +1,10 @@
+import { handleAuthorPortrait } from './author-portrait.ts';
+import { AUTHOR_PORTRAIT_UPLOAD_PATHS, handleAuthorPortraitUpload } from './author-portrait-upload.ts';
 import { readBoundedBytes } from './bounded-body.ts';
 import { MAX_REQUEST_BYTES as MAX_REWRITE_REQUEST_BYTES } from './ai-rewrite.ts';
 import { INSTITUTION_VERIFICATION_PATH, handleInstitutionVerificationRequest } from './institution-verification.ts';
 import { captureWorkerException, captureWorkerTranslationFailure } from './error-tracking.ts';
-import type { UpstreamError } from './provider-runtime.ts';
+import { upstreamRetryAfter, type UpstreamError } from './provider-runtime.ts';
 import type { VerifiedIdentity } from './firebase-auth.ts';
 
 type ProviderError = UpstreamError & { resetAt?: string };
@@ -20,6 +22,7 @@ import { READ_ALOUD_PATH, VOICE_PAPERS_PATH, handleReadAloud, handleVoicePapers 
 import {
   EmailNotificationError,
   handleEmailNotificationRequest,
+  handleEmailReactivationRequest,
   handleEmailUnsubscribe,
 } from './email-notifications.ts';
 import { verifyFirebaseIdentity, WorkerAuthError } from './firebase-auth.ts';
@@ -48,8 +51,9 @@ import { handleScopus } from './scopus-api.ts';
 import { handlePhysicsLiterature } from './physics-api.ts';
 import { handleShareRoute } from './share-route.ts';
 import { MCP_PATH, handleMcpRequest } from './mcp-server.ts';
+import { handleDesktopReleases, isDesktopReleasesPath } from './desktop-releases.ts';
 import { AGENT_TOKEN_PATH, AgentTokenError, handleAgentTokenRequest } from './agent-token.ts';
-import { getConfigurationHealth, handleAIHealth, handleEmailHealth, handleOpenAlexBudget, handleOpenAlexHealth, handleScopusHealth } from './health-api.ts';
+import { getConfigurationHealth, handleAIHealth, handleOpenAlexBudget, handleProviderHealth } from './health-api.ts';
 import {
   handleBioRxiv,
   handleCore,
@@ -72,24 +76,6 @@ const PROTECTED_PROVIDER_PATHS = new Set([
   '/sources/physics',
   '/sources/scopus',
 ]);
-
-// What the router tells a client to wait when the upstream refused without
-// saying for how long. Semantic Scholar's 429 carries no `retry-after` (measured
-// 2026-09-03) and its window is one second: the introductory key admits one
-// request per second and refuses the rest of that second at once, so a minute
-// is fifty-nine seconds of a reader waiting for a slot that opened long ago. A
-// minute stays the answer everywhere else, where the window really is a minute.
-const UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS = Object.freeze<Record<string, string>>({
-  '/sources/s2': '2',
-  '/related': '2',
-});
-const DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS = '60';
-
-function upstreamRetryAfter(pathname: string, error: ProviderError) {
-  return error?.retryAfter
-    || UPSTREAM_RETRY_AFTER_FALLBACK_SECONDS[pathname]
-    || DEFAULT_UPSTREAM_RETRY_AFTER_SECONDS;
-}
 
 // One mapping for every route that spends a provider. `/sources/*` had it and
 // `/related` did not, so the same Semantic Scholar 429 reached the browser from
@@ -132,6 +118,19 @@ function providerAuthFailure(error: unknown, origin: string, env: WorkerEnv) {
     'cache-control': 'no-store',
     ...(status === 429 ? { 'retry-after': '60' } : {}),
   });
+}
+
+function aiFailure(error: unknown, origin: string, env: WorkerEnv) {
+  captureWorkerException(error);
+  const knownError = error instanceof AIExplanationError;
+  return json(
+    {
+      code: knownError ? error.code : 'AI_UNAVAILABLE',
+      ...(knownError && error.quota ? { quota: error.quota } : {}),
+    },
+    knownError ? error.status : 502,
+    { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
+  );
 }
 
 // The answer to `POST /store/papers`, with the error code it carries, if any.
@@ -211,12 +210,14 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       status: 204,
       headers: {
         ...corsHeaders(origin, env),
-        'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'authorization, content-type',
         'access-control-max-age': '86400',
       },
     });
   }
+  if (url.pathname === '/author-portrait') return handleAuthorPortrait(request, env);
+  if (AUTHOR_PORTRAIT_UPLOAD_PATHS.has(url.pathname)) return handleAuthorPortraitUpload(request, env);
   if (url.pathname === AUTHOR_METRIC_SAVE_PATH) {
     const headers = { ...corsHeaders(origin, env), 'cache-control': 'no-store' };
     if (!allowedOrigins(env).has(origin)) return new Response(null, { status: 403, headers });
@@ -268,7 +269,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   // GET-only provider routes whose handlers its tools call in-process.
   if (url.pathname === MCP_PATH) {
     try {
-      return await handleMcpRequest(request, env);
+      return await handleMcpRequest(request, env, context);
     } catch (error) {
       captureWorkerException(error);
       console.error('MCP request failed', error);
@@ -295,13 +296,19 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       });
     }
   }
+  // PaperTok Preview's private builds (DESKTOP_DEVELOPER_UIDS and
+  // DESKTOP_PREVIEW_TESTER_UIDS) and its releases dashboard (DESKTOP_DEVELOPER_UIDS only).
+  if (isDesktopReleasesPath(url.pathname)) return handleDesktopReleases(request, env);
   if (url.pathname === '/notifications/unsubscribe' && ['GET', 'POST'].includes(request.method)) {
     return handleEmailUnsubscribe(request, env);
   }
   if (url.pathname.startsWith('/notifications/')) {
     if (origin && !allowedOrigins(env).has(origin)) return json({ code: 'EMAIL_ORIGIN_NOT_ALLOWED' }, 403);
     try {
-      const payload = await handleEmailNotificationRequest(request, env, url.pathname);
+      const handler = url.pathname === '/notifications/reactivation' || url.pathname === '/notifications/visit'
+        ? handleEmailReactivationRequest
+        : handleEmailNotificationRequest;
+      const payload = await handler(request, env, url.pathname);
       return json(payload, 200, {
         ...corsHeaders(origin, env),
         'cache-control': 'private, no-store',
@@ -389,35 +396,19 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       });
     }
   }
-  if (url.pathname === INSTITUTION_ACCESS_PATH) {
+  const isAccessRequest = url.pathname === INSTITUTION_ACCESS_PATH;
+  if (isAccessRequest || url.pathname === INSTITUTION_SERVICES_PATH) {
     if (request.method !== 'GET') return json({ code: 'METHOD_NOT_ALLOWED' }, 405, corsHeaders(origin, env));
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
     try {
-      // Before the cache: the answer is the institution's and shared, but
-      // only a signed-in reader may draw on the resolvers behind it, and a
-      // miss is charged to that reader.
+      // Even a cached answer requires a signed-in reader.
       const identity = await verifyFirebaseIdentity(request, env);
-      return await handleInstitutionAccess(request, env, identity);
+      const lookup = isAccessRequest ? handleInstitutionAccess : handleInstitutionServices;
+      return await lookup(request, env, identity);
     } catch (error) {
       captureWorkerException(error);
       const known = error instanceof InstitutionAccessError || error instanceof WorkerAuthError;
-      if (!known) console.error('Institution access failed', error);
-      return json({ code: known ? error.code : 'ACCESS_LOOKUP_UNAVAILABLE' }, known ? error.status : 502, {
-        ...corsHeaders(origin, env),
-        'cache-control': 'no-store',
-      });
-    }
-  }
-  if (url.pathname === INSTITUTION_SERVICES_PATH) {
-    if (request.method !== 'GET') return json({ code: 'METHOD_NOT_ALLOWED' }, 405, corsHeaders(origin, env));
-    if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    try {
-      const identity = await verifyFirebaseIdentity(request, env);
-      return await handleInstitutionServices(request, env, identity);
-    } catch (error) {
-      captureWorkerException(error);
-      const known = error instanceof InstitutionAccessError || error instanceof WorkerAuthError;
-      if (!known) console.error('Institution services failed', error);
+      if (!known) console.error(isAccessRequest ? 'Institution access failed' : 'Institution services failed', error);
       return json({ code: known ? error.code : 'ACCESS_LOOKUP_UNAVAILABLE' }, known ? error.status : 502, {
         ...corsHeaders(origin, env),
         'cache-control': 'no-store',
@@ -485,16 +476,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
         'cache-control': 'private, no-store',
       });
     } catch (error) {
-      captureWorkerException(error);
-      const knownError = error instanceof AIExplanationError;
-      return json(
-        {
-          code: knownError ? error.code : 'AI_UNAVAILABLE',
-          ...(knownError && error.quota ? { quota: error.quota } : {}),
-        },
-        knownError ? error.status : 502,
-        { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
-      );
+      return aiFailure(error, origin, env);
     }
   }
   if (url.pathname === READ_ALOUD_PATH || url.pathname === VOICE_PAPERS_PATH) {
@@ -504,27 +486,19 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       if (url.pathname === VOICE_PAPERS_PATH) {
         return json(await handleVoicePapers(request, env), 200, { ...corsHeaders(origin, env), 'cache-control': 'private, no-store' });
       }
-      const { body, type, key } = await handleReadAloud(request, env, context ? work => context.waitUntil(work) : undefined);
+      const { body, type, key, size } = await handleReadAloud(request, env, context ? work => context.waitUntil(work) : undefined);
       // The audio's name, which the viewer hands back to mark a paper whose every paragraph has audio.
       return new Response(body, {
         headers: {
           ...corsHeaders(origin, env),
           ...(key ? { 'x-tts-audio': key, 'access-control-expose-headers': 'retry-after, x-tts-audio' } : {}),
           'content-type': type,
+          ...(size === undefined ? {} : { 'content-length': String(size) }),
           'cache-control': 'private, no-store',
         },
       });
     } catch (error) {
-      captureWorkerException(error);
-      const knownError = error instanceof AIExplanationError;
-      return json(
-        {
-          code: knownError ? error.code : 'AI_UNAVAILABLE',
-          ...(knownError && error.quota ? { quota: error.quota } : {}),
-        },
-        knownError ? error.status : 502,
-        { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
-      );
+      return aiFailure(error, origin, env);
     }
   }
   if (url.pathname === '/ai/rewrite') {
@@ -542,16 +516,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
       if (!body) throw new AIExplanationError('AI_REQUEST_TOO_LARGE', 413);
       return await sessions.get(sessions.newUniqueId()).fetch(new Request(request, { body }));
     } catch (error) {
-      captureWorkerException(error);
-      const knownError = error instanceof AIExplanationError;
-      return json(
-        {
-          code: knownError ? error.code : 'AI_UNAVAILABLE',
-          ...(knownError && error.quota ? { quota: error.quota } : {}),
-        },
-        knownError ? error.status : 502,
-        { ...corsHeaders(origin, env), 'cache-control': 'no-store' },
-      );
+      return aiFailure(error, origin, env);
     }
   }
   // The personal corpus feed checks identity and is never cached.
@@ -587,7 +552,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/email') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleEmailHealth(request, env);
+    return handleProviderHealth(request, env, 'email');
   }
   if (url.pathname.startsWith('/openalex/')) {
     try {
@@ -616,7 +581,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/openalex') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleOpenAlexHealth(request, env);
+    return handleProviderHealth(request, env, 'openalex');
   }
   if (url.pathname === '/health/openalex/budget') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
@@ -624,7 +589,7 @@ export async function handleRequest(request: Request, env: WorkerEnv, context?: 
   }
   if (url.pathname === '/health/scopus') {
     if (origin && !allowedOrigins(env).has(origin)) return json({ error: 'Origin not allowed' }, 403);
-    return handleScopusHealth(request, env);
+    return handleProviderHealth(request, env, 'scopus');
   }
   // Read-only, and deliberately its own route rather than a field on
   // `/health/ai`: this one is per user and needs a session, and health is

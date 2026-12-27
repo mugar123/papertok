@@ -4,7 +4,7 @@ import type { Paper } from '../models/paper.ts';
 import { paperLegacyAdapter, readStoredClassification } from '../models/paper.ts';
 import { copyOfRecordWithoutCopy, serializeLibraryPaper } from './reading-library.ts';
 import { buildSavedPaperPayload } from './saved-paper-payload.ts';
-import { journalExplorerLink } from './explorer-paths.ts';
+import { authorExplorerPath, journalExplorerLink } from './explorer-paths.ts';
 import { reviewTagForPaper } from './paper-status.ts';
 import { sourceAttribution } from './source-attribution.ts';
 import { getCategoryLabel } from '../data/categories.ts';
@@ -293,3 +293,30 @@ for (const indexedFirst of [true, false]) {
     assert.deepEqual([merged.trialRegistration, merged.trialRegistrationSource], ['NCT04280705', 'pubmed-secondary-source']);
   });
 }
+
+test('a saved byline keeps the identities from the same paper in either read order', () => {
+  const paper = { id: '1807.10247', title: 'Tensor chain and constraints in tensor networks',
+    authors: [{ name: 'Yi Ling', id: 'https://openalex.org/A111' }, 'Yuxuan Liu', 'Zhuo-Yu Xian'] };
+  const entry = interactionCopy(paper);
+  const saved = savedDocument(paper);
+  const loaded = paperLegacyAdapter(entry);
+  const copies = { interaction: loaded, saved };
+  const rows = [listPaper(entry, saved, undefined), listPaper(undefined, saved, loaded),
+    listPaper(entry, { ...saved, authors: [...saved.authors!, 'Yikang Xiao'] }, undefined)];
+  for (const [first, second] of [['interaction', 'saved'], ['saved', 'interaction']] as const) {
+    const initial = mergeListPaperCopies({}, { row: copies[first] }, first);
+    rows.push(mergeListPaperCopies(initial, { row: copies[second] }, second).row);
+  }
+  for (const row of rows) {
+    assert.equal(authorExplorerPath(row!.authors![0], row), '/explorer/author/A111?name=Yi%20Ling');
+  }
+  assert.equal(rows[2]!.authors!.length, 4);
+});
+
+test('a list never guesses which of two identically named authors owns an id', () => {
+  const paper = listPaperFromCopies({ authors: [{ name: 'Yi Ling', id: 'A111' }] },
+    { id: '1807.10247', authors: ['Yi Ling', 'Yi Ling'] });
+  for (const author of paper.authors!) {
+    assert.equal(authorExplorerPath(author, paper), '/explorer/author/Yi%20Ling?arxivId=1807.10247');
+  }
+});

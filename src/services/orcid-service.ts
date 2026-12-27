@@ -20,10 +20,6 @@ interface OrcidPayload {
   'activities-summary'?: {
     employments?: { 'affiliation-group'?: OrcidAffiliationGroup[] };
     educations?: { 'affiliation-group'?: OrcidAffiliationGroup[] };
-    works?: { group?: Array<{ 'work-summary'?: Array<{
-      title?: { title?: OrcidValue }; 'publication-date'?: { year?: OrcidValue }; type?: string;
-      'external-ids'?: { 'external-id'?: Array<{ 'external-id-type'?: string; 'external-id-value'?: string }> };
-    }> }> };
   };
 }
 export type OrcidRecord = ReturnType<typeof formatOrcidData>;
@@ -53,11 +49,6 @@ export interface OrcidWork {
 /** A work of the reader's record, with its paper when OpenAlex knows it. */
 export interface OrcidPublication { work: OrcidWork; paper: Paper | null }
 
-/**
- * ORCID API Service
- * Fetches data from the ORCID Public API (v3.0)
- */
-
 import type { Paper } from '../models/paper.ts';
 import type { OrcidHost } from '../utils/orcid-id.ts';
 import type { OrcidWorkDecision, OrcidWorkDecisions } from './orcid-work-decisions-service.ts';
@@ -82,8 +73,6 @@ export const fetchWithTimeout = (url: string, options: RequestInit = {}, timeout
 
 /**
  * Validates and extracts a clean ORCID ID from a string or URL.
- * @param {string} input 
- * @returns {string|null} Clean ORCID or null if invalid
  */
 export function extractOrcid(input: string): string|null {
   if (!input) return null;
@@ -91,11 +80,7 @@ export function extractOrcid(input: string): string|null {
   return match ? match[1].toUpperCase() : null;
 }
 
-/**
- * Fetch full ORCID record (biography, employments, education, works)
- * @param {string} orcidId 
- * @returns {Promise<Object|null>}
- */
+/** The Explorer uses the public profile. My profile and the feed read publications from `/works`. */
 export async function getOrcidRecord(orcidId: string): Promise<OrcidRecord | null> {
   const cleanOrcid = extractOrcid(orcidId);
   if (!cleanOrcid) return null;
@@ -120,89 +105,52 @@ export async function getOrcidRecord(orcidId: string): Promise<OrcidRecord | nul
   }
 }
 
-/**
- * Transforms the raw ORCID API response into a more usable format for the UI
- */
+function affiliations(
+  groups: OrcidAffiliationGroup[] | undefined,
+  key: 'employment-summary' | 'education-summary',
+): OrcidAffiliationRecord[] {
+  return groups?.flatMap(group => {
+    // ORCID v3 nests summaries in each group. Also accept the older response shape with a direct summary.
+    const items = group.summaries || [group];
+    return items.map(item => {
+      const summary = item[key];
+      if (!summary) return null;
+      const org = summary.organization || {};
+      const identifier = org['disambiguated-organization'];
+      return {
+        organization: org.name,
+        ror: identifier?.['disambiguation-source'] === 'ROR' ? identifier['disambiguated-organization-identifier'] : null,
+        role: summary['role-title'],
+        startDate: summary['start-date']?.year?.value,
+        endDate: summary['end-date']?.year?.value,
+      };
+    });
+  }).filter(item => item !== null) ?? [];
+}
+
 function formatOrcidData(data: OrcidPayload, orcidId: string) {
   const person = data.person || {};
   const activities = data['activities-summary'] || {};
 
-  // Name
   const nameObj = person.name || {};
   const firstName = nameObj['given-names']?.value || '';
   const lastName = nameObj['family-name']?.value || '';
   const displayName = `${firstName} ${lastName}`.trim();
 
-  // Biography
   const biography = person.biography?.content || null;
 
-  // External URLs
   const researcherUrls = person['researcher-urls']?.['researcher-url']?.map(u => ({
     name: u['url-name'],
     url: u.url?.value
   })) || [];
-
-  // Employments — ORCID v3 uses group.summaries[0]['employment-summary']
-  const employments = activities.employments?.['affiliation-group']?.flatMap(group => {
-    const items = group['summaries'] || [group]; // v3 uses 'summaries', fallback for older shape
-    return items.map(item => {
-      const summary = item['employment-summary'];
-      if (!summary) return null;
-      const org = summary.organization || {};
-      const ror = org['disambiguated-organization']?.['disambiguation-source'] === 'ROR'
-        ? org['disambiguated-organization']['disambiguated-organization-identifier']
-        : null;
-      return {
-        organization: org.name,
-        ror,
-        role: summary['role-title'],
-        startDate: summary['start-date']?.year?.value,
-        endDate: summary['end-date']?.year?.value
-      };
-    });
-  }).filter(Boolean) as OrcidAffiliationRecord[] || [];
-
-  // Educations — same structure change
-  const educations = activities.educations?.['affiliation-group']?.flatMap(group => {
-    const items = group['summaries'] || [group];
-    return items.map(item => {
-      const summary = item['education-summary'];
-      if (!summary) return null;
-      const org = summary.organization || {};
-      const ror = org['disambiguated-organization']?.['disambiguation-source'] === 'ROR'
-        ? org['disambiguated-organization']['disambiguated-organization-identifier']
-        : null;
-      return {
-        organization: org.name,
-        ror,
-        role: summary['role-title'],
-        startDate: summary['start-date']?.year?.value,
-        endDate: summary['end-date']?.year?.value
-      };
-    });
-  }).filter(Boolean) as OrcidAffiliationRecord[] || [];
-
-  // Top Works (just getting titles and years of a few recent works to show activity)
-  const worksGroups = activities.works?.group || [];
-  const works = worksGroups.map(group => {
-    const summary = group['work-summary']?.[0];
-    if (!summary) return null;
-    return {
-      title: summary.title?.title?.value,
-      year: summary['publication-date']?.year?.value,
-      type: summary.type,
-      doi: summary['external-ids']?.['external-id']?.find(id => id['external-id-type'] === 'doi')?.['external-id-value']
-    };
-  }).filter(Boolean).sort((a, b) => ((b!.year || 0) as number) - ((a!.year || 0) as number)).slice(0, 5);
 
   return {
     orcid: orcidId,
     displayName,
     biography,
     researcherUrls,
-    employments,
-    educations,
-    works
+    employments: affiliations(activities.employments?.['affiliation-group'], 'employment-summary'),
+    educations: affiliations(activities.educations?.['affiliation-group'], 'education-summary'),
   };
 }
 

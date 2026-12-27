@@ -431,12 +431,13 @@ function unwrapTextFormatting(value: string) {
   let text = value;
   // By UTF-16 unit, not code point: `Array.from(value)` is shorter by one
   // for every character outside the BMP.
-  let source = Array.from({ length: value.length }, (_, index) => index);
+  let source = new Array<number>(value.length);
+  for (let index = 0; index < value.length; index += 1) source[index] = index;
   let walked = 0;
   // The argument each refused wrapper had, by where its backslash came from.
   const refused = new Map<number, string>();
-  for (let pass = 0, changed = true; changed && pass < NESTING_PASSES; pass += 1) {
-    changed = false;
+  for (let pass = 0; pass < NESTING_PASSES; pass += 1) {
+    let changed = false;
     // The walk is the costly part, so a text with no wrapper left skips it.
     let spans: [number, number][] | undefined;
     const output: string[] = [];
@@ -499,6 +500,7 @@ function unwrapTextFormatting(value: string) {
       if (/\s$/.test(tail)) while (cursor < text.length && /\s/.test(text[cursor])) cursor += 1;
       changed = true;
     }
+    if (!changed) break;
     keep(cursor, text.length);
     text = output.join('');
     source = outputSource;
@@ -567,7 +569,9 @@ function normalizeProseMacros(value: string) {
 }
 
 export function normalizeLatexText(text: unknown) {
-  return unwrapTextFormatting(normalizeSavedLatexText(text)).text;
+  const saved = normalizeSavedLatexText(text);
+  // Display text without font commands can skip the character map.
+  return saved.search(TEXT_FORMATTING) === -1 ? saved.trim() : unwrapTextFormatting(saved).text;
 }
 
 /** `normalizeLatexText` as it was before font commands were unwrapped. */
@@ -583,13 +587,16 @@ export function normalizeSavedLatexText(text: unknown) {
  * commands are unwrapped. Quotes saved before the unwrapping hold wrappers, or
  * start or end inside one (`HERMES}, a harness`), and an unwrapped mention
  * reads exactly like a plain one with the same words, so this stays the one
- * space quotes live in. `current` is the painted text, `source` the index in
- * `text` of each of its characters, and `toCurrent` maps an offset in `text`
- * onto `current`: the number of characters before it that unwrapping kept.
+ * space quotes live in. `current` is the painted text. `source` maps its UTF-16
+ * positions back to `text`. A null map means the positions already match.
+ * `toCurrent` counts how many characters before a saved offset survived.
  * `formulas` are the spans of `current` that `splitLatexText` hands to KaTeX.
  */
 export function savedHighlightSpace(text: unknown) {
   const saved = normalizeSavedLatexText(text);
+  if (saved.search(TEXT_FORMATTING) === -1 && saved === saved.trim()) {
+    return { text: saved, current: saved, source: null, formulas: formulaSpans(saved), toCurrent: (offset: number) => offset };
+  }
   const { text: current, source } = unwrapTextFormatting(saved);
   const offsets = new Array<number>(saved.length + 1);
   let kept = 0;
@@ -679,8 +686,9 @@ export function proseSourceOffset(normalizedRun: string, displayOffset: number) 
   return source;
 }
 
-export function splitLatexText(text: unknown) {
-  const normalized = normalizeLatexText(text);
+export function splitLatexText(text: unknown, source: 'paper' | 'note' = 'paper') {
+  // Notes are plain text. Publisher cleanup would drop line breaks and literal tags.
+  const normalized = source === 'note' ? String(text ?? '') : normalizeLatexText(text);
   const chunks: LatexChunk[] = [];
   let cursor = 0;
   const next: number[] = [];
@@ -698,6 +706,20 @@ export function splitLatexText(text: unknown) {
 
     const contentStart = match.index + match.delimiter.left.length;
     const contentEnd = findDelimiterEnd(normalized, match.delimiter, contentStart);
+    if (source === 'note') {
+      // A price can precede another price or a formula. Reconsider the next $ as an opener.
+      const price = match.delimiter.left === '$' && contentEnd > contentStart
+        && /\d/.test(normalized[contentStart])
+        && /[\s\-–—]/.test(normalized[contentEnd - 1])
+        && /[\p{L}\d\\$({]/u.test(normalized[contentEnd + 1] ?? '');
+      if (price || contentEnd < 0) {
+        // After an unmatched opener, other delimiter pairs can still close.
+        if (contentEnd < 0) next[LATEX_DELIMITERS.indexOf(match.delimiter)] = -1;
+        chunks.push({ type: 'text', value: match.delimiter.left });
+        cursor = contentStart;
+        continue;
+      }
+    }
     if (contentEnd === -1) {
       chunks.push({ type: 'text', value: normalized.slice(match.index) });
       break;

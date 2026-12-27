@@ -1,0 +1,74 @@
+/* The folds of the Mac sidebar (use-sidebar-fold.ts): the Editor's recent papers, My lists and
+   Recent papers. */
+.ds-disclosure {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.ds-disclosure svg {
+  transition: transform var(--unfold-open) var(--unfold-ease);
+}
+
+.ds-disclosure[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.ds-disclosure:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ds-disclosure:hover {
+    background: var(--bg-sunken);
+    color: var(--text-primary);
+  }
+}
+
+/* The fold, as every fold in the app (variables.css, --unfold-*): rows 0fr to 1fr, the list
+   fading in over it. A transition, so a second press turns it around where it is. */
+.ds-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--unfold-close) var(--unfold-ease), visibility 0s linear var(--unfold-close);
+  visibility: hidden;
+}
+
+.ds-fold[data-open] {
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--unfold-open) var(--unfold-ease);
+  visibility: visible;
+}
+
+.ds-fold > ul {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--unfold-close) var(--ease-out);
+}
+
+.ds-fold[data-open] > ul {
+  opacity: 1;
+  transition-duration: var(--unfold-open);
+}
+
+/* Opened from the keyboard, or with reduced motion, the fold is there at once. */
+.ds-fold[data-instant],
+.ds-fold[data-instant] > ul,
+.ds-disclosure[data-instant] svg {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-fold,
+  .ds-fold > ul,
+  .ds-disclosure svg {
+    transition: none;
+  }
+}

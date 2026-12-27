@@ -397,9 +397,6 @@ export function getAreaLeaves(id: unknown) {
   return typeof id === 'string' && Object.hasOwn(CATEGORIES, id) ? Object.keys(CATEGORIES[id].subcategories) : null;
 }
 
-/**
- * Get the area key for a given arXiv category.
- */
 export function getCategoryArea(arxivCategory: string) {
   for (const [areaKey, area] of Object.entries(CATEGORIES)) {
     if (Object.hasOwn(area.subcategories, arxivCategory)) {
@@ -411,7 +408,6 @@ export function getCategoryArea(arxivCategory: string) {
 
 /**
  * Get a flat list of all leaf category objects with their area context.
- * @returns {Array<{id: string, label: string, area: string, areaLabel: string, gradient: string}>}
  */
 export function getAllLeafCategories() {
   const leaves = [];

@@ -19,14 +19,22 @@
  * Plenty of papers convert to neither. An empty list is an ordinary result.
  */
 
+import { latexmlTex } from '../src/utils/latexml-tex.ts';
+
 const RENDERERS = [
   { id: 'arxiv', origin: 'https://arxiv.org', url: (id: string) => `https://arxiv.org/html/${id}` },
   { id: 'ar5iv', origin: 'https://ar5iv.labs.arxiv.org', url: (id: string) => `https://ar5iv.labs.arxiv.org/html/${id}` },
 ];
 
 const MAX_FIGURES = 6;
+const MAX_CAPTION_LENGTH = 300;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
+/**
+ * What `extractFiguresFromHtml` returns. Raise it when that changes, or the
+ * edge serves the old answer for the rest of its 30 days. 2: formulas in TeX.
+ */
+export const FIGURE_FORMAT = 2;
 /** A rendered paper does not change, so this is deliberately long. */
 export const FIGURE_CACHE_SECONDS = 30 * 24 * 60 * 60;
 /** An empty result may just mean the renderer has not published this paper
@@ -91,6 +99,39 @@ function stripTags(html: unknown) {
 }
 
 /**
+ * A caption as text, with each formula as `\(TeX\)`, which the card's
+ * `ScientificText` renders. A renderer writes a formula twice, as MathML and
+ * as TeX, so stripping its tags alone printed both, one after the other.
+ *
+ * Neither half of the pattern reads past another `<math`: a page may hold
+ * thousands that never close, and each would search the rest of the caption.
+ */
+function captionText(html: string) {
+  const text = stripTags(html.replace(/(\\?)(?:<math\b([^<>]*)>(?:(?!<math\b)[\s\S])*?<\/math>|\$)/gi, (match, backslash: string, attributes?: string) => {
+    // A backslash of the prose would escape the delimiter written after it.
+    const before = backslash && '\\ ';
+    // A dollar in the prose is a price; the client would open a formula at it.
+    if (attributes === undefined) return `${before}\\(\\$\\)`;
+    const tex = latexmlTex(attributes.match(/\balttext="([^"]*)"/i)?.[1]);
+    if (!tex) return match;
+    return `${before}\\(${tex
+      // `a<b` could open a tag for the client, which drops provider markup.
+      .replace(/&(?:lt|#0*60|#x0*3c);/gi, '$& ')
+      // A closing `\ ` was trimmed to a backslash, which would escape the
+      // delimiter, and a line break before a parenthesis reads as one.
+      .replace(/\\\\(?=[()])|\\$/g, '$& ')}\\)`;
+  }));
+  if (text.length <= MAX_CAPTION_LENGTH) return text;
+  // Between words when one ends near the limit; Chinese has no spaces.
+  const space = text.lastIndexOf(' ', MAX_CAPTION_LENGTH - 1);
+  const end = space > MAX_CAPTION_LENGTH - 40 ? space : MAX_CAPTION_LENGTH - 1;
+  // Half a formula cannot be rendered, so one that does not fit goes whole.
+  const formula = text.lastIndexOf('\\(', end);
+  const cut = formula > text.lastIndexOf('\\)', end - 2) ? formula : end;
+  return `${text.slice(0, cut).trimEnd()}…`;
+}
+
+/**
  * Resolves a figure src against the page it came from.
  *
  * `baseUrl` is the response's final URL rather than the requested one: arXiv
@@ -145,7 +186,7 @@ export function extractFiguresFromHtml(html: unknown, baseUrl: string, origin: s
     seen.add(url);
     figures.push({
       url,
-      caption: (captionMatch ? stripTags(captionMatch[1]) : stripTags(altMatch?.[1] || '')).slice(0, 300),
+      caption: captionText(captionMatch?.[1] ?? altMatch?.[1] ?? ''),
     });
     if (figures.length >= MAX_FIGURES) break;
   }

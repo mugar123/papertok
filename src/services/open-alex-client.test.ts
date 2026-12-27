@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import {
   OpenAlexClient,
@@ -8,14 +9,6 @@ import {
   isOpenAlexRateLimitError,
   parseRetryAfter,
 } from './open-alex-client.ts';
-
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
-  };
-}
 
 test('adds the PaperTok identity once to OpenAlex URLs', () => {
   const identified = identifyOpenAlexUrl('https://api.openalex.org/works?filter=doi:test');
@@ -228,7 +221,7 @@ test('cancels queued requests after an active request opens the circuit', async 
 
 test('returns stale persistent data while OpenAlex is unavailable', async () => {
   let now = 10000;
-  const storage = createStorage();
+  const storage = memoryStorage();
   const successfulClient = new OpenAlexClient({
     storage,
     now: () => now,
@@ -464,7 +457,7 @@ test('still goes direct when no Worker is configured, as it did before', () => {
   assert.equal(url.searchParams.get('mailto'), 'app@papertok.io');
 });
 
-test('cuts a response whose headers arrive and whose body never finishes', async () => {
+test('cuts a response whose headers arrive and whose body never finishes', async t => {
   // `json()` reads the body far from `fetchOnce`, and the response is cached and
   // cloned on the way there. A timer cleared when `fetch` resolved therefore
   // stopped covering the one part of the exchange that stalls.
@@ -485,7 +478,10 @@ test('cuts a response whose headers arrive and whose body never finishes', async
   const outcome = await Promise.race([
     client.json('https://api.openalex.org/works/W1', { timeoutMs: 25, retries: 0 })
       .then(() => 'resolved', error => error.code),
-    new Promise(resolve => setTimeout(() => resolve(hung), 2_000)),
+    new Promise(resolve => {
+      const timer = setTimeout(() => resolve(hung), 2_000);
+      t.after(() => clearTimeout(timer));
+    }),
   ]);
 
   assert.notEqual(outcome, hung, 'the request was still hanging after 2000ms');
@@ -606,7 +602,7 @@ test('the store keeps to its caps: no entry over 150k characters, and the blob u
 });
 
 test('a persistentSlim response is what is kept, and what a cache hit returns', async () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   let fetches = 0;
   const client = new OpenAlexClient({
     storage,

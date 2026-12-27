@@ -14,6 +14,13 @@ test('the page waits for the feeds, says when they failed, and leaves an address
   assert.deepEqual(customFeedPageState('ready', [thesis], 'abcd1234'), { kind: 'feed', feed: thesis });
 });
 
+test('a feed the server said it made waits for the listener instead of leaving', () => {
+  assert.deepEqual(customFeedPageState('ready', [], 'abcd1234', true), { kind: 'loading' });
+  assert.deepEqual(customFeedPageState('ready', [thesis], 'abcd1234', true), { kind: 'feed', feed: thesis });
+  assert.deepEqual(customFeedPageState('unavailable', [], 'abcd1234', true), { kind: 'unavailable' });
+  assert.deepEqual(customFeedPageState('ready', [], 'abcd1234', false), { kind: 'missing' });
+});
+
 test('the first load is pending until the feeds answer and the first page comes back', () => {
   assert.equal(feedFirstLoadPending({ status: 'loading', hasPapers: false, emptyKind: null, error: null }), true);
   assert.equal(feedFirstLoadPending({ status: 'unavailable', hasPapers: false, emptyKind: null, error: null }), false);

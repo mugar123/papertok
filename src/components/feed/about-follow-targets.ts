@@ -5,13 +5,15 @@ import { isVerifiedFollowId, normalizeFollowId } from '../../utils/following.ts'
 /** How many institutions "About this paper" lists before "Show all". */
 export const ABOUT_INSTITUTION_LIMIT = 5;
 
+export type InstitutionTarget = FollowInput & { id: string; displayName: string };
+
 /**
  * What "About this paper" offers to follow (ENG-123): the institutions of the
  * authors that carry an OpenAlex or ROR id. Anything without a verified id is
  * left out, never matched by name: the follow is stored by that id.
  */
-export function aboutFollowTargets(paper: Partial<Paper> | null | undefined): FollowInput[] {
-  const institutions = new Map<string, FollowInput>();
+export function aboutFollowTargets(paper: Partial<Paper> | null | undefined): InstitutionTarget[] {
+  const institutions = new Map<string, InstitutionTarget>();
   for (const institution of paper?.institutions || []) {
     const displayName = String(institution?.displayName || institution?.display_name || '').trim();
     const openAlexId = normalizeFollowId(institution?.id);

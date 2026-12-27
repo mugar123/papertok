@@ -1,0 +1,52 @@
+/* Original / My version (version-switch.tsx): one raised chip marks the version on screen. It is drawn
+   100px wide and scaled to its label from the left edge, so it moves by transform alone. Until it has
+   been measured it stays hidden and the pressed label keeps its own background. */
+.pdf-version-switch { position: relative; }
+.pdf-version-chip {
+  position: absolute;
+  inset-block: 0.25rem;
+  left: 0;
+  width: 100px;
+  transform-origin: 0 50%;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+.pdf-version-chip:not([data-placed]) { visibility: hidden; }
+/* The reading tabs' chip slides on the same clock (reading-tabs.css). */
+.pdf-version-chip[data-placed] { transition: transform var(--motion-base) var(--ease-out); }
+/* Placed at once: its first place, a key, a document changed without motion. */
+.pdf-version-chip[data-instant] { transition: none; }
+.pdf-version-item { position: relative; z-index: 1; }
+.pdf-version-chip[data-placed] ~ .pdf-version-item[data-pressed] { background: transparent; box-shadow: none; }
+
+/* Either switch of the bar answers the press itself, before any document is read or drawn. */
+.pdf-view-switch [data-slot='toggle-group-item'] { transition: color 150ms ease, background-color 150ms ease, scale 160ms var(--ease-out); }
+.pdf-view-switch [data-slot='toggle-group-item']:active { scale: 0.97; }
+
+/* A version still being read: a thread of ink runs under its label, where the chip will come,
+   and the label takes the ink of a chosen one. Not for a read that takes no longer than a glance:
+   the thread waits 150ms before it shows. */
+.pdf-version-item[data-pending] { color: var(--text-primary); }
+.pdf-version-thread {
+  position: absolute;
+  inset: auto var(--space-2) 3px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  visibility: hidden;
+  pointer-events: none;
+}
+.pdf-version-thread > span { display: block; width: 45%; height: 100%; background: var(--text-primary); }
+.pdf-version-item[data-pending] > .pdf-version-thread { visibility: visible; transition: visibility 0s 150ms; }
+.pdf-version-item[data-pending] > .pdf-version-thread > span { animation: pdfVersionThread 900ms linear infinite; }
+@keyframes pdfVersionThread { from { translate: -110% 0; } to { translate: 240% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-version-chip[data-placed] { transition: none; }
+  .pdf-view-switch [data-slot='toggle-group-item'] { transition: color 150ms ease, background-color 150ms ease; }
+  .pdf-view-switch [data-slot='toggle-group-item']:active { scale: none; }
+  /* Still, and fainter: something is being read, without anything moving. */
+  .pdf-version-item[data-pending] > .pdf-version-thread > span { width: 100%; opacity: 0.35; animation: none; }
+}

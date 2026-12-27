@@ -4,7 +4,8 @@ import { useAuth } from '../../context/auth-context.tsx';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
-import { Drawer, DrawerContent, DrawerHandle, DrawerTitle } from '../ui/drawer.tsx';
+import { SettingsSheet } from './settings-sheet.tsx';
+import { Drawer, DrawerTitle } from '../ui/drawer.tsx';
 import { Button } from '../ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '../ui/select.tsx';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx';
@@ -34,6 +35,7 @@ export default function EditInterestsModal({ isOpen, onClose, suggested, onSaved
   const { userPreferences, updatePreferences } = useAuth();
   const [selected, setSelected] = useState(new Set<string>());
   const [isSaving, setIsSaving] = useState(false);
+  const activeTab = useRef<HTMLButtonElement | null>(null);
   const [activeArea, setActiveArea] = useState(() => Object.keys(CATEGORIES)[0]);
   const isPhone = useIsPhone();
 
@@ -166,13 +168,12 @@ export default function EditInterestsModal({ isOpen, onClose, suggested, onSaved
     const area = CATEGORIES[activeArea];
     return (
       <Drawer open={isOpen} onOpenChange={nextOpen => { if (!nextOpen) closeEditor(); }}>
-        <DrawerContent finalFocus={finalFocus} className="settings-sheet is-tall" overlayClassName="settings-sheet-backdrop">
-          <DrawerHandle />
+        <SettingsSheet desktopInitialFocus={activeTab} finalFocus={finalFocus} className="settings-sheet is-tall" overlayClassName="settings-sheet-backdrop">
           <div className="settings-sheet-head">
             <DrawerTitle render={<h2 />}>{'Interests'}</DrawerTitle>
             <p>{'Select the research areas you want to see in your feed'}</p>
             <Select value={activeArea} onValueChange={value => setActiveArea(value as string)}>
-              <SelectTrigger aria-label={'Research field'} className="settings-sheet-switcher">
+              <SelectTrigger ref={activeTab} aria-label={'Research field'} className="settings-sheet-switcher">
                 <span className="settings-sheet-switcher-icon"><area.icon size={18} weight="fill" aria-hidden="true" /></span>
                 <span className="settings-sheet-switcher-copy">
                   <small>{'Field'}</small>
@@ -197,7 +198,7 @@ export default function EditInterestsModal({ isOpen, onClose, suggested, onSaved
             {fieldTopics(activeArea)}
           </div>
           {footer}
-        </DrawerContent>
+        </SettingsSheet>
       </Drawer>
     );
   }
@@ -206,6 +207,7 @@ export default function EditInterestsModal({ isOpen, onClose, suggested, onSaved
     <Dialog open={isOpen} onOpenChange={nextOpen => { if (!nextOpen) closeEditor(); }} modal>
       <DialogContent
         finalFocus={finalFocus}
+        desktopInitialFocus={activeTab}
         className="eim-modal"
         overlayClassName="eim-overlay"
         closeLabel={'Close'}
@@ -223,7 +225,7 @@ export default function EditInterestsModal({ isOpen, onClose, suggested, onSaved
           <Tabs value={activeArea} onValueChange={value => setActiveArea(value as string)} orientation="vertical" className="eim-rail">
             <TabsList variant="pill" className="eim-rail-list" aria-label={'Research fields'}>
               {Object.entries(CATEGORIES).map(([areaKey, area]) => (
-                <TabsTrigger key={areaKey} value={areaKey} className="eim-rail-tab">
+                <TabsTrigger key={areaKey} ref={activeArea === areaKey ? activeTab : undefined} value={areaKey} className="eim-rail-tab">
                   <area.icon size={18} aria-hidden="true" style={counted(areaKey) ? { color: area.gradient } : undefined} />
                   <span className="eim-rail-label">{area.label}</span>
                 </TabsTrigger>
