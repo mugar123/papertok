@@ -8,7 +8,7 @@ interface VersionText {
   /** Display only. The exact source plan chooses the location. */
   section?: string;
   expectedRootFile: string;
-  readerBase?: AgentReplyMessage['readerBase'];
+  readerBase?: NonNullable<AgentReplyMessage['readerBase']>;
 }
 export interface ReaderVersionInsertion {
   path: string;
@@ -121,7 +121,7 @@ function planPassages(messages: readonly AgentMessage[], at: number, parts: read
     const run = message.parts.filter(preparation);
     // A reply that offered or ended a version holds none of this one.
     if (message.parts.some(endsPlan)) return first === null ? [] : null;
-    if (run.length > 0 && (message.readerBase?.buildId !== base?.buildId
+    if (run.length > 0 && (message.readerBase === null || message.readerBase?.buildId !== base?.buildId
       || message.readerBase?.latestBuildId !== base?.latestBuildId || !take(run))) return null;
   }
   if (first !== null && first !== 1) return null;
@@ -147,7 +147,7 @@ export function readerVersionText(part: AgentPart | undefined): string | null {
  */
 export function offeredReaderVersion(reply: AgentReplyMessage, messages: readonly AgentMessage[]): ReaderVersion | null {
   const at = messages.findIndex(message => message.id === reply.id);
-  if (reply.status !== 'completed' || at === -1) return null;
+  if (reply.status !== 'completed' || at === -1 || reply.readerBase === null) return null;
   const index = reply.parts.findIndex(acceptedOffer);
   const offer = reply.parts[index];
   if (offer?.type !== 'tool' || !record(offer.input)) return null;

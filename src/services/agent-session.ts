@@ -427,9 +427,10 @@ export function offerPresentation(offer: ReaderOffer | null, at: { panelOpen: bo
  */
 const asksAgain = ({ state, code }: { state: string; code?: EditorPublicationCode }) => state === 'failed' && code === 'template_unsupported';
 
-// Keep conflicting keys on disk. Older replies can identify the paper only through the outcome.
+// Keep receipts with conflicting keys or a damaged base on disk, but never act on them.
+// Older replies can identify the paper only through the outcome.
 function hasUsableReaderOutcome(message: AgentMessage | undefined): message is AgentReplyMessage & { readerOutcome: ReaderOutcome } {
-  return message?.role === 'agent' && message.readerOutcome !== undefined
+  return message?.role === 'agent' && message.readerBase !== null && message.readerOutcome !== undefined
     && (message.paperKey === undefined || message.paperKey === message.readerOutcome.paperKey);
 }
 

@@ -147,6 +147,25 @@ test('a stored reply keeps the answers its offer needs', () => {
   assert.deepEqual(offeredReaderVersion(saved, stored), version);
 });
 
+test('a damaged Reader base keeps the publication receipt but cannot authorize another edit', () => {
+  const reply = offeringReply();
+  const buildId = 'a'.repeat(64);
+  const readerOutcome = { state: 'added', paperKey: 'arxiv:2401.12345', buildId: 'b'.repeat(64) };
+  for (const readerBase of [
+    { buildId: null, title: 'x'.repeat(1_001), latestBuildId: buildId },
+    { buildId, title: 'Paper', latestBuildId: buildId },
+  ]) {
+    const [saved] = readStoredMessages([{ ...reply, readerBase, readerOutcome }]);
+    assert.ok(saved.role === 'agent');
+    assert.deepEqual(saved.readerOutcome, readerOutcome);
+    assert.equal(offeredReaderVersion(saved, [saved]), null);
+    const [reopened] = readStoredMessages(JSON.parse(JSON.stringify(storableMessages([saved]))) as unknown[]);
+    assert.ok(reopened.role === 'agent');
+    assert.deepEqual(reopened.readerOutcome, readerOutcome);
+    assert.equal(offeredReaderVersion(reopened, [reopened]), null);
+  }
+});
+
 test('what became of an offer is read back with its reply, and only when it is well formed', () => {
   const reply = { role: 'agent', id: 'r1', agent: 'claude', at: '2026-11-26T14:02:01.000Z', status: 'completed', parts: [{ type: 'text', text: 'Done.' }] };
   const failed = { state: 'failed', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg', code: 'build_failed', detail: '! Undefined control sequence.', buildId: 'b'.repeat(64) };
