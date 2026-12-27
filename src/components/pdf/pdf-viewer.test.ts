@@ -430,6 +430,13 @@ test('a math-heavy paper keeps its text under the page opened from it and throug
   });
 });
 
+function assertVisibleViewerFocus() {
+  const focused = document.activeElement;
+  assert.ok(focused instanceof HTMLElement && focused !== document.body, 'focus is not dropped');
+  assert.ok(screen.getByRole('dialog', { name: 'Paper viewer' }).contains(focused), 'focus stays in the viewer');
+  assert.equal(focused.closest('[hidden], [inert], [aria-hidden="true"]'), null, 'on a control that can be seen');
+}
+
 test('focus in a math-heavy text is handed to a control in sight when the PDF covers it', async t => {
   const { first } = await renderMacReader(t, undefined, undefined, { fullText: mathHeavyText, pdf: 'ready' });
   assert.ok(document.querySelector('.ft-version-layout'), 'laid out as a math-heavy document');
@@ -439,10 +446,7 @@ test('focus in a math-heavy text is handed to a control in sight when the PDF co
   fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
   assert.ok(first.closest('.ft-scroll[inert]'));
   assert.equal(first.tabIndex, originalIndex, 'a covered article keeps its links and passages intact inside the inert scroller');
-  const focused = document.activeElement;
-  assert.ok(focused instanceof HTMLElement && focused !== document.body, 'focus is not dropped');
-  assert.ok(screen.getByRole('dialog', { name: 'Paper viewer' }).contains(focused), 'focus stays in the viewer');
-  assert.equal(focused.closest('[hidden], [inert], [aria-hidden="true"]'), null, 'on a control that can be seen');
+  assertVisibleViewerFocus();
 });
 
 test('the reader exports the open paper, including from PDF, and leaves selections and dialogs alone', async t => {
@@ -956,18 +960,22 @@ test('a turn editing My version does not start watching Original for changes to 
   assert.equal(source.inspections, 0);
 });
 
+function layOutPassage(t: TestContext, top = 100) {
+  const bounds = HTMLElement.prototype.getBoundingClientRect;
+  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
+    if (this.matches('.ft-scroll')) return new window.DOMRect(0, 0, 500, 700);
+    if (this.matches('[data-passage]')) return new window.DOMRect(0, top, 500, 100);
+    return bounds.call(this);
+  });
+}
+
 test('an automatic revision reveals after a previous keyboard version switch was instant', async t => {
   setupMacReader(t);
   const { native, emit } = setupNativeReader(t);
   const session = readerAgentSession();
   session.running = true;
   session.editingPaperKey = 'YXJ4aXY6MjYxMS4wMDAwMQ';
-  const bounds = HTMLElement.prototype.getBoundingClientRect;
-  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
-    if (this.matches('.ft-scroll')) return new window.DOMRect(0, 0, 500, 700);
-    if (this.matches('[data-passage]')) return new window.DOMRect(0, 100, 500, 100);
-    return bounds.call(this);
-  });
+  layOutPassage(t);
   await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
   await screen.findByText(native.text);
   const original = screen.getByRole('button', { name: 'Original' });
@@ -1708,12 +1716,7 @@ test('Update Reader preserves the current passage during compilation and reveals
     source.revision = 'source:b2';
     const matchMedia = window.matchMedia.bind(window);
     t.mock.method(window, 'matchMedia', (query: string) => ({ ...matchMedia(query), matches: false }));
-    const bounds = HTMLElement.prototype.getBoundingClientRect;
-    t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
-      if (this.matches('.ft-scroll')) return new window.DOMRect(0, 0, 500, 700);
-      if (this.matches('[data-passage]')) return new window.DOMRect(0, 100, 500, 100);
-      return bounds.call(this);
-    });
+    layOutPassage(t);
     let finish = () => {};
     const compiling = new Promise<void>(resolve => { finish = resolve; });
     source.compile = async () => {
@@ -1739,20 +1742,17 @@ test('Update Reader preserves the current passage during compilation and reveals
   });
 });
 
+const readerOfferHere = { kind: 'translation' as const, title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }],
+  replyId: 'reply-1', chatId: 'c1', projectId: 'none', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude' as const, status: 'asking' as const };
+
 test('keyboard Add to Reader waits for native text and commits it without a revision animation', async t => {
   setupMacReader(t);
   const { native, emit } = setupNativeReader(t);
   const session = readerAgentSession();
-  session.readerOffer = { kind: 'translation', title: 'Translated passage', markdown: 'Translated passage', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }], replyId: 'reply-1', chatId: 'c1', projectId: 'none',
-    paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude', status: 'adding', withPointer: false };
+  session.readerOffer = { ...readerOfferHere, markdown: 'Translated passage', status: 'adding', withPointer: false };
   const reports: Parameters<AgentSessionValue['reportReaderChange']>[0][] = [];
   session.reportReaderChange = report => { reports.push(report); };
-  const bounds = HTMLElement.prototype.getBoundingClientRect;
-  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
-    if (this.matches('.ft-scroll')) return new window.DOMRect(0, 0, 500, 700);
-    if (this.matches('[data-passage]')) return new window.DOMRect(0, 100, 500, 100);
-    return bounds.call(this);
-  });
+  layOutPassage(t);
   await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
   await screen.findByText(native.text);
   let release = () => {};
@@ -1773,8 +1773,7 @@ test('a published version the Reader cannot read reaches the session, so the off
   setupMacReader(t);
   const { native, emit } = setupNativeReader(t);
   const session = readerAgentSession();
-  session.readerOffer = { kind: 'translation', title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }], replyId: 'reply-1', chatId: 'c1', projectId: 'none',
-    paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude', status: 'adding', buildId: 'b2', withPointer: true };
+  session.readerOffer = { ...readerOfferHere, status: 'adding', buildId: 'b2', withPointer: true };
   const failures: Parameters<AgentSessionValue['reportReaderShowFailure']>[0][] = [];
   session.reportReaderShowFailure = failure => { failures.push(failure); };
   await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
@@ -1821,8 +1820,6 @@ test('a standalone My version error keeps a focused retry in the Reader corner a
 });
 
 test('an offer its chat does not show hangs from the Reader before there is a My version, and gives way to the card', async t => {
-  const offer = { kind: 'translation' as const, title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }],
-    replyId: 'reply-1', chatId: 'c1', projectId: 'none', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude' as const, status: 'asking' as const };
   await t.test('asked', async t => {
     setupMacReader(t);
     const { native } = setupNativeReader(t);
@@ -1831,7 +1828,7 @@ test('an offer its chat does not show hangs from the Reader before there is a My
       { role: 'user', id: 'q1', at: '', text: 'Translate the passage' },
       { role: 'agent', id: 'reply-1', at: '', agent: 'claude', status: 'completed', parts: [{ type: 'text', text: 'Un pasaje' }] },
     ] });
-    session.readerOffer = offer;
+    session.readerOffer = readerOfferHere;
     const answers: string[] = [];
     session.answerReaderOffer = (replyId, choice, withPointer) => { answers.push(`${choice} ${replyId} ${withPointer ? 'pointer' : 'keys'}`); };
     await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
@@ -1852,7 +1849,7 @@ test('an offer its chat does not show hangs from the Reader before there is a My
     const { native } = setupNativeReader(t);
     native.ready = false;
     const session = readerAgentSession();
-    session.readerOffer = offer;
+    session.readerOffer = readerOfferHere;
     const { transition } = await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
     await screen.findByText('Claude Code’s translation is ready.');
     await screen.findByRole('region', { name: 'Paper text' });
@@ -1868,7 +1865,7 @@ test('an offer its chat does not show hangs from the Reader before there is a My
     const { native } = setupNativeReader(t);
     native.ready = false;
     const session = readerAgentSession();
-    session.readerOffer = { ...offer, status: 'adding', stage: 'converting' };
+    session.readerOffer = { ...readerOfferHere, status: 'adding', stage: 'converting' };
     const cancels: string[] = [];
     session.cancelReaderOffer = (replyId) => { cancels.push(replyId); };
     await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
@@ -1883,7 +1880,7 @@ test('an offer its chat does not show hangs from the Reader before there is a My
     const { native } = setupNativeReader(t);
     native.ready = false;
     const session = readerAgentSession({ id: 'c2', title: 'Another chat', messages: [] });
-    session.readerOffer = { ...offer, projectId: 'thesis', status: 'failed', failure: { code: 'build_failed' } };
+    session.readerOffer = { ...readerOfferHere, projectId: 'thesis', status: 'failed', failure: { code: 'build_failed' } };
     const asked: string[] = [];
     session.showBeside = paperKey => { asked.push(`beside ${paperKey}`); };
     session.openChatIn = (projectId, threadId) => { asked.push(`open ${projectId} ${threadId}`); return Promise.resolve(); };
@@ -1898,9 +1895,6 @@ test('an offer its chat does not show hangs from the Reader before there is a My
   });
 });
 
-/** What the session offered for the test paper, as the Reader's notice is given it. */
-const readerOfferHere = { kind: 'translation' as const, title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }],
-  replyId: 'reply-1', chatId: 'c1', projectId: 'none', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude' as const, status: 'asking' as const };
 /** The live regions a screen reader hears `text` from: those outside every inert part of the page. */
 const heard = (text: string) => screen.queryAllByText(text).filter(element => element.closest('[role="status"]') !== null && element.closest('[inert]') === null);
 const rerendered = { direction: 0, lateral: false, historyDirection: 0 };
@@ -2058,8 +2052,7 @@ test('the offer notice hands focus to a visible control when it leaves in the PD
   const { native } = setupNativeReader(t);
   native.ready = false;
   const session = readerAgentSession();
-  session.readerOffer = { kind: 'translation', title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }],
-    replyId: 'reply-1', chatId: 'c1', projectId: 'none', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude', status: 'asking' };
+  session.readerOffer = readerOfferHere;
   const answers: string[] = [];
   session.answerReaderOffer = (replyId, choice) => { answers.push(`${choice} ${replyId}`); };
   const { transition } = await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
@@ -2075,10 +2068,7 @@ test('the offer notice hands focus to a visible control when it leaves in the PD
   session.readerOffer = null;
   transition({ direction: 0, lateral: false, historyDirection: 0 });
   assert.equal(screen.queryByRole('button', { name: 'Keep in chat' }), null);
-  const focused = document.activeElement;
-  assert.ok(focused instanceof HTMLElement && focused !== document.body, 'focus is not dropped');
-  assert.ok(screen.getByRole('dialog', { name: 'Paper viewer' }).contains(focused), 'focus stays in the viewer');
-  assert.equal(focused.closest('[hidden], [inert], [aria-hidden="true"]'), null, 'on a control that can be seen');
+  assertVisibleViewerFocus();
 });
 
 test('Go to change from Original shows the version switch before landing on the edited passage', async t => {
@@ -2092,12 +2082,7 @@ test('Go to change from Original shows the version switch before landing on the 
     session.attachReaderChanges = next => { binding.current = next; return () => { binding.current = null; }; };
     const matchMedia = window.matchMedia.bind(window);
     t.mock.method(window, 'matchMedia', (query: string) => ({ ...matchMedia(query), matches: false }));
-    const bounds = HTMLElement.prototype.getBoundingClientRect;
-    t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
-      if (this.matches('.ft-scroll')) return new window.DOMRect(0, 0, 500, 700);
-      if (this.matches('[data-passage]')) return new window.DOMRect(0, 300, 500, 100);
-      return bounds.call(this);
-    });
+    layOutPassage(t, 300);
     await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', agentSession: session });
     await screen.findByText(native.text);
     fireEvent.click(screen.getByRole('button', { name: 'Original' }), { detail: 0 });
@@ -2407,10 +2392,7 @@ test('focus survives the Text switch going', async t => {
   await act(async () => emit('editor-reader-opened', { buildId: 'b2' }));
   await screen.findByRole('document', { name: 'PDF: A paper: My version' });
   assert.equal(screen.queryByRole('button', { name: 'Text' }), null);
-  const focused = document.activeElement;
-  assert.ok(focused instanceof HTMLElement && focused !== document.body, 'focus is not dropped');
-  assert.ok(screen.getByRole('dialog', { name: 'Paper viewer' }).contains(focused), 'focus stays in the viewer');
-  assert.equal(focused.closest('[hidden], [inert], [aria-hidden="true"]'), null, 'on a control that can be seen');
+  assertVisibleViewerFocus();
 });
 
 test('an edit that stops the paper converting shows My version as its PDF, not as unreadable', async t => {
@@ -2471,10 +2453,7 @@ test('a version without Reader text chosen from Listen leaves the Original on it
   assert.equal(text.getAttribute('aria-hidden'), null, 'the text is read, not covered by Listen');
 });
 
-test('the Original is read from the same passage after a My version without Reader text', async t => {
-  setupMacReader(t);
-  const { native } = setupNativeReader(t);
-  native.textAvailable = false;
+function renderStackedPassages(t: TestContext) {
   // Each passage is 100px tall, stacked from the top of the text and moved by its scroll.
   const bounds = HTMLElement.prototype.getBoundingClientRect;
   t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
@@ -2487,8 +2466,15 @@ test('the Original is read from the same passage after a My version without Read
     return bounds.call(this);
   });
   const paragraphs = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh'].map(word => `<p class="ltx_p">The ${word.toLowerCase()} paragraph of the published text.</p>`).join('');
-  await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', pdf: 'ready',
+  return renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', pdf: 'ready',
     fullText: `<html lang="en"><body><article class="ltx_document"><h1>A paper</h1><section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section">Introduction</h2>${paragraphs}</section></article></body></html>` });
+}
+
+test('the Original is read from the same passage after a My version without Reader text', async t => {
+  setupMacReader(t);
+  const { native } = setupNativeReader(t);
+  native.textAvailable = false;
+  await renderStackedPassages(t);
   await screen.findByRole('document', { name: 'PDF: A paper: My version' });
   fireEvent.click(screen.getByRole('button', { name: 'Original' }));
   const text = await screen.findByRole('region', { name: 'Paper text' });
@@ -2510,19 +2496,7 @@ test('the place read in the Original is not given to another version\'s text', a
   setupMacReader(t);
   const { native, emit } = setupNativeReader(t);
   native.textAvailable = false;
-  const bounds = HTMLElement.prototype.getBoundingClientRect;
-  t.mock.method(HTMLElement.prototype, 'getBoundingClientRect', function (this: HTMLElement) {
-    const scroller = this.closest<HTMLElement>('.ft-scroll');
-    if (this === scroller) return new window.DOMRect(0, 0, 500, 700);
-    if (scroller && this.matches('[data-passage]')) {
-      const index = [...scroller.querySelectorAll('[data-passage]')].indexOf(this);
-      return new window.DOMRect(0, index * 100 - scroller.scrollTop, 500, 100);
-    }
-    return bounds.call(this);
-  });
-  const paragraphs = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh'].map(word => `<p class="ltx_p">The ${word.toLowerCase()} paragraph of the published text.</p>`).join('');
-  await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', pdf: 'ready',
-    fullText: `<html lang="en"><body><article class="ltx_document"><h1>A paper</h1><section id="S1" class="ltx_section"><h2 class="ltx_title ltx_title_section">Introduction</h2>${paragraphs}</section></article></body></html>` });
+  await renderStackedPassages(t);
   await screen.findByRole('document', { name: 'PDF: A paper: My version' });
   fireEvent.click(screen.getByRole('button', { name: 'Original' }));
   const text = await screen.findByRole('region', { name: 'Paper text' });
@@ -2553,10 +2527,7 @@ test('focus in the text survives the text going', async t => {
   await act(async () => emit('editor-reader-opened', { buildId: 'b2' }));
   await screen.findByRole('document', { name: 'PDF: A paper: My version' });
   assert.equal(screen.queryByRole('region', { name: 'Paper text' }), null);
-  const focused = document.activeElement;
-  assert.ok(focused instanceof HTMLElement && focused !== document.body, 'focus is not dropped');
-  assert.ok(screen.getByRole('dialog', { name: 'Paper viewer' }).contains(focused), 'focus stays in the viewer');
-  assert.equal(focused.closest('[hidden], [inert], [aria-hidden="true"]'), null, 'on a control that can be seen');
+  assertVisibleViewerFocus();
 });
 
 test('when Reader text replaces a PDF-only view, focus leaves zoom for My version', async t => {
