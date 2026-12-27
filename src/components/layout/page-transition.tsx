@@ -87,7 +87,7 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
   // asking there answered for the wrong one (see use-page-transition-custom.ts).
   const presenceCustom = usePresenceData() as ReturnType<typeof usePageTransitionCustomValue> | undefined;
   const providerCustom = usePageTransitionCustomValue();
-  const { direction, lateral, still, historyDirection = 0, exploration } = presenceCustom ?? providerCustom;
+  const { direction, lateral, still, historyDirection = 0, exploration, overReader: destinationOverReader } = presenceCustom ?? providerCustom;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Routes retains the outgoing location during exit. A replace while this
@@ -142,18 +142,21 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
 
   const motion = present && settled ? 'rest' : pageMotionFor({ direction, lateral, present });
   const leavingOverReader = overReader && motion === 'leave';
+  // The reader itself holds under the arriving page. The route behind it already
+  // finished pageDim when the reader opened and would never get another animationend.
+  const skipMotion = still || (destinationOverReader && motion === 'hold');
 
   // A cached author can mount a long list before its first paint. Keep both halves of the
   // handover on their first keyframes until that frame, including pages outside the reader.
   useLayoutEffect(() => {
-    if (still || motion === 'rest') return undefined;
+    if (skipMotion || motion === 'rest') return undefined;
     const root = rootRef.current;
     const stop = startOnFirstFrame(() => root, motion);
     return () => {
       stop();
       if (root) delete root.dataset.live;
     };
-  }, [motion, still]);
+  }, [motion, skipMotion]);
 
   // Handed to everything inside the page, so a settle in there does not animate
   // a second displacement while this one is travelling. A callback, not a flag:
@@ -219,13 +222,15 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
     const root = rootRef.current;
     if (!root) return;
     root.style.top = present ? '' : `${-scrollYRef.current}px`;
+    if (leavingOverReader && scrollYRef.current) root.style.setProperty('--page-scroll-y', `${scrollYRef.current}px`);
+    else root.style.removeProperty('--page-scroll-y');
     if (present) {
       root.style.visibility = '';
       root.style.clipPath = '';
     }
     // Filed under the entry the reader may step back to (`scrollMemory`).
     else rememberScroll(locationKey, scrollYRef.current);
-  }, [present, locationKey]);
+  }, [present, locationKey, leavingOverReader]);
 
   // `safeToRemove` is a new function on every AnimatePresence render, so an
   // effect keyed on it would restart the clock on any app state change during
@@ -238,13 +243,12 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
     presentRef.current = present;
   });
 
-  // A navigation marked still has no handover: the page leaving goes the
-  // frame the router leaves it.
+  // Hide before paint. AnimatePresence registers the exit in its own layout
+  // effect, after this child's, so release the page in the passive effect.
   useLayoutEffect(() => {
-    if (present || !still) return;
+    if (present || !skipMotion) return;
     if (rootRef.current) hideLeaving(rootRef.current);
-    if (safeToRemoveRef.current) safeToRemoveRef.current();
-  }, [present, still]);
+  }, [present, skipMotion]);
 
   // The safety clock: a background tab or a cancelled animation never fires
   // `animationend`, and a page that never hands itself back is a page
@@ -258,6 +262,10 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
   // delays, so the clock starts there too.
   useEffect(() => {
     if (present) return undefined;
+    if (skipMotion) {
+      safeToRemoveRef.current?.();
+      return undefined;
+    }
     const root = rootRef.current;
     let timer = 0;
     const arm = () => {
@@ -272,7 +280,7 @@ function TransitionPage({ children, overReader }: PageTransitionProps) {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [present, overReader]);
+  }, [present, overReader, skipMotion]);
 
   // The cards and the hero animate too, and their `animationend` bubbles up
   // here; only the root's own counts.

@@ -17,7 +17,6 @@ import { flushAllInteractionProfiles } from './services/interaction-profile-stor
 import { primeAIUses } from './services/paper-rewrite-service.ts'
 import PageTransition from './components/layout/page-transition.tsx'
 import RoutePages from './components/layout/route-pages.tsx'
-import { isReaderPageRoute } from './components/pdf/cited-paper-route.ts'
 import { SETTINGS_PAGES, settingsPageAt, settingsPageHref, settingsRouteKey } from './components/settings/settings-pages.ts'
 import { ShellReaderContext, TitlebarSlotContext, ToolbarSlotContext } from './context/contexts.ts'
 import { PageTransitionCustomProvider, usePageTransitionCustom } from './hooks/use-page-transition-custom.ts'
@@ -184,7 +183,10 @@ function AppContent() {
   const [listVisits] = useState(() => isDesktop() ? createSessionCache<ListVisit>({ maxEntries: 8 }) : undefined)
   const [searchVisits] = useState(() => isDesktop() ? createSessionCache<SearchSnapshot>({ maxEntries: 8 }) : undefined)
   const [publicationPages] = useState(() => isDesktop() ? createSessionCache<PublicationPage>({ maxEntries: 24 }) : undefined)
-  const overReader = isReaderPageRoute(location)
+  // Both the arriving page and the one AnimatePresence keeps for its exit
+  // need the destination, even while the old Routes still has its own location.
+  const pageTransitionCustom = usePageTransitionCustom()
+  const { overReader } = pageTransitionCustom
   const pageKey = isDesktop() && location.pathname.startsWith('/settings/')
     ? settingsRouteKey(location.pathname)
     : routePageKey(location.pathname, overReader ? location.key : undefined, location.state?.fromAgent === true)
@@ -298,11 +300,6 @@ function AppContent() {
   useEffect(() => {
     void reloadIfBehindDeploy(location.pathname, () => Promise.all([flushAllInteractionProfiles(), waitForPendingWrites(db)]))
   }, [location.pathname])
-  // The ONE place this is computed. Every PageTransition reads it from the
-  // provider below, and AnimatePresence hands it to the page on its way out —
-  // which cannot work it out for itself, because it is kept mounted inside a
-  // <Routes> still providing the location it was rendered for.
-  const pageTransitionCustom = usePageTransitionCustom()
   const isPhone = useIsPhone()
   const { user, loading: authLoading, onboardingComplete, profileLoadError, reopenSignIn } = useAuth()
   const developer = useDesktopDeveloper()

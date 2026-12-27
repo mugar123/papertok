@@ -1622,8 +1622,10 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
 
   const showVersions = edited.available && (shown === 'paper' || shown === 'listen');
   const hasTools = showVersions || (viewSwitch && shown === 'paper');
+  const covering = heldUnder && !parked;
   const controls = (
-    <div className="pdf-topbar" ref={setTopbar} hidden={Boolean(readerToolbar) && !open && !uncovering} data-window-drag="">
+    <div className="pdf-topbar" ref={setTopbar} hidden={Boolean(readerToolbar) && !open && !uncovering && !covering}
+      inert={Boolean(readerToolbar) && !open} data-exit={covering ? 'hold' : undefined} data-window-drag="">
       {onReturnToFeed && !fromAgent ? <ReaderReturnControls back={handleClose} close={onReturnToFeed} shell={Boolean(readerToolbar)} /> : <DialogClose render={<Button variant="ghost" size="icon-sm" />} aria-label={'Close paper'} title={'Close'}>
         {readerToolbar ? <><CaretLeft size={14} weight="bold" aria-hidden /><span className="reader-page-label">Paper</span></> : <X size={18} aria-hidden="true" />}
       </DialogClose>}
@@ -2201,7 +2203,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
               agent={hasAgent ? { id: AGENT_PANEL_ID, open: agent.open, onToggle: withPointer => toggleAgent(withPointer ? 'pointer' : 'keyboard') } : null}
               originalUrl={dockUrl}
               zoom={zoomShown ? pdfZoom : null} zoomFocusAfter={zoomFocusAfter}
-              menu={{ paper: readerPaper, doc: originalFullText, fromCard: menu, onLeave: leaveThen, crossing: (heldUnder && !parked) || uncovering }}
+              menu={{ paper: readerPaper, doc: originalFullText, fromCard: menu, onLeave: leaveThen, crossing: covering || uncovering }}
               contents={showsText && outline.items.length > 0 ? close => <OutlineList {...outline} onPick={close} /> : null}
             />
             )}

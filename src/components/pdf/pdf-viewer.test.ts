@@ -345,6 +345,44 @@ test('a viewer held under a page opened from it is let go by the next paper (app
   assert.ok(closed > before, 'letting it go closes it');
 });
 
+test('the window reader keeps its controls painted but inert while a profile covers and uncovers them', async t => {
+  const readerToolbar = document.createElement('header');
+  document.body.append(readerToolbar);
+  window.history.replaceState({ key: 'feed', idx: 0 }, '', '/feed');
+  t.after(() => { readerToolbar.remove(); window.history.replaceState(null, '', '/'); });
+  let unpark: (() => void) | undefined;
+  const { transition } = await renderMacReader(t, undefined, undefined, {
+    readerToolbar, direction: 1, onPark: uncover => { unpark = uncover; return true; },
+  });
+  const close = within(readerToolbar).getByRole('button', { name: 'Close paper' });
+  const bar = close.closest<HTMLElement>('.pdf-topbar');
+  assert.ok(bar);
+  const dialog = screen.getByRole('dialog', { name: 'Paper viewer' });
+  let finishCover!: () => void;
+  const finished = new Promise<void>(resolve => { finishCover = resolve; });
+  Object.defineProperty(dialog, 'getAnimations', { configurable: true, value: () => [{ finished }] });
+  window.history.pushState({ key: 'author', idx: 1, usr: { fromReader: true } }, '', '/explorer/author/A1');
+  fireEvent.click(close);
+  assert.equal(bar.hidden, false);
+  assert.ok(bar.hasAttribute('inert'));
+  finishCover();
+  await waitFor(() => assert.ok(unpark && bar.hidden));
+
+  const profile = document.createElement('div');
+  profile.className = 'page-transition';
+  Object.assign(profile.dataset, { overReader: '', leaveDirection: '-1', pageMotion: 'leave' });
+  document.body.append(profile);
+  t.after(() => profile.remove());
+  window.history.replaceState({ key: 'feed', idx: 0 }, '', '/feed');
+  act(() => unpark?.());
+  transition({ direction: -1, lateral: false, historyDirection: -1 });
+  assert.equal(bar.hidden, false);
+  assert.ok(bar.hasAttribute('inert'));
+  fireEvent.animationEnd(profile);
+  await waitFor(() => assert.ok(!bar.hasAttribute('inert')));
+  assert.equal(within(readerToolbar).getByRole('button', { name: 'Close paper' }), close);
+});
+
 test('a viewer parked under a page and uncovered by Back wakes once that page has slid off it', async t => {
   for (const pathname of ['/paper/cited', '/lists/agent_4f2a']) await t.test(pathname, async t => {
     window.history.replaceState({ key: 'feed', idx: 0, usr: null }, '', '/feed');

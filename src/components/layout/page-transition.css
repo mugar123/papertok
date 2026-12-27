@@ -232,9 +232,11 @@ body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #ma
   &[data-page-motion="rest"] { isolation: isolate; }
 }
 
-/* As Back uncovers the reader, its toolbar shows through the space above the card. */
-:root[data-shell='sidebar'] .page-transition[data-over-reader][data-page-motion='leave'] {
-  clip-path: inset(var(--nav-total) 0 0 -1px);
+/* The window title stays put. The page covers the reader's tabs below it
+   and uncovers them with the paper on Back, including in a scrolled window. */
+:root[data-shell='sidebar'] .page-transition[data-over-reader]:is([data-page-motion='enter'], [data-page-motion='leave']) {
+  z-index: 12114;
+  clip-path: inset(calc(var(--title-height) + 4px + var(--page-scroll-y, 0px)) 0 0 -1px);
 }
 
 .page-transition[data-exploration][data-page-motion="leave"]::before {

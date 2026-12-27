@@ -29,12 +29,12 @@ function navigation(state: { pageMotion?: string }) {
 
 test('returning to a list without motion still carries the history direction for scroll restoration', () => {
   assert.deepEqual(navigation({ pageMotion: 'still' }), {
-    direction: 0, lateral: false, still: true, historyDirection: -1,
+    direction: 0, lateral: false, still: true, historyDirection: -1, overReader: false,
   });
 });
 
 test('returning to a list on the web keeps the history direction and regular motion', () => {
-  assert.deepEqual(navigation({}), { direction: -1, lateral: false, historyDirection: -1, exploration: false });
+  assert.deepEqual(navigation({}), { direction: -1, lateral: false, historyDirection: -1, exploration: false, overReader: false });
 });
 
 test('a chat link covers the reader in either tab direction, but clicking a feed still slides laterally', t => {
@@ -56,11 +56,11 @@ test('a chat link covers the reader in either tab direction, but clicking a feed
   for (const [id, tabDirection] of [['second', 1], ['first', -1]] as const) {
     const path = '/feeds/' + id;
     act(() => { void go(path, { state: { fromAgent: true, fromReader: true } }); });
-    assert.deepEqual(visits.at(-1), { direction: 1, lateral: false, historyDirection: 1, exploration: true });
+    assert.deepEqual(visits.at(-1), { direction: 1, lateral: false, historyDirection: 1, exploration: true, overReader: true });
     act(() => { void go(-1); });
-    assert.deepEqual(visits.at(-1), { direction: -1, lateral: false, historyDirection: -1, exploration: true });
+    assert.deepEqual(visits.at(-1), { direction: -1, lateral: false, historyDirection: -1, exploration: true, overReader: false });
     act(() => { void go(path); });
-    assert.deepEqual(visits.at(-1), { direction: tabDirection, lateral: true, historyDirection: 1, exploration: false });
+    assert.deepEqual(visits.at(-1), { direction: tabDirection, lateral: true, historyDirection: 1, exploration: false, overReader: false });
   }
 });
 
@@ -88,7 +88,7 @@ test('every page a reader link opens moves like one opened from the feed, on the
     ['/lists/saved', { fromReader: true }],
   ] as const) {
     act(() => { void go(path, { state }); });
-    assert.deepEqual(visits.at(-1), opened, `${path} opens with the feed's motion`);
+    assert.deepEqual(visits.at(-1), { ...opened, overReader: true }, `${path} opens with the feed's motion over the reader`);
     act(() => { void go(-1); });
     assert.deepEqual(visits.at(-1), left, `Back from ${path} has the feed's motion`);
   }

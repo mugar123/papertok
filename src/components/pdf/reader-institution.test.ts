@@ -6,6 +6,8 @@ import { createElement, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
+import { compile } from 'tailwindcss';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadReaderInstitution } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
 
@@ -208,6 +210,17 @@ test('a pending ROR institution follow keeps its identity when OpenAlex metadata
   const button = await view.findByRole('button', { name: 'Follow Tel Aviv University' });
   fireEvent.click(button);
   assert.equal(button.getAttribute('aria-disabled'), 'true');
+  // The card stretches the profile link under Follow. Include the button's
+  // disabled utilities so this checks what receives a second pointer press.
+  const app = await startAppModules();
+  t.after(() => app.close());
+  const byline = await app.load<{ default: string }>('/src/components/pdf/paper-byline.css?inline');
+  const utilities = await compile('@tailwind utilities;');
+  const style = document.createElement('style');
+  style.textContent = utilities.build([...button.classList]) + byline.default;
+  document.head.append(style);
+  t.after(() => style.remove());
+  assert.equal(getComputedStyle(button).pointerEvents, 'auto', 'the pending button shields the profile link from hover and clicks');
   assert.equal(toggled[0].id, '04mhzgx49');
   await act(async () => { answer(Response.json({ results: [{ id: 'https://openalex.org/I16391192',
     display_name: 'Tel Aviv University', ror: 'https://ror.org/04mhzgx49', works_count: 21 }] })); });
