@@ -173,6 +173,8 @@ test('a slow institution lookup releases readable text and adds the verified lin
 });
 
 function readerAnimations(t: TestContext) {
+  // The test advances the animation by hand. A slow assertion must not trigger the fallback for a suspended window.
+  t.mock.method(window, 'setTimeout', () => 0);
   const animations: Array<{ element: HTMLElement; frames: Keyframe[]; animation: Animation; finish: () => void }> = [];
   const priorAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
   const priorAnimations = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getAnimations');
