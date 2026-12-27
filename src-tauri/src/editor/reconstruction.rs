@@ -539,21 +539,7 @@ fn save_figures(
     Ok(figures)
 }
 fn tex_title(title: &str) -> String {
-    let mut escaped = String::new();
-    for character in title.chars() {
-        match character {
-            '\\' => escaped.push_str("\\textbackslash{}"),
-            '{' | '}' | '%' | '&' | '$' | '#' | '_' => {
-                escaped.push('\\');
-                escaped.push(character);
-            }
-            '~' => escaped.push_str("\\textasciitilde{}"),
-            '^' => escaped.push_str("\\textasciicircum{}"),
-            c if c.is_control() => escaped.push(' '),
-            c => escaped.push(c),
-        }
-    }
-    escaped
+    escape_tex(title, char::is_control)
 }
 fn write_material(staged: &Path, input: &Input, figures: &[Figure]) -> Result<()> {
     let manifest = serde_json::to_vec_pretty(figures).map_err(|e| e.to_string())?;
