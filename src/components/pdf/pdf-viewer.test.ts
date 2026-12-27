@@ -1818,8 +1818,8 @@ test('a published version the Reader cannot read reaches the session, so the off
   await screen.findByText(native.text);
   assert.deepEqual(failures, [], 'a build the Reader shows is no failure');
   native.documentError = new Error('The saved document cannot be read.');
-  act(() => emit('editor-reader-opened', { buildId: 'b2' }));
-  await waitFor(() => assert.deepEqual(failures, [{ paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', buildId: 'b2', error: 'The saved document cannot be read.' }]));
+  await act(async () => emit('editor-reader-opened', { buildId: 'b2' }));
+  assert.deepEqual(failures, [{ paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', buildId: 'b2', error: 'The saved document cannot be read.' }]);
 });
 
 test('a standalone My version error keeps a focused retry in the Reader corner and can be dismissed', async t => {
