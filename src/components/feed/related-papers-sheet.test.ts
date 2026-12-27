@@ -1271,6 +1271,7 @@ test('a filter pressed while the papers arrive shows its side at once', async t 
   const show = await desktopSheet(t);
   const { answer } = heldGraphs(t);
   show('A', undefined, true);
+  await screen.findByRole('dialog');
   await answer('a', { references: [paper('B')], citations: [paper('C')] });
   assert.equal(arriving().length, 2);
   fireEvent.click(screen.getByRole('tab', { name: /Citations/ }), { detail: 1 });
@@ -1303,6 +1304,7 @@ test('Back from a centre still loading brings back papers that were never waited
   const show = await desktopSheet(t);
   const { answer } = heldGraphs(t);
   show('A', undefined, true);
+  await screen.findByRole('dialog');
   await answer('a', { references: [paper('B')] });
   await waitFor(() => assert.equal(skeletons().length, 0), { timeout: 3000 });
   fireEvent.click(screen.getByRole('button', { name: /Cited by this paper.*B$/ }));
