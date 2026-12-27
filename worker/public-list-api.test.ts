@@ -1,4 +1,3 @@
-import type { TestNamespace } from './test-types.ts';
 import type { FirestoreData, FirestoreWrite } from './firestore-admin.ts';
 import type { OperationResults } from './public-list-api.ts';
 import type { WorkerEnv } from './env.ts';
@@ -14,6 +13,7 @@ import {
 } from './public-list-api.ts';
 import { decodeFields, FirestoreAdminError } from './firestore-admin.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
+import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { streamedRequest } from './test-support/streamed-request.ts';
 
 
@@ -31,29 +31,13 @@ const TOKEN = fakeIdToken({ aud: PROJECT_ID });
 // Doubles.
 // ---------------------------------------------------------------------------
 
-/** A quota ledger that accepts `capacity` reservations and then refuses. */
-function ledger(capacity = 10): TestNamespace {
-  let used = 0;
-  return {
-    idFromName: (name: string): unknown => name,
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async () => {
-        used += 1;
-        return new Response(JSON.stringify(
-          used <= capacity ? { accepted: true } : { accepted: false },
-        ), { status: 200 });
-      },
-    })),
-  };
-}
-
 function envWith(overrides = {}) {
   return {
     FIREBASE_WEB_API_KEY: 'web-key',
     FIREBASE_SERVICE_ACCOUNT_EMAIL: 'papertok-worker@papertok-168df.iam.gserviceaccount.com',
     FIREBASE_SERVICE_ACCOUNT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----',
     FIREBASE_PROJECT_ID: PROJECT_ID,
-    REQUEST_QUOTA_LEDGER: ledger() as WorkerEnv['REQUEST_QUOTA_LEDGER'],
+    REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding,
     ...overrides,
   };
 }
@@ -236,9 +220,15 @@ test('an unwired quota ledger fails closed rather than uncapping the route', asy
   );
 });
 
-test('a body that never reaches Firestore does not spend a unit of the daily cap', async () => {
+function onePublish(t: import('node:test').TestContext) {
+  // A request either side of midnight would have a different daily allowance.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  return envWith({ PUBLIC_LIST_USER_DAILY_LIMIT: '1' });
+}
+
+test('a body that never reaches Firestore does not spend a unit of the daily cap', async t => {
   stubIdentity();
-  const env = envWith({ REQUEST_QUOTA_LEDGER: ledger(1) });
+  const env = onePublish(t);
   const admin = fakeAdmin({ [`users/${UID}/lists/l1`]: { id: 'l1' } });
   const refused: Array<[string, Record<string, unknown>]> = [
     ['/lists/publish', { listId: '', title: 'T', papers: [] }],
@@ -260,29 +250,27 @@ test('a body that never reaches Firestore does not spend a unit of the daily cap
   assert.equal(admin.commits.length, 1, 'the one unit the ledger held was still there');
 });
 
-test('a failure that did reach Firestore still spends its unit', async () => {
+test('an already published list costs a read and spends the last unit without writing', async t => {
   stubIdentity();
-  const env = envWith({ REQUEST_QUOTA_LEDGER: ledger(1) });
+  const env = onePublish(t);
   const admin = fakeAdmin({
     [`users/${UID}/lists/l1`]: { id: 'l1', publicShareId: SHARE },
     [`users/${UID}/lists/l2`]: { id: 'l2' },
   });
   await assert.rejects(
     () => run('/lists/publish', { listId: 'l1', title: 'T', papers: [] }, { admin, env }),
-    error => (error as Error & { code?: string; status?: number }).code === 'ALREADY_PUBLISHED' && (error as Error & { code?: string; status?: number }).status === 409,
+    { code: 'ALREADY_PUBLISHED', status: 409 },
   );
-  // Deliberate, and the reason the discriminator is "did it read Firestore"
-  // rather than "is it a 409": that refusal spent a read of the free-tier
-  // allowance, and this cap is the only thing bounding that allowance.
   await assert.rejects(
     () => run('/lists/publish', { listId: 'l2', title: 'T', papers: [] }, { admin, env }),
-    error => (error as Error & { code?: string; status?: number }).code === 'PUBLISH_QUOTA_EXCEEDED' && (error as Error & { code?: string; status?: number }).status === 429,
+    { code: 'PUBLISH_QUOTA_EXCEEDED', status: 429 },
   );
+  assert.equal(admin.commits.length, 0);
 });
 
-test('over the daily cap the caller gets 429 and nothing is written', async () => {
+test('over the daily cap the caller gets 429 and nothing is written', async t => {
   stubIdentity();
-  const env = envWith({ REQUEST_QUOTA_LEDGER: ledger(1) });
+  const env = onePublish(t);
   const admin = fakeAdmin({
     [`users/${UID}/lists/l1`]: { id: 'l1' },
     [`users/${UID}/lists/l2`]: { id: 'l2' },
@@ -335,10 +323,12 @@ test('the 12-paper ceiling is gone: 50 papers publish', async () => {
   stubIdentity();
   const admin = fakeAdmin({ [`users/${UID}/lists/l1`]: { id: 'l1' } });
   const result = await run('/lists/publish', {
-    listId: 'l1', title: 'Bibliografía', papers: listOf(50),
+    listId: 'l1', title: 'Bibliografía', language: 'en', papers: listOf(50),
   }, { admin });
   assert.equal(result.paperCount, 50);
-  assert.equal(fieldsOf(admin.commits[0][1]).papers!.length, 50);
+  const stored = fieldsOf(admin.commits[0][1]);
+  assert.equal(stored.papers!.length, 50);
+  assert.equal(stored.language, 'en');
 });
 
 test('past the cap the caller is told, not quietly truncated', async () => {
@@ -359,17 +349,6 @@ test('publishing a list that is not yours, or does not exist, is a 404', async (
     error => (error as Error & { code?: string; status?: number }).code === 'LIST_NOT_FOUND' && (error as Error & { code?: string; status?: number }).status === 404,
   );
   assert.equal(admin.commits.length, 0);
-});
-
-test('publishing twice is refused instead of orphaning the first share', async () => {
-  stubIdentity();
-  const admin = fakeAdmin({
-    [`users/${UID}/lists/l1`]: { id: 'l1', publicShareId: SHARE },
-  });
-  await assert.rejects(
-    () => run('/lists/publish', { listId: 'l1', title: 'T', papers: [] }, { admin }),
-    error => (error as Error & { code?: string; status?: number }).code === 'ALREADY_PUBLISHED' && (error as Error & { code?: string; status?: number }).status === 409,
-  );
 });
 
 test('a hostile list id cannot walk out of the caller own subtree', async () => {
@@ -424,10 +403,12 @@ test('unknown keys are dropped rather than published', async () => {
 
 test('a list with no title is refused', async () => {
   stubIdentity();
-  await assert.rejects(
-    () => run('/lists/publish', { listId: 'l1', title: '   ', papers: [] }),
-    error => (error as Error & { code?: string; status?: number }).code === 'TITLE_REQUIRED',
-  );
+  for (const title of ['', '   ']) {
+    await assert.rejects(
+      () => run('/lists/publish', { listId: 'l1', title, papers: [] }),
+      { code: 'TITLE_REQUIRED', status: 400 },
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -446,6 +427,7 @@ test('an update moves updatedAt and cannot move createdAt', async () => {
   assert.ok(!('createdAt' in fields), 'createdAt is never sent');
   assert.ok(!write.updateMask!.fieldPaths.includes('createdAt'), 'nor named in the mask');
   assert.equal(fields.updatedAt!.getTime(), NOW);
+  // A whole-list replacement does not depend on a specific version of the public copy.
   assert.deepEqual(write.currentDocument, { exists: true }, 'update must not create');
 });
 
@@ -528,20 +510,10 @@ test('unpublishing someone else share is a 403', async () => {
 
 // ---------------------------------------------------------------------------
 test('buildPublicListPayload refuses what sanitizing would have silently fixed', () => {
-  assert.throws(() => buildPublicListPayload({ title: 'T', papers: listOf(51) }),
-    error => (error as Error & { code?: string; status?: number }).code === 'PAPERS_REJECTED');
-  assert.throws(() => buildPublicListPayload({ title: '', papers: [] }),
-    error => (error as Error & { code?: string; status?: number }).code === 'TITLE_REQUIRED');
   // A paper with no usable id or title is dropped by the sanitizer, so the
   // counts diverge and the caller hears about it.
   assert.throws(() => buildPublicListPayload({ title: 'T', papers: [{ title: '' }] }),
     error => error instanceof PublicListApiError);
-});
-
-test('a well-formed list passes the gate untouched', () => {
-  const payload = buildPublicListPayload({ title: 'T', language: 'en', papers: listOf(4) });
-  assert.equal(payload.language, 'en');
-  assert.equal(payload.paperCount, 4);
 });
 
 test('share ids are 128 bits of lowercase hex, the shape the app already reads', () => {
@@ -722,6 +694,7 @@ test('a document published before sourceId existed still joins on its old spelli
     shareId: SHARE, listId: 'l1', title: 'Vieja', papers: [],
   }, { admin });
   assert.equal(result.paperCount, 2, 'no backfill needed for the merge to keep them');
+  assert.deepEqual(result.papers.map(entry => entry.id), ['doi:10.1234/legacy', 'arxiv:2608.18000']);
 });
 
 test('a list over the cap truncates instead of refusing to sync ever again', async () => {
@@ -740,6 +713,7 @@ test('a list over the cap truncates instead of refusing to sync ever again', asy
     shareId: SHARE, listId: 'l1', title: 'Larga', papers: [],
   }, { admin });
   assert.equal(result.paperCount, 50);
+  assert.deepEqual(result.papers.map(entry => entry.id), ids.slice(0, 50));
   assert.deepEqual({ listCount: result.listCount, skipped: result.skipped },
     { listCount: 60, skipped: 10 });
 });
@@ -780,27 +754,6 @@ test('a published paper the caller did not hydrate this time survives the merge'
   assert.deepEqual([merged.listCount, merged.skipped], [1, 0]);
 });
 
-test('an id that matches nothing anywhere is counted, never silently dropped', () => {
-  const merged = mergePreparedPayload(prepareMergeInput(HEADER_ONLY), { papers: [] }, ['ghost']);
-  assert.deepEqual(merged.payload.papers, []);
-  // Counting it is how the owner gets told, instead of comparing numbers
-  // between two accounts and finding no explanation.
-  assert.deepEqual([merged.listCount, merged.skipped], [1, 1]);
-});
-
-test('documents published before sourceId existed still join by id, doi and arxivId', () => {
-  const existing = {
-    papers: [
-      { id: 'doi:10.1/a', doi: '10.1/a', title: 'A', authors: ['A'] },
-      { id: 'arxiv:2608.1', arxivId: '2608.1', title: 'B', authors: ['B'] },
-    ],
-  };
-  const merged = mergePreparedPayload(
-    prepareMergeInput(HEADER_ONLY), existing, ['10.1/a', '2608.1'],
-  );
-  assert.deepEqual(merged.payload.papers.map(entry => entry.id), ['doi:10.1/a', 'arxiv:2608.1']);
-});
-
 test('the membership decides, not the paperIds the request happens to carry', () => {
   const existing = {
     papers: [
@@ -813,20 +766,6 @@ test('the membership decides, not the paperIds the request happens to carry', ()
   );
   assert.deepEqual(merged.payload.papers.map(entry => entry.id), ['a', 'b'],
     'trusting the request once cost a real shared list two papers');
-});
-
-test('past the cap the merge truncates and counts, rather than refusing to sync at all', () => {
-  const existing = {
-    papers: Array.from({ length: 60 }, (_, i) => ({
-      id: `p${i}`, sourceId: `s${i}`, title: `Paper ${i}`, authors: ['A'],
-    })),
-  };
-  const merged = mergePreparedPayload(
-    prepareMergeInput(HEADER_ONLY), existing, existing.papers.map(entry => entry.sourceId),
-  );
-  // Refusing would leave a 60-paper list unable to sync anything, for ever.
-  assert.equal(merged.payload.papers.length, 50);
-  assert.deepEqual([merged.listCount, merged.skipped], [60, 10]);
 });
 
 test('preparing the input is pure: no membership needed, and a bad paper is refused there', () => {
@@ -886,57 +825,33 @@ test('the merge write is pinned to the exact version it merged against', async (
   }, 'unpinned, the other tab paper is skipped once and then skipped for ever');
 });
 
-test('the legacy whole-payload replace is not a read-modify-write, so it is not pinned', async () => {
-  stubIdentity();
-  // Nothing was read to build this payload, so there is no lost update to
-  // guard — and pinning it would only invent conflicts.
-  const admin = fakeAdmin({ [`publicListOwners/${SHARE}`]: { ownerId: UID, listId: 'l1' } });
-  await run('/lists/update', { shareId: SHARE, listId: 'l1', title: 'T', papers: [] }, { admin });
-  assert.deepEqual(admin.commits[0][0].currentDocument, { exists: true });
-});
-
-test('a lost race is re-merged from the fresh copy, not re-committed from the stale one', async () => {
-  stubIdentity();
-  const admin = racingAdmin({
-    ...mergeFixture(),
-    [`users/${UID}/lists/l1`]: { id: 'l1', paperIds: ['p1', 'p2', 'p3'] },
-  }, {
-    // The other tab published p3 while this one was merging.
-    afterRace: {
-      [`publicLists/${SHARE}`]: {
-        title: 'V', paperCount: 3, papers: [published(1), published(2), published(3)],
+// A stale retry would drop p3 in either case. Only the second also needs
+// the private list to be read again.
+for (const [scenario, initialIds] of [
+  ['a lost race is re-merged from the fresh copy, not re-committed from the stale one', ['p1', 'p2', 'p3']],
+  ['the retry re-reads the membership, not just the published copy', ['p1', 'p2']],
+] as const) {
+  test(scenario, async () => {
+    stubIdentity();
+    const admin = racingAdmin(mergeFixture({
+      [`users/${UID}/lists/l1`]: { id: 'l1', paperIds: initialIds },
+    }), {
+      afterRace: {
+        [`users/${UID}/lists/l1`]: { id: 'l1', paperIds: ['p1', 'p2', 'p3'] },
+        [`publicLists/${SHARE}`]: {
+          title: 'V', paperCount: 3, papers: [published(1), published(2), published(3)],
+        },
       },
-    },
+    });
+    const result = await run('/lists/update', {
+      shareId: SHARE, listId: 'l1', title: 'V', papers: [],
+    }, { admin });
+
+    assert.deepEqual(result.papers.map(entry => entry.id), ['a1', 'a2', 'a3']);
+    assert.deepEqual([result.listCount, result.skipped], [3, 0]);
+    assert.equal(admin.commits.length, 1, 'the first attempt was refused, the second landed');
   });
-  const result = await run('/lists/update', {
-    shareId: SHARE, listId: 'l1', title: 'V', papers: [],
-  }, { admin });
-
-  assert.deepEqual(result.papers.map((entry: NonNullable<ReturnType<typeof buildPublicListPayload>>['papers'][number]) => entry.id), ['a1', 'a2', 'a3']);
-  assert.equal(result.skipped, 0, 'p3 is in the list and in the fresh copy: nothing to skip');
-  assert.equal(admin.commits.length, 1, 'the first attempt was refused, the second landed');
-});
-
-test('the retry re-reads the membership, not just the published copy', async () => {
-  stubIdentity();
-  // The winner of the race added p3 to the private list AND to the public copy.
-  // A retry that reuses the membership it read the first time would publish two
-  // papers and skip the third for ever — the same silent loss, one layer up.
-  const admin = racingAdmin(mergeFixture(), {
-    afterRace: {
-      [`users/${UID}/lists/l1`]: { id: 'l1', paperIds: ['p1', 'p2', 'p3'] },
-      [`publicLists/${SHARE}`]: {
-        title: 'V', paperCount: 3, papers: [published(1), published(2), published(3)],
-      },
-    },
-  });
-  const result = await run('/lists/update', {
-    shareId: SHARE, listId: 'l1', title: 'V', papers: [],
-  }, { admin });
-
-  assert.deepEqual(result.papers.map((entry: NonNullable<ReturnType<typeof buildPublicListPayload>>['papers'][number]) => entry.id), ['a1', 'a2', 'a3']);
-  assert.deepEqual([result.listCount, result.skipped], [3, 0]);
-});
+}
 
 test('losing twice is the caller turn to retry, and it is told so', async () => {
   stubIdentity();
