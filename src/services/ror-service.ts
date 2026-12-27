@@ -177,12 +177,8 @@ function writeCache(rorId: string, value: OpenAlexInstitution | null) {
   }
 }
 
-/**
- * Exported for its regression test, which needs a deadline short enough to wait
- * for: the real ones are seven seconds.
- */
-export async function fetchJson<T>(url: string | URL, timeoutMs = 7000, { signal }: { signal?: AbortSignal | null } = {}): Promise<T | null> {
-  const response = await fetch(url, withEnforcedDeadline({ signal }, timeoutMs));
+async function fetchJson<T>(url: string | URL): Promise<T | null> {
+  const response = await fetch(url, withEnforcedDeadline({}, 7000));
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`ROR Error: ${response.status}`);
   return response.json();
@@ -231,7 +227,7 @@ export async function searchRorCandidates(query: unknown, options: { signal?: Ab
   if (!request) {
     const url = new URL(API_BASE);
     url.searchParams.set('query', cleanQuery);
-    request = fetchJson<{ items?: RorRecord[] }>(url, 7000).then((payload) => {
+    request = fetchJson<{ items?: RorRecord[] }>(url).then((payload) => {
       const institutions = (payload?.items || [])
         .map(normalizeRorInstitution)
         .filter(Boolean) as OpenAlexInstitution[];
@@ -259,7 +255,7 @@ export async function searchRorCandidates(query: unknown, options: { signal?: Ab
 export async function matchRorAffiliation(affiliation: string) {
   const url = new URL(API_BASE);
   url.searchParams.set('affiliation', affiliation);
-  const payload = await fetchJson<{ items?: Array<{ organization?: RorRecord }> }>(url, 7000);
+  const payload = await fetchJson<{ items?: Array<{ organization?: RorRecord }> }>(url);
   return (payload?.items || []).flatMap(item => normalizeRorInstitution(item?.organization ?? null) ?? []);
 }
 

@@ -7,7 +7,6 @@ import {
   withStubbedFetch,
 } from '../test-support/deadline-harness.ts';
 import {
-  fetchJson,
   getRorInstitution,
   matchRorAffiliation,
   mergeInstitutionWithRor,
@@ -119,30 +118,6 @@ test('a follow with only an OpenAlex ID cannot request an unrelated ROR record',
   });
 });
 
-test('caches repeated institution searches in memory', async () => {
-  const originalFetch = globalThis.fetch;
-  let fetchCount = 0;
-  globalThis.fetch = async () => {
-    fetchCount += 1;
-    return ({
-      ok: true,
-      status: 200,
-      json: async () => ({ items: [ROR_RECORD] }),
-    } as Response);
-  };
-
-  try {
-    const first = await searchRorInstitutions('Universidad de Salamanca', 5);
-    const second = await searchRorInstitutions('Universidad de Salamanca', 5);
-
-    assert.equal(fetchCount, 1);
-    assert.equal(first[0].display_name, 'Universidad de Salamanca');
-    assert.deepEqual(second, first);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
 test('quoted organization queries do not reuse a broader unquoted search page', async () => {
   const queries: string[] = [];
   await withStubbedFetch(async input => {
@@ -176,57 +151,40 @@ test('the affiliation matcher sends the whole string and returns ROR’s proposa
   assert.deepEqual([...requested[0].searchParams], [['affiliation', affiliation]]);
 });
 
-test('searches in other scripts do not share one cache entry', async () => {
+test('institution searches reuse the same query and keep names in different scripts separate', async () => {
   const records: Record<string, typeof ROR_RECORD> = {
+    'Universidad de Salamanca': ROR_RECORD,
     北京大学: { ...ROR_RECORD, id: 'https://ror.org/02v51f717', names: [{ value: '北京大学', lang: 'zh', types: ['ror_display', 'label'] }] },
     'Московский университет': { ...ROR_RECORD, id: 'https://ror.org/010pmpe69', names: [{ value: 'Московский университет', lang: 'ru', types: ['ror_display', 'label'] }] },
   };
-  const originalFetch = globalThis.fetch;
-  let fetchCount = 0;
-  globalThis.fetch = async (input) => {
-    fetchCount += 1;
+  const queries: string[] = [];
+  await withStubbedFetch(async input => {
     const query = new URL(String(input)).searchParams.get('query')!;
-    return ({ ok: true, status: 200, json: async () => ({ items: [records[query]] }) } as Response);
-  };
-
-  try {
-    // Both queries used to normalise to the same empty key, and to nothing
-    // the relevance filter could keep.
-    const chinese = await searchRorInstitutions('北京大学', 5);
-    const russian = await searchRorInstitutions('Московский университет', 5);
-
-    assert.equal(fetchCount, 2);
-    assert.deepEqual(chinese.map(institution => institution.display_name), ['北京大学']);
-    assert.deepEqual(russian.map(institution => institution.display_name), ['Московский университет']);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test('the deadline covers a ROR body that never finishes', async () => {
-  // Before the fix this cleared its timer as soon as the headers landed, so a
-  // dribbling body waited for ever behind a seven-second deadline.
-  await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, () => fetchJson('https://api.ror.org/v2/organizations?query=deadline', 50)),
-      'TimeoutError',
-    );
+    queries.push(query);
+    return Response.json({ items: [records[query]] });
+  }, async () => {
+    for (const name of Object.keys(records)) {
+      const first = await searchRorInstitutions(name, 5);
+      assert.deepEqual(first.map(institution => institution.display_name), [name]);
+      assert.deepEqual(await searchRorInstitutions(name, 5), first);
+    }
   });
+  assert.deepEqual(queries, Object.keys(records));
 });
 
-test('a caller signal does not take the ROR deadline away with it', async () => {
-  // `SearchPage` passes an abort signal on every keystroke. Under a `??` rule
-  // that signal would have replaced the deadline and left the typeahead — the
-  // busiest path this service has — unbounded again.
-  const cancellation = new AbortController();
-  await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, () => fetchJson(
-        'https://api.ror.org/v2/organizations?query=deadline-with-signal',
-        50,
-        { signal: cancellation.signal },
-      )),
-      'TimeoutError',
-    );
+test('cancelling one institution search leaves the shared ROR response on its deadline', async t => {
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', () => timeout(50));
+  const stalled = t.mock.fn(dribblingFetch());
+  await withStubbedFetch(stalled, async () => {
+    const caller = new AbortController();
+    const cancelled = searchRorInstitutions('deadline', 5, { signal: caller.signal });
+    const waiting = searchRorCandidates('deadline');
+    caller.abort();
+    assert.deepEqual(await Promise.all([
+      settleWithin(1000, () => cancelled),
+      settleWithin(1000, () => waiting),
+    ]), ['AbortError', 'TimeoutError']);
+    assert.equal(stalled.mock.callCount(), 1);
   });
 });
