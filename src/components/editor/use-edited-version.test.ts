@@ -12,6 +12,7 @@ import { plainText } from '../../utils/full-text.ts';
 import type { EditorBuild, EditorReaderBuild } from '../../models/latex-editor.ts';
 import { parseFullTextAnswer } from '../../services/full-text-service.ts';
 import { planPassages, type PassageBase, type ReaderPassages } from '../../utils/reader-passages.ts';
+import type { useEditedVersion } from './use-edited-version.ts';
 
 type Build = Pick<EditorReaderBuild, 'buildId' | 'builtAt' | 'sourceRevision' | 'publication' | 'annotationsRevision'> & Partial<Pick<EditorReaderBuild, 'textAvailable' | 'pdfOnly' | 'readerError' | 'source' | 'hasPdf'>>;
 
@@ -1335,18 +1336,23 @@ const pdfOnly = (build: Build): Build => ({ ...build, textAvailable: false, pdfO
 // the Mac app describes it with its rebuild hint and does not call it PDF only.
 const oldRecord = (build: Build): Build => ({ ...build, textAvailable: false, readerError: 'Rebuild this source to create native reader text.' });
 
+function assertPdfOnly(reader: ReturnType<typeof useEditedVersion>, buildId: string) {
+  assert.equal(reader.version?.buildId, buildId);
+  assert.equal(reader.version?.pdfOnly, true);
+  assert.equal(reader.version?.doc, null, 'the original text is never shown as My version');
+  assert.ok(reader.pdf.url, 'the PDF is ready without choosing the PDF view');
+  assert.equal(reader.showing, true);
+  assert.equal(reader.loading, false);
+  assert.equal(reader.error, null);
+  assert.equal(reader.failedBuild, null);
+  assert.equal(reader.retryOpen, null);
+}
+
 test('a version without Reader text loads as PDF only', async t => {
   const { native, open } = await macReader(t, { builds: [pdfOnly(b1)], selected: 'b1' });
   const reader = open();
   await waitFor(() => assert.equal(reader.seen().showing, true));
-  const version = reader.seen().version;
-  assert.equal(version?.buildId, 'b1');
-  assert.equal(version?.pdfOnly, true);
-  assert.equal(version?.doc, null, 'the original text is never presented as My version');
-  assert.ok(reader.seen().pdf.url, 'the PDF is read without the PDF view being chosen');
-  assert.equal(reader.seen().loading, false);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().failedBuild, null);
+  assertPdfOnly(reader.seen(), 'b1');
   assert.deepEqual(native.pdfReads, ['b1']);
   assert.deepEqual(native.documentReads, []);
 });
@@ -1366,9 +1372,7 @@ test('a version that stops converting after an edit becomes PDF only, not unread
   assert.equal(reader.seen().kept?.pdfOnly, true);
   assert.equal(reader.seen().kept?.doc, null);
   assert.equal(reader.seen().kept?.stale, false);
-  assert.ok(reader.seen().pdf.url);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().failedBuild, null);
+  assertPdfOnly(reader.seen(), 'b2');
 });
 
 test('a PDF that cannot be read still reports the build as failed', async t => {
@@ -1383,10 +1387,7 @@ test('a PDF that cannot be read still reports the build as failed', async t => {
   native.pdfErrors.clear();
   act(() => reader.seen().retryOpen?.(false));
   await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
-  assert.equal(reader.seen().showing, true);
-  assert.ok(reader.seen().pdf.url);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().failedBuild, null);
+  assertPdfOnly(reader.seen(), 'b1');
 });
 
 test('a PDF-only version is not reported as pruned', async t => {
@@ -1397,11 +1398,7 @@ test('a PDF-only version is not reported as pruned', async t => {
   native.selected = 'b2';
   act(() => emit('editor-reader-opened', { buildId: 'b2' }));
   await waitFor(() => assert.equal(reader.seen().kept?.buildId, 'b2'));
-  assert.equal(reader.seen().version?.pdfOnly, true);
-  assert.equal(reader.seen().version?.doc, null);
-  assert.ok(reader.seen().pdf.url);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().failedBuild, null);
+  assertPdfOnly(reader.seen(), 'b2');
 });
 
 test('a newer PDF-only build counts as newer', async t => {
@@ -1416,6 +1413,7 @@ test('switching back to a version with text loads its document', async t => {
   const { native, open } = await macReader(t, { builds: [b1, pdfOnly(b2)], selected: 'b2' });
   const reader = open();
   await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
+  assertPdfOnly(reader.seen(), 'b2');
   act(() => reader.seen().showEdited('b1'));
   await waitFor(() => assert.equal(reader.seen().kept?.buildId, 'b1'));
   assert.equal(reader.seen().version?.pdfOnly, false);
@@ -1522,14 +1520,9 @@ test('a composed version whose record does not apply opens as a PDF, never the O
   native.documents.set('b1', { passages: { base: publishedBase, changes: [misplacedTranslation()] } });
   const reader = open();
   await waitFor(() => assert.equal(reader.seen().showing, true));
-  const version = reader.seen().version;
-  assert.equal(version?.buildId, 'b1');
-  assert.equal(version?.pdfOnly, true);
-  assert.equal(version?.doc, null, 'the published text is not shown as My version');
-  assert.ok(reader.seen().pdf.url);
+  assertPdfOnly(reader.seen(), 'b1');
   assert.deepEqual(native.documentReads, ['b1']);
   assert.deepEqual(native.pdfReads, ['b1'], 'the build’s own PDF is asked for');
-  assert.equal(reader.seen().error, null);
 });
 
 test('a composed version whose stored record cannot be read opens as its PDF, with nothing to retry', async t => {
@@ -1538,23 +1531,15 @@ test('a composed version whose stored record cannot be read opens as its PDF, wi
   const { native, emit, open } = await macReader(t, { builds: [b1, unreadableRecord(b2)], selected: 'b2' });
   const reader = open();
   await waitFor(() => assert.equal(reader.seen().showing, true));
-  assert.equal(reader.seen().version?.buildId, 'b2');
-  assert.equal(reader.seen().version?.pdfOnly, true);
-  assert.equal(reader.seen().version?.doc, null, 'the published text is not shown as My version');
-  assert.ok(reader.seen().pdf.url);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().retryOpen, null);
+  assertPdfOnly(reader.seen(), 'b2');
   // Chosen again from a version with text, by the agent, whose event names only the build.
   act(() => reader.seen().showEdited('b1'));
-  await waitFor(() => assert.equal(reader.seen().version?.buildId, 'b1'));
+  await waitFor(() => assert.ok(reader.seen().version?.doc));
+  assert.equal(reader.seen().version?.buildId, 'b1');
   native.selected = 'b2';
   act(() => emit('editor-reader-opened', { buildId: 'b2' }));
-  await waitFor(() => assert.equal(reader.seen().version?.buildId, 'b2'));
-  assert.equal(reader.seen().version?.pdfOnly, true);
-  assert.equal(reader.seen().version?.doc, null);
-  assert.equal(reader.seen().error, null);
-  assert.equal(reader.seen().failedBuild, null);
-  assert.equal(reader.seen().retryOpen, null);
+  await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
+  assertPdfOnly(reader.seen(), 'b2');
   assert.deepEqual(native.documentReads, ['b1']);
 });
 
@@ -1573,10 +1558,8 @@ test('a composed version that does not apply, chosen later, opens as its PDF, an
   assert.ok(reader.seen().retryOpen);
   native.pdfErrors.clear();
   act(() => reader.seen().retryOpen?.(false));
-  await waitFor(() => assert.equal(reader.seen().version?.buildId, 'b2'));
-  assert.equal(reader.seen().version?.pdfOnly, true);
-  assert.equal(reader.seen().version?.doc, null);
-  assert.equal(reader.seen().error, null);
+  await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
+  assertPdfOnly(reader.seen(), 'b2');
 });
 
 test('a composed version whose PDF cannot be read when the paper opens can be retried', async t => {
@@ -1590,7 +1573,7 @@ test('a composed version whose PDF cannot be read when the paper opens can be re
   native.pdfErrors.clear();
   act(() => reader.seen().retryOpen?.(false));
   await waitFor(() => assert.equal(reader.seen().version?.pdfOnly, true));
-  assert.equal(reader.seen().version?.doc, null);
+  assertPdfOnly(reader.seen(), 'b1');
 });
 
 function publishedText(t: TestContext) {
