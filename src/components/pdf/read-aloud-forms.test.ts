@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
-import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import { loadReadAloudForms } from '../../../tests/dom/component-modules.ts';
 
 test('paused forms stop drawing, wake on a press or resize, and respect theme and motion changes', async (t) => {
-  mockDesktop(() => null);
-  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
   const { Forms, close } = await loadReadAloudForms();
   const frames = new Map<number, FrameRequestCallback>();
   let id = 0;
