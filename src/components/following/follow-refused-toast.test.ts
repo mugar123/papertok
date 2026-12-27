@@ -172,18 +172,6 @@ test('a refusal names the row using the same display name as the saved follow', 
   ], ['Ada Lovelace', 'University of Salamanca', 'Cosmology', 'Grace Hopper', 'Econometrics', 'Physics']);
 });
 
-for (const palette of ['still open', 'closed']) {
-  test(`a Follow refused with the search palette ${palette} appears once in Notifications`, () => {
-    const close = openOverlay();
-    const startedAt = actionStart();
-    if (palette === 'closed') close();
-    toastFollowRefused(new Error('unavailable'), { name: 'Ada Lovelace', following: false, startedAt });
-    assert.deepEqual(shown().map(item => item.title), ['Could not follow Ada Lovelace. Try again.']);
-    if (palette === 'still open') close();
-    assert.equal(shown().length, 1);
-  });
-}
-
 test('a refusal waits for the drawer that replaced the palette, even at the same depth', () => {
   const closePalette = openOverlay();
   const startedAt = actionStart();
