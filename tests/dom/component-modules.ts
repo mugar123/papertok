@@ -123,10 +123,11 @@ export async function loadAgentFollow() {
 }
 
 export async function loadPaperByline() {
-  const { modules: [byline], close } = await loadModules<[
+  const { modules: [byline, contexts], close } = await loadModules<[
     { PaperByline: Component<{ paper: Paper; sourceAffiliations?: string[]; sourceLanguage?: string }> },
-  ]>('/src/components/pdf/paper-byline.tsx');
-  return { ...byline, close };
+    Record<'AuthContext' | 'FollowingContext', Context<unknown>>,
+  ]>('/src/components/pdf/paper-byline.tsx', '/src/context/contexts.ts');
+  return { ...byline, ...contexts, close };
 }
 
 export async function loadReaderProfileMenus() {
