@@ -835,7 +835,8 @@ frame and an interrupted opening closes from its current position and opacity.
 Base UI keeps the reader mounted through the exit. Back from a page above the
 reader uncovers it in place.
 
-On Mac, Notes enters from the right and the agent enters from the left.
+On Mac, Notes and the agent enter from the right. When both fit, Notes opens
+beside the chat.
 A pointer opening uses the drawer curve over 240ms. Closing uses ease-out
 over 200ms. A reversal starts where the panel is visible. The app sidebar
 uses its own drawer motion. The text, PDF and reading controls move with
@@ -869,7 +870,7 @@ interested stay on the card. The dialog leaves the reading position, Notes
 and agent chat in place. A topic, institution or project opens in the same
 window. Back returns to the paper with the dialog open where it was left.
 
-Notes sits flush against the right edge. From 720 to 1023px the text wraps
+On Mac with chat closed, Notes sits flush against the right edge. From 720 to 1023px the text wraps
 once to fit beside it. From 1024px the article keeps its line breaks as it
 moves over. On Mac the panel slides its full width with a short linear fade.
 It follows the drawer curve for 240ms on entry and eases out over 200ms
@@ -1579,11 +1580,11 @@ and viewport map through the changes where their text remains. Large rewrites
 use a bounded diff and can move a selection whose surrounding text was replaced.
 Unsaved local text stays in the existing conflict flow.
 
-The Editor toolbar groups controls by the side they affect (`editor/latex-editor-pane.tsx`).
-At its left are the two things that open on that side, the agent's chat and the rail, both ghost
-icon buttons behind a hairline, then the running head: the paper in the serif over a mono line
-with what the source is and whether it is saved. At its right are what the source asks of the
-reader (highlights to place, highlights that could not be loaded with Try again beside them, a
+The Editor toolbar (`editor/editor-bar.tsx`) starts with two ghost icon buttons
+for the agent's chat and the rail. After a hairline comes the paper's title
+over a line naming the source and its save status.
+On the right the toolbar shows what needs attention
+(highlights to place, highlights that could not be loaded with Try again beside them, a
 save to try again), the utilities behind a hairline (Overleaf, Version history, Export) and, last,
 Build PDF: the one solid button, with a filled `Play` glyph,
 over the preview it fills. It is the exception to rule 6, which would put it at the left: there it
@@ -1643,13 +1644,13 @@ foot does not scroll: `ON THIS MAC`, the folder that holds the source in mono wi
 folder as `~`, on two lines at most, and an `outline` Show in Finder. Without an agent session
 the rail is the source's files under `FILES` and the same foot.
 
-When the pointer opens or closes the agent's panel beside the Editor, the Editor's left side
-travels with the panel's edge (`editor/agent-push.ts`): the bar's left group and running head,
-the rail and its edge, the source and the foot's words, on the panel's clock and curve (240ms on
-`--ease-drawer` in, 200ms on `--ease-out` out). The toolbar’s right edge stays
-fixed. When the rail or preview needs a different width, its divider and the source
+When the pointer opens or closes the agent's panel beside the Editor,
+the toolbar's right group and the preview follow the panel's edge
+(`editor/agent-push.ts`). They open together over 240ms on `--ease-drawer`
+and close over 200ms on `--ease-out`. The chat and rail buttons stay on the left.
+When the rail or preview needs a different width, its divider and the source
 move together. A preview switching between columns and stacked rows fades into
-place. The Editor fits the new width once and moves the columns with transforms.
+place. The Editor fits the new width once and animates the columns with transforms and margins.
 Like the panel, it keeps the look it had until the first frame after the change is drawn. A
 change while it travels turns it around from where it stands. From the keyboard or the shortcut,
 and with Reduce Motion, the Editor is at its new width at once.
