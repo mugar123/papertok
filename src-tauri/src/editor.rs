@@ -317,6 +317,25 @@ fn delete_files(data_dir: &Path, uid: &str) -> Result<()> {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+
+fn escape_tex(text: &str, space: fn(char) -> bool) -> String {
+    let mut escaped = String::new();
+    for character in text.chars() {
+        match character {
+            '\\' => escaped.push_str("\\textbackslash{}"),
+            '{' | '}' | '%' | '&' | '$' | '#' | '_' => {
+                escaped.push('\\');
+                escaped.push(character);
+            }
+            '~' => escaped.push_str("\\textasciitilde{}"),
+            '^' => escaped.push_str("\\textasciicircum{}"),
+            c if space(c) => escaped.push(' '),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
 fn account_path(app: &AppHandle, uid: &str) -> Result<PathBuf> {
     active(uid)?;
     if uid.is_empty() || uid.len() > 128 {

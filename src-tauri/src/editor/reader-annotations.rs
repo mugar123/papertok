@@ -722,27 +722,7 @@ fn analysed(
     Ok(files)
 }
 fn escape_note(note: &str) -> String {
-    let mut escaped = String::new();
-    for ch in note.chars() {
-        escaped.push_str(match ch {
-            '\\' => "\\textbackslash{}",
-            '{' => "\\{",
-            '}' => "\\}",
-            '%' => "\\%",
-            '&' => "\\&",
-            '#' => "\\#",
-            '_' => "\\_",
-            '$' => "\\$",
-            '~' => "\\textasciitilde{}",
-            '^' => "\\textasciicircum{}",
-            '\n' | '\r' | '\t' => " ",
-            _ => {
-                escaped.push(ch);
-                continue;
-            }
-        });
-    }
-    escaped
+    escape_tex(note, |c| matches!(c, '\n' | '\r' | '\t'))
 }
 pub(super) fn generated_support(root: &Path, content: &str) -> bool {
     load(root)
