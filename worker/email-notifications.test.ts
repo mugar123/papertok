@@ -3786,41 +3786,11 @@ for (const source of ['object', 'kv'] as const) {
   }
 }
 
-test('phase 1 prepares no digest from a KV record behind the last save', async () => {
-  const kv = createMemoryKv({
-    [RETRY_KEY]: digestSubscription({
-      uid: 'retry-reader',
-      unsubscribeToken: RETRY_TOKEN,
-      previewItems: [digestPaper({ id: 'retry-guard-paper', published: '2026-08-08' })],
-    }),
-    [`notification:unsubscribe:${RETRY_TOKEN}`]: 'retry-reader',
-  });
-  const env = { ...emailEnvironment(kv), EMAIL_SUBSCRIPTION_SOURCE: 'kv' };
-  const calls: string[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
-    calls.push(new URL(String(input)).hostname);
-    return jsonResponse(200, { results: [] });
-  };
-  try {
-    // A save that reopened the reader's object, and a KV put that never landed.
-    const before = kv.values.get(RETRY_KEY)!;
-    await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, { uid: 'retry-reader', email: 'reader@example.com', displayName: '' });
-    kv.values.set(RETRY_KEY, before);
-    calls.length = 0;
-    const result = await runEmailNotificationSchedule(env, Date.parse('2026-08-10T07:00:00Z'));
-    assert.equal(result.skipped, 1);
-    assert.deepEqual(result.failureCodes, { EMAIL_SUBSCRIPTION_HELD: 1 });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-  assert.deepEqual(calls, []);
-});
-
 for (const [held, overrides, at] of [
+  ['with a paper due', { previewItems: [digestPaper({ id: 'retry-guard-paper', published: '2026-08-08' })] }, '2026-08-10T07:00:00Z'],
   ['on a weekday its weekly digest is not due', { frequency: 'weekly' }, '2026-08-13T07:00:00Z'],
   ['whose KV record has the digest off', { enabled: false }, '2026-08-10T07:00:00Z'],
-] as const) {
+] satisfies [string, Partial<Subscription>, string][]) {
   test(`phase 1 counts a held reader ${held}, with no provider call`, async () => {
     const kv = createMemoryKv({
       [RETRY_KEY]: digestSubscription({ uid: 'retry-reader', unsubscribeToken: RETRY_TOKEN, ...overrides }),
@@ -3828,12 +3798,11 @@ for (const [held, overrides, at] of [
     });
     const env = { ...emailEnvironment(kv), EMAIL_SUBSCRIPTION_SOURCE: 'kv' };
     const calls: string[] = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (input) => {
+    await withStubbedFetch(async input => {
       calls.push(new URL(String(input)).hostname);
       return jsonResponse(200, { results: [] });
-    };
-    try {
+    }, async () => {
+      // The subscription save succeeds but its KV update never lands.
       const before = kv.values.get(RETRY_KEY)!;
       await saveSubscription(preferencesPut(SUBSCRIBE_ONE_FOLLOW), env, { uid: 'retry-reader', email: 'reader@example.com', displayName: '' });
       kv.values.set(RETRY_KEY, before);
@@ -3841,9 +3810,7 @@ for (const [held, overrides, at] of [
       const result = await runEmailNotificationSchedule(env, Date.parse(at));
       assert.equal(result.skipped, 1);
       assert.deepEqual(result.failureCodes, { EMAIL_SUBSCRIPTION_HELD: 1 });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    });
     assert.deepEqual(calls, []);
   });
 }
@@ -6943,12 +6910,7 @@ function windowIn(kv: ReturnType<typeof createMemoryKv>, env: WorkerEnv, at: str
 test('after a rollback, a phase 1 POST of the current link also removes what a phase 2 cancellation whose answer was lost left, and the schedule key goes only once the journal is empty', async () => {
   const kv = createMemoryKv();
   const { phase1, b, leftovers } = await readerWithLeftover(kv);
-  const remove = kv.delete.bind(kv);
-  const entriesWhenKeyWent: number[] = [];
-  kv.delete = async (key: string) => {
-    if (key === SYNC_READER_KEY) entriesWhenKeyWent.push((await journalOf(kv)).length);
-    return remove(key);
-  };
+  const { entries: entriesWhenKeyWent } = entriesWhenScheduleKeyGoes(kv);
 
   assert.equal((await postLink(phase1, b.token)).status, 200);
 
@@ -7890,36 +7852,6 @@ for (const phase of DEPLOY_PHASES) {
     assert.deepEqual(linkIndexes(kv), [`notification:unsubscribe:${kept!.unsubscribeToken}`]);
   });
 
-  test(`${phase}: a welcome yes whose index write fails is answered as a failure, and the retry that completes it is where the email starts`, async () => {
-    const kv = createMemoryKv();
-    const env = twoPhases(kv)[phase];
-    const put = kv.put.bind(kv);
-    let failed = false;
-    kv.put = async (key: string, value: string) => {
-      if (!failed && key === SYNC_READER_KEY) {
-        failed = true;
-        throw new Error('KV put failed');
-      }
-      await put(key, value);
-    };
-
-    await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
-    kv.put = put;
-    assert.equal(failed, true);
-    assert.equal(kv.values.has(SYNC_READER_KEY), false, 'the index whose put failed exists anyway');
-
-    // The first attempt was a failure to the app, so this one reports the start.
-    assert.equal((await optIn(env)).outcome, 'created');
-
-    const token = (await objectOf(kv)).subscription!.unsubscribeToken;
-    assert.deepEqual([...kv.values].sort(), [
-      [SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid })],
-      [`notification:unsubscribe:${token}`, SYNC_READER.uid],
-    ]);
-    assert.equal((await optIn(env)).outcome, 'on');
-    assert.equal((await objectOf(kv)).version, 1);
-  });
-
   test(`${phase}: a switch-off that lands while a repeated welcome yes restores a missing index is answered as declined, and no index is left`, async () => {
     const kv = createMemoryKv();
     const env = twoPhases(kv)[phase];
@@ -8280,24 +8212,27 @@ for (const phase of DEPLOY_PHASES) {
   });
 
   // `created` is the reader's object's to say, once, whatever KV shows.
-  for (const failing of ['notification:unsubscribe:', SYNC_READER_KEY]) {
-    test(`${phase}: a welcome yes whose ${failing === SYNC_READER_KEY ? 'schedule' : 'link'} index failed is announced once, by the retry that completes it`, async () => {
+  for (const failing of HUNG_INDEXES) {
+    test(`${phase}: a welcome yes whose ${failing} index failed is announced once, by the retry that completes it`, async () => {
       const kv = createMemoryKv();
       const env = twoPhases(kv)[phase];
-      const put = kv.put.bind(kv);
-      let failed = false;
-      kv.put = async (key: string, value: string) => {
-        if (!failed && key.startsWith(failing)) {
-          failed = true;
-          throw new Error('KV put failed');
-        }
-        await put(key, value);
-      };
+      const { attempted, restore } = failingIndexPut(kv, failing);
 
       await assert.rejects(optIn(env), refusedWith('EMAIL_UNAVAILABLE', 503));
-      kv.put = put;
+      restore();
+      assert.equal(kv.values.has(SYNC_READER_KEY), false);
+      const token = (await objectOf(kv)).subscription!.unsubscribeToken;
+      const link = `notification:unsubscribe:${token}`;
+      assert.equal(attempted.at(-1), failing === 'link' ? link : SYNC_READER_KEY);
 
-      assert.deepEqual([(await optIn(env)).outcome, (await optIn(env)).outcome, (await optIn(env)).outcome], ['created', 'on', 'on']);
+      assert.equal((await optIn(env)).outcome, 'created');
+      assert.deepEqual([...kv.values].sort(), [
+        [SYNC_READER_KEY, JSON.stringify({ uid: SYNC_READER.uid })],
+        [link, SYNC_READER.uid],
+      ]);
+      assert.equal((await optIn(env)).outcome, 'on');
+      assert.equal((await objectOf(kv)).version, 1);
+      assert.equal((await optIn(env)).outcome, 'on');
       assert.equal(kv.values.size, 2);
     });
   }
@@ -9132,73 +9067,38 @@ for (const source of ['kv', 'object'] as const) {
   });
 }
 
-test('phase 2: renewal does not write back a legacy tokenless record returned by a cached KV read after deletion', async () => {
-  const tokenless = JSON.stringify(digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: undefined }));
-  const kv = createMemoryKv({ [SYNC_READER_KEY]: tokenless });
-  const { phase2 } = twoPhases(kv);
-  const read = kv.get.bind(kv);
-  const write = kv.put.bind(kv);
-  const remove = kv.delete.bind(kv);
-  let deleted = false;
-  let rewroteScheduleKey = false;
-  kv.delete = async (key: string) => {
-    if (key === SYNC_READER_KEY) deleted = true;
-    return remove(key);
-  };
-  // Simulate KV's 30 s edge cache returning the just-deleted record.
-  kv.get = (async (key: string, type?: string | { type?: string }) => {
-    if (key === SYNC_READER_KEY && deleted) {
-      return (typeof type === 'string' ? type : type?.type) === 'json' ? JSON.parse(tokenless) : tokenless;
-    }
-    return read(key, type as never);
-  }) as typeof kv.get;
-  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
-    if (key === SYNC_READER_KEY) rewroteScheduleKey = true;
-    return write(key, value, options);
-  }) as typeof kv.put;
+async function checkStaleRenewal(t: TestContext, kv: ReturnType<typeof createMemoryKv>, phase2: WorkerEnv) {
+  // The edge cache can return the record even after the Worker deletes it.
+  const stale = kv.values.get(SYNC_READER_KEY);
+  assert.ok(stale);
+  const read = kv.values.get.bind(kv.values);
+  const remove = t.mock.method(kv, 'delete');
+  const write = t.mock.method(kv, 'put');
+  const deleted = () => remove.mock.calls.some(call => call.arguments[0] === SYNC_READER_KEY);
+  kv.values.get = key => key === SYNC_READER_KEY && deleted() ? stale : read(key);
 
   await windowIn(kv, phase2, QUIET_WINDOW);
-  assert.equal(deleted, true);
-  assert.equal(rewroteScheduleKey, false);
+  assert.ok(deleted());
+  assert.equal(write.mock.calls.some(call => call.arguments[0] === SYNC_READER_KEY), false);
   assert.equal(kv.values.has(SYNC_READER_KEY), false);
   assert.deepEqual(keysWithAddress(kv), []);
+}
+
+test('phase 2: renewal does not write back a legacy tokenless record returned by a cached KV read after deletion', async t => {
+  const tokenless = digestSubscription({ uid: SYNC_READER.uid, unsubscribeToken: undefined });
+  const kv = createMemoryKv({ [SYNC_READER_KEY]: tokenless });
+  await checkStaleRenewal(t, kv, twoPhases(kv).phase2);
 });
 
-test('phase 2: renewal does not write back a cancelled reader record returned by a cached KV read after deletion', async () => {
+test('phase 2: renewal does not write back a cancelled reader record returned by a cached KV read after deletion', async t => {
   const kv = createMemoryKv();
   const { phase1, phase2 } = twoPhases(kv);
   await subscribedReader(kv, phase1);
   const copy = kv.values.get(SYNC_READER_KEY)!;
   await switchDigestOff(phase2);
-  // Stale KV copy without an expiry, still listed and still cached after deleteScheduleIndex removes it.
   kv.values.set(SYNC_READER_KEY, copy);
   kv.expirations.delete(SYNC_READER_KEY);
-
-  const read = kv.get.bind(kv);
-  const write = kv.put.bind(kv);
-  const remove = kv.delete.bind(kv);
-  let deleted = false;
-  let rewroteScheduleKey = false;
-  kv.delete = async (key: string) => {
-    if (key === SYNC_READER_KEY) deleted = true;
-    return remove(key);
-  };
-  kv.get = (async (key: string, type?: string | { type?: string }) => {
-    if (key === SYNC_READER_KEY && deleted) {
-      return (typeof type === 'string' ? type : type?.type) === 'json' ? JSON.parse(copy) : copy;
-    }
-    return read(key, type as never);
-  }) as typeof kv.get;
-  kv.put = (async (key: string, value: string, options?: { expirationTtl?: number }) => {
-    if (key === SYNC_READER_KEY) rewroteScheduleKey = true;
-    return write(key, value, options);
-  }) as typeof kv.put;
-
-  await windowIn(kv, phase2, QUIET_WINDOW);
-  assert.equal(deleted, true);
-  assert.equal(rewroteScheduleKey, false);
-  assert.equal(kv.values.has(SYNC_READER_KEY), false);
-  assert.deepEqual(keysWithAddress(kv), []);
+  await checkStaleRenewal(t, kv, phase2);
 });
 
 test('phase 1: a legacy tokenless record without an expiry is deleted, never written back', async () => {
