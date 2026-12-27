@@ -18,11 +18,10 @@ import './drawer.css';
  * Base UI's `--drawer-swipe-*` variables, and that is a paragraph of CSS,
  * not a class name. Everything visual still comes from the tokens.
  *
- * `swipeDirection` defaults to the side the drawer sits on. Text inside
- * `DrawerContent` stays selectable with a mouse; add
- * `data-base-ui-swipe-ignore` to a scrolling region that must not dismiss.
+ * Add `data-base-ui-swipe-ignore` to scrolling regions that must not
+ * dismiss the sheet.
  */
-function Drawer({ side = 'bottom', swipeDirection, open, ...props }: ComponentProps<typeof DrawerPrimitive.Root> & { side?: 'bottom' | 'top' | 'left' | 'right' }) {
+function Drawer({ open, ...props }: ComponentProps<typeof DrawerPrimitive.Root>) {
   const [firstFrameDone, setFirstFrameDone] = useState(false);
   useEffect(() => {
     const frame = requestAnimationFrame(() => setFirstFrameDone(true));
@@ -31,7 +30,6 @@ function Drawer({ side = 'bottom', swipeDirection, open, ...props }: ComponentPr
   return (
     <DrawerPrimitive.Root
       data-slot="drawer"
-      swipeDirection={swipeDirection ?? ({ bottom: 'down', top: 'up', left: 'left', right: 'right' } as const)[side]}
       open={open === undefined ? undefined : open && firstFrameDone}
       {...props}
     />
@@ -63,15 +61,15 @@ function DrawerOverlay({ className, ...props }: StyledProps<typeof DrawerPrimiti
  * `forceOverlay` dims the screen even when the drawer opens inside another
  * dialog, where Base UI draws no backdrop of its own.
  */
-function DrawerContent({ className, viewportClassName, viewportProps, overlayClassName, forceOverlay, side = 'bottom', keepMounted, children, ...props }: StyledProps<typeof DrawerPrimitive.Popup> & { viewportClassName?: string; viewportProps?: ComponentProps<typeof DrawerPrimitive.Viewport>; overlayClassName?: string; forceOverlay?: boolean; side?: 'bottom' | 'top' | 'left' | 'right'; keepMounted?: boolean }) {
+function DrawerContent({ className, viewportClassName, viewportProps, overlayClassName, forceOverlay, keepMounted, children, ...props }: StyledProps<typeof DrawerPrimitive.Popup> & { viewportClassName?: string; viewportProps?: ComponentProps<typeof DrawerPrimitive.Viewport>; overlayClassName?: string; forceOverlay?: boolean; keepMounted?: boolean }) {
   return (
     <DrawerPortal keepMounted={keepMounted}>
       <DrawerOverlay className={overlayClassName} forceRender={forceOverlay} />
-      <DrawerPrimitive.Viewport data-slot="drawer-viewport" data-side={side} className={cn('ui-drawer-viewport', viewportClassName)} {...viewportProps}>
+      <DrawerPrimitive.Viewport data-slot="drawer-viewport" className={cn('ui-drawer-viewport', viewportClassName)} {...viewportProps}>
         <DrawerPrimitive.Popup
         aria-modal="true"
           data-slot="drawer-content"
-          data-side={side}
+          data-side="bottom"
           className={cn('ui-drawer-popup outline-none', className)}
           {...props}
         >
