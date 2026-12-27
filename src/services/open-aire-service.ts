@@ -43,17 +43,9 @@ export const CACHE = new Map<string, { data: Project | ProjectPapers | null; tim
 const CACHE_TTL = 1000 * 60 * 60 * 24; // 24 hours
 const PROJECT_PAGE_SIZE = 30;
 
-/**
- * The response is handed back unread, so the deadline has to outlive this
- * function — every `response.json()` below is the part that actually stalls.
- * The old timer was cleared the moment the headers landed, which left those
- * reads unbounded.
- *
- * Exported for its regression test, which needs a deadline short enough to wait
- * for: the real one is ten seconds.
- */
-export function fetchWithTimeout(url: string | URL, timeout = 10000, { signal }: { signal?: AbortSignal | null } = {}) {
-  return fetch(url, withEnforcedDeadline({ signal }, timeout));
+// The deadline must stay active while the caller reads the response body.
+function fetchWithTimeout(url: string | URL) {
+  return fetch(url, withEnforcedDeadline({}, 10_000));
 }
 
 function projectText(value: unknown) {
