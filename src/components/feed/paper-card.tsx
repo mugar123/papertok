@@ -2358,9 +2358,10 @@ const PaperCard = memo(function PaperCard({
         <div 
           className="pc-authors pc-authors--mobile-clickable"
           onClick={(e) => {
+            // At 768px the dots expand inline. Row taps still stay out of the card's double-tap gesture.
             if (window.innerWidth <= 768) {
               e.stopPropagation();
-              setShowAuthorsModal(true);
+              if (authorsInSheet) setShowAuthorsModal(true);
             }
           }}
         >
