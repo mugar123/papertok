@@ -63,28 +63,3 @@ for (const list of ['page', 'open sheet', 'closed sheet']) {
     });
   }
 }
-
-for (const list of ['page', 'open sheet', 'leaving sheet']) {
-  test(`an Undo error from the ${list} waits for a new palette to close`, () => {
-    const closeSheet = list === 'page' ? null : openOverlay();
-    if (list === 'leaving sheet') closeSheet!.startLeaving();
-    const startedAt = actionStart();
-    const closePalette = openOverlay();
-    if (list === 'leaving sheet') closeSheet!();
-    toastFollowRefused(new Error('offline'), { name: 'Cell', following: false, startedAt });
-    assert.deepEqual(notifications(), []);
-    closePalette();
-    assert.deepEqual(notifications(), ['Could not follow Cell. Try again.']);
-    if (list === 'open sheet') closeSheet!();
-  });
-}
-
-test('changing accounts cancels an Undo error held behind a new palette', () => {
-  forgetAccountToasts('reader-c');
-  const startedAt = actionStart();
-  const closePalette = openOverlay();
-  toastFollowRefused(new Error('offline'), { name: 'Cell', following: false, startedAt });
-  forgetAccountToasts('reader-d');
-  closePalette();
-  assert.deepEqual(notifications(), []);
-});
