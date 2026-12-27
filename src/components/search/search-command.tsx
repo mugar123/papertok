@@ -63,22 +63,20 @@ import type { RecentOwner } from './recent-search-owner.ts';
 import { recentsShownTo, shouldRememberQuery } from './recent-search-owner.ts';
 import { Toggle } from '../ui/toggle.ts';
 
-const COPY = {
-  en: {
-    placeholder: 'Search papers, authors, topics…',
-    papers: 'Papers',
-    authors: 'Authors',
-    institutions: 'Institutions',
-    topics: 'Topics',
-    journals: 'Journals',
-    projects: 'Projects',
-    empty: 'No results',
-    suggested: 'Suggestions',
-    follow: 'Follow',
-    following: 'Following',
-    works: 'works',
-    cancel: 'Cancel',
-  },
+const copy = {
+  placeholder: 'Search papers, authors, topics…',
+  papers: 'Papers',
+  authors: 'Authors',
+  institutions: 'Institutions',
+  topics: 'Topics',
+  journals: 'Journals',
+  projects: 'Projects',
+  empty: 'No results',
+  suggested: 'Suggestions',
+  follow: 'Follow',
+  following: 'Following',
+  works: 'works',
+  cancel: 'Cancel',
 };
 
 // Every section the palette can paint. Each one also has to be in
@@ -163,7 +161,6 @@ export default function SearchCommand({ open, onOpenChange, finalFocus, readerPa
   // that survived the navigation, it left a paper dialog that had just
   // opened and landed on the page behind it.
   const [leavingBySelect, setLeavingBySelect] = useState(false);
-  const copy = COPY.en;
   const follows = useFollowing();
   const hover = useUnfollowHover();
   const {
