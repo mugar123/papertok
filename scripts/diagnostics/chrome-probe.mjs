@@ -13,6 +13,11 @@ export function launchChrome(port, profile) {
   ], { stdio: 'ignore' });
 }
 
+export async function emulateMobile(cdp, maxTouchPoints) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints });
+}
+
 async function pageTarget(port) {
   for (let attempt = 0; attempt < 150; attempt++) {
     try {

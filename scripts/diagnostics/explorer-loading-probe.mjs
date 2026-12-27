@@ -3,23 +3,22 @@
 //   timeline '#/explorer/author/A…' [seconds]
 //   tabs '#/explorer/institution/I…'
 //   paint '#/explorer/author/A…' new|old
-//   bootload '#/' [demo,mobile,hold]   (PROFILE_DIR=<profile> to reuse one)
+//   feedload '#/'
+//   bootload '#/' [mobile,hold]
 //   open '#/' [mobile,slow,hold,late,viamodal,profile,sel=<css>,wait=<ms>]
 //   swipe '#/' [mobile,slow,n=<swipes>]
-//   tap '#/' demo,mobile[,slow=<rate>,follows=many,at=<ms>,until=<cards>,cycles=<n>,mouse,late]
+//   tap '#/' mobile[,slow=<rate>,at=<ms>,until=<cards>,cycles=<n>,mouse,late]
 import { setTimeout as sleep } from 'node:timers/promises';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectPage, launchChrome } from './chrome-probe.mjs';
+import { connectPage, emulateMobile, launchChrome } from './chrome-probe.mjs';
 
 const PORT = Number(process.env.PORT || 9224);
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
-// Under the OS temp dir, never beside this script: a run that dies leaves
-// its profile behind, and inside the repo that is an untracked directory.
-// `PROFILE_DIR` names a profile to reuse instead — one the user has signed in
-// to, for the routes behind the auth gate. It is used as-is, so a session's
-// storage survives between runs, and it is never deleted.
+// Use PROFILE_DIR with a disposable Firebase emulator session to measure
+// the signed-in navbar in bootload, tap or tabswitch. The latter two still
+// expect the old hash links. Only profiles created here are removed on exit.
 const OWN_PROFILE = !process.env.PROFILE_DIR;
 const PROFILE = process.env.PROFILE_DIR || join(tmpdir(), `papertok-probe-${process.pid}`);
 
@@ -62,6 +61,30 @@ async function pollUntil(cdp, expression, timeoutMs, every = 250) {
     await sleep(every);
   }
   return false;
+}
+
+async function holdFeedRequests(cdp, mode) {
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  const held = [];
+  let holding = true;
+  cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+    // A module served by Vite can have a provider name. Holding it would freeze the whole page.
+    const source = !request.url.startsWith(ORIGIN) && (
+      /workers\.dev|api\.openalex|arxiv\.org|semanticscholar|ncbi\.nlm|europepmc|openaire|crossref/.test(request.url)
+      || (mode === 'bootload' && /api\.papertok/.test(request.url))
+    );
+    if (holding && source) {
+      held.push(requestId);
+      if (mode === 'feedload') console.log('holding', request.url.slice(0, 120));
+      return;
+    }
+    cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+  });
+  setTimeout(() => {
+    holding = false;
+    console.log(`releasing ${held.length} held requests`);
+    for (const requestId of held) cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+  }, 3500);
 }
 
 const [, , mode, route, extra] = process.argv;
@@ -135,25 +158,8 @@ try {
     // the atom's transform) against the first card's sheet, through the
     // handover from one to the other.
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { window.__fl = []; const tick = () => { const v = document.querySelector('.feed-empty--veil'); const a = document.querySelector('.feed-empty--veil .atom-loader'); const c = document.querySelector('.pc-sheet'); const t = document.querySelector('.pc-title'); window.__fl.push({ t: Math.round(performance.now()), gate: !!document.querySelector('.feed-empty--initial-loading'), sk: document.querySelectorAll('.sk').length, veil: v ? Number(getComputedStyle(v).opacity).toFixed(2) : null, atom: a ? getComputedStyle(a).transform : null, cards: document.querySelectorAll('.feed-snap-item').length, sheet: c ? Number(getComputedStyle(c).opacity).toFixed(2) : null, title: t ? Number(getComputedStyle(t).opacity).toFixed(2) : null }); if (window.__fl.length < 6000) requestAnimationFrame(tick); }; requestAnimationFrame(tick); })();` });
-    // The guest feed answers in half a second, under the 1.5 s the atom waits
-    // before showing; hold the source requests for a while so the wait is
-    // long enough for the veil, then let them through and watch it leave.
-    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    const held = [];
-    let holding = true;
-    cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-      // Other origins only: the app's own modules come from the dev server,
-      // and holding one of those (a service named after a provider, say)
-      // freezes the whole page instead of its feed.
-      const source = !request.url.startsWith(ORIGIN) && /workers\.dev|api\.openalex|arxiv\.org|semanticscholar|ncbi\.nlm|europepmc|openaire|crossref/.test(request.url);
-      if (holding && source) { held.push(requestId); console.log('holding', request.url.slice(0, 120)); return; }
-      cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-    });
-    setTimeout(() => {
-      holding = false;
-      console.log(`releasing ${held.length} held requests`);
-      for (const requestId of held) cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-    }, 3500);
+    // Keep the guest feed waiting long enough to see the loading veil.
+    await holdFeedRequests(cdp, mode);
     await cdp.send('Page.navigate', { url });
     const sheet = await pollUntil(cdp, "document.querySelectorAll('.pc-sheet').length > 0", 40000, 200);
     console.log('first sheet:', sheet);
@@ -169,32 +175,9 @@ try {
     // touch) and `hold` (cross-origin source requests held 3.5 s, so the
     // wait is long enough for the feed's own veil to show).
     const flags = new Set((extra || '').split(',').filter(Boolean));
-    if (flags.has('demo')) {
-      // A signed-in tree without a session: the app's demo mode (IS_DEMO in
-      // services/firebase.js, flipped locally) reads its account from
-      // localStorage, seeded here before any app script runs.
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { try { localStorage.setItem('papertok_user', JSON.stringify({ uid: 'probe-demo', email: 'probe@example.com', displayName: 'Probe' })); localStorage.setItem('papertok_onboardingComplete', 'true'); localStorage.setItem('papertok_selectedCategories', JSON.stringify(['quant-ph', 'cond-mat.mtrl-sci', 'cs.AI'])); } catch {} })();` });
-    }
-    if (flags.has('mobile')) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    }
+    if (flags.has('mobile')) await emulateMobile(cdp);
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { window.__bl = []; const op = (el) => el ? Number(getComputedStyle(el).opacity).toFixed(2) : null; const tick = () => { const gate = document.querySelector('.feed-empty--initial-loading'); const gateAtom = gate && gate.querySelector('.atom-loader'); const page = document.querySelector('#main-content > div'); const v = document.querySelector('.feed-empty--veil'); const a = v && v.querySelector('.atom-loader'); const c = document.querySelector('.pc-sheet'); const t = document.querySelector('.pc-title'); const r = (gateAtom || a); const rect = r ? r.getBoundingClientRect() : null; window.__bl.push({ t: Math.round(performance.now()), gate: !!gate, nav: !!document.querySelector('.navbar'), navOp: op(document.querySelector('.navbar')), page: op(page), pageTf: page ? getComputedStyle(page).transform : null, veil: op(v), atom: a ? getComputedStyle(a).transform : null, atomOp: op(r), atomY: rect ? Math.round(rect.top + rect.height / 2) : null, rail: (() => { const r = document.querySelector('.pc-side-actions'); if (!r) return null; const b = r.getBoundingClientRect(); return Math.round(b.top) + '/' + Math.round(b.height) + '/' + getComputedStyle(r).transform; })(), sk: document.querySelectorAll('.sk').length, cards: document.querySelectorAll('.feed-snap-item').length, sheet: op(c), title: op(t) }); if (window.__bl.length < 6000) requestAnimationFrame(tick); }; requestAnimationFrame(tick); })();` });
-    if (flags.has('hold')) {
-      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-      const held = [];
-      let holding = true;
-      cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
-        const source = !request.url.startsWith(ORIGIN) && /workers\.dev|api\.papertok|api\.openalex|arxiv\.org|semanticscholar|ncbi\.nlm|europepmc|openaire|crossref/.test(request.url);
-        if (holding && source) { held.push(requestId); return; }
-        cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-      });
-      setTimeout(() => {
-        holding = false;
-        console.log(`releasing ${held.length} held requests`);
-        for (const requestId of held) cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-      }, 3500);
-    }
+    if (flags.has('hold')) await holdFeedRequests(cdp, mode);
     // `shots`: three PNGs into SHOTS_DIR — the veil at boot, the handover
     // (captured the frame the first sheet is found, ~80 ms into the exit),
     // and the settled feed.
@@ -220,15 +203,9 @@ try {
   if (mode === 'tabswitch') {
     // A tab switch on the bar, both ways: the outgoing and incoming page
     // (opacity, transform), the veil, the skeleton, the empty state and the
-    // first card's sheet and title, every frame. `extra`: `demo`, `mobile`.
+    // first card's sheet and title, every frame.
     const flags = new Set((extra || '').split(',').filter(Boolean));
-    if (flags.has('demo')) {
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { try { localStorage.setItem('papertok_user', JSON.stringify({ uid: 'probe-demo', email: 'probe@example.com', displayName: 'Probe' })); localStorage.setItem('papertok_onboardingComplete', 'true'); localStorage.setItem('papertok_selectedCategories', JSON.stringify(['quant-ph', 'cond-mat.mtrl-sci', 'cs.AI'])); localStorage.setItem('papertok_following_probe-demo', JSON.stringify([{ type: 'author', id: 'A5006398227', name: 'Probe author', source: 'openalex' }])); } catch {} })();` });
-    }
-    if (flags.has('mobile')) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    }
+    if (flags.has('mobile')) await emulateMobile(cdp);
     if (flags.has('slow')) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     // Long tasks and the animations in flight: which thread the entrance runs
     // on, and what blocks it.
@@ -259,11 +236,9 @@ try {
     // Every touch/pointer/mouse/click event that reaches the document is
     // logged in the capture phase, with pushState and hashchange, and the
     // pages are sampled per frame through the handover. Both directions,
-    // `cycles` times. `follows=many` seeds fourteen follows so Following has
-    // cards and a chain still landing; `at=<ms>` taps For you that soon after
-    // Following; `until=<cards>` waits for that many cards first; `slow=<rate>`
-    // throttles the CPU; `mouse` is the desktop control; `late` (past the
-    // 2.5 s chunk prefetch, so the Following chunk is warm). Exit code 1 when
+    // `cycles` times. `at=<ms>` delays the return to For you after tapping
+    // Following. `until=<cards>` waits for that many cards instead.
+    // `late` lets Following preload before the first tap. Exit code 1 when
     // a tap does not change the hash, or the outgoing page has not started to
     // leave 400 ms after touchend.
     const flags = new Set((extra || '').split(',').filter(Boolean));
@@ -273,23 +248,7 @@ try {
     const untilCards = num('until', 0);
     const slowRate = num('slow', flags.has('slow') ? 4 : 0);
     const useMouse = flags.has('mouse');
-    const manyFollows = [
-      ['A5056895519', 'Markus Göker'], ['A5089245822', 'Joshua Adkins'], ['A5006191066', 'Scott Baker'], ['A5005196385', 'Matthew Monroe'], ['A5023982706', 'Richard Smith'],
-      ['A5085384361', 'Mary Lipton'], ['A5075235007', 'Weijun Qian'], ['A5022928420', 'Samuel Purvine'], ['A5050316172', 'William R Schafer'], ['A5058699536', 'Sebastian Funk'],
-    ].map(([id, name]) => ({ type: 'author', id, canonicalId: id, name, source: 'openalex' })).concat([
-      { type: 'institution', id: 'I4210108322', canonicalId: 'I4210108322', name: 'National Institute for Fusion Science', source: 'openalex' },
-      { type: 'institution', id: 'I1294671590', canonicalId: 'I1294671590', name: 'CNRS', source: 'openalex' },
-      { type: 'institution', id: 'I142606810', canonicalId: 'I142606810', name: 'Pacific Northwest National Laboratory', source: 'openalex' },
-      { type: 'topic', id: 'cs.AI', canonicalId: 'cs.AI', name: 'Artificial Intelligence', source: 'arxiv' },
-    ]);
-    const follows = JSON.stringify(flags.has('follows=many') ? manyFollows : [{ type: 'author', id: 'A5006398227', name: 'Probe author', source: 'openalex' }]);
-    if (flags.has('demo')) {
-      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { try { localStorage.setItem('papertok_user', JSON.stringify({ uid: 'probe-demo', email: 'probe@example.com', displayName: 'Probe' })); localStorage.setItem('papertok_onboardingComplete', 'true'); localStorage.setItem('papertok_selectedCategories', JSON.stringify(['quant-ph', 'cond-mat.mtrl-sci', 'cs.AI'])); localStorage.setItem('papertok_following_probe-demo', ${JSON.stringify(follows)}); } catch {} })();` });
-    }
-    if (flags.has('mobile')) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-    }
+    if (flags.has('mobile')) await emulateMobile(cdp, 5);
     if (slowRate > 0) await cdp.send('Emulation.setCPUThrottlingRate', { rate: slowRate });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
       window.__ev = [];
@@ -389,10 +348,7 @@ try {
     // page under a throttled CPU can take longer than that to arrive.
     const waitFlag = [...flags].find((f) => f.startsWith('wait='));
     const openWaitMs = waitFlag ? Number(waitFlag.slice(5)) || 3000 : 3000;
-    if (flags.has('mobile')) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    }
+    if (flags.has('mobile')) await emulateMobile(cdp);
     if (flags.has('slow')) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     if (flags.has('hold')) {
       await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
@@ -502,10 +458,7 @@ try {
     const flags = new Set((extra || '').split(',').filter(Boolean));
     const nFlag = [...flags].find((f) => f.startsWith('n='));
     const swipes = nFlag ? Number(nFlag.slice(2)) : 4;
-    if (flags.has('mobile')) {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    }
+    if (flags.has('mobile')) await emulateMobile(cdp);
     if (flags.has('slow')) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { window.__lt = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ t: Math.round(e.startTime), d: Math.round(e.duration) }); }).observe({ type: 'longtask', buffered: true }); } catch {} })();` });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { window.__sw = []; window.__swOn = false; const tick = () => { if (window.__swOn) { const f = document.querySelector('.feed-container'); window.__sw.push({ t: Math.round(performance.now()), st: f ? Math.round(f.scrollTop) : null, cards: document.querySelectorAll('.feed-snap-item').length, sk: document.querySelectorAll('.sk').length, anims: document.getAnimations().length }); } requestAnimationFrame(tick); }; requestAnimationFrame(tick); })();` });

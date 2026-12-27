@@ -24,9 +24,9 @@
 // is the freshest arXiv and is not a sample of the feed. Measured 2026-09-07,
 // the split moves from 57% slow on the first page to 92% after eight pages.
 //
-// A demo build is useless here: its feed only ever hands out the fast door.
-// The profile is used as-is and NEVER deleted: it is one the user signed in to,
-// and Chrome locks a --user-data-dir, so no other instance may hold it.
+// Close Chrome before reusing a disposable emulator profile. This script
+// keeps that profile. Protected Worker routes reject emulator tokens, so
+// these counts can differ from a signed-in production feed.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

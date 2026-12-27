@@ -36,7 +36,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectPage, launchChrome } from './chrome-probe.mjs';
+import { connectPage, emulateMobile, launchChrome } from './chrome-probe.mjs';
 
 const PORT = Number(process.env.PORT || 9227);
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
@@ -108,10 +108,7 @@ try {
   await cdp.send('Runtime.enable');
   cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => console.error('[page exception]', exceptionDetails.text, exceptionDetails.exception?.description?.split('\n')[0] || ''));
   cdp.on('Runtime.consoleAPICalled', ({ type, args }) => { if (type === 'error') console.error('[console.error]', args.map((a) => a.value || a.description || '').join(' ').slice(0, 200)); });
-  if (flags.has('mobile')) {
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-  }
+  if (flags.has('mobile')) await emulateMobile(cdp);
   if (flags.has('slow')) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
 
   let frameNo = 0; const frames = [];
