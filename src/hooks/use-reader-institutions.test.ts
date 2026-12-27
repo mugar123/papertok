@@ -2,7 +2,7 @@ import '../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
-import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor, within } from '@testing-library/react';
 import { loadPaperByline, loadReaderInstitutions } from '../../tests/dom/component-modules.ts';
 import type { Paper } from '../models/paper.ts';
 
@@ -303,12 +303,7 @@ test('a focused ROR profile stays in place until the OpenAlex upgrade can take o
     }
     return workerFetch(input, init);
   });
-  const { PaperByline, close } = await loadPaperByline();
-  t.after(close);
-  function ReaderHeader() {
-    return createElement(PaperByline, { paper: useReaderInstitutions(paper).paper });
-  }
-  const view = render(createElement(ReaderHeader));
+  const view = await renderProfileLinks(t, paper, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);
   await waitFor(() => assert.equal(requests.length, 2));
@@ -380,15 +375,22 @@ for (const repeatFirstName of [true, false]) {
   });
 }
 
-test('a partial work response preserves both profile links and the focused second institution', async t => {
-  const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
-  const { PaperByline, close } = await loadPaperByline();
+async function renderProfileLinks(t: TestContext, source: Paper, useReaderInstitutions: Awaited<ReturnType<typeof load>>['useReaderInstitutions']) {
+  const { PaperByline, AuthContext, FollowingContext, close } = await loadPaperByline();
   t.after(close);
-  const source: Paper = { ...paper, authors: ['Ada Example'] };
   function ReaderHeader() {
     return createElement(PaperByline, { paper: useReaderInstitutions(source).paper });
   }
-  const view = render(createElement(ReaderHeader));
+  // Focus can open a guest preview before the work arrives. Its links live
+  // in a portal and must not stand in for the original byline links.
+  const view = render(createElement(AuthContext, { value: { user: null } },
+    createElement(FollowingContext, { value: {} }, createElement(ReaderHeader))));
+  return within(view.container);
+}
+
+test('a partial work response preserves both profile links and the focused second institution', async t => {
+  const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
+  const view = await renderProfileLinks(t, { ...paper, authors: ['Ada Example'] }, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);
   await waitFor(() => assert.equal(requests.length, 2));
@@ -423,15 +425,10 @@ test('a partial arXiv response retains the complete work byline from a previous 
 
 for (const profile of ['ORCID', 'OpenAlex', 'recovered'] as const) test(`an identified ${profile} author retains keyboard focus while institutions resolve`, async t => {
   const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
-  const { PaperByline, close } = await loadPaperByline();
-  t.after(close);
   const identity = profile === 'ORCID' ? { orcid: '0000-0002-1825-0097' } : { id: 'A99010' };
   const source: Paper = { ...paper, authors: profile === 'recovered' ? ['Ada Example'] :
     [{ ...identity, name: 'Ada Example', affiliation: 'Source Institute' }] };
-  function ReaderHeader() {
-    return createElement(PaperByline, { paper: useReaderInstitutions(source).paper });
-  }
-  const view = render(createElement(ReaderHeader));
+  const view = await renderProfileLinks(t, source, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   if (profile === 'recovered') {
     const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);
