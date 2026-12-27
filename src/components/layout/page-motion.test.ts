@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EXIT_SAFETY_MS, PAGE_MOTIONS, pageMotionFor } from './page-motion.ts';
+import { EXIT_SAFETY_MS, PAGE_MOTIONS, isArrivalMotion, isLeavingMotion, pageMotionFor } from './page-motion.ts';
 
 /**
  * BEHAVIOUR tests for the pure table behind `PageTransition` (spec §7 of
@@ -24,13 +24,23 @@ const table = [
   [false, false, -1, 'leave'],
   [false, false, 0, 'fade'],
   [false, true, 0, 'fade'],
-];
+] as const;
 
 for (const [present, lateral, direction, expected] of table) {
   test(`present=${present} lateral=${lateral} direction=${direction} → ${expected}`, () => {
-    assert.equal(pageMotionFor({ present, lateral, direction }), expected);
+    const motion = pageMotionFor({ present, lateral, direction });
+    assert.equal(motion, expected);
+    assert.equal(isArrivalMotion(motion), present && direction !== 0);
+    assert.equal(isLeavingMotion(motion), !present);
   });
 }
+
+test('a page at rest or without a motion is neither arriving nor leaving', () => {
+  assert.deepEqual(PAGE_MOTIONS.filter(isArrivalMotion), ['enter', 'enter-lateral', 'reveal']);
+  assert.deepEqual(PAGE_MOTIONS.filter(isLeavingMotion), ['hold', 'hold-lateral', 'leave', 'fade']);
+  assert.equal(isArrivalMotion(undefined), false);
+  assert.equal(isLeavingMotion(undefined), false);
+});
 
 test('every answer is a declared motion, and every declared motion is reachable', () => {
   const seen = new Set<string>(table.map(([present, lateral, direction]) => pageMotionFor({ present, lateral, direction })));
