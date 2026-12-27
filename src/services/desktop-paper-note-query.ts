@@ -2,7 +2,8 @@ import { collection, documentId, getDocs, limit, or, query, where } from 'fireba
 import type { Paper } from '../models/paper.ts';
 import { encodeInteractionDocId } from '../utils/interaction-doc-id.ts';
 import { storedIdentityKeys } from '../utils/interaction-aliases.ts';
-import { FIRESTORE_IN_FILTER_MAX, planLibraryBatches } from '../utils/list-paper-metadata-plan.ts';
+import { FIRESTORE_IN_FILTER_MAX } from '../utils/firestore-limits.ts';
+import { planLibraryBatches } from '../utils/list-paper-metadata-plan.ts';
 import { desktopDb } from './desktop-library-query.ts';
 
 const MAX_ALIAS_MATCHES = 8;
