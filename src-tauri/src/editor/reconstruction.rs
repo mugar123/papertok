@@ -2,7 +2,7 @@ use super::*;
 use reqwest::{blocking::Client, Url};
 use std::{
     collections::{BTreeSet, HashMap},
-    io::{Read, Write},
+    io::{self, Read},
     net::{IpAddr, ToSocketAddrs},
     time::Instant,
 };
@@ -659,18 +659,56 @@ fn original_figures(
         if !exists {
             // Older projects can adopt their visible figure only while it
             // still matches the immutable source manifest.
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&saved)
-                .map_err(|e| e.to_string())?;
-            file.write_all(&bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|e| e.to_string())?;
+            preserve_copy(private, &saved, &bytes).map_err(|error| error.to_string())?;
         }
         originals.push((path.into(), bytes));
     }
     Ok(originals)
+}
+
+// Publish the finished file in one step without replacing a concurrent edit.
+// On volumes without hard links, keep the exclusive write used by older builds.
+fn preserve_copy(private: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let staged = source::Staging::new(private).map_err(io::Error::other)?;
+    let ready = staged.path().join("copy");
+    files::write_synced(&ready, bytes)?;
+    match fs::hard_link(ready, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => {
+            drop(staged);
+            files::write_synced(target, bytes)
+        }
+    }
+}
+
+fn preserve_conflict(root: &Path, private: &Path, name: &str, bytes: &[u8]) -> Result<String> {
+    let basename = name.rsplit_once('/').map_or(name, |(_, leaf)| leaf);
+    let prefix = format!("reconstruction-conflict-{}", &digest(bytes)[..16]);
+    for number in 1..=FILE_LIMIT {
+        let conflict = if number == 1 {
+            format!("{prefix}-{basename}")
+        } else {
+            format!("{prefix}-{number}-{basename}")
+        };
+        let file = match files::file_if_present(root, &conflict)? {
+            Some(file) => file,
+            None => match preserve_copy(private, &root.join(&conflict), bytes) {
+                Ok(()) => return Ok(conflict),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    files::safe_file(root, &conflict)?
+                }
+                Err(error) => return Err(error.to_string()),
+            },
+        };
+        // A previous attempt can have finished copying before restoring the original.
+        if file.metadata().map_err(|e| e.to_string())?.len() == bytes.len() as u64
+            && files::read_bytes(&file, TEXT_LIMIT as u64)? == bytes
+        {
+            return Ok(conflict);
+        }
+    }
+    Err("No free filename for the reconstruction conflict copy.".into())
 }
 
 // Restore source evidence after sync, keeping each changed remote file beside it.
@@ -704,48 +742,30 @@ pub(super) fn restore_material(root: &Path) -> Result<Vec<String>> {
         if name.starts_with("figures/") {
             files::private_dir(&root.join("figures"))?;
         }
-        let current = if target.exists() {
-            Some(files::read_bytes(
-                &files::safe_file(root, &name)?,
-                TEXT_LIMIT as u64,
-            )?)
-        } else {
-            None
+        let read_current = || {
+            files::file_if_present(root, &name)?
+                .map(|file| files::read_bytes(&file, TEXT_LIMIT as u64))
+                .transpose()
         };
+        let current = read_current()?;
         if current.as_deref() == Some(original.as_slice()) {
             continue;
         }
-        if let Some(current) = current {
-            let basename = Path::new(&name)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("The original source filename is invalid.")?;
-            let conflict = format!(
-                "reconstruction-conflict-{}-{basename}",
-                &digest(&current)[..16]
-            );
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(root.join(&conflict))
-            {
-                Ok(mut file) => file.write_all(&current).map_err(|e| e.to_string())?,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if files::read_bytes(&files::safe_file(root, &conflict)?, TEXT_LIMIT as u64)?
-                        != current
-                    {
-                        return Err("The reconstruction conflict file already exists with different contents.".into());
-                    }
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-            conflicts.push(conflict);
+        if let Some(bytes) = &current {
+            conflicts.push(preserve_conflict(root, &directory, &name, bytes)?);
         } else {
             conflicts.push(name.clone());
         }
         // Keep unfinished restorations in .research, outside ZIP exports and Overleaf sync.
-        let temporary = directory.join(format!("{}.restore", history::identifier()?));
-        history::write_then_rename(temporary, &target, &original)?;
+        let staged = source::Staging::new(&directory)?;
+        let ready = staged.path().join("restore");
+        files::write_synced(&ready, &original).map_err(|error| error.to_string())?;
+        if read_current()? != current {
+            return Err(format!(
+                "The file {name} changed again during recovery. Try again."
+            ));
+        }
+        fs::rename(ready, &target).map_err(|error| error.to_string())?;
     }
     Ok(conflicts)
 }
@@ -1108,6 +1128,54 @@ mod tests {
             assert_eq!(exported, original);
         }
         assert!(restore_material(staged.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_partial_or_edited_conflict_copy_survives_recovery() {
+        let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
+        // The account and project folders can put the final path past MAX_PATH.
+        let root = &staged.path().join("a".repeat(130)).join("b".repeat(130));
+        let data = input();
+        write_material(root, &data, &[]).unwrap();
+        let source = root.join("source-material.md");
+        let changed = b"A collaborator's edit";
+        let occupied = root.join(format!(
+            "reconstruction-conflict-{}-source-material.md",
+            &digest(changed)[..16]
+        ));
+        fs::write(&occupied, &changed[..4]).unwrap();
+        fs::write(&source, changed).unwrap();
+        let first = restore_material(root).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(fs::read(&occupied).unwrap(), &changed[..4]);
+        assert_eq!(fs::read(root.join(&first[0])).unwrap(), changed);
+        assert_eq!(fs::read_to_string(&source).unwrap(), data.markdown);
+
+        fs::write(&source, changed).unwrap();
+        assert_eq!(restore_material(root).unwrap(), first);
+        fs::write(root.join(&first[0]), "Reviewed separately").unwrap();
+        fs::write(&source, changed).unwrap();
+        let next = restore_material(root).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(fs::read(&occupied).unwrap(), &changed[..4]);
+        assert_eq!(
+            fs::read(root.join(&first[0])).unwrap(),
+            b"Reviewed separately"
+        );
+        assert_eq!(fs::read(root.join(&next[0])).unwrap(), changed);
+        assert_eq!(fs::read_to_string(&source).unwrap(), data.markdown);
+        assert!(restore_material(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_copy_never_overwrites_a_file_that_appeared_during_recovery() {
+        let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let private = staged.path().join(".research");
+        files::private_dir(&private).unwrap();
+        let taken = staged.path().join("another-edit.md");
+        fs::write(&taken, "keep this edit").unwrap();
+        assert!(preserve_copy(&private, &taken, b"earlier edit").is_err());
+        assert_eq!(fs::read(&taken).unwrap(), b"keep this edit");
     }
 
     #[test]

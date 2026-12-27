@@ -3,7 +3,7 @@
 //! by its key with the document and its figure files. Nothing writes in place inside an entry:
 //! builds and the page share its files through hard links.
 use super::*;
-use std::{io::Write, time::SystemTime};
+use std::time::SystemTime;
 
 /// Inside the account folder. Projects there are named by 64 hexadecimal digits and staging
 /// folders by `.import-`, so neither is taken for this one.
@@ -138,7 +138,8 @@ fn save(
         if named.as_ref() != Some(&asset.name) {
             return Err("A figure changed while the source was read. Build it again.".into());
         }
-        write_synced(&staged.path().join(&asset.name), &bytes)?;
+        files::write_synced(&staged.path().join(&asset.name), &bytes)
+            .map_err(|error| error.to_string())?;
         assets.push(reader_document::StructuredAsset {
             name: asset.name,
             mime_type: asset.mime_type.into(),
@@ -154,17 +155,11 @@ fn save(
     if bytes.len() as u64 > reader_document::DOCUMENT_LIMIT {
         return Err(reader_document::LIMIT.into());
     }
-    write_synced(&staged.path().join(DOCUMENT), &bytes)?;
+    files::write_synced(&staged.path().join(DOCUMENT), &bytes)
+        .map_err(|error| error.to_string())?;
     remove(entry)?;
     fs::rename(staged.path(), entry).map_err(|error| error.to_string())?;
     Ok(document)
-}
-
-fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = fs::File::create_new(path).map_err(|error| error.to_string())?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| error.to_string())
 }
 
 fn remove(entry: &Path) -> Result<()> {
