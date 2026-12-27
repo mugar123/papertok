@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { FIRESTORE_IN_FILTER_MAX } from './firestore-limits.ts';
 import {
-  FIRESTORE_IN_FILTER_MAX,
-  PAPER_METADATA_BATCH_SIZE,
   answeredIds,
   isFetchableDocumentId,
   orderLibraryBatchIndices,
@@ -10,31 +9,6 @@ import {
   planRetryRequests,
   restoreBatchOrder,
 } from './list-paper-metadata-plan.ts';
-
-/**
- * The cap is the one number here that cannot be checked by reading code: the
- * client SDK accepts any array length and the backend decides. Measured against
- * the emulator — 30 returns 30 documents, 31 comes back `invalid-argument:
- * 'IN' supports up to 30 comparison values.` — so this test is what stops the
- * constant drifting past a limit nothing else in the process enforces.
- */
-test('the batch never exceeds the cap the backend actually enforces', () => {
-  assert.equal(FIRESTORE_IN_FILTER_MAX, 30);
-  assert.ok(PAPER_METADATA_BATCH_SIZE <= FIRESTORE_IN_FILTER_MAX,
-    'a batch over the cap is rejected by the server, not by the SDK');
-  assert.ok(PAPER_METADATA_BATCH_SIZE >= 1);
-
-  // A caller asking for more is clamped rather than trusted: the failure it
-  // would otherwise cause is asynchronous and looks like a flaky network.
-  const { requests } = planMetadataRequests({
-    missingIds: Array.from({ length: 100 }, (_, i) => `id${i}`),
-    batchSize: 500,
-  });
-  for (const request of requests) {
-    assert.ok(request.paperIds.length <= FIRESTORE_IN_FILTER_MAX,
-      `a batch of ${request.paperIds.length} would be refused by the backend`);
-  }
-});
 
 /**
  * arXiv ids from before 2007 carry the archive as a path segment. One of them

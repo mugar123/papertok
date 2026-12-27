@@ -157,7 +157,6 @@ import { OWN_LISTS_PAGE_SIZE, mergeCreatedLists, snapshotIsAuthoritative } from 
 import { getListOrderKey, readListOrder, readListRows, readStoredLists, saveListRows, saveStoredLists } from '../../utils/user-scoped-storage.ts';
 import { documentIsAuthoritative, queryIsAuthoritative } from '../../utils/cache-authority.ts';
 import {
-  PAPER_METADATA_BATCH_SIZE,
   answeredIds,
   planMetadataRequests,
   planRetryRequests,
@@ -1055,7 +1054,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
         return next;
       });
     };
-    const { requests, unfetchable } = planMetadataRequests({ missingIds: paperIds, batchSize: PAPER_METADATA_BATCH_SIZE });
+    const { requests, unfetchable } = planMetadataRequests({ missingIds: paperIds });
     release(unfetchable);
     requests.filter(request => request.source === 'saved').forEach((request) => {
       const settle = (snapshot: QuerySnapshot) => {
@@ -1200,7 +1199,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
       // legacy arXiv id carrying a slash rejects the entire query it rides in.
       const { requests: requestDefinitions, unfetchable } = retryRequests.length > 0
         ? planRetryRequests({ failedRequests: retryRequests, missingIds })
-        : planMetadataRequests({ missingIds, batchSize: PAPER_METADATA_BATCH_SIZE });
+        : planMetadataRequests({ missingIds });
 
       // Nothing is ever going to answer for these, so they must not sit under a
       // skeleton waiting for a request that was never made.
@@ -1447,7 +1446,7 @@ export default function ListsPage({ onOpenPdf, onEditPaper, visits }: { visits?:
     const signal = previewAbortRef.current?.signal;
     if (missingIds.length === 0 || !signal) return;
     missingIds.forEach((paperId) => previewAsked.current.add(`${userId}:${paperId}`));
-    planMetadataRequests({ missingIds, batchSize: PAPER_METADATA_BATCH_SIZE }).requests
+    planMetadataRequests({ missingIds }).requests
       .forEach((request) => {
         const previewQuery = query(
           collection(db, 'users', userId, request.source === 'saved' ? 'savedPapers' : 'interactions'),
