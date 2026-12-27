@@ -104,8 +104,8 @@ export interface AgentReplyMessage {
   /** The turn ran with PaperTok's public tools only: the account could not be reached. */
   accountActions?: 'unavailable';
   readerOutcome?: ReaderOutcome;
-  /** Which document the agent read. A null build identifies the published Original. */
-  readerBase?: { buildId: string | null; title: string; latestBuildId?: string };
+  /** A null build identifies Original. A null base means a damaged record. Older replies omit it. */
+  readerBase?: { buildId: string | null; title: string; latestBuildId?: string } | null;
   /** The paper the answer was asked beside: a version it prepared belongs to that paper. */
   paperKey?: string;
   /** The project the source tools could edit. Null means Original. Older replies may lack this record. */
@@ -301,6 +301,13 @@ function readPassage(value: unknown): AgentPassage | undefined {
   return passage;
 }
 
+function readBase(base: unknown): AgentReplyMessage['readerBase'] {
+  if (!isRecord(base) || (base.buildId !== null && (typeof base.buildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.buildId)))
+    || (base.latestBuildId !== undefined && (base.buildId !== null || typeof base.latestBuildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.latestBuildId)))
+    || typeof base.title !== 'string' || Array.from(base.title).length > 1_000 || base.title.includes('\0')) return null;
+  return { buildId: base.buildId, title: base.title, ...(base.latestBuildId && { latestBuildId: base.latestBuildId }) };
+}
+
 function readMessage(value: unknown): AgentMessage | null {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.at !== 'string') return null;
   if (value.role === 'user') {
@@ -330,13 +337,7 @@ function readMessage(value: unknown): AgentMessage | null {
   if (boundedText(value.paperKey, PAPER_KEY_CHARS)) reply.paperKey = value.paperKey;
   if (value.sourceId === null || (typeof value.sourceId === 'string' && /^[a-f0-9]{64}$/.test(value.sourceId))) reply.sourceId = value.sourceId;
   if (value.sourceWriteAttempted === true) reply.sourceWriteAttempted = true;
-  if (value.readerBase !== undefined) {
-    const base = value.readerBase;
-    if (!isRecord(base) || (base.buildId !== null && (typeof base.buildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.buildId)))
-      || (base.latestBuildId !== undefined && (base.buildId !== null || typeof base.latestBuildId !== 'string' || !/^[a-f0-9]{64}$/.test(base.latestBuildId)))
-      || typeof base.title !== 'string' || Array.from(base.title).length > 1_000 || base.title.includes('\0')) return reply;
-    reply.readerBase = { buildId: base.buildId, title: base.title, ...(base.latestBuildId && { latestBuildId: base.latestBuildId }) };
-  }
+  if (value.readerBase !== undefined) reply.readerBase = readBase(value.readerBase);
   const outcome = readOutcome(value.readerOutcome);
   if (outcome) reply.readerOutcome = outcome;
   return reply;

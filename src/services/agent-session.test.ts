@@ -4567,7 +4567,7 @@ for (const action of ['Keep in chat', 'Dismiss', 'display and Undo']) {
   });
 }
 
-async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', beside: AgentTurnPaper, turns: number) {
+async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', beside: AgentTurnPaper, turns: number, damaged?: ReaderOutcome) {
   const { h: first, offer } = await returnToPublication(turns);
   const thread = first.written.findLast(item => item.id === offer.chatId);
   assert.ok(thread);
@@ -4579,6 +4579,13 @@ async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', be
   reply.readerOutcome.buildId = buildId;
   if (identity === 'conflicting') reply.readerOutcome.paperKey = otherPaper.key;
   if (identity === 'legacy') delete reply.paperKey;
+  if (damaged) {
+    const last = messages.at(-1);
+    assert.ok(last?.role === 'agent' && last !== reply);
+    last.paperKey = damaged.paperKey;
+    last.readerBase = null;
+    last.readerOutcome = damaged;
+  }
   for (const message of messages) message.id = 'saved-' + message.id;
   const h = harness();
   const s = h.session;
@@ -4591,6 +4598,20 @@ async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', be
   await settle();
   return { h, s, reply, buildId };
 }
+
+test('a damaged last reply keeps its receipt without hiding an older display retry', async () => {
+  const receipt: ReaderOutcome = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'c'.repeat(64) };
+  const { h, s, reply, buildId } = await reopenReceipt('legacy', paper, 1, receipt);
+  assert.equal(s.getState().readerOffer?.replyId, reply.id);
+  s.answerReaderOffer(reply.id, 'chat');
+  await settle();
+  assert.equal(savedOutcome(h, reply.id)?.buildId, buildId);
+  assert.equal(savedOutcome(h, reply.id)?.state, 'added');
+  const last = readStoredMessages(h.written.at(-1)?.messages ?? []).at(-1);
+  assert.ok(last?.role === 'agent');
+  assert.deepEqual(last.readerOutcome, receipt);
+  s.dispose();
+});
 
 for (const beside of [paper, otherPaper]) {
   for (const turns of [0, 1]) {

@@ -710,7 +710,10 @@ error detail, build ID, paper key and arXiv ID) in its chat's thread file.
 It records `pdfOnly` for a PDF without text or `pdfOnlyPassages` for the
 number of passages behind markers when known. It records the number of
 highlights left out of the build in `unplacedHighlights` when that count
-is positive. The thread carries `pendingReaderOffer`
+is positive. If the stored `readerBase` is malformed, the chat keeps a
+valid outcome but cannot act on it or reuse the edits. Older replies that
+omit the base still work.
+The thread carries `pendingReaderOffer`
 while a decision or publication is pending or a refusal still offers an
 action. Waiting for display alone leaves the flag off.
 The session asks again from that record when the chat is on screen beside the

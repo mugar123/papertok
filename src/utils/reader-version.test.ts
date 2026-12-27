@@ -253,6 +253,7 @@ test('only the same Reader build can continue an unfinished version, even when t
   assert.equal(unfinishedPlan([first], PAPER, original), null);
   assert.equal(unfinishedPlan([first, second], PAPER, second.readerBase), null);
   assert.equal(unfinishedPlan([first], PAPER), null);
+  assert.equal(unfinishedPlan([{ ...first, readerBase: null }], PAPER), null);
   assert.equal(unfinishedPlan([reply([passage(1)])], PAPER, original), null);
 });
 
