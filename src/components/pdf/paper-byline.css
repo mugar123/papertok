@@ -131,6 +131,8 @@ span.ft-institution-photo { font-size: 0.96rem; }
 .ft-author-card { position: relative; }
 .ft-author-name a::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
 .ft-author-card button { position: relative; z-index: 1; }
+/* Base UI blocks repeat clicks. Keep the pointer off the profile link while Follow saves. */
+.ft-author-card button[data-disabled] { pointer-events: auto; }
 .ft-author-card .ft-author-more { z-index: 1; }
 .ft-author-image-source {
   position: relative;

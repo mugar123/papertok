@@ -301,7 +301,7 @@ for (const [preference, reduceMotion, expected] of [
       navigate = useNavigate();
       const location = useLocation();
       const direction = useNavigationType() === 'PUSH' ? 1 : -1;
-      const custom = { direction, historyDirection: direction, lateral: false, exploration: true };
+      const custom = { direction, historyDirection: direction, lateral: false, exploration: true, overReader: source === 'reader' && direction === 1 };
       return createElement(PageTransitionCustomProvider, { value: custom },
         createElement(AnimatePresence, { mode: 'sync', initial: false, custom },
           createElement(Routes, { location, key: location.pathname }, createElement(Route, { path: '*', element: createElement(Visit) }))));
@@ -315,7 +315,13 @@ for (const [preference, reduceMotion, expected] of [
       return { names: animationName, longest: Math.max(...seconds(animationDuration)) };
     };
     act(() => { void navigate('/explorer/author/A1'); });
-    assert.deepEqual({ enter: motionOf('enter'), hold: motionOf('hold') }, { enter: expected.enter, hold: expected.hold });
+    assert.deepEqual(motionOf('enter'), expected.enter);
+    if (source === 'reader') {
+      // The feed already dimmed when the reader opened. No second animationend will release it.
+      assert.equal(view.queryByText('/feed'), null, 'the reader replaces the feed under the profile without another exit event');
+    } else {
+      assert.deepEqual(motionOf('hold'), expected.hold);
+    }
     act(() => { void navigate(-1); });
     // One animation: the reader below wakes on the first one that ends (pdf-viewer.tsx).
     assert.deepEqual({ leave: motionOf('leave'), reveal: motionOf('reveal') }, { leave: expected.leave, reveal: expected.reveal });
