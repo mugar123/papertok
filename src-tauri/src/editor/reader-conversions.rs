@@ -325,6 +325,52 @@ mod tests {
     }
 
     #[test]
+    fn a_control_in_a_reader_note_does_not_hide_a_drawing() {
+        let project = session_tests::Project::new();
+        let root = project.path();
+        fs::write(
+            root.join("fig.eps"),
+            "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 20 20\nnewpath 0 0 moveto 20 0 lineto 20 20 lineto closepath fill\nshowpage\n",
+        )
+        .unwrap();
+        drawn(
+            root,
+            "",
+            "\\begin{tikzpicture}\\draw (0,0) -- (2,1);\\end{tikzpicture}",
+        );
+        project::open(root).unwrap();
+        let statuses = reader_annotations::sync_for_tests(
+            root,
+            serde_json::json!([{
+                "id": "mark", "quote": "Before.", "color": "yellow", "kind": "user",
+                "level": "full-text", "language": "en", "sectionId": "body",
+                "paragraphIndex": 0, "note": "Check\u{7f}this."
+            }]),
+        );
+        assert_eq!(statuses, [("mark".to_owned(), "applied".to_owned())]);
+        let revision = reader::source_revision(root, "main.tex").unwrap();
+        let compiler = reader_snapshot(root, root).unwrap();
+        let input = reader_snapshot(root, root).unwrap();
+        let (pdf, retry) =
+            build_for_reader(root, &compiler, Some(input.path()), "main.tex", &|| false).unwrap();
+        assert!(compiler.path().join("fig-eps-converted-to.pdf").is_file());
+        assert!(pdf.success, "{}", pdf.log);
+        let clean = retry.unwrap();
+        assert!(!clean
+            .source
+            .path()
+            .join("fig-eps-converted-to.pdf")
+            .exists());
+        assert_ne!(clean.revision, revision);
+        let result = converted(clean.source.path());
+        assert_eq!(result.document.assets.len(), 1);
+        assert_eq!(
+            result.document.full_text["readingIssues"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
     fn code_drawn_figures_are_pdf_figures_kept_for_the_next_text() {
         let project = session_tests::Project::new();
         let root = project.path();

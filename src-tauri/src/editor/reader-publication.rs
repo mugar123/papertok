@@ -731,10 +731,10 @@ fn base_fails(
             Err(reader_annotations::Refusal::Source(detail)) => Some(Some(detail)),
             _ => None,
         },
-        Step::Build => compile::build(base.path(), document, stop)
+        Step::Build => build_for_reader(root, &base, None, document, stop)
             .ok()
-            .filter(|build| !build.success)
-            .map(|build| compile::tex_error(&build.log)),
+            .filter(|(build, _)| !build.success)
+            .map(|(build, _)| compile::tex_error(&build.log)),
         // Drawings take time and decide nothing: one that is missing never fails a conversion.
         Step::Conversion => {
             match reader_latex::convert(base.path(), document, &reader_latex::NoDrawings, stop) {
@@ -824,8 +824,14 @@ fn publish_project(
         return Err(PublicationError::cancelled());
     }
     progress("compiling");
-    let build =
-        compile::build(compiler.path(), document, stop).map_err(PublicationError::compiler)?;
+    let (build, retry) = build_for_reader(
+        &root,
+        &compiler,
+        Some(prepared.source.path()),
+        document,
+        stop,
+    )
+    .map_err(PublicationError::compiler)?;
     lease.check()?;
     if !build.success {
         let known = known(&prepared.before.revision);
@@ -837,7 +843,14 @@ fn publish_project(
     }
     let text = match passages {
         Some(record) if !fallback => reader::Text::Passages(record),
-        fallback => convert(lease, &root, &prepared, known, fallback, stop, progress)?,
+        fallback => convert(lease, &root, &prepared, known, fallback, stop, |account| {
+            progress("converting");
+            let (source, revision) = match &retry {
+                Some(clean) => (clean.source.path(), &clean.revision),
+                None => (prepared.source.path(), &prepared.revision),
+            };
+            reader_conversions::convert(account, source, document, revision, stop)
+        })?,
     };
     let composed = matches!(text, reader::Text::Passages(_));
     if stop() {
@@ -915,7 +928,12 @@ fn convert(
     known: impl FnOnce(&str) -> Option<reader_preflight::Preflight>,
     fallback: Option<reader_passages::Passages>,
     stop: &dyn Fn() -> bool,
-    progress: &dyn Fn(&'static str),
+    attempt: impl FnOnce(
+        &Path,
+    ) -> std::result::Result<
+        reader_conversions::Conversion,
+        reader_document::ConversionFailure,
+    >,
 ) -> Publication<reader::Text> {
     let document = &prepared.before.root_file;
     let known = known(&prepared.before.revision);
@@ -929,12 +947,10 @@ fn convert(
         if stop() {
             return Err(PublicationError::cancelled());
         }
-        progress("converting");
         let account = root
             .parent()
             .ok_or_else(|| String::from("Missing account folder"))?;
-        let source = prepared.source.path();
-        match reader_conversions::convert(account, source, document, &prepared.revision, stop) {
+        match attempt(account) {
             Ok(converted) => return Ok(reader::Text::Converted(Ok(converted))),
             Err(failure) if failure.message == compile::CANCELLED => {
                 return Err(PublicationError::cancelled())
@@ -2582,6 +2598,35 @@ mod tests {
     }
 
     #[test]
+    fn a_control_in_a_note_neither_blocks_publication_nor_hides_a_bad_edit() {
+        let (_account, lease) = account();
+        let project = fixture_with(session_tests::Project::new(), |root| {
+            fs::write(
+                root.join("main.tex"),
+                ORIGINAL.replace(
+                    "\\begin{document}",
+                    "\\usepackage[latin1]{inputenc}\n\\begin{document}",
+                ),
+            )
+            .unwrap();
+            sync_highlight(root, Some("See\u{1}below"));
+        });
+        let root = project.path();
+        let before = fs::read(root.join(reader_annotations::SUPPORT)).unwrap();
+        // Start a new paragraph before the input so the unknown command cannot hide its marks.
+        let error = publish_text(&lease, root, "\\undefinedcommandxyz\n\n")
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "build_failed", "{error:?}");
+        publish_text(&lease, root, "Translated paragraph.").unwrap();
+        assert_eq!(
+            fs::read(root.join(reader_annotations::SUPPORT)).unwrap(),
+            before
+        );
+        set_account(None).unwrap();
+    }
+
+    #[test]
     fn a_change_that_breaks_latex_reports_build_failed_with_the_tex_line() {
         let (_account, lease) = account();
         let project = fixture();
@@ -3804,7 +3849,7 @@ mod tests {
         let project = without_builds(recovery_project(false));
         let root = project.path();
         let stages = std::cell::RefCell::new(Vec::new());
-        sync_highlight(root);
+        sync_highlight(root, None);
         let marked = files::read(root, "results.tex").unwrap().content;
         let edits = edit(root);
         let source = files::read(root, "main.tex").unwrap().content;
@@ -4299,16 +4344,16 @@ mod tests {
     /// Highlights the second file's sentence, as the Reader's annotation sync does.
     fn add_highlight(root: &Path) {
         reader_change::begin(root, reader_change::Kind::Annotations).unwrap();
-        sync_highlight(root);
+        sync_highlight(root, None);
     }
 
-    fn sync_highlight(root: &Path) {
+    fn sync_highlight(root: &Path, note: Option<&str>) {
         let statuses = reader_annotations::sync_for_tests(
             root,
             serde_json::json!([{
                 "id": "placed", "quote": "Second file, unchanged", "color": "yellow",
                 "kind": "user", "level": "full-text", "language": "en", "sectionId": "body",
-                "paragraphIndex": 0,
+                "paragraphIndex": 0, "note": note,
             }]),
         );
         assert_eq!(statuses, [("placed".to_string(), "applied".to_string())]);
@@ -4335,6 +4380,29 @@ mod tests {
     }
 
     #[test]
+    fn a_control_in_a_note_keeps_the_accepted_passages_on_retry() {
+        let (_account, lease) = account();
+        let (project, sent) = composed_version(&lease);
+        let root = project.path();
+        reader_change::begin(root, reader_change::Kind::Annotations).unwrap();
+        sync_highlight(root, Some("Check\u{7f}this."));
+        let revision = source_state(root).unwrap().unwrap().revision;
+        let compiler = reader_snapshot(root, root).unwrap();
+        let carried = carried_passages(root, "main.tex").unwrap();
+        let input = reader_input(root, compiler.path(), carried);
+        let (pdf, retry) = build_for_reader(root, &compiler, None, "main.tex", &|| false).unwrap();
+        assert!(pdf.success, "{}", pdf.log);
+        assert!(retry.is_none(), "carried passages need no new conversion");
+        let account = root.parent().unwrap();
+        let text = reader_text(account, input, "main.tex", &revision, retry);
+        let reader::Text::Passages(passages) = text else {
+            panic!("Lost the accepted passages")
+        };
+        assert_eq!(serde_json::to_value(passages).unwrap(), sent);
+        set_account(None).unwrap();
+    }
+
+    #[test]
     fn a_highlight_added_to_a_composed_version_keeps_its_reader_text() {
         let (_account, lease) = account();
         // A converted selection has no passages to keep.
@@ -4358,7 +4426,7 @@ mod tests {
         let revision = source_state(root).unwrap().unwrap().revision;
         let account = root.parent().unwrap();
         let input = reader_input(root, root, carried);
-        let text = reader_text(account, input, "main.tex", &revision);
+        let text = reader_text(account, input, "main.tex", &revision, None);
         assert!(matches!(text, reader::Text::Passages(_)));
         let built =
             reader::persist(root, "main.tex", &revision, "import", None, &build(), text).unwrap();
@@ -4532,7 +4600,7 @@ mod tests {
             let account = root.parent().unwrap();
             let input = reader_input(root, root, carried.unwrap());
             let revision = source_state(root).unwrap().unwrap().revision;
-            let text = reader_text(account, input, "main.tex", &revision);
+            let text = reader_text(account, input, "main.tex", &revision, None);
             assert!(matches!(text, reader::Text::Converted(Ok(_))), "{case}");
             let built =
                 reader::persist(root, "main.tex", &revision, "import", None, &build(), text)

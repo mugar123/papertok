@@ -725,8 +725,34 @@ fn escape_note(note: &str) -> String {
     escape_tex(note, |c| matches!(c, '\n' | '\r' | '\t'))
 }
 pub(super) fn generated_support(root: &Path, content: &str) -> bool {
+    support_owner(root, content).is_some()
+}
+
+fn support_owner(root: &Path, content: &str) -> Option<State> {
     load(root)
-        .is_ok_and(|state| state.support.as_deref() == Some(content) && support(&state) == content)
+        .ok()
+        .filter(|state| state.support.as_deref() == Some(content) && support(state) == content)
+}
+
+// TeX reads a form feed as a paragraph. Newlines separate the definitions.
+fn note_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\u{c}')
+}
+
+pub(super) fn repaired_support(root: &Path, source: &Path) -> Option<String> {
+    let file = files::read(source, SUPPORT).ok()?;
+    if !file.content.contains(note_control) {
+        return None;
+    }
+    let mut state = support_owner(root, &file.content)?;
+    for note in state
+        .annotations
+        .values_mut()
+        .filter_map(|row| row.note.as_mut())
+    {
+        *note = note.replace(note_control, " ");
+    }
+    Some(support(&state))
 }
 
 pub(super) fn added_input(before: &str, after: &str) -> bool {
@@ -3824,17 +3850,45 @@ mod tests {
                         passage,
                         Some("Read 50% & $x_1$ # {note} \\input{secret} ~ ^"),
                     ),
-                    row("b", passage, Some("Second numbered note.")),
+                    row("ab", passage, Some("\u{7f}\u{1}")),
+                    row("b", passage, Some("Second\u{7f}numbered\u{85}note.")),
                 ],
                 true,
             ),
         )
         .unwrap();
         reconcile_fixture(root, &mut state);
-        let result = compile::build(root, "main.tex", &|| false).unwrap();
+        let revision = reader::source_revision(root, "main.tex").unwrap();
+        let compiler = reader_snapshot(root, root).unwrap();
+        let (result, _) = build_for_reader(root, &compiler, None, "main.tex", &|| false).unwrap();
         assert!(result.success, "{}", result.log);
         assert!(!result.log.contains("Overfull \\hbox"), "{}", result.log);
-        let pdf = root.join(".research/papertok-build/main.pdf");
+        assert_eq!(reader::source_revision(root, "main.tex").unwrap(), revision);
+        assert!(fs::read_to_string(root.join(SUPPORT))
+            .unwrap()
+            .contains("Second\u{7f}numbered\u{85}note."));
+        require_current(root, root, "main.tex").unwrap();
+        let text = printed_text(compiler.path(), &result);
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(normalized.contains("1 Read 50%"), "{text}");
+        assert!(normalized.contains("2 Second numbered note."), "{text}");
+        assert!(normalized.contains("input{secret}"), "{text}");
+        assert!(normalized.contains("highlighted passage"), "{text}");
+        assert!(
+            text.lines().take_while(|line| !line.is_empty()).count() >= 3,
+            "Highlighted prose must wrap across lines: {text}"
+        );
+    }
+
+    fn printed_text(folder: &Path, result: &Build) -> String {
+        let pdf = folder.join("result.pdf");
+        fs::write(
+            &pdf,
+            STANDARD
+                .decode(result.pdf_base64.as_ref().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
         // Homebrew's folder is not on the PATH of every shell on a Mac.
         const PDFTOTEXT: &str = if cfg!(target_os = "macos") {
             "/opt/homebrew/bin/pdftotext"
@@ -3846,17 +3900,60 @@ mod tests {
             .output()
             .unwrap();
         assert!(extracted.status.success());
-        let text = String::from_utf8(extracted.stdout).unwrap();
-        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(normalized.contains("1 Read 50%"), "{text}");
-        assert!(normalized.contains("2 Second numbered note."), "{text}");
-        assert!(normalized.contains("input{secret}"), "{text}");
-        assert!(normalized.contains("highlighted passage"), "{text}");
-        assert!(
-            text.lines().take_while(|line| !line.is_empty()).count() >= 3,
-            "Highlighted prose must wrap across lines: {text}"
-        );
+        String::from_utf8(extracted.stdout).unwrap()
     }
+
+    #[test]
+    fn only_the_generated_file_is_prepared_and_the_copy_keeps_form_feeds() {
+        let project = fixture("A specific passage.");
+        let root = project.path();
+        let mut state = State::default();
+        merge(
+            &mut state,
+            snapshot(
+                vec![row("a", "specific passage", Some("See\u{1}the\u{c}note"))],
+                true,
+            ),
+        )
+        .unwrap();
+        reconcile_fixture(root, &mut state);
+        assert!(repaired_support(root, root)
+            .unwrap()
+            .contains("\\footnote{See the\u{c}note}"));
+        let changed = format!("{}% edited\n", state.support.as_ref().unwrap());
+        fs::write(root.join(SUPPORT), changed).unwrap();
+        assert!(repaired_support(root, root).is_none());
+    }
+
+    #[test]
+    fn a_paper_can_define_the_meaning_of_a_control_in_a_note() {
+        let project = fixture("A specific passage.");
+        let root = project.path();
+        let main = root.join("main.tex");
+        let text = fs::read_to_string(&main).unwrap().replace(
+            "\\begin{document}",
+            "\\DeclareUnicodeCharacter{0096}{definedhere}\n\\begin{document}",
+        );
+        fs::write(main, text).unwrap();
+        let mut state = State::default();
+        merge(
+            &mut state,
+            snapshot(
+                vec![row("a", "specific passage", Some("Check\u{96}this"))],
+                true,
+            ),
+        )
+        .unwrap();
+        reconcile_fixture(root, &mut state);
+        let compiler = reader_snapshot(root, root).unwrap();
+        let (result, retry) =
+            build_for_reader(root, &compiler, Some(root), "main.tex", &|| false).unwrap();
+        assert!(result.success, "{}", result.log);
+        assert!(retry.is_none());
+        let text = printed_text(compiler.path(), &result);
+        assert!(text.contains("Checkdefinedherethis"), "{text}");
+    }
+
     #[test]
     fn supported_font_commands_inside_highlights_compile_with_real_tex() {
         let fonts = [
