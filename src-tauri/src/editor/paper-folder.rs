@@ -155,8 +155,11 @@ fn place(library: &Path, paper: &str, name: &str) -> Result<PathBuf> {
             .unwrap_or_default();
         let number = current
             .strip_prefix(name)
-            .map(|rest| rest.trim_start_matches(" (").trim_end_matches(')'));
-        if number.is_some_and(|number| number.bytes().all(|digit| digit.is_ascii_digit())) {
+            .and_then(|rest| rest.strip_prefix(" (")?.strip_suffix(')'));
+        if current == name
+            || number
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|digit| digit.is_ascii_digit()))
+        {
             return Ok(folder.clone());
         }
     }
@@ -600,6 +603,24 @@ mod tests {
         assert_eq!(renamed.file_name().unwrap(), "Survey of agents");
         assert!(!one.exists());
         assert_eq!(names(&library), ["Survey (2)", "Survey of agents"]);
+        assert_eq!(
+            arrange(&library, "arxiv:2", &paper("Survey"), &root, &[]).unwrap(),
+            two
+        );
+    }
+
+    #[test]
+    fn digits_at_the_end_of_a_title_are_not_a_folder_number() {
+        let temporary = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let root = project(temporary.path());
+        let library = temporary.path().join("papers");
+        let open = |title| arrange(&library, "arxiv:1", &paper(title), &root, &[]).unwrap();
+        let old = open("GPT2");
+        fs::write(old.join("notes.txt"), "mine").unwrap();
+        let renamed = open("GPT");
+        assert_eq!(renamed.file_name().unwrap(), "GPT");
+        assert!(!old.exists());
+        assert_eq!(fs::read(renamed.join("notes.txt")).unwrap(), b"mine");
     }
 
     #[test]
