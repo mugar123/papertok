@@ -684,11 +684,13 @@ attributed to the paper only when the unchanged source fails the same step.
 Without a passage record, a template that also fails to convert unchanged
 gives a PDF-only version. A conversion refusal caused by the edit gives
 `build_failed`. The preflight verdict (below) settles the source analysis and the
-conversion when it reached them. It never covers compilation, so a failed build
-always compiles the unchanged copy once to decide between `paper_does_not_build`
-and `build_failed`. Any other step without a verdict is checked once on the
-unchanged copy too, outside the operations lock, with Cancel honoured; a check
-that cannot decide blames the change.
+conversion when it reached them. It never covers compilation. If the proposed
+build fails, the editor also builds the unchanged source to decide between
+`paper_does_not_build` and `build_failed`. Each build can retry once when
+generated notes contain control characters. The editor checks other steps
+without a verdict once on the unchanged source. These checks run outside
+the operations lock and respect Cancel. An inconclusive check attributes
+the failure to the change.
 The publication emits `editor-reader-publication-progress` as it starts
 `compiling`, `converting` (when needed) and `saving`. `editor_cancel_reader_publication` stops
 it while it compiles or converts, killing the running TeX tool; once saving has
@@ -1075,6 +1077,12 @@ Stable `\PaperTokPassage{<64 lowercase hex characters>}{body}` wrappers keep
 their identities through translation. A generated support file uses LaTeX
 footnotes for notes and `soul`/`xcolor` for highlights. The first creation of
 that file while live requires pausing collaboration, syncing and reconnecting.
+The editor tries the original notes first because a paper can define its own
+characters. If pdfLaTeX fails and the generated notes contain control characters,
+the editor can retry once. A private copy replaces the controls with spaces,
+keeps paragraph breaks and omits notes left empty.
+The Reader converts that same input and caches it by its own revision. The
+project, Undo history, ZIP exports and Overleaf keep the original notes.
 Missing or malformed wrappers block compilation, with a kind the editor reads
 (`reconciliationErrorKind`: the source, the matching time limit, or live
 collaboration). A highlight that has no place does not: a build, the live build
