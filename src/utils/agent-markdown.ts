@@ -33,6 +33,7 @@ const isSpace = (char: string | undefined) => char === undefined || /\s/.test(ch
 function closingBracket(text: string, open: number, left: string, right: string) {
   let depth = 0;
   const end = Math.min(text.length, open + SPAN_REACH);
+  if (!text.slice(open + 1, end).includes(right)) return -1;
   for (let index = open; index < end; index += 1) {
     const char = text[index];
     if (char === '\\') index += 1;
