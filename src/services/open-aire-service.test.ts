@@ -9,7 +9,6 @@ import {
 } from '../test-support/deadline-harness.ts';
 import {
   CACHE,
-  fetchWithTimeout,
   getPapersByProject,
   getProjectDetails,
   getProjectForPaper,
@@ -22,60 +21,22 @@ test('blank project searches do not request an unfiltered project list', async (
   });
 });
 
-test('the deadline covers an OpenAIRE body that never finishes', async () => {
-  // The worst shape of the family: the response comes back unread and
-  // `searchProjects` reads it some hundred and sixty lines away, so clearing the
-  // timer here left that read with nothing bounding it.
+test('the deadline covers a stalled body for project papers and for a search with a caller signal', async t => {
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', () => timeout(50));
   await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout('https://api.openaire.eu/graph/v3/projects?search=deadline', 50);
-        await response.json();
-      }),
-      'TimeoutError',
-    );
+    assert.equal(await settleWithin(1000, () => getPapersByProject('123456')), 'TimeoutError');
+    const { signal } = new AbortController();
+    assert.equal(await settleWithin(1000, () => searchProjects('deadline', 1, { signal, throwOnError: true })), 'TimeoutError');
   });
 });
 
-test('a caller signal does not take the OpenAIRE deadline away with it', async () => {
-  // `SearchPage` aborts the in-flight project search on the next keystroke. That
-  // signal is a cancellation, not a budget, so it has to add to the deadline
-  // rather than replace it.
+test('cancelling a project search interrupts the pending body read', async () => {
   const cancellation = new AbortController();
   await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout(
-          'https://api.openaire.eu/graph/v3/projects?search=deadline',
-          50,
-          { signal: cancellation.signal },
-        );
-        await response.json();
-      }),
-      'TimeoutError',
-    );
-  });
-});
-
-test('a cancelled project search still reads as a cancellation', async () => {
-  // `searchProjects` keeps quiet when `options.signal` aborted and logs
-  // otherwise. Merging the deadline in must not turn a user cancellation into
-  // something that looks like a timeout.
-  const cancellation = new AbortController();
-  await withStubbedFetch(dribblingFetch(), async () => {
-    assert.equal(
-      await settleWithin(1000, async () => {
-        const response = await fetchWithTimeout(
-          'https://api.openaire.eu/graph/v3/projects?search=cancelled',
-          60_000,
-          { signal: cancellation.signal },
-        );
-        const body = response.json();
-        cancellation.abort();
-        await body;
-      }),
-      'AbortError',
-    );
+    const request = searchProjects('cancelled', 1, { signal: cancellation.signal, throwOnError: true });
+    setImmediate(() => cancellation.abort());
+    assert.equal(await settleWithin(1000, () => request), 'AbortError');
   });
 });
 
