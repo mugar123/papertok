@@ -1,4 +1,4 @@
-import type { FirestoreData, FirestoreWrite } from './firestore-admin.ts';
+import type { FirestoreData } from './firestore-admin.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
@@ -10,12 +10,11 @@ import {
   handleInstitutionLinkRequest,
   resolveInstitution,
 } from './institution-link.ts';
-import { decodeFields, FirestoreAdminError } from './firestore-admin.ts';
+import { memoryAdmin as firestoreAdmin, PROJECT_ID } from './test-support/firestore-admin.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../src/utils/request-deadline.ts';
 import { InstitutionAccessError, findResolver, readAccessQuery, readInstitutionQuery } from './institution-access.ts';
 
 const UID = 'alice-uid';
-const PROJECT_ID = 'papertok-168df';
 const SESSION_TOKEN = fakeIdToken({ aud: PROJECT_ID, sub: 'session' });
 const UNIVERSITY_TOKEN = fakeIdToken({ aud: PROJECT_ID, sub: 'university' });
 
@@ -46,30 +45,15 @@ const MDQ_USAL = [
   { title: 'Universidad de Salamanca', entityID: 'https://www.rediris.es/sir/usalidp', scope: 'usal.es' },
 ];
 
-function memoryAdmin<Documents extends Record<string, FirestoreData>>(seed: Documents = {} as Documents) {
-  const documents: Record<string, FirestoreData> = { ...seed };
-  const commits: FirestoreWrite[][] = [];
-  return {
-    documents: documents as Documents & Record<string, FirestoreData>,
-    commits,
-    name: (segments: string[]) => `projects/${PROJECT_ID}/databases/(default)/documents/${segments.join('/')}`,
-    async commit(writes: FirestoreWrite[]) {
-      commits.push(writes);
-      for (const write of writes) {
-        const key = write.update!.name.split('/documents/')[1];
-        if (write.currentDocument?.exists === true && documents[key] == null) {
-          throw new FirestoreAdminError('FIRESTORE_PRECONDITION_FAILED', 409, 'NOT_FOUND');
-        }
-        const patch = decodeFields(write.update!.fields);
-        const next = { ...(documents[key] || {}) };
-        for (const field of write.updateMask!.fieldPaths) {
-          if (field in patch) next[field] = patch[field];
-          else delete next[field];
-        }
-        documents[key] = next;
-      }
-    },
+// Linking or unlinking must leave every other field alone, even on an empty test account.
+function memoryAdmin<Documents extends Record<string, FirestoreData>>(seed?: Documents) {
+  const admin = firestoreAdmin(seed);
+  const commit = admin.commit;
+  admin.commit = async writes => {
+    for (const write of writes) assert.deepEqual(write.updateMask?.fieldPaths, ['institution']);
+    await commit(writes);
   };
+  return admin;
 }
 
 /**
