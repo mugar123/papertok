@@ -146,6 +146,31 @@ export function placementDialogCopy(sync: EditorReaderAnnotations | null | undef
   return { title: 'Highlights in the source', description: 'Your highlights from the reader are marked in the source, and their notes become footnotes in the built PDF.', empty: 'Every highlight has its place in the source.' };
 }
 
+/** What the Reader's notice says of the highlights: `retry` when they could not be loaded and can be asked for again. */
+export type PlacementNotice = { title: string; detail?: string; retry?: true };
+
+/**
+ * The Reader's notice on the highlights, or null when they ask nothing of the reader. A failed load
+ * is told in the dialog's words, without the error's own text or code: Editor's dialog has the reason.
+ * The Mac app's reconciliation error is written for the reader, so it is the detail.
+ */
+export function placementNotice(sync: EditorReaderAnnotations | null | undefined, failed: boolean, availability: ReaderAnnotationsAvailability = 'ready', problem: HighlightReadProblem | null = null): PlacementNotice | null {
+  const summary = placementSummary(sync, failed, availability);
+  if (summary?.state !== 'failed' && summary?.state !== 'pending') return null;
+  if (summary.state === 'failed' && summary.retry) {
+    const { title, description } = placementDialogCopy(sync, failed, availability, problem?.kind === 'error' ? { kind: 'error' } : problem);
+    return { title, detail: description, retry: true };
+  }
+  return { title: summary.text, ...(sync?.reconciliationError ? { detail: sync.reconciliationError } : {}) };
+}
+
+/**
+ * Whether a Try again pressed when the Mac app's answer was `from` is still under way: the
+ * highlights are being read, or their answer is the one it started from.
+ */
+export const placementRetryRuns = (summary: PlacementSummary | null, sync: EditorReaderAnnotations | null | undefined, from: EditorReaderAnnotations | null | undefined) =>
+  summary?.state !== 'failed' && (summary?.state === 'checking' || sync === from);
+
 /**
  * Why the source cannot be built for the reader's highlights, or null when it can: their marks in the
  * source need repair, matching ran out of time, live editing is on, or the Mac app has never had a

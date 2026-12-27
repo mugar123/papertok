@@ -42,12 +42,9 @@ export function useReaderMotion(open: boolean, popup: HTMLElement | null, enable
     wasOpen.current = open;
     const element = popup;
     const previous = active.current;
-    // Desktop puts its toolbar in the window title bar, outside this dialog.
-    // Move the clipped viewport in the direction of page navigation. Never
-    // promote the article or the (potentially very long) stack of PDF pages.
-    const shell = element?.hasAttribute('data-shell');
-    const surface = element?.querySelector<HTMLElement>(shell ? ':scope > .pdf-viewer' : '.pdf-topbar, .rd-topbar');
-    const offset = shell ? 'translateX(56px)' : 'translateY(12px)';
+    if (!enabled && !previous.length) return;
+    const surface = element?.querySelector<HTMLElement>('.pdf-topbar, .rd-topbar');
+    const offset = 'translateY(12px)';
     // Read before cancelling: a close during entry must start at the visible frame.
     const opacity = element && previous.length ? Number(getComputedStyle(element).opacity) : open ? 0 : 1;
     const transform = surface && previous.length ? getComputedStyle(surface).transform : open ? offset : 'none';
@@ -72,11 +69,7 @@ export function useReaderMotion(open: boolean, popup: HTMLElement | null, enable
       animations.forEach(animation => animation.cancel());
       active.current = [];
     }, () => {});
-    if (!shell || !open) return playOnNextFrame(animations);
-    // Both shell layers are ready now. Let Chromium start them at its next
-    // paint, even if mounting the first article page keeps the main thread busy.
-    const release = window.setTimeout(() => animations.forEach(animation => animation.cancel()), 600);
-    return () => window.clearTimeout(release);
+    return playOnNextFrame(animations);
   }, [open, popup, enabled, enter]);
   useLayoutEffect(() => () => {
     active.current.forEach(animation => animation.cancel());
@@ -118,6 +111,18 @@ export function useReaderLoadingExit(sheet: RefObject<HTMLElement | null>, leavi
   }, [sheet, leaving, left]);
 }
 
+// Starting on the next frame keeps the first layout of a cold editor or PDF out of the animation.
+function revealReaderPane(target: HTMLElement) {
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const arrival = target.animate(reduced ? [{ opacity: 0.9 }, { opacity: 1 }] : [
+    { translate: '12px 0', opacity: 0.96 },
+    { translate: '0px 0', opacity: 1 },
+  ], { duration: 1000 * (reduced ? MOTION_FAST_S : MOTION_BASE_S), easing: reduced ? 'linear' : `cubic-bezier(${EASE_DRAWER.join(', ')})` });
+  const stop = playOnNextFrame([arrival]);
+  void arrival.finished.then(() => arrival.cancel(), () => {});
+  return () => { stop(); arrival.cancel(); };
+}
+
 /** Only the bounded editor surface moves; compositing a long article can stall WebKit. */
 export function useReaderTabSwitch(stage: RefObject<HTMLElement | null>, view: string, instant: boolean, enabled: boolean) {
   const previous = useRef(view);
@@ -127,22 +132,15 @@ export function useReaderTabSwitch(stage: RefObject<HTMLElement | null>, view: s
     if (!enabled || instant || from === view || view !== 'source') return;
     const root = stage.current;
     if (!root) return;
-    let active: Animation | null = null;
+    let stop: (() => void) | undefined;
     let observer: MutationObserver | null = null;
     let deadline: number | undefined;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const reveal = () => {
       const target = root.querySelector<HTMLElement>('.le-pane:not([hidden])');
       if (!target || typeof target.animate !== 'function') return false;
-      active = target.animate(reduced ? [{ opacity: 0.9 }, { opacity: 1 }] : [
-        { translate: '12px 0', opacity: 0.96 },
-        { translate: '0px 0', opacity: 1 },
-      ], { duration: 1000 * (reduced ? MOTION_FAST_S : MOTION_BASE_S), easing: reduced ? 'linear' : `cubic-bezier(${EASE_DRAWER.join(', ')})` });
-      const owned = active;
-      void owned.finished.then(() => owned.cancel(), () => {});
       observer?.disconnect();
       window.clearTimeout(deadline);
-      deadline = window.setTimeout(() => owned.cancel(), 600);
+      stop = revealReaderPane(target);
       return true;
     };
     if (!reveal()) {
@@ -150,8 +148,7 @@ export function useReaderTabSwitch(stage: RefObject<HTMLElement | null>, view: s
       observer.observe(root, { childList: true, subtree: true });
       deadline = window.setTimeout(() => observer?.disconnect(), 600);
     }
-    const stop = () => { observer?.disconnect(); active?.cancel(); };
-    return () => { window.clearTimeout(deadline); stop(); };
+    return () => { window.clearTimeout(deadline); observer?.disconnect(); stop?.(); };
   }, [stage, view, instant, enabled]);
 }
 
@@ -169,13 +166,6 @@ export function usePdfArrival(stage: RefObject<HTMLElement | null>, pdf: string 
     if (!enabled || instant || !pdf || from === pdf) return;
     const target = stage.current?.querySelector<HTMLElement>(`:scope > .pdf-view-layer[data-pdf="${pdf}"]`);
     if (!target || typeof target.animate !== 'function') return;
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const arrival = target.animate(reduced ? [{ opacity: 0.9 }, { opacity: 1 }] : [
-      { translate: '12px 0', opacity: 0.96 },
-      { translate: '0px 0', opacity: 1 },
-    ], { duration: 1000 * (reduced ? MOTION_FAST_S : MOTION_BASE_S), easing: reduced ? 'linear' : `cubic-bezier(${EASE_DRAWER.join(', ')})` });
-    // Held on its first keyframe until a frame is painted: the commit that mounts a PDF can outlast the motion.
-    const stop = playOnNextFrame([arrival]);
-    return () => { stop(); arrival.cancel(); };
+    return revealReaderPane(target);
   }, [stage, pdf, instant, enabled]);
 }

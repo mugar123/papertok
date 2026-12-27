@@ -264,7 +264,8 @@ test('nested entity visits animate each forward and backward step, including an 
 async function pageStyles(t: TestContext, reduceMotion: boolean) {
   const app = await startAppModules();
   t.after(() => app.close());
-  const sheets = await Promise.all(['/src/styles/variables.css?inline', '/src/components/layout/page-transition.css?inline']
+  const sheets = await Promise.all(['/src/styles/variables.css?inline', '/src/components/layout/page-transition.css?inline',
+    '/src/components/pdf/pdf-viewer.css?inline', '/src/components/reader/paper-reader.css?inline']
     .map(path => app.load<{ default: string }>(path)));
   const css = sheets.map(sheet => sheet.default).join('');
   const style = document.createElement('style');
@@ -340,21 +341,30 @@ for (const [preference, reduceMotion, expectedDuration] of [
   const reader = document.createElement('div');
   reader.className = 'pdf-overlay';
   reader.dataset.shell = '';
+  reader.dataset.slot = 'dialog-content';
+  reader.dataset.pageLayer = 'enter';
   reader.dataset.open = '';
   document.body.append(main, reader);
   t.after(() => { main.remove(); reader.remove(); });
 
+  assert.equal(getComputedStyle(reader).animationName, reduceMotion ? 'pageCover' : 'pageEnterTravel, pageCover');
+  assert.equal(Math.max(...seconds(getComputedStyle(reader).animationDuration)), expectedDuration);
   assert.equal(getComputedStyle(rest).animationName, 'pageDim');
   assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
 
   // Returning to a parked reader via Back does not dim the underlying route.
+  delete reader.dataset.pageLayer;
   reader.dataset.arrival = 'reveal';
+  assert.equal(getComputedStyle(reader).animationName, 'none');
   assert.equal(getComputedStyle(rest).animationName, 'none');
 
   // Closing the reader normally uncovers the page underneath.
   delete reader.dataset.arrival;
   delete reader.dataset.open;
   reader.dataset.closed = '';
+  reader.dataset.pageLayer = 'leave';
+  assert.equal(getComputedStyle(reader).animationName, reduceMotion ? 'pageFadeOut' : 'pageLeaveOverReader');
+  assert.equal(Math.max(...seconds(getComputedStyle(reader).animationDuration)), expectedDuration);
   assert.equal(getComputedStyle(rest).animationName, 'pageUncover');
   assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
 

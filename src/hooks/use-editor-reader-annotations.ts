@@ -27,7 +27,8 @@ export interface EditorReaderAnnotationSync {
 /** A placement's start, for one account and paper. */
 export interface EditorReaderPlacement { readonly key: string; readonly at: number }
 
-const message = (cause: unknown) => cause instanceof Error && cause.message
+// Native refusals explain how to recover. A JavaScript TypeError can expose internal field names.
+const message = (cause: unknown) => cause instanceof Error && !(cause instanceof TypeError) && cause.message
   ? cause.message : 'Your reader notes and highlights could not reach the editor.';
 
 /** Publishes saved Reader annotations and retains the native placement result for this paper: its only copy. */
@@ -179,5 +180,5 @@ export function useEditorReaderAnnotations(scope: EditorScope | null, { snapshot
   const placed = useCallback((next: EditorReaderAnnotations, placement: EditorReaderPlacement) => { if (controls.current?.key === key) controls.current.placed(next, placement); }, [key]);
   if (!key) return { sync: null, error: null, retry, placing, placed };
   const current = state?.scope === key ? state : null;
-  return { sync: current?.sync, error: error?.message ?? current?.error ?? null, retry, placing, placed };
+  return { sync: current?.sync, error: error ? message(error) : current?.error ?? null, retry, placing, placed };
 }

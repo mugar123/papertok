@@ -329,23 +329,25 @@ const longPaper = (paragraphs: number): FullText => ({
 
 async function fillingReader(t: import('node:test').TestContext, document: FullText, { nativeLayout = true, fills = true } = {}) {
   t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [], results: [], meta: { count: 0 } }));
-  const { ReaderDocument, LanguageContext, close } = await loadFullTextArticle();
+  const { ReaderDocument, ReaderActiveContext, LanguageContext, close } = await loadFullTextArticle();
   t.after(async () => { cleanup(); await close(); });
   const controller = createRef<ComponentRef<typeof ReaderDocument>>();
   const filled: (FullText | null)[] = [];
-  function Reader({ shown, active }: { shown: FullText; active: boolean }) {
+  type Cover = 'held' | 'parked' | 'closing';
+  function Reader({ shown, active, cover }: { shown: FullText; active: boolean; cover?: Cover }) {
     const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
     return createElement(MemoryRouter, null, createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
-      createElement('div', { className: 'ft-scroll', ref: setScroller, tabIndex: 0 }, createElement(ReaderDocument, {
-        ref: controller, scroller, doc: shown, paper, transition: 'instant', readerActive: active, nativeLayout,
-        fillsInFrames: () => fills, onFilled: doc => { filled.push(doc); },
-      }))));
+      createElement(ReaderActiveContext.Provider, { value: !cover },
+        createElement('div', { className: 'ft-scroll', ref: setScroller, tabIndex: 0 }, createElement(ReaderDocument, {
+          ref: controller, scroller, doc: shown, paper, transition: 'instant', readerActive: active, nativeLayout,
+          held: cover === 'held', parked: cover === 'parked', fillsInFrames: () => fills, onFilled: doc => { filled.push(doc); },
+        })))));
   }
   const view = render(createElement(Reader, { shown: document, active: true }));
   const paragraphs = () => view.queryAllByText(/^Paragraph \d+\.$/).length;
   const frame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
   return { view, controller, filled, paragraphs, frame,
-    rerender: (shown: FullText, active = true) => view.rerender(createElement(Reader, { shown, active })) };
+    rerender: (shown: FullText, active = true, cover?: Cover) => view.rerender(createElement(Reader, { shown, active, cover })) };
 }
 
 test('the Mac reader mounts a long text over several frames, below the place being read, and reports it whole once', async t => {
@@ -478,12 +480,19 @@ test('the wheel is not listened to on the text: only the scroll it makes is', as
   assert.equal(paragraphs(), first);
 });
 
-test('a text filling when the PDF is shown over it waits, and goes on once it is read again', async t => {
+for (const cover of ['PDF', 'profile'] as const) test(`a text filling under a ${cover} waits and resumes when uncovered`, async t => {
   const paper = longPaper(80);
   const { view, filled, paragraphs, frame, rerender } = await fillingReader(t, paper);
   const first = paragraphs();
   assert.ok(first < 80);
-  rerender(paper, false);
+  if (cover === 'PDF') rerender(paper, false);
+  else {
+    rerender(paper, true, 'held');
+    await frame();
+    assert.equal(paragraphs(), first, 'the arriving profile gets the first frame');
+    rerender(paper, true, 'parked');
+  }
+  act(() => { view.container.querySelector('.ft-scroll')!.dispatchEvent(new window.Event('scroll')); });
   for (let frames = 0; frames < 10; frames++) await frame();
   assert.equal(paragraphs(), first, 'nothing more is mounted while the text is out of sight');
   assert.deepEqual(filled, [null]);
@@ -554,6 +563,10 @@ test('a text replaced or closed while it fills is never reported whole', async t
   cleanup();
   const closing = await fillingReader(t, first);
   assert.ok(closing.paragraphs() < 80);
+  const mounted = closing.paragraphs();
+  closing.rerender(first, true, 'closing');
+  for (let frames = 0; frames < 5; frames++) await closing.frame();
+  assert.equal(closing.paragraphs(), mounted, 'the exit keeps the text visible without laying out more of it');
   closing.view.unmount();
   for (let frames = 0; frames < 5; frames++) await closing.frame();
   assert.deepEqual(closing.filled, [null], 'a closed reader mounts and reports nothing more');

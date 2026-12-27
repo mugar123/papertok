@@ -1804,7 +1804,7 @@ ID or its ROR alias to reveal the selected link. Links in the body count from
 the start of the body, so new profile links cannot change their position.
 A byline with known authors and affiliation text can open while the reader
 looks up institutions. The Mac viewer waits for missing author identities
-before preparing the byline's images (below). A header without affiliations
+before showing the author links. A header without affiliations
 also waits for the work lookup. Both waits end after 1.5 seconds. The reader
 allows four seconds for the request itself. Once the author links are ready,
 later replies can add institution links without moving the authors. If the
@@ -1866,12 +1866,12 @@ existing compact schema; opening them restores this metadata in the reader.
 
 Institution logos start loading alongside the document as soon as the reader
 knows its affiliations. They use the same image cache and fallback order as
-institution pages. Preparation is limited to the
-first five institution chips, at the reader's maximum logo width and display
-pixel density. On macOS, an idle visible paper card can also
+institution pages. On opening the reader prepares the first two logos on
+Mac and the first five on the web, at the reader's maximum logo width and
+display pixel density. On macOS, an idle visible paper card can also
 prepare images from cached institution records, without requesting new provider
 metadata; this is skipped on data-saving connections. Slow or unavailable images
-keep the institution's initials until a logo is ready.
+keep the institution icon or initials until a logo is ready.
 The shared institution image owner records decoded dimensions. On the web it
 tries the site icon, the linked Wikimedia image and then Wikidata's logo image,
 stopping when a candidate meets the requested resolution and otherwise keeping
@@ -1894,8 +1894,9 @@ license checks, then incorporates verified Worker results with source and usage
 evidence. Uploaded portraits take precedence over provider images; a failed
 image can fall back to another verified candidate. Joint OpenAlex/ORCID checks
 settle before a new portrait appears. The reader also waits for decoding and
-prepares the first six authors at the hover photo size and display pixel density
-alongside the document. An idle visible Mac card can decode already selected
+prepares the first three authors on Mac and six on the web at the hover photo
+size and display pixel density. On Mac, opening either list loads the newly
+visible profiles. An idle visible Mac card can decode already selected
 cached portraits without requesting profile metadata or new sources. Visible
 consumers revalidate uploads
 after one minute and other portraits after five minutes; an expired upload is
@@ -1909,16 +1910,14 @@ cron drains due work every ten minutes. Revoked, unsettled cleanup records
 retain only an opaque storage key after their owner identity is detached. The
 Worker README owns the routes, activation, storage and revocation contract.
 
-In the Mac app, the viewer prepares images for the byline known when the
-text is ready (`use-byline-images.ts`). It waits for the portraits of the
-first six authors and the logos of the first two known institutions. An
-institution identified later can open its profile while its logo loads.
-On the web, images do not hold the text. A paper whose
-authors lack an identity first waits for the work lookup that can supply one,
-within that lookup's 1.5 seconds. The wait for images ends four seconds after
-the text and those identities are ready: the text is then shown with initials,
-and an image that arrives later takes its place. A paper without text does not
-wait for images, and neither does one that opens on My version. An image
+On Mac, `use-reader-institutions.ts` starts fetching images alongside the
+paper. Only the first three named authors and first two institutions can
+hold back the text. Their 300ms window starts when the reader opens
+(`use-byline-images.ts`). Fetching the text and looking up missing author
+identities count toward that time. The work lookup keeps its own 1.5 second
+limit. Late images replace their placeholders independently after decoding.
+An institution identified later can open its profile while its logo loads.
+The web reader, papers without text and My version never wait for images. An image
 answered earlier in the session does not hold a later opening while the
 session's bounded caches still remember it: a portrait answer older than its
 five minutes and a logo smaller than asked for are looked for again behind the

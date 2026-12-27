@@ -487,6 +487,22 @@ test('an image failure cannot shorten a provider Retry-After deadline', async t 
 });
 
 
+test('the opening reader and its visible byline publish a shared decoded portrait once', async t => {
+  const { api, responses, decoded } = await setup(t);
+  responses.external = async () => Response.json({ status: 'found', portrait: personal });
+  await api.loadAuthorPortrait(identity);
+  let ready = 0;
+  const unsubscribe = api.subscribePortrait(api.authorPortraitKey(identity), () => {
+    if (api.portraitImageStatus(personal.imageUrl, true) === 'ready') ready++;
+  });
+  t.after(unsubscribe);
+  const show = () => api.loadAuthorPortrait(identity, { pixels: 96 });
+  await Promise.all([show(), show()]);
+  await show();
+  assert.deepEqual(decoded, [personal.imageUrl]);
+  assert.equal(ready, 1, 'reusing the same portrait does not make subscribers render again');
+});
+
 test('a previous native load does not bypass reader image decoding', async t => {
   const { api, responses, decoded } = await setup(t);
   responses.external = async () => Response.json({ status: 'found', portrait: personal });

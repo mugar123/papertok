@@ -39,10 +39,10 @@ export function readerAgentSession(chat: AgentSessionValue['chat'] = { id: 'c1',
 }
 
 type Transition = { direction: number; lateral: boolean; historyDirection: number };
-type Mounting = { fromProject?: boolean; desktopMenu?: boolean; onReturnToFeed?: () => void; pdf?: 'ready' | 'failed'; annotationUndo?: 'superseded' | 'rebuild'; deferText?: boolean; deferWorkLookup?: boolean; deferInstitutionLogo?: boolean; deferPortrait?: boolean; direction?: number; onPark?: (unpark: () => void, discard: () => void) => boolean; paper?: Paper; initialView?: 'paper' | 'editor'; editorAccount?: string; agentSession?: AgentSessionValue; fullText?: string };
+type Mounting = { readerToolbar?: HTMLElement; fromProject?: boolean; desktopMenu?: boolean; onReturnToFeed?: () => void; pdf?: 'ready' | 'failed'; annotationUndo?: 'superseded' | 'rebuild'; deferText?: boolean; deferWorkLookup?: boolean; deferInstitutionLogo?: boolean; deferPortrait?: boolean; direction?: number; onPark?: (unpark: () => void, discard: () => void) => boolean; paper?: Paper; initialView?: 'paper' | 'editor'; editorAccount?: string; agentSession?: AgentSessionValue; fullText?: string };
 
 /** Returns `transition`, which renders the viewer again under another page transition (Back). */
-export async function renderOriginalPaper(t: TestContext, onClose = () => {}, releaseRef?: { current: (() => void) | null }, { direction = 0, onPark, onReturnToFeed, fullText, deferText = false, deferWorkLookup = false, deferInstitutionLogo = false, deferPortrait = false, paper: inputPaper, initialView, editorAccount, agentSession, pdf, annotationUndo, desktopMenu, fromProject }: Mounting = {}) {
+export async function renderOriginalPaper(t: TestContext, onClose = () => {}, releaseRef?: { current: (() => void) | null }, { readerToolbar, direction = 0, onPark, onReturnToFeed, fullText, deferText = false, deferWorkLookup = false, deferInstitutionLogo = false, deferPortrait = false, paper: inputPaper, initialView, editorAccount, agentSession, pdf, annotationUndo, desktopMenu, fromProject }: Mounting = {}) {
   const parser = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   const worker = stubWorker();
@@ -87,7 +87,7 @@ export async function renderOriginalPaper(t: TestContext, onClose = () => {}, re
   const closeRef: { current: (() => void) | null } = { current: null };
   const navigation = desktopMenu && new DesktopNavigation(history);
   const viewer = () => {
-    const content = createElement(Viewer, { paper, menu, onClose, onReturnToFeed, closeRef, releaseRef, onPark, initialView });
+    const content = createElement(Viewer, { paper, menu, readerToolbar, onClose, onReturnToFeed, closeRef, releaseRef, onPark, initialView });
     return navigation
       ? createElement(DesktopNavigationContext, { value: navigation }, createElement(DesktopPageMenu, null, content))
       : content;

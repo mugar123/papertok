@@ -90,6 +90,21 @@ test('an unchanged passage or neighbour takes precedence over corresponding sect
   }
 });
 
+test('a visit from the byline defers walking passages but preserves an interrupted revision fade', t => {
+  const { rows, root } = article(t);
+  rows(original);
+  const reads = t.mock.method(root, 'querySelectorAll');
+  const capture = captureReaderPlace(root);
+  assert.equal(reads.mock.callCount(), 0, 'at the top of an unchanged paper there is no anchor to find');
+  assert.deepEqual(capture().ordered, original.map(item => item.text));
+  const block = root.children[1] as HTMLElement;
+  block.dataset.revisionReveal = 'fade';
+  block.style.opacity = '0.4';
+  const during = captureReaderPlace(root);
+  block.style.opacity = '1';
+  assert.equal(during().fading.get(1), 0.4);
+});
+
 test('leaving text for the PDF reads only the visible anchor until a document snapshot is needed', t => {
   const { rows, root } = article(t);
   rows(original);

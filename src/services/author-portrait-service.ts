@@ -406,8 +406,10 @@ export function portraitImageStatus(url: string, requireDecode = false) {
 
 export function recordPortraitImage(url: string, status: 'ready' | 'failed', decoded = false) {
   const previouslyDecoded = portraitImageStatus(url, true) === 'ready';
+  // Preparation, the byline and a preview can all finish the same download.
+  if (status === 'ready' && previouslyDecoded) return;
   images.delete(url);
-  images.set(url, { status, decoded: status === 'ready' && (decoded || previouslyDecoded),
+  images.set(url, { status, decoded: status === 'ready' && decoded,
     expires: Date.now() + (status === 'ready' ? 86_400_000 : 30_000) });
   const oldest = images.keys().next().value;
   if (images.size > 200 && oldest !== undefined) images.delete(oldest);

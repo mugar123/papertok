@@ -5,7 +5,7 @@ import type { ReaderMenu } from '../feed/paper-menu.tsx';
 import { createPortal, flushSync } from 'react-dom';
 import { Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useMemo, useState, useRef, useCallback, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useEditorReaderAnnotations } from '../../hooks/use-editor-reader-annotations.ts';
-import { placementSummary } from '../editor/reader-placement.ts';
+import { usePlacementNotice } from '../editor/use-placement-notice.ts';
 import { AnimatePresence, motion } from 'framer-motion';
 import { desktopShortcut, isDesktop, listen, platformKeys } from '../../services/desktop.ts';
 import { useNavigate } from 'react-router-dom';
@@ -173,8 +173,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
     if (!restored) return 'enter';
     return direction === -1 ? 'reveal' : null;
   });
-  // useReaderMotion owns this entrance. Waiting for Base UI's starting
-  // style would first build the whole parked reader with the dialog closed.
+  // The page can enter on mount. Waiting for a starting style would build the reader twice.
   const { open, setOpen, requestClose } = usePopupOpenOnMount(false);
   // Parked under a page opened from it (desktop-navigation.ts, `park`): closed, but kept with its
   // text, layout and place, so Back uncovers it at once instead of setting a long paper again.
@@ -197,9 +196,10 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
   const fromAgent = origin && typeof origin === 'object' && 'fromAgent' in origin && origin.fromAgent === true;
   const [heldUnder, setHeldUnder] = useState(false);
   if (!open && !heldUnder && coveredByReaderPage(liveRoute(), openedOver, direction)) setHeldUnder(true);
-  // Start the reader on its first painted frame; a cold page starts when its content commits.
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
-  useReaderMotion(open, popup, isDesktop() && !heldUnder && !parked && !uncovering, arrival === 'enter');
+  const navigating = !heldUnder && !parked && !uncovering;
+  const pageLayer = !readerToolbar || !navigating ? undefined : open ? (arrival === 'enter' ? 'enter' : undefined) : 'leave';
+  useReaderMotion(open, popup, isDesktop() && !readerToolbar && navigating, arrival === 'enter');
   useLayoutEffect(() => {
     if (heldUnder) return startOnFirstFrame(() => popup, 'hold');
     return arrival === 'reveal' ? startOnFirstFrame(() => popup, 'reveal') : undefined;
@@ -245,7 +245,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
   const [view, setView] = useState<'text' | 'pdf'>('text');
   useLayoutEffect(() => { navigationTurn.current++; }, [open, parked, heldUnder, view]);
   const [loadedFullText, setFullText] = useState<FullText | null | undefined>(() => recentFullText(paper));
-  // Mac waits for the initial byline images. A later match can add a logo as the user reads.
+  // On Mac, the visible byline images get a brief head start while the paper opens.
   // Passing null lets the web reader show the text immediately.
   const bylineImagesReady = useBylineImages(readerPaper, desktop ? loadedFullText : null, bylineIdentified);
   const originalFullText = institutionsSettled && bylineImagesReady ? loadedFullText : undefined;
@@ -416,11 +416,18 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
       return;
     }
     if (!open) return;
+    // A quick Back starts the slide at the visible frame, even during the short opening fade.
+    if (pageLayer === 'enter' && !coveredByReaderPage(liveRoute(), openedOver, direction)) {
+      for (const animation of popup?.getAnimations?.() ?? []) {
+        if (animation.playState === 'running' && 'animationName' in animation &&
+          (animation.animationName === 'pageEnterTravel' || animation.animationName === 'pageCover')) animation.commitStyles();
+      }
+    }
     if (startTimeRef.current !== null && Date.now() - startTimeRef.current < 5000) {
       void trackPdfBounce(paper);
     }
     requestClose();
-  }, [uncovering, onClose, open, paper, requestClose, trackPdfBounce]);
+  }, [uncovering, onClose, open, pageLayer, openedOver, direction, popup, paper, requestClose, trackPdfBounce]);
   const afterClose = useRef<(() => void) | null>(null);
   const leaveThen = useCallback((then: () => void) => {
     if (!open) return;
@@ -1245,12 +1252,13 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
   usePdfArrival(stage, pdfOnScreen, parked || (pdfOnScreen === 'edited' && editedPdfOnly ? versionMotion === 'instant' : !viewByPointer), desktop);
   // Once opened, the editor stays mounted under the other tabs, so unsaved edits and undo history survive a switch.
   const sourceId = edited.editorSourceId;
-  const annotationPlacement = placementSummary(annotationSync.sync, Boolean(annotationSync.error), readerAnnotations);
-  // Reader-generated projects are separate from the source that owns these highlights.
-  const showPlacement = !sourceId && (editedShowing || annotationSync.sync?.project !== null)
-    && (annotationPlacement?.state === 'failed' || annotationPlacement?.state === 'pending');
-  const annotationWarning = showPlacement
-    ? annotationSync.error ?? annotationSync.sync?.reconciliationError ?? annotationPlacement.text : null;
+  const annotationWarning = usePlacementNotice({
+    scope: JSON.stringify([uid, editorScope?.paperKey]),
+    annotations: annotationSync, availability: readerAnnotations, problem: notes.savedSnapshot?.problem ?? null,
+    // Reader-generated projects are separate from the source that owns these highlights.
+    relevant: !sourceId && (editedShowing || annotationSync.sync?.project !== null),
+    reconnect: notes.resubscribe,
+  });
   const sourceScope = useMemo(() => editorScope && (sourceId ? { ...editorScope, sourceId } : editorScope),
     [editorScope, sourceId]);
   const [keptScope, setKeptScope] = useState<typeof sourceScope>(null);
@@ -1769,6 +1777,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
           if (readerToolbar && document.activeElement?.closest('[inert]')) first?.focus({ preventScroll: true });
           return first ?? true;
         }}
+        data-page-layer={pageLayer}
         data-exit={heldUnder ? 'hold' : undefined}
         data-arrival={arrival === 'reveal' ? 'reveal' : undefined}
         data-parked={kept || undefined}

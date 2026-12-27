@@ -2,7 +2,7 @@ import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createElement, type Context } from 'react';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { loadFullTextArticle, loadPaperByline } from '../../../tests/dom/component-modules.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
@@ -1068,7 +1068,7 @@ async function returningReader(t: TestContext) {
   return {
     view, institutions,
     leave(name: string) {
-      fireEvent.click(view.getByRole('link', { name }));
+      fireEvent.click(within(view.container).getByRole('link', { name }));
       const entry: unknown = window.history.state;
       window.history.replaceState({ idx: 2, key: 'profile', usr: { fromReader: true } }, '', '/explorer');
       // The window is already on the page's entry while the reader still holds under it.
@@ -1117,16 +1117,37 @@ test('Back expands a collapsed group when institutions found meanwhile push the 
   assert.equal(view.getByRole('button', { name: 'Show fewer institutions' }).getAttribute('aria-expanded'), 'true');
 });
 
+// Wait past the preview delay so a pending open has time to fire.
+const settle = () => act(async () => { await new Promise(resolve => { setTimeout(resolve, 600); }); });
+function hover(link: HTMLElement) {
+  fireEvent.pointerEnter(link, { pointerType: 'mouse' });
+  fireEvent.mouseEnter(link);
+}
+
+test('opening a profile removes the byline preview immediately and rejects delayed opens behind it', async t => {
+  const { view, leave } = await returningReader(t);
+  fireEvent.click(view.getByRole('button', { name: 'All institutions' }));
+  const preview = () => document.querySelector('[data-slot="preview-card-content"]');
+  for (const name of ['Institute 4', 'Author 2']) {
+    const link = view.getByRole('link', { name });
+    await act(async () => { link.focus(); });
+    await waitFor(() => assert.ok(preview()?.textContent?.includes(name)));
+    const back = leave(name);
+    assert.ok(!preview(), 'the card cannot paint over the arriving page');
+    await act(async () => { link.blur(); link.focus(); });
+    hover(link);
+    await settle();
+    assert.ok(!preview(), 'a covered reader cannot reopen the portal');
+    back();
+    assert.ok(!preview(), 'restoring the reader keeps the card closed');
+    assert.ok(document.activeElement === link);
+  }
+});
+
 test('Back opens no author preview until the pointer moves or focus does', async t => {
   const { view, leave } = await returningReader(t);
   fireEvent.click(view.getByRole('button', { name: 'All authors' }));
   const opened = () => document.querySelector('[data-slot="preview-card-content"]') !== null;
-  // Longer than the preview's own delay.
-  const settle = () => act(async () => { await new Promise(resolve => { setTimeout(resolve, 600); }); });
-  const hover = (link: HTMLElement) => {
-    fireEvent.pointerEnter(link, { pointerType: 'mouse' });
-    fireEvent.mouseEnter(link);
-  };
   leave('Author 7')();
   const author = view.getByRole('link', { name: 'Author 7' });
   assert.ok(document.activeElement === author, 'focus still returns to the link');

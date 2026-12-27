@@ -58,8 +58,9 @@ test('Back to a byline link at the top can restore focus before the rest of the 
   assert.equal(screen.getByRole('region', { name: 'Paper text' }).scrollTop, 90);
 });
 
-test('institution logos start loading alongside the document, and in the Mac app its text waits for them', async t => {
+test('a Mac reader logo starts alongside the document and can settle during opening', async t => {
   setupMacReader(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const paper = paperLegacyAdapter({ id: '2611.00001', title: 'A paper', abstract: 'An abstract.', authors: ['Ada Example'] });
   paper.institutions = [{ id: 'https://openalex.org/I99001', displayName: 'Source Institute' }];
   const { institutionLogo, loadText, transition } = await renderOriginalPaper(t, undefined, undefined, {
@@ -67,9 +68,11 @@ test('institution logos start loading alongside the document, and in the Mac app
   });
   await institutionLogo.requested(1000);
   assert.ok(screen.queryByRole('region', { name: 'Paper text' }) === null);
-  await act(async () => { loadText(); await new Promise(resolve => { setTimeout(resolve, 200); }); });
-  assert.equal(screen.queryByRole('region', { name: 'Paper text' }), null, 'the text it has is held while the logo is undecided');
+  await act(async () => { loadText(); });
+  await act(async () => { t.mock.timers.tick(200); });
+  assert.ok(screen.queryByRole('region', { name: 'Paper text' }) === null, 'the logo can still join the first paint');
   await act(async () => { institutionLogo.answer({ id: 'https://openalex.org/I99001' }); });
+  t.mock.timers.reset();
   await screen.findByRole('region', { name: 'Paper text' });
   assert.ok(screen.getByText('A passage for listening and reading.'));
   assert.ok(screen.getByRole('link', { name: 'Source Institute' }));
@@ -89,16 +92,21 @@ test('on the web, author portrait preparation never holds back readable paper te
   assert.ok(screen.getByRole('region', { name: 'Paper text' }));
 });
 
-test('in the Mac app a paper text waits to learn whether its author has a portrait', async t => {
+test('the Mac reader gives a portrait a head start and releases the text before a slow reply', async t => {
   setupMacReader(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const paper = paperLegacyAdapter({ id: '2611.00001', title: 'A paper',
     authors: [{ id: 'A99002', name: 'Ada Researcher', affiliation: 'Source Institute' }], pdfUrl: 'https://arxiv.org/pdf/2611.00001' });
   const { authorPortrait } = await renderOriginalPaper(t, undefined, undefined, { paper, deferPortrait: true });
   await authorPortrait.requested(1000);
-  await act(async () => { await new Promise(resolve => { setTimeout(resolve, 200); }); });
-  assert.equal(screen.queryByRole('region', { name: 'Paper text' }), null, 'the text it has is held while the portrait is undecided');
+  await act(async () => { t.mock.timers.tick(200); });
+  assert.ok(screen.queryByRole('region', { name: 'Paper text' }) === null, 'a quick portrait can still arrive with the text');
+  await act(async () => { t.mock.timers.tick(200); });
+  t.mock.timers.reset();
+  const text = await screen.findByRole('region', { name: 'Paper text' });
+  assert.ok(document.querySelector('.ft-author-photo img') === null);
   await act(async () => { authorPortrait.answer({ status: 'not-found', portrait: null }); });
-  assert.ok(await screen.findByRole('region', { name: 'Paper text' }));
+  assert.ok(screen.getByRole('region', { name: 'Paper text' }) === text);
   assert.ok(screen.getByText('A passage for listening and reading.'));
   assert.equal(document.querySelector('.ft-author-photo img'), null, 'an author without a portrait keeps initials');
 });
@@ -228,6 +236,28 @@ test('a citation keeps its separate Back and Close to feed actions', async t => 
   assert.ok(screen.getByRole('button', { name: 'Back' }));
   fireEvent.click(screen.getByRole('button', { name: 'Close to feed' }));
   assert.ok(left);
+});
+
+test('the window reader shares page motion, keeps its toolbar still and leaves from the visible frame', async t => {
+  const readerToolbar = document.createElement('header');
+  document.body.append(readerToolbar);
+  t.after(() => readerToolbar.remove());
+  const animations = readerAnimations(t);
+  let closed = 0;
+  await renderMacReader(t, () => { closed++; }, undefined, { readerToolbar });
+  const dialog = screen.getByRole('dialog', { name: 'Paper viewer' });
+  assert.equal(dialog.dataset.pageLayer, 'enter');
+  assert.equal(animations.some(({ element }) => element === dialog || readerToolbar.contains(element)), false);
+  const close = within(readerToolbar).getByRole('button', { name: 'Close paper' });
+  const entrance = {
+    animationName: 'pageEnterTravel', playState: 'running', finished: Promise.resolve(),
+    commitStyles() { dialog.style.transform = 'translateX(19px)'; },
+  };
+  Object.defineProperty(dialog, 'getAnimations', { configurable: true, value: () => dialog.dataset.pageLayer === 'enter' ? [entrance] : [] });
+  fireEvent.click(close);
+  assert.equal(dialog.style.transform, 'translateX(19px)');
+  assert.equal(dialog.dataset.pageLayer, 'leave');
+  await waitFor(() => assert.equal(closed, 1));
 });
 
 test('a Mac reader animates its first opening and keeps its exit mounted when that opening is interrupted', async t => {
@@ -646,6 +676,47 @@ test('Review highlights stays available on Original and opens the pending passag
   fireEvent.click(screen.getByRole('button', { name: 'Review highlights' }));
   const places = await screen.findByRole('dialog', { name: 'Highlights to place' });
   assert.ok(within(places).getByText(highlight.quote));
+});
+
+test('opening Editor from a failed highlights notice keeps the technical error out of the dialog', async t => {
+  setupMacReader(t);
+  const { native } = setupNativeReader(t, true);
+  const internal = "Cannot read properties of null (reading 'project')";
+  Object.defineProperty(native, 'annotations', { get: () => { throw new TypeError(internal); } });
+  await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Editor' }), { detail: 0 });
+  const dialog = await screen.findByRole('dialog', { name: 'Highlights could not be loaded' });
+  assert.ok(within(dialog).getByRole('button', { name: 'Try again' }));
+  assert.ok(!dialog.textContent?.includes(internal));
+});
+
+test('a failed highlights load keeps its notice and keyboard focus until the retry succeeds', async t => {
+  setupMacReader(t);
+  const { native } = setupNativeReader(t, true);
+  const internal = "Cannot read properties of null (reading 'project')";
+  let broken = true;
+  Object.defineProperty(native, 'annotations', { get: () => { if (broken) throw new TypeError(internal); return []; } });
+  await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader' });
+  await screen.findByText(native.text);
+  const title = await screen.findByText('Highlights could not be loaded');
+  assert.ok(title.closest('[role="alert"]'));
+  assert.ok(screen.getByText('Editor did not receive your highlights from the Reader.'));
+  assert.ok(screen.queryByText(internal) === null);
+
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  retry.focus();
+  fireEvent.click(retry, { detail: 0 });
+  assert.equal(retry.textContent, 'Trying again…');
+  assert.ok(document.activeElement === retry);
+  await waitFor(() => assert.equal(retry.textContent, 'Try again'));
+  assert.ok(document.activeElement === retry, 'a second failure leaves the focus on the same button');
+  assert.ok(screen.getByText('Highlights could not be loaded').closest('[role="alert"]'));
+
+  broken = false;
+  fireEvent.click(retry, { detail: 0 });
+  await waitFor(() => assert.ok(screen.queryByText('Highlights could not be loaded') === null));
+  assert.ok(!retry.isConnected);
+  assert.ok(document.activeElement !== document.body, 'the focus is handed on when the notice leaves');
 });
 
 test('My version renders native text and retains its article through the other tabs', async t => {

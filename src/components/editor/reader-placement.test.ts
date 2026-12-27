@@ -4,7 +4,7 @@ import type { EditorReaderAnnotation, EditorReaderAnnotationSnapshot, EditorRead
 import type { ReaderAnnotationsAvailability } from '../../models/latex-editor.ts';
 import type { HighlightReadProblem, HighlightReadStatus } from '../../services/user-highlight-service.ts';
 import { readerAnnotationsAvailability } from '../../services/editor-reader-annotations.ts';
-import { buildBlockedByHighlights, buildHighlightsNotice, placementDialogCopy, placementSummary, unplacedAnnotations } from './reader-placement.ts';
+import { buildBlockedByHighlights, buildHighlightsNotice, placementDialogCopy, placementNotice, placementSummary, unplacedAnnotations } from './reader-placement.ts';
 
 // Synthetic: reader highlights as the snapshot carries them, and the Mac app's reading of them in the source.
 const reader = (id: string, quote: string, note: string | undefined, color: EditorReaderAnnotation['color']): EditorReaderAnnotation => ({
@@ -170,4 +170,20 @@ test('an account still being retried keeps the calm wait; one that gave up offer
   assert.match(reason({ kind: 'signed-out' }), /^The account these highlights belong to is not the one signed in, so Editor/);
   assert.deepEqual(placementDialogCopy(unverified, false, 'checking', { kind: 'no-answer' }), { title: 'Waiting for your highlights', description: 'Editor has not received your highlights from your account yet.' }, 'no reason while it waits');
   assert.equal(placementDialogCopy(unverified, true, 'unavailable', { kind: 'offline' }).description, 'Editor did not receive your highlights from the Reader.', 'a failed send keeps its own words');
+});
+
+test('the Reader’s notice names the problem and its way out, without the error’s code', () => {
+  assert.equal(placementNotice(undefined, false), null);
+  assert.equal(placementNotice(sync([row('a', 'applied')]), false), null);
+  assert.deepEqual(placementNotice(undefined, true), {
+    title: 'Highlights could not be loaded', detail: 'Editor did not receive your highlights from the Reader.', retry: true,
+  });
+  assert.deepEqual(placementNotice(sync([], false), false, 'unavailable', { kind: 'error', code: 'internal' }), {
+    title: 'Highlights could not be loaded',
+    detail: 'Reading them from your account failed, so Editor does not have your highlights yet. The PDF cannot be built without them.',
+    retry: true,
+  });
+  assert.deepEqual(placementNotice(sync([row('a', 'unmatched')]), false), { title: '1 highlight to place' });
+  const broken = { ...sync([]), reconciliationError: 'A note’s mark was removed from main.tex.' };
+  assert.deepEqual(placementNotice(broken, true), { title: 'Highlights need repair', detail: 'A note’s mark was removed from main.tex.' }, 'a failed read does not hide what has to be repaired');
 });

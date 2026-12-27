@@ -56,6 +56,7 @@ test('Reader and Editor stay readable during pointer switches and an interrupted
   view.rerender({ view: 'source' });
   assert.equal(animations.length, 1);
   assert.equal(animations[0].element.className, 'le-pane');
+  assert.ok(animations[0].paused, 'mounting the editor cannot spend its entrance before the first frame');
   assert.ok(Number(animations[0].frames[0].opacity) > 0.9, 'there is no opaque veil or blank first frame');
   assert.equal(animations[0].frames.at(-1)?.opacity, 1);
   view.rerender({ view: 'paper' });
@@ -98,6 +99,8 @@ test('a stalled animation is released and a late mount cannot animate after the 
   const view = tabs(t, { view: 'paper' });
   view.rerender({ view: 'source' });
   act(() => { timers.at(-1)?.(); });
+  assert.equal(animations[0].paused, false, 'a stalled frame releases the entrance');
+  act(() => { timers.at(-1)?.(); });
   assert.equal(animations[0].cancelled, true);
   view.rerender({ view: 'paper', cold: true });
   view.rerender({ view: 'source', cold: true });
@@ -115,33 +118,31 @@ test('returning from Listen uncovers readable text without compositing it', t =>
   assert.equal(animations.length, 0);
 });
 
-test('with controls in the title bar only the bounded reader panel travels, including on an interrupted close', t => {
+test('a standalone reader moves only its own toolbar and can reverse from the visible frame', t => {
   const animations = setup(t);
   const popup = document.createElement('div');
-  popup.dataset.shell = '';
   const pane = document.createElement('div');
-  pane.className = 'pdf-viewer';
+  pane.className = 'pdf-topbar';
   const content = document.createElement('div');
   content.className = 'ft-scroll';
-  pane.append(content);
-  popup.append(pane);
+  popup.append(pane, content);
   document.body.append(popup);
   t.after(() => popup.remove());
   const hook = renderHook(({ open }) => useReaderMotion(open, popup, true), { initialProps: { open: true } });
   assert.deepEqual(animations.map(a => a.element), [popup, pane]);
-  assert.ok(animations.every(a => !a.paused), 'show the shell on the first frame even if laying out the paper keeps JS busy');
+  assert.ok(animations.every(a => a.paused), 'the standalone toolbar waits for the first paint');
   assert.equal(animations[0].options && typeof animations[0].options === 'object' ? animations[0].options.duration : null, 79);
-  assert.equal(animations[1].frames[0].transform, 'translateX(56px)');
+  assert.equal(animations[1].frames[0].transform, 'translateY(12px)');
   assert.equal(animations[1].frames[1].transform, 'none');
   assert.equal(animations[1].options && typeof animations[1].options === 'object' ? animations[1].options.duration : null, 220);
   assert.equal(animations[1].options && typeof animations[1].options === 'object' ? animations[1].options.easing : null, 'cubic-bezier(0.33, 1, 0.68, 1)');
-  pane.style.transform = 'translateX(6px)';
+  pane.style.transform = 'translateY(6px)';
   popup.style.opacity = '0.75';
   hook.rerender({ open: false });
   assert.ok(animations[0].cancelled && animations[1].cancelled);
   assert.equal(animations[2].frames[0].opacity, 0.75);
-  assert.equal(animations[3].frames[0].transform, 'translateX(6px)');
-  assert.equal(animations[3].frames[1].transform, 'translateX(56px)');
+  assert.equal(animations[3].frames[0].transform, 'translateY(6px)');
+  assert.equal(animations[3].frames[1].transform, 'translateY(12px)');
   assert.ok(animations.every(a => a.element !== content));
   hook.unmount();
   assert.ok(animations.every(a => a.cancelled));
@@ -150,9 +151,8 @@ test('with controls in the title bar only the bounded reader panel travels, incl
 test('restoring a reader skips its entrance and reduced motion leaves the panel still', t => {
   const animations = setup(t, true);
   const popup = document.createElement('div');
-  popup.dataset.shell = '';
   const panel = document.createElement('div');
-  panel.className = 'pdf-viewer';
+  panel.className = 'pdf-topbar';
   popup.append(panel);
   const hook = renderHook(({ enter }) => useReaderMotion(true, popup, true, enter), { initialProps: { enter: false } });
   assert.equal(animations.length, 0);
