@@ -327,23 +327,6 @@ test('holds a partial SSE line until its newline arrives', () => {
   assert.deepEqual(lines, ['data: {"partial":true}']);
 });
 
-test('a CRLF stream yields sections end to end', () => {
-  const split = createSseLineSplitter();
-  const assembler = createSectionAssembler();
-  const frame = (text: string) => `data: ${JSON.stringify({
-    candidates: [{ content: { parts: [{ text }] } }],
-  })}\r\n\r\n`;
-
-  const sections = [];
-  const chunk = frame(`${JSON.stringify({ paragraphs: ['From a CRLF stream.'] })}\n`);
-  for (const line of split(chunk)) {
-    const delta = extractSseTextDelta(line);
-    if (delta) sections.push(...assembler.push(delta));
-  }
-  assert.equal(sections.length, 1);
-  assert.equal(sections[0].paragraphs[0], 'From a CRLF stream.');
-});
-
 test('cache keys separate level, model and paper', async () => {
   const base = await rewriteCacheKey(paper, 'university', 'en', 'gemini-3.5-flash');
   const otherLevel = await rewriteCacheKey(paper, 'beginner', 'en', 'gemini-3.5-flash');
@@ -496,17 +479,17 @@ function sseFrame(text: string, extra = {}) {
   })}\r\n\r\n`;
 }
 
-test('yields each section as its line closes, not all at the end', async () => {
+test('a CRLF stream yields each section as its line closes', async () => {
   const one = `${JSON.stringify({ kind: 'intro', paragraphs: ['First section.'] })}\n`;
   const two = `${JSON.stringify({ kind: 'results', paragraphs: ['Second section.'] })}\n`;
   const body = fakeSseBody([sseFrame(one), sseFrame(two)]);
 
   const order = [];
   for await (const event of streamModelSections(body)) {
-    order.push(event.type === 'section' ? event.section.kind : event.type);
+    order.push(event.type === 'section' ? [event.section.kind, ...event.section.paragraphs] : event.type);
   }
   // Sections arrive before the terminating event, in document order.
-  assert.deepEqual(order, ['intro', 'results', 'end']);
+  assert.deepEqual(order, [['intro', 'First section.'], ['results', 'Second section.'], 'end']);
 });
 
 test('reassembles a section split across provider chunks', async () => {
@@ -838,6 +821,7 @@ test('gives the daily use back when the PDF never downloads', async () => {
   // rather than a 422. The reader reads `code` either way.
   assert.equal(response.status, 200);
   assert.equal(events.at(-1)!.code, 'AI_REWRITE_NEEDS_FULL_TEXT');
+  assert.equal(events.at(-1)!.detail, 'unreachable');
   assert.equal(state.reserve, 1);
   // The paper was accepted on its PDF before anything was counted, so a download
   // that fails is the source being unreachable — and Gemini was never asked, so
@@ -872,18 +856,6 @@ test('an HTML interstitial in place of the PDF is reported as such', async () =>
   const error = events.find((event) => event.type === 'error');
   assert.equal(error!.code, 'AI_REWRITE_NEEDS_FULL_TEXT');
   assert.equal(error!.detail, 'not_pdf');
-});
-
-test('a source that never answers is told apart from one that answered wrong', async () => {
-  const { events } = await runRewrite({
-    pdf: async () => new Response('gone', { status: 404 }),
-    provider: async () => { throw new Error('The model must not be asked without a PDF'); },
-  }, {
-    ...REWRITE_ENV,
-    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
-  });
-
-  assert.equal(events.at(-1)!.detail, 'unreachable');
 });
 
 test('gives the daily use back when the provider refuses before the stream starts', async () => {
@@ -1212,28 +1184,6 @@ test('only a boolean true regenerate bypasses a complete cached rewrite', async 
   assert.equal(state.reserve, 1);
 });
 
-test('a rewrite that finished is not replayed as truncated', async () => {
-  const store = fakeRewriteStore();
-  const env = {
-    ...REWRITE_ENV,
-    AI_REWRITE_STORE: store,
-    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
-  };
-
-  await runRewrite({
-    provider: async () => sseResponse([
-      sseFrame(sectionLine('intro', 'The setup.')),
-      sseFrame('', { finishReason: 'STOP' }),
-    ]),
-  }, env);
-  const { events } = await runRewrite({
-    pdf: async () => { throw new Error('A cache hit must not download the PDF'); },
-    provider: async () => { throw new Error('A cache hit must not reach the model'); },
-  }, env);
-
-  assert.equal(events.at(-1)!.truncated, undefined);
-});
-
 test('caches a rewrite that finished, and replays it without a second reservation', async () => {
   const state = newLedgerState();
   const store = fakeRewriteStore();
@@ -1263,6 +1213,7 @@ test('caches a rewrite that finished, and replays it without a second reservatio
   assert.deepEqual(second.map(event => event.type), ['meta', 'section', 'done']);
   assert.equal(second[0].cached, true);
   assert.equal(second[1].paragraphs![0], 'The setup.');
+  assert.equal(second.at(-1)!.truncated, undefined);
   // A rewrite served from KV costs the provider nothing, so it must cost the
   // reader nothing either.
   assert.equal(state.reserve, 1);
