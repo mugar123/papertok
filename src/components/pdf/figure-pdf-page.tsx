@@ -17,6 +17,7 @@ GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 // Nearby figures share the download immediately. Open one PDF.js worker at
 // a time per article so later figures can reuse the first scan's page text.
 const rendering = new WeakMap<object, Promise<void>>();
+const PREVIEW_MS = 20_000;
 
 type Props = {
   sourceUrl: string; caption: string; label: string; width?: number; height?: number; localAsset?: boolean; automatic?: boolean; onRecovered?: (page: number, url: string) => void;
@@ -53,17 +54,25 @@ function Page({ sourceUrl, caption, searchCaption = caption, label, width, heigh
       if (task) void task.destroy().catch(() => undefined);
       if (aside) { aside.width = 0; aside.height = 0; aside = null; }
     };
-    const timeout = window.setTimeout(() => {
+    const expire = () => {
       controller.abort(new DOMException('PDF preview timed out.', 'TimeoutError'));
       destroy();
-    }, 20_000);
+    };
+    const start = performance.now();
+    let timeout = window.setTimeout(expire, PREVIEW_MS);
     const previous = !localAsset && article ? rendering.get(article) : undefined;
     const load = async () => {
       try {
         const { signal } = controller;
         if (localAsset && !isBuildAsset(sourceUrl)) throw new FigurePdfError('The local figure file is unavailable.');
         const source = localAsset ? null : await figurePdfSource(article, sourceUrl, signal);
-        if (previous) await previous;
+        if (previous) {
+          // Count the shared download and this figure's own work, but not another figure's render.
+          window.clearTimeout(timeout);
+          const remaining = PREVIEW_MS - (performance.now() - start);
+          await previous;
+          if (!signal.aborted) timeout = window.setTimeout(expire, Math.max(0, remaining));
+        }
         signal.throwIfAborted();
         const data = source?.copyBytes() ?? await readFigurePdf(await fetch(sourceUrl, {
           signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
