@@ -2,12 +2,7 @@ import { EASE_DRAWER, EASE_OUT, MOTION_BASE_S, MOTION_SHEET_S } from '../../util
 import type { ColumnLayout } from './column-layout.ts';
 import { afterFirstPaint } from '../../utils/start-on-first-frame.ts';
 
-// Carry the controls and columns attached to the moving edge. The file rail
-// stays put when chat opens beside the preview.
-const CARRIED = {
-  left: '.le-bar-start, .le-bar-title, .le-files-col:not([data-closed]), .le-resizer[data-side="start"], .le-source-column, .le-foot-line',
-  right: '.le-bar-end, .le-preview-col, .le-resizer[data-side="end"]',
-};
+const CARRIED = '.le-bar-end, .le-preview-col, .le-resizer[data-side="end"]';
 
 type ColumnOffsets = { source: number; preview: number; stacked?: boolean; changingRows?: boolean };
 
@@ -38,13 +33,12 @@ export type EditorPush = {
  * `panel`: the agent's panel, or null while it is not loaded: the editor then starts from the
  * place its edge had.
  */
-export function pushEditor(pane: HTMLElement, panel: HTMLElement | null, shift: number, opening: boolean, before: EditorPush | null, edge: 'left' | 'right' = 'left'): EditorPush | null {
+export function pushEditor(pane: HTMLElement, panel: HTMLElement | null, shift: number, opening: boolean, before: EditorPush | null): EditorPush | null {
   const turning = before?.travelling() ? before.remaining() : null;
   const columns = turning ?? { source: 0, preview: 0 };
   before?.stop();
-  const opposite = edge === 'right' ? 'left' : 'right';
-  const from = panel ? panel.getBoundingClientRect()[opposite] - pane.getBoundingClientRect()[edge] : -shift;
-  const parts = [...pane.querySelectorAll<HTMLElement>(CARRIED[edge])].filter(part => typeof part.animate === 'function');
+  const from = panel ? panel.getBoundingClientRect().left - pane.getBoundingClientRect().right : -shift;
+  const parts = [...pane.querySelectorAll<HTMLElement>(CARRIED)].filter(part => typeof part.animate === 'function');
   if (Math.abs(from) < 1 || parts.length === 0) return null;
   const curve = opening ? EASE_DRAWER : EASE_OUT;
   // A turned transition takes the share of its time that the way back is of the whole way.
@@ -54,7 +48,7 @@ export function pushEditor(pane: HTMLElement, panel: HTMLElement | null, shift: 
   // the preview, grid adjustments and project fold on that same frame.
   const travels = parts.map(part => part.animate(
     [{ transform: `translateX(${from}px)` }, { transform: 'translateX(0)' }],
-    { composite: edge === 'right' ? 'add' : 'replace', fill: 'backwards', duration: (opening ? MOTION_SHEET_S : MOTION_BASE_S) * 1000 * share, easing: `cubic-bezier(${curve.join(', ')})` },
+    { composite: 'add', fill: 'backwards', duration: (opening ? MOTION_SHEET_S : MOTION_BASE_S) * 1000 * share, easing: `cubic-bezier(${curve.join(', ')})` },
   ));
   // A right-hand drawer pins the preview's right edge. Replace a pending
   // width adjustment on a reversal so the separator follows it just once.
@@ -70,12 +64,11 @@ export function pushEditor(pane: HTMLElement, panel: HTMLElement | null, shift: 
     // The drawer reverses on this frame. A new Web Animation would otherwise start a frame later.
     const start = pane.ownerDocument.timeline?.currentTime;
     if (start != null) for (const travel of travels) travel.startTime = start;
-    if (edge === 'left') travels.push(...fitColumns(pane, travels[0], columns));
-    else if (columns.source || columns.preview) fitRight();
+    if (columns.source || columns.preview) fitRight();
   }
   // The pane is already at its final width. Let the moving group paint
   // beyond that edge on its way in, underneath the sliding panel.
-  pane.dataset.agentTravel = (edge === 'right' ? from > 0 : from < 0) ? 'in' : 'out';
+  pane.dataset.agentTravel = from > 0 ? 'in' : 'out';
   let release = () => {};
   let travelling = true;
   let fold: Animation[] = [];
@@ -153,12 +146,10 @@ export function pushEditor(pane: HTMLElement, panel: HTMLElement | null, shift: 
       columns.source += offsets.source;
       columns.preview += offsets.preview;
       // The first paint releases the whole group, including columns fitted while paused.
-      if (edge === 'right') {
-        columns.stacked = offsets.stacked;
-        columns.changingRows = offsets.changingRows;
-        if (offsets.changingRows) columns.preview = 0;
-        fitRight();
-      } else travels.push(...fitColumns(pane, travels[0], offsets));
+      columns.stacked = offsets.stacked;
+      columns.changingRows = offsets.changingRows;
+      if (offsets.changingRows) columns.preview = 0;
+      fitRight();
     },
     joinFold: moves => {
       // A click before the drawer's first frame must not let the project

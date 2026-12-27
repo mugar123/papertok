@@ -1138,7 +1138,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
     if (right > 0) setBodyWidth(right);
     if (before === null || before === right) return;
     if (travelsWithAgent()) {
-      agentPush.current = pushEditor(element, agentPanel(), right - before, agentOpen, agentPush.current, 'right');
+      agentPush.current = pushEditor(element, agentPanel(), right - before, agentOpen, agentPush.current);
     } else {
       agentPush.current?.stop();
       agentPush.current = null;
