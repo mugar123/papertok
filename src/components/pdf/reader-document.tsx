@@ -1,5 +1,6 @@
 import { Component, createRef, useId, useLayoutEffect, useRef, type ComponentProps, type FocusEventHandler, type MouseEventHandler, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
+import { ReaderActiveContext } from '../../context/reader-close-context.ts';
 import { blockInlines, type FullText, type Inline } from '../../utils/full-text.ts';
 import { keepReaderLine } from '../agent/agent-column.ts';
 import { suspendTabStops } from './reader-tab-stops.ts';
@@ -107,6 +108,14 @@ function fillsFirstDocument({ doc, nativeLayout, fillsInFrames, scroller }: Prop
 
 /** React's snapshot runs before text mutation, while the old reading position is measurable. */
 export default class ReaderDocument extends Component<Props, State> {
+  static contextType = ReaderActiveContext;
+  declare context: boolean;
+
+  // The text tab stays visible through the closing slide. Stop filling it once the viewer leaves.
+  private canFill() {
+    return this.context && this.props.readerActive;
+  }
+
   state: State = fillsFirstDocument(this.props)
     ? { shown: this.props.doc, slots: [{ doc: this.props.doc, key: 0 }], limited: this.props.doc, count: FIRST_BLOCKS }
     : { shown: this.props.doc, slots: [{ doc: this.props.doc, key: 0 }], limited: null, count: 0 };
@@ -116,7 +125,7 @@ export default class ReaderDocument extends Component<Props, State> {
   private preparation: { doc: FullText; staged: boolean; current: () => boolean; done: () => void; failed: (error: Error) => void } | null = null;
   private frame = 0;
   private batch = 8;
-  /** The text read stopped filling while out of sight (under the PDF, Editor or Listen), until it is read again. */
+  /** The article resumes filling when its tab or the page above it gives it back the viewport. */
   private paused = false;
   /** The scroller watched while the text read fills (`watchIntent`). */
   private intent: HTMLElement | null = null;
@@ -188,9 +197,8 @@ export default class ReaderDocument extends Component<Props, State> {
       const request = this.preparation;
       if (!request) return;
       if (!request.current() || !this.props.scroller) { this.finishPreparation(false); return; }
-      // Out of sight, the text read takes no frames from the view over it; it goes on when it is read
-      // again (componentDidUpdate). A version prepared out of sight is not paused: it is awaited.
-      if (!request.staged && !this.props.readerActive) { this.paused = true; return; }
+      // A profile or another tab owns the next frame. A staged revision still has a caller waiting for it.
+      if (!request.staged && !this.canFill()) { this.paused = true; return; }
       const total = items(request.doc);
       const count = Math.min(total, this.state.count + this.batch);
       const start = performance.now();
@@ -202,9 +210,10 @@ export default class ReaderDocument extends Component<Props, State> {
       // its own blocks (full-text-article.tsx), so its cost does not grow with what is mounted.
       void gate.offsetHeight;
       if (count === total) { this.finishPreparation(true); return; }
-      // A text being scrolled leaves most of each frame to the engine, which has the window to paint.
+      // Leave room for painting and input even when the reader is still.
       const scrolling = !request.staged && start - this.scrolledAt < SCROLL_REST;
-      this.batch = Math.max(scrolling ? 1 : 4, Math.min(64, this.batch * 2, Math.floor(this.batch * (scrolling ? 4 : 16) / Math.max(1, performance.now() - start))));
+      const budget = scrolling ? 4 : 10;
+      this.batch = Math.max(scrolling ? 1 : 4, Math.min(64, this.batch * 2, Math.floor(this.batch * budget / Math.max(1, performance.now() - start))));
       this.advancePreparation();
     });
   };
@@ -221,7 +230,7 @@ export default class ReaderDocument extends Component<Props, State> {
    * 0.45 s on a paper of 31,000 nodes, as its last part arrived.
    */
   private watchIntent() {
-    const target = this.preparation && !this.preparation.staged ? this.props.scroller : null;
+    const target = this.preparation && !this.preparation.staged && this.canFill() ? this.props.scroller : null;
     if (target === this.intent) return;
     this.intent?.removeEventListener('scroll', this.scrolled);
     this.intent = target;
@@ -280,7 +289,7 @@ export default class ReaderDocument extends Component<Props, State> {
       this.stop?.();
       return;
     }
-    if (this.paused && this.preparation) {
+    if (this.paused && this.preparation && this.canFill()) {
       this.paused = false;
       this.advancePreparation();
     }

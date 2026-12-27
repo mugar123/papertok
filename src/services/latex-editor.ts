@@ -47,6 +47,16 @@ async function command<T>(name: string, args: Record<string, unknown>): Promise<
   return answer;
 }
 
+// A paper without an editor project still has a highlights reply with project set to null.
+async function annotationCommand(name: string, args: Record<string, unknown>) {
+  const answer = await command<EditorReaderAnnotations | null>(name, args);
+  if (!answer || answer.project === undefined || !Array.isArray(answer.annotations)
+    || typeof answer.revision !== 'string' || typeof answer.hasVerifiedSnapshot !== 'boolean') {
+    throw new Error('Editor could not confirm the highlights for this paper. Try again.');
+  }
+  return answer;
+}
+
 /** Native commands validate filesystem, project and active-account boundaries before access. */
 export const latexEditor = {
   setAccount(uid: string | null, pendingSaves?: Promise<void>): Promise<void> {
@@ -139,7 +149,7 @@ export const latexEditor = {
       if (started !== generation) throw new Error('The editor account changed. Reopen this paper.');
       if (superseded?.aborted) throw new Error('This annotation snapshot was withdrawn before it was sent.');
       sent = true;
-      let current = await command<EditorReaderAnnotations>('editor_reader_annotations_sync', { ...scope, snapshot: prepared });
+      let current = await annotationCommand('editor_reader_annotations_sync', { ...scope, snapshot: prepared });
       if (!suggestions || superseded?.aborted || scope.sourceId || !prepared.canonicalRevision || !current.project
         || current.reconciliationError || !current.hasVerifiedSnapshot) return current;
       // Placing one note updates the revision but skips matching the others. Only a full scan
@@ -182,8 +192,8 @@ export const latexEditor = {
     }
     if (started !== generation || account !== scope.uid) throw new Error('The editor account changed. Reopen this paper.');
   },
-  readerAnnotations: (scope: EditorScope) => command<EditorReaderAnnotations>('editor_reader_annotations_read', { ...scope }),
-  placeReaderAnnotation: (scope: EditorScope, placement: EditorReaderAnnotationPlacement & { suggested?: true }) => command<EditorReaderAnnotations>('editor_place_reader_annotation', { ...scope, placement }),
+  readerAnnotations: (scope: EditorScope) => annotationCommand('editor_reader_annotations_read', { ...scope }),
+  placeReaderAnnotation: (scope: EditorScope, placement: EditorReaderAnnotationPlacement & { suggested?: true }) => annotationCommand('editor_place_reader_annotation', { ...scope, placement }),
   overleafStatus: (scope: EditorScope) => command<EditorOverleafStatus>('editor_overleaf_status', { ...scope }),
   /** The account's Overleaf session, without a paper. A file read on this Mac unless a sign-in is finishing. */
   overleafAccount: (uid: string) => command<EditorOverleafSession>('editor_overleaf_account', { uid }),

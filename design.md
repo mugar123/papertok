@@ -822,13 +822,14 @@ menu requests
 the reading time when it opens. The reader uses the published text it already
 has. A reading time that arrives later fades in at the end of its line.
 
-On desktop, opening a paper in the reader (`pdf/pdf-viewer.tsx`, `useReaderMotion`)
-uses the normalized page opening: the bounded reader panel slides in from 56px to
-the right over 220ms on `--ease-out-cubic`, reaching full opacity in ~79ms (`36%`
-of the travel), while the page underneath dims in place and brightens when the
-reader closes. Under Reduce Motion it uses a 120ms fade in both directions. The
-shared window toolbar stays fixed, and a standalone reader with its own toolbar
-(`reader/paper-reader.tsx`) moves that toolbar by 12px over 220ms. The document
+In the desktop window, the reader (`pdf/pdf-viewer.tsx`) shares the page
+transitions in `layout/page-transition.css`. The panel starts 56px to the
+right and slides into place over 220ms on `--ease-out-cubic`. It reaches full
+opacity in about 79ms while the page underneath dims in place. Back slides
+the opaque panel all the way off to the right over 220ms as that page
+brightens. Reduce Motion uses a 120ms fade in both directions. The window
+toolbar stays fixed. A standalone reader with its own toolbar moves that
+toolbar by 12px over 220ms (`useReaderMotion`). The document
 never scales or composites its full scroll stack. Animations start on the first
 frame and an interrupted opening closes from its current position and opacity.
 Base UI keeps the reader mounted through the exit. Back from a page above the
@@ -844,20 +845,19 @@ Reduce Motion skips the travel. Wide equations in notes scroll horizontally
 within the note. Only equations that overflow need a keyboard stop.
 
 Text fetched after opening appears at full opacity. A sheet covers the text area
-while the reader fetches the text. On Mac it also covers the wait for author
-photos and institution logos known when the byline is prepared, for up to four
-seconds after the text and author identities are available. An institution
-verified later gains a link in place. Its logo can follow while the paper stays
-open at the same reading position.
+while the reader fetches the text. On Mac the first three author portraits
+and two institution logos load alongside the paper. Once 300ms have passed
+since opening, the sheet never waits for an image. A late photo or logo
+replaces its icon in the same 26px square after decoding. An institution
+verified later gains a link in place. Its logo can follow while the paper
+stays open at the same reading position.
 A fresh opening on Mac already knows the title: the sheet shows it over
 skeleton lines at the measure of the first page, and keeps "Loading paper..."
 for assistive technology only. A restored reader, My version and the web have
 no title to show and use Petri instead.
-Petri and "Loading paper..." wait 480ms and then fade in over 160ms. In the
-openings measured, a text with no image to wait for arrived 350 to 450ms after
-the sheet, so the app's usual 320ms delay showed Petri for a few frames and
-removed her. An opening that also waits for images took 1 to 2.6 seconds and
-shows her. The sheet stays
+Petri and "Loading paper..." wait 480ms and then fade in over 160ms. This
+avoids flashing the loading state for papers that arrive in 350 to 450ms.
+The sheet stays
 over the text until a frame has painted its first part, then fades out over
 120ms while Petri shrinks to 0.97. The sheet is removed after 600ms even if that
 animation never finishes. Reduced motion uses a 120ms surface fade, a 90ms
@@ -1111,7 +1111,9 @@ Open in PaperTok opens the cited paper’s card, and an author, a topic or anoth
 named in the paper opens its Explorer page the same way, from the tray, the byline or About
 this paper. The signed-in window keeps its toolbar and sidebar toggle throughout.
 The Back arrow below the toolbar uses the same hover transition on cards and profiles.
-The author preview closes as soon as the reader is covered.
+Author and institution previews close as soon as a page covers the reader.
+Back restores focus to the link and waits for the pointer or focus to move
+before showing another preview.
 A paper or Explorer page has one motion, whether it opens from the feed or
 from the reader's Text or PDF view. It slides in from 56px to the right over
 220ms while what is underneath dims in place. Back slides the opaque page all
@@ -1511,7 +1513,9 @@ paragraphs as needed. In the Mac app, a math-heavy article can prepare
 a revision behind Editor or Listen in a clipped, zero-height layout. The Reader
 reserves its scroll extent until the article is uncovered. Parked under a page opened
 from the Reader, the article keeps its layout unless Editor or Listen covered it, so
-Back shows its text at once. Its scroll region leaves the
+Back shows its text at once. If the article is still loading in parts, it
+pauses while another tab or a profile covers it and resumes after the
+transition. Its scroll region leaves the
 keyboard tab order. The Listen animation’s direction is scoped to the podcast,
 so changing it does not invalidate styles across the paper. Summary styles load
 with the viewer, before a large article is laid out. With reduced motion, the
@@ -1596,7 +1600,8 @@ same blur over 200ms on `--ease-out-cubic`, Try again with it. Neither plays aft
 wait, whose words go at once, while the Editor is out of sight, nor at the end of a Try again.
 With Reduce Motion the words fade over 120ms and the state is there at once.
 
-**Review highlights** opens Editor and its placement dialog in one action,
+**Review highlights** and **Open Editor** in a highlights notice both
+open Editor and its placement dialog in one action,
 including on the first visit to Editor. Entering Editor from the tab leaves
 the dialog closed. The dialog (`editor/reader-placement-ui.tsx`) has two shapes. With no
 highlight to list and no error from the Mac app about the marks in the source, it is a status
@@ -1861,12 +1866,21 @@ version Undo restores, in that paper; another document shown afterwards never
 takes it. Keyboard Undo is instant, with neither mark; Reduce Motion keeps both,
 the rule fading without closing.
 
-Notices about My version, and the question about a version the agent offered,
-hang from the Reader's top right
-(`editor/edited-reader.tsx`) in the frame of the Mac app's notifications
-(`ui/sonner.css`): card paper in a hairline, a 16px glyph and a 26px action, on
-one line as wide as its words. In a narrower column the actions wrap under the
-sentence, and a long sentence wraps beside its glyph. A version the agent
+Reader notices sit at the top right (`editor/edited-reader.tsx`). They share
+the Mac notification stack's hairline, icon tile and compact buttons
+(`ui/sonner.css`). The scrollable stack clips a floating shadow, so the
+hairline alone defines the edge. Short notices fit on one line. In a narrow
+column the actions wrap under the sentence and the text wraps beside its icon.
+
+When Editor cannot load highlights, the notice uses a red highlighter and
+explains the failure below the title. **Try again** keeps focus and reads
+“Trying again…” until the request finishes. A second failure is announced.
+**Open Editor** shows the reason in the placement dialog. Highlights that
+need placement or repair use a blue highlighter and **Review highlights**.
+When the notice includes a detail, it is at most 21rem wide and the title,
+detail and actions share a left edge beside the icon.
+
+A version the agent
 offered for the paper comes first while the chat does not show its card, on
 Original too and before the paper has a My version: the card's book glyph, "Claude Code’s
 translation is ready." (the agent's name, then translation, explanation or

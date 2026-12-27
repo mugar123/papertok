@@ -72,21 +72,26 @@ export function captureReaderDocument(root: HTMLElement, measure = true): Reader
  */
 export function captureReaderPlace(root: HTMLElement, measure = true): () => ReaderDocumentSnapshot {
   const content = readerContent(root);
-  const all = blocksIn(content);
   const scrollTop = root.scrollTop;
-  const top = measure && scrollTop > 0 ? root.getBoundingClientRect().top : 0;
-  const index = measure && scrollTop > 0 ? firstBelow(all, top + ANCHOR_INSET) : -1;
-  const anchor = all[index];
+  // Opening a profile from the byline normally needs neither a passage anchor nor a revision fade.
+  const scrolled = measure && scrollTop > 0;
+  const fading = content.querySelector('[data-revision-reveal="fade"]');
+  const measured = scrolled || fading ? blocksIn(content) : null;
+  const top = scrolled ? root.getBoundingClientRect().top : 0;
+  const index = scrolled && measured ? firstBelow(measured, top + ANCHOR_INSET) : -1;
+  const anchor = measured?.[index];
   const box = anchor?.getBoundingClientRect();
   const place = {
     text: anchor ? textOf(anchor) : '', passage: anchor?.dataset.passage,
     offset: box ? box.top - top : 0, height: box?.height ?? 0,
     top: scrollTop, index: anchor ? index : -1,
-    fading: new Map(all.flatMap((element, i) => element.dataset.revisionReveal === 'fade' ? [[i, Number(getComputedStyle(element).opacity)]] : [])),
+    fading: new Map<number, number>(fading && measured ? measured.flatMap((element, i) =>
+      element.dataset.revisionReveal === 'fade' ? [[i, Number(getComputedStyle(element).opacity)]] : []) : []),
   };
   let snapshot: ReaderDocumentSnapshot | null = null;
   return () => {
     if (snapshot) return snapshot;
+    const all = measured ?? blocksIn(content);
     const marks = new Map<Element, string[]>();
     for (const mark of content.querySelectorAll<HTMLElement>('[data-source-passage]')) {
       const owner = mark.closest('[data-passage]');

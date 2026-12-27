@@ -598,15 +598,15 @@ button.rd-tag {
   }
 }
 
-/* Native animations in use-reader-motion.ts own ordinary entry and exit, including Base UI's
-   close lifetime. Move the bounded panel or toolbar, never the long scrolling document. */
+/* The window's reader shares page-transition.css with other page layers.
+   Standalone readers move their own toolbar in use-reader-motion.ts. */
 :root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded)) {
   transform: none;
   opacity: 1;
   transition: none;
 }
-:root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded)):is([data-open], [data-closed]) { animation: none; }
-:root[data-platform] :is(.pdf-overlay, .rd:not(.rd--embedded))[data-closed] { opacity: 0; }
+:root[data-platform] :is(.pdf-overlay:not([data-page-layer]), .rd:not(.rd--embedded)):is([data-open], [data-closed]) { animation: none; }
+:root[data-platform] :is(.pdf-overlay:not([data-page-layer]), .rd:not(.rd--embedded))[data-closed] { opacity: 0; }
 
 /* Back from a page opened over the reader: the reader was there all
    along, so it is uncovered, not opened. The page leaves to the right over it

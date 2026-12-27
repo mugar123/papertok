@@ -63,6 +63,22 @@ test('portrait preparation runs beside an already settled reader header without 
   assert.equal(view.result.current.paper, source);
 });
 
+test('opening on Mac leaves the image queue to the visible authors and institutions', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { useReaderInstitutions, portraitRequests, imageRequests } = await load(t);
+  const source = {
+    ...paper,
+    authors: Array.from({ length: 7 }, (_, i) => ({ name: `Author ${i}`, id: `A9901${i}` })),
+    institutions: Array.from({ length: 6 }, (_, i) => ({ displayName: `Institute ${i}`, id: `I9901${i}` })),
+  };
+  const view = renderHook(() => useReaderInstitutions(source));
+  await act(async () => {});
+  assert.equal(view.result.current.paper.authors.length, 7, 'all authors remain available to expand');
+  assert.deepEqual(imageRequests, ['/openalex/institutions/I99010', '/openalex/institutions/I99011']);
+  assert.equal(portraitRequests.length, 3);
+});
+
 test('reader repair adds work institutions and matched author metadata to an already enriched paper', async t => {
   const { useReaderInstitutions, requests, imageRequests } = await load(t);
   const view = renderHook(({ value }) => useReaderInstitutions(value), { initialProps: { value: paper } });

@@ -110,6 +110,17 @@
 .le-notice-spin { animation: spin 1s linear infinite; }
 .le-notice-text { flex: 0 1 auto; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .le-notice-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); max-width: 100%; margin-left: auto; }
+/* A sentence with its detail: the actions start under the words, at the same edge. */
+.le-reader-notice[data-detailed] {
+  --le-glyph: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  width: 21rem;
+  padding-block: 10px;
+  .le-notice-actions { justify-content: flex-start; margin-left: calc(var(--le-glyph) + var(--space-2)); }
+}
+.le-notice-copy { min-width: 0; }
+.le-notice-detail { margin: 2px 0 0; color: var(--text-secondary); font: 400 0.75rem/1.5 var(--font-body); overflow-wrap: anywhere; text-wrap: pretty; }
 /* The notification's own action size (ui/sonner.css), on the app's button. */
 .le-notice-action { min-height: 26px; height: auto; max-width: 100%; padding-inline: 10px; font: 600 0.75rem/1 var(--font-body); white-space: normal; overflow-wrap: anywhere; }
 .le-notice-dismiss { width: 26px; height: 26px; color: var(--text-secondary); }
@@ -127,9 +138,11 @@
   background-color: var(--row);
   border-radius: var(--radius-xl);
   border-color: transparent;
-  box-shadow: inset 0 0 0 1px var(--border-default), var(--shadow-floating);
+  /* No floating shadow: the scrolling stack would cut it square at the corners. */
+  box-shadow: inset 0 0 0 1px var(--border-default);
   font: 550 .8125rem/1.4 var(--font-body);
   &[data-tone='refused'] { --notice-ink: var(--tint-red-fg); }
+  &[data-detailed] { --le-glyph: 24px; padding: 8px; }
   .le-notice-glyph {
     padding: 4px;
     width: 24px;
@@ -141,6 +154,7 @@
   }
   .le-notice-spin { background: transparent; }
   .le-notice-text { padding-block: 3px; }
+  .le-notice-detail { margin-top: 0; font: var(--caption); }
   .le-notice-action {
     min-height: 24px;
     padding: 4px 9px;

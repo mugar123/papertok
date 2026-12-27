@@ -3,15 +3,14 @@ import type { Paper } from '../models/paper.ts';
 import { authorPortraitsPrepared, warmAuthorPortraits } from '../services/author-portrait-service.ts';
 import { isDesktop } from '../services/desktop.ts';
 import { READER_INSTITUTIONS_SHOWN, institutionImagesPrepared, warmInstitutionImages } from '../services/institution-image-service.ts';
-import { resolveWithin } from '../utils/async-timing.ts';
 
-// Late images replace their placeholders after the text opens.
-const IMAGE_DEADLINE_MS = 4000;
+// Give the visible images a head start during opening, including time spent fetching the paper.
+const IMAGE_DEADLINE_MS = 300;
 export const DESKTOP_READER_AUTHORS_SHOWN = 3;
 const shown = { limit: READER_INSTITUTIONS_SHOWN };
 
-// PaperAuthors skips unnamed entries. Portraits behind "All authors" can keep loading in the background.
-function visibleAuthors(paper: Partial<Paper>) {
+// Match PaperAuthors, which skips unnamed entries before collapsing the list.
+export function visibleBylineAuthors(paper: Partial<Paper>) {
   if (!isDesktop() || !paper.authors || paper.authors.length <= DESKTOP_READER_AUTHORS_SHOWN) return paper;
   const authors: Paper['authors'] = [];
   for (const author of paper.authors) {
@@ -35,16 +34,25 @@ export function useBylineImages(paper: Partial<Paper>, text: object | null | und
   let decided = gate?.opening === opening ? gate : null;
   if (known && !decided) {
     // Decided on this render, not the next: the reader tells a text it had at once from one it awaited.
-    decided = { opening, ready: institutionImagesPrepared(paper, shown) && authorPortraitsPrepared(visibleAuthors(paper)) };
+    decided = { opening, ready: institutionImagesPrepared(paper, shown) && authorPortraitsPrepared(visibleBylineAuthors(paper)) };
     setGate(decided);
   }
-  const waiting = known && decided?.ready === false;
-  const prepare = useEffectEvent(() => Promise.allSettled([warmInstitutionImages(paper, shown), warmAuthorPortraits(visibleAuthors(paper))]));
+  const ready = decided?.ready === true;
+  // On Mac a failed text request can be retried in this opening. Its deadline keeps running.
+  const pending = !ready && (text !== null || isDesktop());
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(() => setGate({ opening, ready: true }), IMAGE_DEADLINE_MS);
+    return () => clearTimeout(timer);
+  }, [opening, pending]);
+
+  const waiting = known && !ready;
+  const prepare = useEffectEvent(() => Promise.allSettled([warmInstitutionImages(paper, shown), warmAuthorPortraits(visibleBylineAuthors(paper))]));
   useEffect(() => {
     if (!waiting) return;
     let active = true;
-    void resolveWithin(prepare(), IMAGE_DEADLINE_MS, undefined).then(() => { if (active) setGate({ opening, ready: true }); });
+    void prepare().then(() => { if (active) setGate({ opening, ready: true }); });
     return () => { active = false; };
   }, [waiting, opening]);
-  return text === null || decided?.ready === true;
+  return text === null || (known && ready);
 }

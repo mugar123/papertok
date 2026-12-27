@@ -328,6 +328,7 @@
     color: var(--tint-blue-fg);
     background: var(--selected);
   }
+  :is(.ft-institution-logo, .ft-institution-photo).profile-photo-slot > img,
   .ft-institution-photo .profile-mark > img { object-fit: contain; }
   .ft-byline-more[data-slot='button'] {
     font: var(--caption);

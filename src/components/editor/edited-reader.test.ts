@@ -119,7 +119,7 @@ test('updating hides stale and newer notices until ready, while annotation actio
   assert.equal(screen.queryByText('A newer version is ready.'), null);
   assert.equal(screen.queryByText('New source edits.'), null);
   assert.equal(screen.queryByRole('button', { name: 'Show the newest' }), null);
-  view.rerender(createElement(EditedReader, { ...props, loading: true, annotationWarning: 'One highlight needs a new location.' }));
+  view.rerender(createElement(EditedReader, { ...props, loading: true, annotationWarning: { title: 'One highlight needs a new location.' } }));
   assert.ok(screen.getByText('One highlight needs a new location.').closest('.le-reader-notice'));
   assert.ok(screen.getByRole('button', { name: 'Review highlights' }));
   view.rerender(createElement(EditedReader, props));
@@ -139,12 +139,43 @@ test('newer source and annotation status keep their actions available', async t 
   assert.equal(screen.getByRole('status').textContent, 'A newer version is ready.');
   fireEvent.click(screen.getByRole('button', { name: 'Show the newest' }));
   assert.equal(newest, 1);
-  view.rerender(createElement(EditedReader, { ...props, version, annotationWarning: 'One highlight needs a new location.' }));
+  view.rerender(createElement(EditedReader, { ...props, version, annotationWarning: { title: 'One highlight needs a new location.' } }));
   assert.equal(screen.getByRole('status').textContent, 'One highlight needs a new location.');
   fireEvent.click(screen.getByRole('button', { name: 'Review highlights' }));
   assert.deepEqual(opened, [false]);
 });
 
+
+test('highlights that could not be loaded offer Try again, which keeps its focus and words while it runs, and are announced again if it fails', async t => {
+  const { EditedReader, close } = await loadEditedReader();
+  t.after(async () => { cleanup(); await close(); });
+  let retries = 0;
+  const opened: boolean[] = [];
+  const element = (retrying: boolean) => createElement(EditedReader, {
+    version, onShowNewest() {}, onOpenEditor: pointer => opened.push(pointer),
+    annotationWarning: { title: 'Highlights could not be loaded', detail: 'Editor did not receive your highlights from the Reader.', retrying, onRetry: () => { retries++; } },
+  });
+  const view = render(element(false));
+  const said = screen.getByRole('alert');
+  assert.ok(within(said).getByText('Highlights could not be loaded'));
+  assert.ok(within(said).getByText('Editor did not receive your highlights from the Reader.'));
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  retry.focus();
+  fireEvent.click(retry, { detail: 0 });
+  assert.equal(retries, 1);
+  view.rerender(element(true));
+  assert.equal(retry.textContent, 'Trying again…');
+  assert.equal(document.activeElement, retry);
+  assert.equal(screen.queryByRole('alert'), null);
+  assert.ok(screen.getByText('Highlights could not be loaded'), 'the notice keeps its words');
+  fireEvent.click(retry, { detail: 0 });
+  assert.equal(retries, 1, 'a second press while it runs asks nothing more');
+  view.rerender(element(false));
+  assert.notEqual(screen.getByRole('alert'), said, 'a new alert, so the failure is announced again');
+  assert.equal(document.activeElement, retry);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Editor' }), { detail: 1 });
+  assert.deepEqual(opened, [true]);
+});
 
 test('newest version reports pointer and keyboard activation to the Reader', async t => {
   const { EditedReader, close } = await loadEditedReader();
@@ -165,7 +196,7 @@ test('automatic build failures retain actionable newer-version and annotation co
     version: { ...version, stale: true, newer: true }, 
     onShowNewest: () => actions.push('newest'), onOpenEditor: () => actions.push('annotations'),
     liveBuild: { status: 'failed', error: 'The changes could not be compiled.' },
-    annotationWarning: 'One highlight needs a new location.',
+    annotationWarning: { title: 'One highlight needs a new location.' },
   }));
   assert.equal(screen.queryByRole('alert') === null, true);
   assert.deepEqual(screen.getAllByRole('status').map(status => status.textContent), ['A newer version is ready.', 'One highlight needs a new location.']);
@@ -286,7 +317,7 @@ test('an update ends when it no longer applies, and nothing it answers afterward
   const { calls, onUpdateReader } = updates();
   const view = render(createElement(EditedReader, { version: { ...version, stale: true }, onShowNewest() {}, onUpdateReader }));
   fireEvent.click(screen.getByRole('button', { name: 'Update Reader' }), { detail: 1 });
-  view.rerender(createElement(EditedReader, { version: { ...version, stale: true }, onShowNewest() {}, onUpdateReader, annotationWarning: 'A new note.' }));
+  view.rerender(createElement(EditedReader, { version: { ...version, stale: true }, onShowNewest() {}, onUpdateReader, annotationWarning: { title: 'A new note.' } }));
   assert.equal(calls[0].signal.aborted, false, 'another render alone does not end it');
   view.unmount();
   assert.equal(calls[0].signal.aborted, true, 'leaving the Reader ends it');
@@ -383,7 +414,7 @@ test('an offer waiting while the chat is closed is asked in the Reader', async t
   t.after(async () => { cleanup(); await close(); });
   const { offer, answers } = offered();
   // No My version yet: the question hangs from the Reader all the same, first of its notices.
-  const view = render(createElement(EditedReader, { version: null, onShowNewest() {}, offer, annotationWarning: 'One highlight needs a new location.' }));
+  const view = render(createElement(EditedReader, { version: null, onShowNewest() {}, offer, annotationWarning: { title: 'One highlight needs a new location.' } }));
   const notices = view.container.querySelectorAll('.le-reader-notice');
   assert.equal(notices.length, 2);
   const notice = within(notices[0] as HTMLElement);
@@ -565,7 +596,7 @@ test('a pending update and an annotation notice are both in reach, each with its
   const { onUpdateReader } = updates();
   const opened: boolean[] = [];
   render(createElement(EditedReader, {
-    version: { ...version, stale: true }, onShowNewest() {}, onUpdateReader, annotationWarning: 'One highlight needs a new location.', onOpenEditor: pointer => opened.push(pointer),
+    version: { ...version, stale: true }, onShowNewest() {}, onUpdateReader, annotationWarning: { title: 'One highlight needs a new location.' }, onOpenEditor: pointer => opened.push(pointer),
   }));
   fireEvent.click(screen.getByRole('button', { name: 'Update Reader' }), { detail: 1 });
   assert.ok(screen.getByRole('button', { name: 'Updating Reader…' }));
@@ -701,7 +732,7 @@ test('the Reader moves review controls only where the notification column overla
   render(createElement(Toaster, { position: 'top-right' }));
   const opened: boolean[] = [];
   const view = render(createElement('div', { className: 'pdf-stage', 'data-notes-open': '' }, createElement(EditedReader, {
-    version, onShowNewest() {}, annotationWarning: '1 highlight to place', onOpenEditor: pointer => opened.push(pointer),
+    version, onShowNewest() {}, annotationWarning: { title: '1 highlight to place' }, onOpenEditor: pointer => opened.push(pointer),
   })));
   const stage = view.container.firstElementChild;
   assert.ok(stage);
@@ -749,10 +780,10 @@ test('a version the app built before some highlights were placed says how many w
 test('a version built without a highlight that still waits for a place says so once, with the way to place it', async t => {
   const { EditedReader, close } = await loadEditedReader();
   t.after(async () => { cleanup(); await close(); });
-  const element = (annotationWarning: string | null) => createElement(EditedReader, {
+  const element = (annotationWarning: { title: string } | null) => createElement(EditedReader, {
     version, onShowNewest() {}, onOpenEditor() {}, annotationWarning, liveBuild: { status: 'idle', error: null, leftOut: { buildId: 'b1', highlights: 1 } },
   });
-  const view = render(element('1 highlight to place'));
+  const view = render(element({ title: '1 highlight to place' }));
   assert.deepEqual(screen.getAllByRole('status').map(node => node.textContent).filter(text => /highlight/.test(text ?? '')), ['1 highlight to place']);
   assert.ok(screen.getByRole('button', { name: 'Review highlights' }));
   // Placed in the editor, the highlight no longer waits: it is the version on screen that is behind.

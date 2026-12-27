@@ -17,7 +17,6 @@ import { toggleFollowWithNotice } from '../following/follow-refused-toast.ts';
 import { Button } from '../ui/button.tsx';
 import { PreviewCard, PreviewCardContent, PreviewCardTrigger } from '../ui/preview-card.tsx';
 import { ReaderLink } from './reader-link.tsx';
-import { previewsHeld } from './reader-place.ts';
 import ProfilePhoto from '../profile/profile-photo.tsx';
 import { ProfileMark } from '../explorer/profile-mark.tsx';
 import { InstitutionIcon } from '../ui/institution-icon.ts';
@@ -83,7 +82,6 @@ export function ReaderInstitution({ institution, loadLogo }: { institution: Inst
   const follow = explorerFollowEntity({ type: 'institution', routeId: id,
     entity: { ...profile, id, ror: institution.externalIds?.ror ?? profile?.ror },
     authorIdentityUnverified: false, officialName: displayName, displayName });
-  const { preview, trigger, menuFor } = useReaderProfileMenu(follow && { institution: follow });
   const live = useRef(true);
   const load = useCallback(() => {
     if (requested.current) return;
@@ -93,6 +91,7 @@ export function ReaderInstitution({ institution, loadLogo }: { institution: Inst
       .then(found => { if (live.current) setProfile(found); })
       .catch(() => { if (live.current) setProfile(null); });
   }, [id]);
+  const { preview, trigger, menuFor } = useReaderProfileMenu(follow && { institution: follow }, load);
   useEffect(() => {
     live.current = true;
     // ROR-only entries can display the registry mark without resolving a full OpenAlex profile.
@@ -112,23 +111,25 @@ export function ReaderInstitution({ institution, loadLogo }: { institution: Inst
     (desktop ? DESKTOP_READER_INSTITUTION_IMAGE_SIZE : READER_INSTITUTION_IMAGE_SIZE) * (globalThis.devicePixelRatio || 1), desktop ? undefined : { settledFor: id });
   const href = `/explorer/institution/${encodeURIComponent(id)}?name=${encodeURIComponent(displayName)}`;
   const logoSize = sharpLogoSize(image);
-  const logo = (className: string, size: number) => registryMark ? (
-    <span className={className} aria-hidden="true">
-      <ProfileMark type="institution" id={id} size={size} iconSize={size / 2 + 2} />
-    </span>
-  ) : <>
-    <ProfilePhoto className={className} data-icon={image?.icon || undefined}
+  const logo = (className: string, size: number) => {
+    if (registryMark) return (
+      <span className={className} aria-hidden="true">
+        <ProfileMark type="institution" id={id} size={size} iconSize={size / 2 + 2} />
+      </span>
+    );
+    const photo = <ProfilePhoto className={className} data-icon={image?.icon || undefined}
       style={size > DESKTOP_READER_INSTITUTION_IMAGE_SIZE && logoSize ? { '--logo-size': `${logoSize}px` } : undefined}
-      src={image?.url} crossOrigin={image?.icon ? 'anonymous' : undefined} onError={onError} />
-    {!image && <span className={className} aria-hidden="true">
-      {desktop ? <InstitutionIcon size={size / 2 + 2} /> : initialsOf(displayName, profile)}
-    </span>}
-  </>;
+      src={image?.url} crossOrigin={image?.icon ? 'anonymous' : undefined} onError={onError} />;
+    if (!desktop) return image ? photo : <span className={className} aria-hidden="true">{initialsOf(displayName, profile)}</span>;
+    return (
+      <span className={`${className} profile-photo-slot`} aria-hidden="true">
+        <InstitutionIcon size={size / 2 + 2} />
+        {photo}
+      </span>
+    );
+  };
   return (
-    <PreviewCard actionsRef={preview} onOpenChange={(open, details) => {
-      if (open && previewsHeld(trigger.current)) details.cancel();
-      else if (open) load();
-    }}>
+    <PreviewCard {...preview}>
       <PreviewCardTrigger ref={trigger} className="ft-institution" render={<ReaderLink href={href} data-reader-ror={institution.externalIds?.ror} />} delay={400} onFocus={load} {...menuFor(displayName)}>
         {logo('ft-institution-logo', 26)}{displayName}
       </PreviewCardTrigger>
