@@ -337,6 +337,25 @@ fn delete_files(data_dir: &Path, uid: &str) -> Result<()> {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+
+fn escape_tex(text: &str, space: fn(char) -> bool) -> String {
+    let mut escaped = String::new();
+    for character in text.chars() {
+        match character {
+            '\\' => escaped.push_str("\\textbackslash{}"),
+            '{' | '}' | '%' | '&' | '$' | '#' | '_' => {
+                escaped.push('\\');
+                escaped.push(character);
+            }
+            '~' => escaped.push_str("\\textasciitilde{}"),
+            '^' => escaped.push_str("\\textasciicircum{}"),
+            c if space(c) => escaped.push(' '),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
 fn account_path(app: &AppHandle, uid: &str) -> Result<PathBuf> {
     active(uid)?;
     if uid.is_empty() || uid.len() > 128 {
@@ -777,12 +796,16 @@ pub(crate) fn build_project_with_session(
         )
     };
     let input = reader_input(&root, staged.path(), carried);
-    let mut result = compile::build(staged.path(), &document, &|| false)?;
+    let conversion = match &input {
+        ReaderInput::Snapshot(Ok(source)) => Some(source.path()),
+        _ => None,
+    };
+    let (mut result, retry) = build_for_reader(&root, &staged, conversion, &document, &|| false)?;
     lease.check()?;
     let account = root.parent().ok_or("Missing account folder")?;
     let text = result
         .success
-        .then(|| reader_text(account, input, &document, &revision));
+        .then(|| reader_text(account, input, &document, &revision, retry));
     let _guard = lease.lock()?;
     lease.commit(|| {
         if result.success {
@@ -852,19 +875,88 @@ fn reader_snapshot(root: &Path, staged: &Path) -> Result<source::Staging> {
     source::copy_folder(staged, snapshot.path())?;
     Ok(snapshot)
 }
-/// The Reader text of a successful build of `document`, whose captured source has `revision`.
-fn reader_text(account: &Path, input: ReaderInput, document: &str, revision: &str) -> reader::Text {
-    match input {
-        ReaderInput::Carried(passages) => reader::Text::Passages(passages),
-        ReaderInput::Snapshot(snapshot) => reader::Text::Converted(
-            snapshot
-                .map_err(reader_document::ConversionFailure::from)
-                .and_then(|snapshot| {
-                    let snapshot = snapshot.path();
-                    reader_conversions::convert(account, snapshot, document, revision, &|| false)
-                }),
-        ),
+
+/// A separate input for the converter and its drawing cache. The project keeps its
+/// original revision, including the exact notes that publication and Undo check.
+struct NoteRetry {
+    source: source::Staging,
+    revision: String,
+}
+
+fn build_for_reader(
+    root: &Path,
+    compiler: &source::Staging,
+    conversion: Option<&Path>,
+    document: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Build, Option<NoteRetry>)> {
+    let retry = reader_annotations::repaired_support(root, compiler.path());
+    // A paper can define a character that a stock LaTeX installation would reject.
+    let original = compile::build(compiler.path(), document, stop)?;
+    if original.success {
+        return Ok((original, None));
     }
+    let Some(notes) = retry else {
+        return Ok((original, None));
+    };
+    if stop() {
+        return Err(compile::CANCELLED.into());
+    }
+    let prepare = || -> Result<_> {
+        // The compiler can add PDFs beside EPS figures. Only the original snapshot
+        // can supply the converter and its cache key.
+        let source = reader_snapshot(root, conversion.unwrap_or_else(|| compiler.path()))?;
+        history::atomic_write(
+            &source.path().join(reader_annotations::SUPPORT),
+            notes.as_bytes(),
+        )?;
+        if conversion.is_none() {
+            return Ok((source, None));
+        }
+        let revision = reader::source_revision(source.path(), document)?;
+        let copy = reader_snapshot(root, source.path())?;
+        Ok((copy, Some(NoteRetry { source, revision })))
+    };
+    let Ok((copy, clean)) = prepare() else {
+        // Keep the original TeX error if there is no room for a second build.
+        return Ok((original, None));
+    };
+    if stop() {
+        return Err(compile::CANCELLED.into());
+    }
+    match compile::build(copy.path(), document, stop) {
+        Ok(build) => Ok((build, clean)),
+        Err(error) if error == compile::CANCELLED || error == compile::LIMIT => Err(error),
+        Err(_) => Ok((original, None)),
+    }
+}
+
+/// The Reader text of a successful build of `document`, whose captured source has `revision`.
+fn reader_text(
+    account: &Path,
+    input: ReaderInput,
+    document: &str,
+    revision: &str,
+    retry: Option<NoteRetry>,
+) -> reader::Text {
+    let snapshot = match input {
+        ReaderInput::Carried(passages) => return reader::Text::Passages(passages),
+        ReaderInput::Snapshot(snapshot) => snapshot,
+    };
+    let (snapshot, revision) = match retry {
+        Some(NoteRetry {
+            source,
+            ref revision,
+        }) => (Ok(source), revision.as_str()),
+        None => (snapshot, revision),
+    };
+    reader::Text::Converted(
+        snapshot
+            .map_err(reader_document::ConversionFailure::from)
+            .and_then(|snapshot| {
+                reader_conversions::convert(account, snapshot.path(), document, revision, &|| false)
+            }),
+    )
 }
 /// A successful build answers with the build it saved, and why that build has no Reader
 /// text when it has none.

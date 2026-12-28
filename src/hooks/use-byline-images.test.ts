@@ -2,8 +2,10 @@ import '../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { loadBylineImages } from '../../tests/dom/component-modules.ts';
+import { mockDesktop } from '../../tests/dom/desktop.ts';
 import type { Paper } from '../models/paper.ts';
 
 // Synthetic records: an author with a licensed portrait and an institution with a linked logo.
@@ -22,7 +24,7 @@ const upload = { ...portrait, imageUrl: 'https://api.papertok.app/author-portrai
   credit: 'Photo provided by the author', licenseUrl: undefined, usageBasis: 'author-permission', identityEvidence: 'authenticated-orcid' };
 type Text = object | null | undefined;
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, homepage?: string) {
   localStorage.clear();
   const held = { images: true, portrait: false, size: 480, upload: false, unverified: false };
   const images: ImageProbe[] = [];
@@ -48,7 +50,7 @@ async function setup(t: TestContext) {
     if (url.pathname.endsWith('99404')) return Promise.resolve(Response.json({ error: 'Not found' }, { status: 404 }));
     if (url.pathname.startsWith('/openalex/authors/')) return Promise.resolve(Response.json({ id: 'https://openalex.org/A99010', display_name: 'Ada Example', ids: {} }));
     if (url.pathname.startsWith('/openalex/institutions/')) return Promise.resolve(Response.json({
-      id: 'https://openalex.org/I99010', display_name: 'Work Institute', works_count: 1, image_thumbnail_url: logo,
+      id: 'https://openalex.org/I99010', display_name: 'Work Institute', works_count: 1, image_thumbnail_url: logo, homepage_url: homepage,
     }));
     if (url.pathname === '/author-portrait' && held.unverified) return Promise.resolve(Response.json({ status: 'not-found', reason: 'identity-unverified', portrait: null }));
     if (url.pathname === '/author-portrait') {
@@ -196,6 +198,61 @@ test('records that cannot be read are waited for once', async t => {
   await waitFor(() => assert.equal(first.result.current, true));
   first.unmount();
   assert.equal(open(unlisted, {}).result.current, true);
+});
+
+test('a late portrait and logo join the Mac byline independently without replacing its links', async t => {
+  mockDesktop(() => null);
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { open, images, PaperByline } = await setup(t, 'https://institute.example.org');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = open(paper, {});
+  await act(async () => {});
+  assert.equal(images.length, 2);
+  await act(async () => { t.mock.timers.tick(400); });
+  assert.equal(view.result.current, true, 'the reader can show the first paragraph while both images are pending');
+  const byline = render(createElement(MemoryRouter, null, createElement(PaperByline, { paper })));
+  const author = byline.getByRole('link', { name: /Ada Example/ });
+  const institution = byline.getByRole('link', { name: /Work Institute/ });
+  assert.equal(author.querySelector('img'), null);
+  assert.equal(institution.querySelector('img'), null);
+  await act(async () => { images.find(image => image.source === portrait.imageUrl)?.onload?.(); });
+  assert.equal(author.querySelector('img')?.src, portrait.imageUrl);
+  assert.equal(institution.querySelector('img'), null);
+  const icon = images.find(image => image.source.includes('/institution-logo?'));
+  assert.ok(icon);
+  await act(async () => { icon.onload?.(); });
+  assert.equal(institution.querySelector('img')?.src, icon.source);
+  assert.equal(images.length, 2, 'the visible byline joined the outstanding downloads');
+  assert.equal(open(paper, {}).result.current, true, 'reopening uses the completed downloads immediately');
+});
+
+test('time spent fetching the paper counts toward the wait for Mac portraits', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { open, held } = await setup(t);
+  held.portrait = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = open(paper, undefined, false);
+  await act(async () => { t.mock.timers.tick(1000); });
+  view.rerender({ text: {}, identified: false });
+  assert.equal(view.result.current, false, 'the author identity is still undecided');
+  view.rerender({ text: {}, identified: true });
+  assert.equal(view.result.current, true, 'the paper is ready on the same render, even with no portrait yet');
+});
+
+test('a later retry of the paper text on Mac does not restart the wait for its portrait', async t => {
+  mockDesktop(() => null);
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { open, held } = await setup(t);
+  held.portrait = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = open(paper, undefined);
+  view.rerender({ text: null, identified: true });
+  assert.equal(view.result.current, true, 'the fallback is available immediately');
+  await act(async () => { t.mock.timers.tick(1000); });
+  view.rerender({ text: undefined, identified: true });
+  view.rerender({ text: {}, identified: true });
+  assert.equal(view.result.current, true, 'the retry uses the original opening time');
 });
 
 test('a text stops waiting for an image that does not arrive, and a paper without text or without images does not wait', async t => {

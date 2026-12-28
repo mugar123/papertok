@@ -123,10 +123,11 @@ export async function loadAgentFollow() {
 }
 
 export async function loadPaperByline() {
-  const { modules: [byline], close } = await loadModules<[
+  const { modules: [byline, contexts], close } = await loadModules<[
     { PaperByline: Component<{ paper: Paper; sourceAffiliations?: string[]; sourceLanguage?: string }> },
-  ]>('/src/components/pdf/paper-byline.tsx');
-  return { ...byline, close };
+    Record<'AuthContext' | 'FollowingContext', Context<unknown>>,
+  ]>('/src/components/pdf/paper-byline.tsx', '/src/context/contexts.ts');
+  return { ...byline, ...contexts, close };
 }
 
 export async function loadReaderProfileMenus() {
@@ -429,7 +430,7 @@ export async function loadPaperViewer({ pdf: pdfMode, annotationUndo }: { pdf?: 
   if (undoStub) aliases.push({ find: /^\.\.\/\.\.\/hooks\/use-reader-annotation-undo\.ts$/, replacement: undoStub });
   const app = await startAppModules({ aliases });
   const { modules: [viewer, contexts, firebase, agent, feeds, transition, editor, parts, pdf, menu, navigation], close } = await loadModulesFrom<[
-    { default: Component<{ paper: Paper; menu: { snapshot: () => { about: null; links: null; isRead: boolean; shareUrl: string; notInterested: () => void; toggleRead: () => void } | null; subscribe: () => () => void }; onClose: () => void; onReturnToFeed?: () => void; closeRef?: Ref<() => void>; releaseRef?: { current: (() => void) | null }; onPark?: (unpark: () => void, discard: () => void) => boolean; initialView?: 'paper' | 'editor' }> },
+    { default: Component<{ paper: Paper; readerToolbar?: HTMLElement; menu: { snapshot: () => { about: null; links: null; isRead: boolean; shareUrl: string; notInterested: () => void; toggleRead: () => void } | null; subscribe: () => () => void }; onClose: () => void; onReturnToFeed?: () => void; closeRef?: Ref<() => void>; releaseRef?: { current: (() => void) | null }; onPark?: (unpark: () => void, discard: () => void) => boolean; initialView?: 'paper' | 'editor' }> },
     Record<'AuthContext' | 'AnalyticsContext' | 'FeedContext' | 'LanguageContext' | 'FollowingContext', Context<unknown>>,
     import('./firebase-stub.ts').FirebaseStub,
     { AgentSessionContext: Context<import('../../src/context/agent-session-context.ts').AgentSessionValue | null> },
@@ -1167,7 +1168,7 @@ export async function loadEditedReader() {
   type Version = { buildId: string; builtAt: string | null; stale: boolean; newer: boolean; doc: import('../../src/utils/full-text.ts').FullText | null; sourceRevision: string | null };
   const { modules: [reader], close } = await loadModules<[{ default: Component<{
     version: Version | null; parked?: boolean; loading?: boolean; onShowNewest: (withPointer: boolean) => void;
-    onShown?: (buildId: string) => void; annotationWarning?: string | null; onOpenEditor?: (withPointer: boolean) => void;
+    onShown?: (buildId: string) => void; annotationWarning?: import('../../src/components/editor/use-placement-notice.ts').HighlightsNotice | null; onOpenEditor?: (withPointer: boolean) => void;
     liveBuild?: import('../../src/services/editor-live-build.ts').EditorLiveBuildState | null;
     onUpdateReader?: (withPointer: boolean, signal: AbortSignal) => Promise<void>; editing?: boolean; updateKey?: string;
     returnFocus?: () => HTMLElement | null; pdfOnlySaid?: boolean; onPdfOnlySaid?: () => void;

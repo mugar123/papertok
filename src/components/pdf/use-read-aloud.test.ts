@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { loadReadAloud } from '../../../tests/dom/component-modules.ts';
+import { restorePropertiesAfterTest } from '../../../tests/dom/restore-properties.ts';
 import { stubWorker } from '../../../tests/dom/worker-stub.ts';
 import type { SpokenPassage } from './read-aloud.ts';
 
@@ -23,20 +24,14 @@ function localSpeech(t: test.TestContext, voices: SpeechSynthesisVoice[]) {
   let cancelled = 0;
   let voiceReads = 0;
   const events = new window.EventTarget();
-  const synthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
-  const utterance = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance');
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
+  restorePropertiesAfterTest(t, globalThis, ['SpeechSynthesisUtterance']);
   Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: Object.assign(events, {
     speak: (item: LocalUtterance) => spoken.push(item),
     cancel: () => { cancelled++; },
     getVoices: () => { voiceReads++; return voices; },
   }) });
   Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { configurable: true, value: LocalUtterance });
-  t.after(() => {
-    if (synthesis) Object.defineProperty(window, 'speechSynthesis', synthesis);
-    else Reflect.deleteProperty(window, 'speechSynthesis');
-    if (utterance) Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', utterance);
-    else Reflect.deleteProperty(globalThis, 'SpeechSynthesisUtterance');
-  });
   return { spoken, cancellations: () => cancelled, voiceReads: () => voiceReads, changed: () => events.dispatchEvent(new window.Event('voiceschanged')) };
 }
 
@@ -50,12 +45,9 @@ test('private text uses installed voices by passage language and never requests 
   const speech = localSpeech(t, [english, { ...spanish, localService: false }, spanish, french]);
   let requests = 0;
   t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('Private speech must stay on this device.'); });
-  const cacheDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches');
-  Object.defineProperty(globalThis, 'caches', { configurable: true, get: () => assert.fail('Private speech must not open the audio cache.') });
-  t.after(() => {
-    if (cacheDescriptor) Object.defineProperty(globalThis, 'caches', cacheDescriptor);
-    else Reflect.deleteProperty(globalThis, 'caches');
-  });
+  restorePropertiesAfterTest(t, globalThis, ['caches']);
+  const readCache = t.mock.fn(() => assert.fail('Private speech must not open the audio cache.'));
+  Object.defineProperty(globalThis, 'caches', { configurable: true, get: readCache });
   const queue: SpokenPassage[] = [
     { passage: 'b0', utterances: ['El primer párrafo está traducido.'], lang: 'es' },
     { passage: 'b1', utterances: ['The rest of the paper is unchanged.'] },
@@ -83,6 +75,7 @@ test('private text uses installed voices by passage language and never requests 
     act(() => { view.result.current.pause(); view.result.current.seek(0); });
     assert.equal(view.result.current.buffering, false);
     assert.equal(requests, 0);
+    assert.equal(readCache.mock.callCount(), 0);
   } finally { view.unmount(); await close(); }
 });
 
@@ -211,7 +204,7 @@ test('a new private revision, account or queue stops speech and ignores old utte
 test('switching from an original audio request to My version aborts the old request and cannot resume it', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const speech = localSpeech(t, [installedVoice('en-US')]);
-  const audioDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Clip.instances = [];
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   let answer: ((response: Response) => void) | null = null;
@@ -240,8 +233,6 @@ test('switching from an original audio request to My version aborts the old requ
   } finally {
     view.unmount();
     await close();
-    if (audioDescriptor) Object.defineProperty(globalThis, 'Audio', audioDescriptor);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
@@ -264,11 +255,11 @@ class Clip {
   pause() {}
 }
 
-test('prepared passages update with clip metadata and queue changes, while seeking keeps their durations', async () => {
+test('prepared passages update with clip metadata and queue changes, while seeking keeps their durations', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   let unmount = () => {};
   try {
@@ -311,18 +302,16 @@ test('prepared passages update with clip metadata and queue changes, while seeki
     unmount();
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
 
 
-test('a refused passage is asked for again once the voice is back, and a blocked start pauses instead of falling back', async () => {
+test('a refused passage is asked for again once the voice is back, and a blocked start pauses instead of falling back', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   let blocked = false;
   const play = Clip.prototype.play;
@@ -362,17 +351,15 @@ test('a refused passage is asked for again once the voice is back, and a blocked
     worker.stop();
     await close();
     Clip.prototype.play = play;
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
 
-test('the voice waits for its passage and plays at the chosen speed', async () => {
+test('the voice waits for its passage and plays at the chosen speed', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   let unmount = () => {};
   try {
@@ -402,18 +389,15 @@ test('the voice waits for its passage and plays at the chosen speed', async () =
     unmount();
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
 
-test('system controls resume and seek the paper, and hidden playback advances to the next passage', async () => {
+test('system controls resume and seek the paper, and hidden playback advances to the next passage', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
-  const originalMetadata = Object.getOwnPropertyDescriptor(globalThis, 'MediaMetadata');
+  restorePropertiesAfterTest(t, globalThis, ['Audio', 'MediaMetadata']);
   const handlers = new Map<string, (details: { action: string; seekTime?: number }) => void>();
   const session = {
     metadata: null,
@@ -427,6 +411,7 @@ test('system controls resume and seek the paper, and hidden playback advances to
     setPositionState(position?: { duration: number; position: number }) { this.position = position; },
   };
   const audioSession = { type: 'auto' };
+  restorePropertiesAfterTest(t, navigator, ['mediaSession', 'audioSession']);
   Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: session });
   Object.defineProperty(navigator, 'audioSession', { configurable: true, value: audioSession });
   Object.defineProperty(globalThis, 'MediaMetadata', { configurable: true, value: class {
@@ -472,6 +457,7 @@ test('system controls resume and seek the paper, and hidden playback advances to
     const player = Clip.instances.find(clip => clip.preload !== 'metadata');
     assert.ok(player);
     assert.equal(player.currentTime, 5);
+    restorePropertiesAfterTest(t, document, ['hidden']);
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     await act(async () => {
       document.dispatchEvent(new window.Event('visibilitychange'));
@@ -490,25 +476,17 @@ test('system controls resume and seek the paper, and hidden playback advances to
     unmount();
     worker.stop();
     await close();
-    for (const [key, descriptor] of [['Audio', originalAudio], ['MediaMetadata', originalMetadata]] as const) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else Reflect.deleteProperty(globalThis, key);
-    }
-    Reflect.deleteProperty(navigator, 'mediaSession');
-    Reflect.deleteProperty(navigator, 'audioSession');
-    Reflect.deleteProperty(document, 'hidden');
     Clip.instances = [];
   }
 });
 
-test('a browser voice that ends a sentence without starting it stops the reading instead of racing through the paper', async () => {
+test('a browser voice that ends a sentence without starting it stops the reading instead of racing through the paper', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
   const spoken: Array<{ text: string; onend: (() => void) | null }> = [];
-  const originalSynthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
-  const originalUtterance = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
+  restorePropertiesAfterTest(t, globalThis, ['SpeechSynthesisUtterance', 'Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: { speak: (utterance: (typeof spoken)[number]) => spoken.push(utterance), cancel: () => {} } });
   Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', {
@@ -538,22 +516,17 @@ test('a browser voice that ends a sentence without starting it stops the reading
     unmount();
     worker.stop();
     await close();
-    for (const [target, name, original] of [[window, 'speechSynthesis', originalSynthesis], [globalThis, 'SpeechSynthesisUtterance', originalUtterance], [globalThis, 'Audio', originalAudio]] as const) {
-      if (original) Object.defineProperty(target, name, original);
-      else Reflect.deleteProperty(target, name);
-    }
   }
 });
 
-test('the browser voice\'s place moves with time when it reports no words, and follows its word boundaries when it does', async () => {
+test('the browser voice\'s place moves with time when it reports no words, and follows its word boundaries when it does', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
   const spoken: Array<{ text: string; onstart: (() => void) | null; onboundary: ((event: { name: string; charIndex: number }) => void) | null }> = [];
-  const originalSynthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
-  const originalUtterance = Object.getOwnPropertyDescriptor(globalThis, 'SpeechSynthesisUtterance');
-  const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
+  restorePropertiesAfterTest(t, globalThis, ['SpeechSynthesisUtterance', 'Audio']);
+  restorePropertiesAfterTest(t, performance, ['now']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   let now = 5_000;
   Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
@@ -592,10 +565,6 @@ test('the browser voice\'s place moves with time when it reports no words, and f
     unmount();
     worker.stop();
     await close();
-    for (const [target, name, original] of [[window, 'speechSynthesis', originalSynthesis], [globalThis, 'SpeechSynthesisUtterance', originalUtterance], [performance, 'now', originalNow], [globalThis, 'Audio', originalAudio]] as const) {
-      if (original) Object.defineProperty(target, name, original);
-      else Reflect.deleteProperty(target, name);
-    }
   }
 });
 
@@ -603,10 +572,9 @@ test('the browser voice\'s place moves with time when it reports no words, and f
 test('opening prepares only the startup progress, playback starts before the rest arrives, and an uncached seek can be paused', async (t) => {
   Clip.instances = [];
   const { useReadAloud, firebase, close } = await loadReadAloud();
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio', 'MediaMetadata']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
-  const originalSession = Object.getOwnPropertyDescriptor(navigator, 'mediaSession');
-  const originalMetadata = Object.getOwnPropertyDescriptor(globalThis, 'MediaMetadata');
+  restorePropertiesAfterTest(t, navigator, ['mediaSession']);
   const handlers = new Map<string, () => void>();
   Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: {
     metadata: null, playbackState: 'none', setPositionState() {},
@@ -686,12 +654,6 @@ test('opening prepares only the startup progress, playback starts before the res
     view.unmount();
     for (const resolve of waiting.values()) resolve(new Response(new Blob(['audio'])));
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
-    if (originalSession) Object.defineProperty(navigator, 'mediaSession', originalSession);
-    else Reflect.deleteProperty(navigator, 'mediaSession');
-    if (originalMetadata) Object.defineProperty(globalThis, 'MediaMetadata', originalMetadata);
-    else Reflect.deleteProperty(globalThis, 'MediaMetadata');
     Clip.instances = [];
   }
 });
@@ -699,7 +661,7 @@ test('opening prepares only the startup progress, playback starts before the res
 
 test('a late failure from an old preparation cannot hide a new ready buffer', async (t) => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  restorePropertiesAfterTest(t, globalThis, ['Audio']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   const waiting = new Map<string, (response: Response) => void>();
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -732,18 +694,15 @@ test('a late failure from an old preparation cannot hide a new ready buffer', as
     view.unmount();
     for (const resolve of waiting.values()) resolve(new Response(new Blob(['audio'])));
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
     Clip.instances = [];
   }
 });
 
-test('a paragraph heard before plays from the browser\'s cache when the paper is opened again, without asking the Worker', async () => {
+test('a paragraph heard before plays from the browser\'s cache when the paper is opened again, without asking the Worker', async t => {
   const { useReadAloud, firebase, close } = await loadReadAloud();
   const worker = stubWorker();
   const route = worker.hold('/tts/paragraph');
-  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
-  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  restorePropertiesAfterTest(t, globalThis, ['Audio', 'caches']);
   Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
   const kept = new Map<string, Response>();
   const cache = {
@@ -777,10 +736,6 @@ test('a paragraph heard before plays from the browser\'s cache when the paper is
     views.forEach(unmount => unmount());
     worker.stop();
     await close();
-    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
-    else Reflect.deleteProperty(globalThis, 'Audio');
-    if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches);
-    else Reflect.deleteProperty(globalThis, 'caches');
     Clip.instances = [];
   }
 });

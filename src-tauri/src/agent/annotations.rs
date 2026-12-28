@@ -248,7 +248,17 @@ impl Drop for Slot {
 }
 
 fn accept(listener: &TcpListener, port: u16) {
-    for stream in listener.incoming().flatten() {
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            // Linux can run out of file descriptors before accept waits for a client.
+            #[cfg(target_os = "linux")]
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(_) => continue,
+        };
         let slot = Slot;
         if CONNECTIONS.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             continue;

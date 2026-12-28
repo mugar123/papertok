@@ -1,12 +1,10 @@
-import type { FirestoreData, FirestoreWrite } from './firestore-admin.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
-import { decodeFields } from './firestore-admin.ts';
+import { memoryAdmin, PROJECT_ID } from './test-support/firestore-admin.ts';
 import { ZoteroError, handleZoteroRequest, highlightsNote, oauthHeader, zoteroItem, normalizeZoteroPaper } from './zotero.ts';
 
 const UID = 'alice-uid';
-const PROJECT_ID = 'papertok-168df';
 const TOKEN = fakeIdToken({ aud: PROJECT_ID, sub: UID });
 const ORIGIN = 'https://papertok.app';
 const ENV = {
@@ -19,33 +17,6 @@ const ENV = {
   ZOTERO_TOKEN_KEY: 'a-disposable-sealing-key-for-tests-only',
 };
 const PAPER = { id: 'arxiv:2501.00001', title: 'A Paper', authors: ['Ada Lovelace'], date: '2025-01-02', arxivId: '2501.00001', abstract: 'Original abstract.', preprint: true };
-
-function memoryAdmin(seed: Record<string, FirestoreData> = {}) {
-  const documents: Record<string, FirestoreData> = { ...seed };
-  const path = (name: string) => name.split('/documents/')[1];
-  return {
-    documents,
-    name: (segments: string[]) => `projects/${PROJECT_ID}/databases/(default)/documents/${segments.join('/')}`,
-    async getDocument<T>(segments: string[]) { return (documents[segments.join('/')] ?? null) as T | null; },
-    async runQuery({ parentSegments = [], collectionId = '', where }: { parentSegments?: string[]; collectionId?: string; where?: { field: string; value: unknown } }) {
-      const prefix = `${[...parentSegments, collectionId].join('/')}/`;
-      return Object.entries(documents)
-        .filter(([key, data]) => key.startsWith(prefix) && (!where || data[where.field] === where.value))
-        .map(([key, data]) => ({ id: key.slice(prefix.length), data, path: key.split('/') }));
-    },
-    async commit(writes: FirestoreWrite[]) {
-      for (const write of writes) {
-        if (write.delete) { delete documents[path(write.delete)]; continue; }
-        const key = path(write.update!.name);
-        const fields = decodeFields(write.update!.fields);
-        if (!write.updateMask) { documents[key] = fields; continue; }
-        const next = { ...(documents[key] || {}) };
-        for (const field of write.updateMask.fieldPaths) next[field] = fields[field];
-        documents[key] = next;
-      }
-    },
-  };
-}
 
 type Handler = (url: string, init: RequestInit) => Response;
 

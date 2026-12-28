@@ -515,26 +515,31 @@ fn base_fails(
         let revision = reader::source_revision(base.path(), document).ok()?;
         (revision == prepared.before.revision).then_some(base)?
     };
-    step_fails(base.path(), document, step, stop)
+    step_fails(Some(root), &base, document, step, stop)
 }
 
 /// Whether the source in `base`, a copy, fails `step`, with what TeX or the analysis said when
 /// it does. `None` too when the check could not finish.
 fn step_fails(
-    base: &Path,
+    root: Option<&Path>,
+    base: &source::Staging,
     document: &str,
     step: Step,
     stop: &dyn Fn() -> bool,
 ) -> Option<Option<String>> {
     match step {
-        Step::Analysis => match reader_annotations::check_source(base, document) {
+        Step::Analysis => match reader_annotations::check_source(base.path(), document) {
             Err(reader_annotations::Refusal::Source(detail)) => Some(Some(detail)),
             _ => None,
         },
-        Step::Build => compile::build(base, document, stop)
-            .ok()
-            .filter(|build| !build.success)
-            .map(|build| compile::tex_error(&build.log)),
+        Step::Build => match root {
+            Some(root) => build_for_reader(root, base, None, document, stop)
+                .ok()
+                .map(|(build, _)| build),
+            None => compile::build(base.path(), document, stop).ok(),
+        }
+        .filter(|build| !build.success)
+        .map(|build| compile::tex_error(&build.log)),
     }
 }
 
@@ -1971,16 +1976,16 @@ mod tests {
     /// Highlights the second file's sentence, as the Reader's annotation sync does.
     fn add_highlight(root: &Path) {
         reader_change::begin(root, reader_change::Kind::Annotations).unwrap();
-        sync_highlight(root);
+        sync_highlight(root, None);
     }
 
-    fn sync_highlight(root: &Path) {
+    fn sync_highlight(root: &Path, note: Option<&str>) {
         let statuses = reader_annotations::sync_for_tests(
             root,
             serde_json::json!([{
                 "id": "placed", "quote": "Second file, unchanged", "color": "yellow",
                 "kind": "user", "level": "full-text", "language": "en", "sectionId": "body",
-                "paragraphIndex": 0,
+                "paragraphIndex": 0, "note": note,
             }]),
         );
         assert_eq!(statuses, [("placed".to_string(), "applied".to_string())]);
@@ -1996,6 +2001,29 @@ mod tests {
         let sent = record("<html>Published text.</html>");
         publish_passages(root, lease, &translated(root), &sent);
         (project, sent)
+    }
+
+    #[test]
+    fn a_control_in_a_note_keeps_the_accepted_passages_on_retry() {
+        let (_account, lease) = account();
+        let (project, sent) = composed_version(&lease);
+        let root = project.path();
+        reader_change::begin(root, reader_change::Kind::Annotations).unwrap();
+        sync_highlight(root, Some("Check\u{7f}this."));
+        let revision = source_state(root).unwrap().unwrap().revision;
+        let compiler = reader_snapshot(root, root).unwrap();
+        let carried = carried_passages(root, "main.tex").unwrap();
+        let input = reader_input(root, compiler.path(), carried);
+        let (pdf, retry) = build_for_reader(root, &compiler, None, "main.tex", &|| false).unwrap();
+        assert!(pdf.success, "{}", pdf.log);
+        assert!(retry.is_none(), "carried passages need no new conversion");
+        let account = root.parent().unwrap();
+        let text = reader_text(account, input, "main.tex", &revision, retry);
+        let reader::Text::Passages(passages) = text else {
+            panic!("Lost the accepted passages")
+        };
+        assert_eq!(serde_json::to_value(passages).unwrap(), sent);
+        set_account(None).unwrap();
     }
 
     #[test]
@@ -2022,7 +2050,7 @@ mod tests {
         let revision = source_state(root).unwrap().unwrap().revision;
         let account = root.parent().unwrap();
         let input = reader_input(root, root, carried);
-        let text = reader_text(account, input, "main.tex", &revision);
+        let text = reader_text(account, input, "main.tex", &revision, None);
         assert!(matches!(text, reader::Text::Passages(_)));
         let built =
             reader::persist(root, "main.tex", &revision, "import", None, &build(), text).unwrap();
@@ -2196,7 +2224,7 @@ mod tests {
             let account = root.parent().unwrap();
             let input = reader_input(root, root, carried.unwrap());
             let revision = source_state(root).unwrap().unwrap().revision;
-            let text = reader_text(account, input, "main.tex", &revision);
+            let text = reader_text(account, input, "main.tex", &revision, None);
             assert!(matches!(text, reader::Text::Converted(Ok(_))), "{case}");
             let built =
                 reader::persist(root, "main.tex", &revision, "import", None, &build(), text)

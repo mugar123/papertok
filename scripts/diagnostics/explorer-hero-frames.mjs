@@ -1,27 +1,14 @@
 // Per-frame geometry of the Explorer hero's arrivals, over CDP against a
 // headless Chrome. No dependencies (Node >= 22 for the global WebSocket).
 //
-//   node explorer-hero-frames.mjs route '#/explorer/author/A…' [demo] [mobile] [slow] [ms]
-//   node explorer-hero-frames.mjs fromfeed '<css selector>' [demo] [late] [idx=N] [from=<hash>] [pre=<css>] [ms]
+//   node explorer-hero-frames.mjs route '#/explorer/author/A…' [mobile] [slow] [ms]
+//   node explorer-hero-frames.mjs fromfeed '<css selector>' [late] [idx=N] [from=<hash>] [pre=<css>] [ms]
 //   node explorer-hero-frames.mjs fromsearch author|institution|topic|project q=<text> [late] [mobile] [ms]
 //   node explorer-hero-frames.mjs shotwhen '#/explorer/…' '<js expression>' out.png
 //
-// Two ways to reach a page that only exists for a signed-in reader, and they
-// are not interchangeable:
-//
-//   * `demo` seeds a demo session in localStorage before the first script. It
-//     needs a build made with IS_DEMO = true (never committed). Cheap, but it
-//     short-circuits Firestore and auth — measured 2026-09-07, a demo build
-//     HIDES the subtree remount and the navbar band snap on an entity page,
-//     because the demo user resolves in a setTimeout(0). Use it for the
-//     skeleton and the palette, not for what the session's arrival does.
-//   * PROFILE_DIR=<dir> reuses a Chrome profile the user has signed in to.
-//     Used as-is and NEVER deleted (see OWN_PROFILE below). This is the only
-//     way to measure the real thing. Chrome locks a --user-data-dir, so the
-//     window where the session was opened must be closed first.
-//
-// `fromsearch` is demo-only: the palette does not mount without a session and
-// the demo one is whatever localStorage says it is.
+// For signed-in routes, including searches from the palette, set PROFILE_DIR
+// to a disposable Firebase emulator profile. Close the other Chrome window
+// first to release its lock. This script keeps the supplied profile.
 //
 // `from=<hash>` starts the click somewhere other than the feed — an author
 // inside an institution page, which is the same route as the author page and
@@ -39,14 +26,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectPage, launchChrome } from './chrome-probe.mjs';
+import { connectPage, emulateMobile, launchChrome } from './chrome-probe.mjs';
 
 const PORT = Number(process.env.PORT || 9226);
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
-// A run of its own leaves its profile behind, and inside the repo that is an
-// untracked directory. `PROFILE_DIR` names a profile to reuse instead — one the
-// user has signed in to, for what the page only does for a signed-in reader. It
-// is used as-is, so a session survives between runs, and it is NEVER deleted.
 const OWN_PROFILE = !process.env.PROFILE_DIR;
 const PROFILE = process.env.PROFILE_DIR || join(tmpdir(), `papertok-hero-frames-${process.pid}`);
 
@@ -102,12 +85,6 @@ const REPORT = `(() => {
   return { frames: p.length, gaps, changes };
 })()`;
 
-// The demo session the app reads at boot. Inline in `fromsearch` before; named
-// here because `fromfeed` needs it too: a signed-out feed links its authors to
-// /public/entity/, not /explorer/author/, so the route under review is only
-// reachable from the feed with a session. Needs an IS_DEMO = true build.
-const DEMO_SEED = "(() => { try { localStorage.setItem('papertok_user', JSON.stringify({ uid: 'demo-user-123', displayName: 'Demo User', email: 'demo@papertok.app', photoURL: '', providerData: [{ providerId: 'google.com' }] })); localStorage.setItem('papertok_onboardingComplete', 'true'); localStorage.setItem('papertok_selectedCategories', JSON.stringify(['bio.neuro', 'physics'])); } catch {} })();";
-
 const [, , mode, arg, ...rest] = process.argv;
 const flags = new Set(rest);
 const idx = Number(([...flags].find((f) => f.startsWith('idx=')) || 'idx=0').slice(4));
@@ -119,15 +96,9 @@ try {
   await cdp.send('Runtime.enable');
   cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => console.error('[page exception]', exceptionDetails.text, exceptionDetails.exception?.description?.split('\n')[0] || ''));
   cdp.on('Runtime.consoleAPICalled', ({ type, args }) => { if (type === 'error') console.error('[console.error]', args.map((a) => a.value || a.description || '').join(' ').slice(0, 200)); });
-  if (flags.has('mobile')) {
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-  }
+  if (flags.has('mobile')) await emulateMobile(cdp);
   if (flags.has('slow')) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   cdp.on('Page.frameNavigated', ({ frame }) => { if (!frame.parentId) console.log('[navigated]', frame.url.slice(0, 120)); });
-  // `fromsearch` seeds it itself (before its own navigate); every other mode
-  // opts in with `demo`.
-  if (flags.has('demo') && mode !== 'fromsearch') await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: DEMO_SEED });
 
   const clickAndSample = async (selector, pick) => {
     await cdp.eval(SAMPLER);
@@ -155,7 +126,6 @@ try {
     process.exit(0);
   } else if (mode === 'fromsearch') {
     const query = ([...flags].find((f) => f.startsWith('q=')) || 'q=harvard').slice(2);
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: DEMO_SEED });
     await cdp.send('Page.navigate', { url: `${ORIGIN}/?probe=${Date.now()}#/` });
     const trigger = flags.has('mobile') ? '.navbar-icon-btn--search-compact' : '.navbar-search';
     for (let i = 0; i < 400; i++) { if (await cdp.eval(`!!document.querySelector(${JSON.stringify(trigger)})`).catch(() => false)) break; await sleep(100); }

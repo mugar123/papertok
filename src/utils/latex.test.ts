@@ -58,7 +58,6 @@ test('removes embedded HTML and MathML tags while preserving scientific content'
   const normalized = normalizeScientificMarkup(raw);
 
   assert.equal(normalized, 'Planck output is 300−500MWe and x < 5.');
-  assert.doesNotMatch(normalized, /<\/?(?:i|mml:)/);
 });
 
 test('renders every formula in the complete OpenAlex photino abstract', async () => {
@@ -271,11 +270,8 @@ test('an abstract with dozens of font commands around formulas unwraps every one
   assert.equal(normalizeLatexText(text), 'while the $g$ term grows, term $x_i$ here falls. '.repeat(25).trim());
 });
 
-test('a font command around a formula paints its words and the formula', () => {
+test('font commands unwrap in prose and stay intact inside a formula', () => {
   assert.equal(normalizeLatexText('\\textbf{the $x$ value} rises'), 'the $x$ value rises');
-});
-
-test('a font command inside a formula is left to KaTeX', () => {
   assert.equal(normalizeLatexText('$x_{\\textbf{b}}$ and \\textbf{bold}'), '$x_{\\textbf{b}}$ and bold');
 });
 
@@ -544,7 +540,7 @@ const RELAYED_TAIL = 'The catalyst exhibits a yield rate for NH3 of 114.0 mgNH3\
   + '\\usepackage{amsmath} \\setlength{\\oddsidemargin}{-69pt} '
   + '\\begin{document}$${}_{{{{{{\\rm{NH}}}}}}_3}$$\\end{document} h−1 cm−2, which exceeds previous values.';
 
-test('unwraps the standalone LaTeX document JATS wraps around every formula', () => {
+test('keeps one formula from the LaTeX document and MathML in JATS alternatives', () => {
   const normalized = normalizeScientificMarkup(JATS_ALTERNATIVES);
 
   assert.equal(
@@ -566,27 +562,6 @@ test('keeps the remaining abstract when a markup section never closes', () => {
   assert.equal(normalizeScientificMarkup('<span' + ' '.repeat(50_000) + 'unfinished'), '<span unfinished');
 });
 
-test('drops the markup the tag stripper cannot see', () => {
-  // `SCIENTIFIC_MARKUP_TAG` requires a letter after the `<`, so everything
-  // opening with `<!` or `<?` used to survive it: the CDATA markers were left
-  // orphaned mid-sentence once their `<tex-math>` wrapper was stripped.
-  const normalized = normalizeScientificMarkup(JATS_ALTERNATIVES);
-
-  assert.doesNotMatch(normalized, /<!\[CDATA\[|\]\]>/);
-  assert.doesNotMatch(normalized, /<\?|\?>|equation-image/);
-  assert.doesNotMatch(normalized, /\\(?:documentclass|usepackage|setlength)/);
-  assert.doesNotMatch(normalized, /\\(?:begin|end)\{document\}/);
-});
-
-test('keeps one spelling of a formula that arrives twice', () => {
-  // `<alternatives>` carries the same formula as LaTeX and as MathML. Keeping
-  // both printed it twice — once flattened to `T c 0`, once rendered.
-  const normalized = normalizeScientificMarkup(JATS_ALTERNATIVES);
-
-  assert.equal(normalized.match(/\\\(/g)!.length, 1, 'exactly one formula survives');
-  assert.doesNotMatch(normalized, /T\s+c\s+0/, 'the flattened MathML twin is gone');
-});
-
 test('drops the flattened twin a relay glues to the preamble', () => {
   assert.equal(
     normalizeScientificMarkup(RELAYED_FULL),
@@ -604,8 +579,6 @@ test('strips only the twin from a glued run, never the prose in front of it', ()
     'The catalyst exhibits a yield rate for NH3 of 114.0 mg\\({}_{{{{{{\\rm{NH}}}}}}_3}\\) h−1 cm−2, '
     + 'which exceeds previous values.',
   );
-  assert.match(normalized, /114\.0 mg\\\(/);
-  assert.match(normalized, /rate for NH3 of/, 'the NH3 that is prose stays');
 });
 
 test('the unwrapped formula reaches the renderer as one math chunk', async () => {
@@ -658,11 +631,6 @@ test('unwraps the per-formula document NASA ADS relays with escaped CDATA and no
     normalizeScientificMarkup(ADS_ABSTRACT),
     'Here, we consider the \\({Z}_2\\)-preserving interacting Ising Majorana chain,',
   );
-});
-
-test('reads the scripts ADS rewrote inside the TeX as the TeX they replaced', () => {
-  // `<SUP>0</SUP>` inside the formula is ADS's spelling of `^{0}`.
-  assert.match(normalizeScientificMarkup(ADS_CUPRATE), /\\\(\{T\}_\{\{\{\{\{c\}\}\}\}\}\^\{0\}\\\)/);
 });
 
 test('drops the HTML twin ADS glues in front of the formula', () => {

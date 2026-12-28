@@ -1,10 +1,10 @@
 import type { TestNamespace } from './test-types.ts';
 import type { WorkerEnv } from './env.ts';
-import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hasUnlimitedAI } from './ai-explanation.ts';
 import reportApi from './index.ts';
+import { withCachedIdentity } from './test-support/cached-identity.ts';
 
 /**
  * Accounts the daily allowance does not apply to.
@@ -96,46 +96,21 @@ function ceilingLedger() {
   } as Env['REQUEST_QUOTA_LEDGER'] & { seen: typeof seen };
 }
 
-function quotaEnv(ledger: TestNamespace | undefined, extra = {}) {
-  return {
+function quotaForAccount(ledger: WorkerEnv['REQUEST_QUOTA_LEDGER'], email: string, emailVerified: boolean) {
+  return withCachedIdentity(() => reportApi.fetch(new Request('https://papertok-report-api.example/ai/quota', {
+    headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' },
+  }), {
     FIREBASE_WEB_API_KEY: 'firebase-test-key',
     AI_DAILY_USER_LIMIT: '10',
     AI_DAILY_GLOBAL_LIMIT: '1000',
     AI_UNLIMITED_EMAILS: ALLOWED,
-    REQUEST_QUOTA_LEDGER: ledger as WorkerEnv['REQUEST_QUOTA_LEDGER'],
-    ...extra,
-  };
-}
-
-async function asAccount<Result>(email: string, emailVerified: boolean, callback: () => Promise<Result>) {
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (String((request as Request).url).includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'owner-uid', email, emailVerified }), {
-          headers: { 'content-type': 'application/json' },
-        })
-        : null),
-      put: async (): Promise<unknown> => undefined,
-    },
-  };
-  try {
-    return await callback();
-  } finally {
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
-}
-
-function quotaRequest() {
-  return new Request('https://papertok-report-api.example/ai/quota', {
-    headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' },
-  });
+    REQUEST_QUOTA_LEDGER: ledger,
+  }), { uid: 'owner-uid', email, emailVerified });
 }
 
 test('GET /ai/quota tells an exempt account that it is exempt', async () => {
   const ledger = ceilingLedger();
-  const response = await asAccount('nicomg60@gmail.com', true, () => reportApi.fetch(quotaRequest(), quotaEnv(ledger)));
+  const response = await quotaForAccount(ledger, 'nicomg60@gmail.com', true);
 
   assert.equal(response.status, 200);
   const payload = await response.json<{ code: string; remainingUses: number; dailyLimit: number; note: string; language: string; model: string; unlimited: boolean }>();
@@ -148,7 +123,7 @@ test('GET /ai/quota tells an exempt account that it is exempt', async () => {
 
 test('everybody else still gets ten a day', async () => {
   const ledger = ceilingLedger();
-  const response = await asAccount('someone@example.com', true, () => reportApi.fetch(quotaRequest(), quotaEnv(ledger)));
+  const response = await quotaForAccount(ledger, 'someone@example.com', true);
 
   const payload = await response.json<{ code: string; remainingUses: number; dailyLimit: number; note: string; language: string; model: string; unlimited: boolean }>();
   assert.equal(payload.unlimited, undefined);
@@ -158,7 +133,7 @@ test('everybody else still gets ten a day', async () => {
 
 test('an unverified address on the list still gets ten a day', async () => {
   const ledger = ceilingLedger();
-  const response = await asAccount('nicomg60@gmail.com', false, () => reportApi.fetch(quotaRequest(), quotaEnv(ledger)));
+  const response = await quotaForAccount(ledger, 'nicomg60@gmail.com', false);
 
   assert.equal((await response.json<{ code: string; remainingUses: number; dailyLimit: number; note: string; language: string; model: string; unlimited: boolean }>()).dailyLimit, 10);
   assert.equal(ledger.seen[0].subjectLimit, 10);
@@ -166,7 +141,7 @@ test('an unverified address on the list still gets ten a day', async () => {
 
 test('the global ceiling is never lifted, for anyone', async () => {
   const ledger = ceilingLedger();
-  await asAccount('nicomg60@gmail.com', true, () => reportApi.fetch(quotaRequest(), quotaEnv(ledger)));
+  await quotaForAccount(ledger, 'nicomg60@gmail.com', true);
   // The cost ceiling on the provider key. An exemption from this one is how a
   // runaway loop becomes a bill, so there is deliberately no way to ask for it.
   assert.equal(ledger.seen[0].globalLimit, 1000);

@@ -485,14 +485,9 @@ export function readEnvDirective(src: string, at: number): { delta: 1 | -1; name
   return null;
 }
 
-/**
- * Splits an `align` or `gather` body into top-level rows on `\\`, keeping a trailing empty row
- * because LaTeX numbers trailing empty rows in unstarred `align` and `gather`.
- */
-export function splitTopLevelRows(
-  body: string,
-): { ok: true; rows: string[] } | { ok: false; reason: 'unclosed-opt'; token: string } {
-  const rows: string[] = [];
+// Starred displays need the last break without allocating a string for every row.
+function scanTopLevelRows(body: string, rows?: string[]) {
+  let lastBreakStart = -1;
   let rowStart = 0;
   let envDepth = 0;
   let braceDepth = 0;
@@ -502,15 +497,16 @@ export function splitTopLevelRows(
     if (ch === '\\') {
       if (i + 1 < body.length && body[i + 1] === '\\') {
         if (envDepth === 0 && braceDepth === 0) {
-          rows.push(body.slice(rowStart, i));
+          rows?.push(body.slice(rowStart, i));
           let after = i + 2;
           if (body[after] === '*') after += 1;
           // amsmath reads the optional argument only when the bracket touches `\\` or its `*`.
           if (body[after] === '[') {
             const optEnd = findGroupEnd(body, after);
-            if (optEnd === -1) return { ok: false, reason: 'unclosed-opt', token: '\\\\' };
+            if (optEnd === -1) return null;
             after = optEnd;
           }
+          lastBreakStart = i;
           rowStart = after;
           i = after;
           continue;
@@ -531,7 +527,19 @@ export function splitTopLevelRows(
     else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
     i += 1;
   }
-  rows.push(body.slice(rowStart));
+  rows?.push(body.slice(rowStart));
+  return { lastBreakStart, rowStart };
+}
+
+/**
+ * Splits an `align` or `gather` body into top-level rows on `\\`, keeping a trailing empty row
+ * because LaTeX numbers trailing empty rows in unstarred `align` and `gather`.
+ */
+export function splitTopLevelRows(
+  body: string,
+): { ok: true; rows: string[] } | { ok: false; reason: 'unclosed-opt'; token: string } {
+  const rows: string[] = [];
+  if (!scanTopLevelRows(body, rows)) return { ok: false, reason: 'unclosed-opt', token: '\\\\' };
   return { ok: true, rows };
 }
 
@@ -541,46 +549,10 @@ export function splitTopLevelRows(
  * would cost the rest of the input every time.
  */
 export function stripTrailingEmptyMathRow(tex: string): string | null {
-  let lastBreakStart = -1;
-  let lastBreakAfter = -1;
-  let envDepth = 0;
-  let braceDepth = 0;
-  let i = 0;
-  while (i < tex.length) {
-    const ch = tex[i];
-    if (ch === '\\') {
-      if (i + 1 < tex.length && tex[i + 1] === '\\') {
-        if (envDepth === 0 && braceDepth === 0) {
-          let after = i + 2;
-          if (tex[after] === '*') after += 1;
-          if (tex[after] === '[') {
-            const optEnd = findGroupEnd(tex, after);
-            if (optEnd === -1) return null;
-            after = optEnd;
-          }
-          lastBreakStart = i;
-          lastBreakAfter = after;
-          i = after;
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      const dir = readEnvDirective(tex, i);
-      if (dir) {
-        envDepth = Math.max(0, envDepth + dir.delta);
-        i = dir.end;
-        continue;
-      }
-      i += 2;
-      continue;
-    }
-    if (ch === '{') braceDepth += 1;
-    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
-    i += 1;
-  }
-  if (lastBreakStart !== -1 && tex.slice(lastBreakAfter).trim() === '') {
-    return tex.slice(0, lastBreakStart).trimEnd();
+  const split = scanTopLevelRows(tex);
+  if (!split) return null;
+  if (split.lastBreakStart !== -1 && tex.slice(split.rowStart).trim() === '') {
+    return tex.slice(0, split.lastBreakStart).trimEnd();
   }
   return tex;
 }

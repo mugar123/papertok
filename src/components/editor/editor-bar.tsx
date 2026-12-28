@@ -52,8 +52,6 @@ export function EditorBar({ agent, agentRef, title, meta, project }: {
   const [focusedAction, setFocusedAction] = useState<'build' | 'export' | null>(null);
   return (
     <header className="le-bar">
-      {/* What opens at the editor's left leads the bar: the agent's chat, whose column is on that
-          side, then the rail. */}
       <div className="le-bar-start">
         {agent && <AgentChatButton agent={agent} ref={agentRef} />}
         <Button

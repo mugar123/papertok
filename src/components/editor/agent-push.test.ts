@@ -58,35 +58,11 @@ function editor(t: TestContext) {
 const settled = () => new Promise(resolve => setTimeout(resolve, 0));
 const names = (travels: Travel[]) => travels.map(travel => travel.element.className || travel.element.dataset.side).sort();
 
-test('as the panel opens, what stands at the editor’s left travels from the panel’s edge, and what keeps its place does not', async t => {
-  const { pane, panel, travels, drawn } = editor(t);
-  // Laid out beside the panel's column, while the panel is still drawn off the stage.
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const push = pushEditor(pane, panel, 400, true, null);
-  assert.deepEqual(names(travels), ['le-bar-start', 'le-bar-title', 'le-files-col', 'le-foot-line', 'le-resizer', 'le-source-column']);
-  assert.equal(travels.every(travel => travel.from === 'translateX(-400px)' && travel.duration === 240), true);
-  assert.equal(travels.find(travel => travel.element.className === 'le-resizer')?.element.dataset.side, 'start', 'the preview’s edge stays');
-  assert.equal(pane.dataset.agentTravel, 'in');
-  assert.equal(travels.every(travel => travel.state === 'paused'), true, 'it keeps the look it had until a frame is drawn');
-  travels.forEach(travel => travel.finish());
-  await settled();
-  assert.equal(pane.dataset.agentTravel, undefined, 'arrived, nothing is drawn outside its column');
-  assert.equal(push?.travelling(), false);
-});
-
-test('closing is the panel’s shorter slide, from the other side', t => {
-  const { pane, panel, travels, drawn } = editor(t);
-  Object.assign(drawn, { paneLeft: 0, panelRight: 400 });
-  pushEditor(pane, panel, -400, false, null);
-  assert.equal(travels.every(travel => travel.from === 'translateX(400px)' && travel.duration === 200), true);
-  assert.equal(pane.dataset.agentTravel, 'out');
-});
-
 for (const property of ['transform', '--le-chat-offset']) {
   test(`a shortened ${property} transition keeps the preview and its column on the same clock`, t => {
     const { pane, panel, drawn, travels } = editor(t);
     Object.assign(drawn, { paneLeft: 0, panelRight: 1664 });
-    const push = pushEditor(pane, panel, -400, true, null, 'right');
+    const push = pushEditor(pane, panel, -400, true, null);
     alignEditorColumns(pane, { width: 1400, files: 232, preview: 410 }, { width: 1000, files: 232, preview: 340 }, push);
     const preview = pane.querySelector('.le-preview-col')!;
     const drawer = {
@@ -114,7 +90,7 @@ test('the preview waits for a pending compositor clock before changing the grid'
   const ready = new Promise<void>(resolve => { start = resolve; });
   const drawer = { transitionProperty: 'transform', playState: 'running', startTime: null as number | null, ready };
   Object.defineProperty(panel, 'getAnimations', { configurable: true, value: () => [drawer] });
-  const push = pushEditor(pane, panel, -384, true, null, 'right');
+  const push = pushEditor(pane, panel, -384, true, null);
   alignEditorColumns(pane, { width: 1208, files: 232, preview: 440 }, { width: 824, files: 176, preview: 280 }, push);
   panel.dispatchEvent(Object.assign(new window.Event('transitionrun'), { propertyName: 'transform' }));
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -130,7 +106,7 @@ test('the preview waits for a pending compositor clock before changing the grid'
 test('the preview, the handles and the project keep their starting position until the drawer clock begins', t => {
   const { pane, panel, drawn } = editor(t);
   Object.assign(drawn, { paneLeft: 432, panelRight: 1448 });
-  const push = pushEditor(pane, panel, 384, false, null, 'right');
+  const push = pushEditor(pane, panel, 384, false, null);
   alignEditorColumns(pane, { width: 824, files: 176, preview: 280 }, { width: 1208, files: 232, preview: 440 }, push);
   const files = pane.querySelector('.le-files-col')!;
   let hidden = true;
@@ -160,7 +136,7 @@ test('a reversed editor drawer and its grid start together even if ready arrives
   const wide = { width: 1208, files: 232, preview: 440 };
   const narrow = { width: 824, files: 176, preview: 280 };
   Object.assign(drawn, { paneLeft: 48, panelRight: 1832 });
-  const opening = pushEditor(pane, panel, -384, true, null, 'right');
+  const opening = pushEditor(pane, panel, -384, true, null);
   alignEditorColumns(pane, wide, narrow, opening);
   const drawer = {
     transitionProperty: '--le-chat-offset', playState: 'running', startTime: null as number | null,
@@ -169,7 +145,7 @@ test('a reversed editor drawer and its grid start together even if ready arrives
   };
   Object.defineProperty(panel, 'getAnimations', { configurable: true, value: () => [drawer] });
   Object.assign(drawn, { paneLeft: 432, panelRight: 1673.38, progress: .413 });
-  const closing = pushEditor(pane, panel, 384, false, opening, 'right');
+  const closing = pushEditor(pane, panel, 384, false, opening);
   alignEditorColumns(pane, narrow, wide, closing);
 
   // The next frame is 83.3 ms later. The CSS transition can already be over
@@ -190,10 +166,10 @@ test('a pending reversal resets the speculative frame and cannot revive after th
   const wide = { width: 1208, files: 232, preview: 440 };
   const narrow = { width: 824, files: 176, preview: 280 };
   Object.assign(drawn, { paneLeft: 48, panelRight: 1832 });
-  const opening = pushEditor(pane, panel, -384, true, null, 'right');
+  const opening = pushEditor(pane, panel, -384, true, null);
   alignEditorColumns(pane, wide, narrow, opening);
   Object.assign(drawn, { paneLeft: 432, panelRight: 1544, progress: .75 });
-  const closing = pushEditor(pane, panel, 384, false, opening, 'right');
+  const closing = pushEditor(pane, panel, 384, false, opening);
   alignEditorColumns(pane, narrow, wide, closing);
   const preview = pane.querySelector('.le-preview-col')!;
   const moves = preview.getAnimations().filter(move => move.playState === 'running');
@@ -218,6 +194,8 @@ test('a PDF stays against the right drawer on a half turn without replaying the 
   preview.innerHTML = '<div class="le-preview-panels"><div class="le-preview-pages"></div></div>';
   const pages = preview.firstElementChild!;
   const separator = pane.querySelector('.le-resizer[data-side="end"]')!;
+  const source = pane.querySelector('.le-source-column')!;
+  const handle = pane.querySelector('.le-resizer[data-side="start"]')!;
   const wide = { width: 1208, files: 232, preview: 440 };
   const narrow = { width: 824, files: 176, preview: 280 };
   const run = () => panel.dispatchEvent(Object.assign(new window.Event('transitionrun'), { propertyName: 'transform' }));
@@ -230,7 +208,7 @@ test('a PDF stays against the right drawer on a half turn without replaying the 
     .map(move => move.frame.marginLeft);
 
   Object.assign(drawn, { paneLeft: 48, panelRight: 1832 });
-  const opening = pushEditor(pane, panel, -384, true, null, 'right');
+  const opening = pushEditor(pane, panel, -384, true, null);
   alignEditorColumns(pane, wide, narrow, opening);
   run();
   assert.equal(offset(preview), 384, 'the right edge starts at the old drawer position');
@@ -240,16 +218,24 @@ test('a PDF stays against the right drawer on a half turn without replaying the 
   assert.deepEqual(fits(), [], 'the full-height PDF viewport must stay unscaled');
 
   Object.assign(drawn, { paneLeft: 432, panelRight: 1640, progress: .5 });
-  const closing = pushEditor(pane, panel, 384, false, opening, 'right');
+  const closing = pushEditor(pane, panel, 384, false, opening);
+  assert.deepEqual([offset(source), offset(handle), offset(separator)], [28, 28, -192 - 80]);
   alignEditorColumns(pane, narrow, wide, closing);
   drawer.startTime = 420;
   run();
   assert.equal(offset(preview), -192);
   assert.equal(offset(separator), -192 + 80);
+  assert.deepEqual([offset(source), offset(handle)], [-28, -28]);
   assert.deepEqual(margins(), ['80px']);
   assert.deepEqual(rightMargins(), [['le-files-col', '28px'], ['le-source-column', '84px']]);
   assert.deepEqual(fits(), [], 'the viewport keeps its height in both directions');
-  closing?.stop();
+  // Reopen halfway back. Both dividers still have half their closing adjustment.
+  Object.assign(drawn, { paneLeft: 48, panelRight: 1736, progress: .5 });
+  const reopening = pushEditor(pane, panel, -384, true, closing);
+  assert.deepEqual([offset(source), offset(handle), offset(separator)], [-14, -14, 288 + 40]);
+  alignEditorColumns(pane, wide, narrow, reopening);
+  assert.deepEqual([offset(source), offset(handle), offset(separator)], [42, 42, 288 - 120]);
+  reopening?.stop();
   assert.ok(travels.every(move => move.state === 'idle'));
 });
 
@@ -261,11 +247,11 @@ test('the full-width preview below the source never slides off the left edge', t
   const margin = () => travels.filter(move => move.state !== 'idle' && move.element === preview && move.frame.marginLeft)
     .map(move => move.frame.marginLeft);
   Object.assign(drawn, { paneLeft: 0, panelRight: 1720 });
-  const opening = pushEditor(pane, panel, -320, true, null, 'right');
+  const opening = pushEditor(pane, panel, -320, true, null);
   alignEditorColumns(pane, wide, narrow, opening);
   assert.deepEqual(margin(), ['-320px']);
   Object.assign(drawn, { paneLeft: 320, panelRight: 1560, progress: .5 });
-  const closing = pushEditor(pane, panel, 320, false, opening, 'right');
+  const closing = pushEditor(pane, panel, 320, false, opening);
   alignEditorColumns(pane, narrow, wide, closing);
   assert.deepEqual(margin(), ['160px']);
   closing?.stop();
@@ -293,7 +279,7 @@ test('showing the project before chat starts closing waits for space and carries
   const files = pane.querySelector('.le-files-col')!;
   const handle = pane.querySelector('.le-resizer[data-side="start"]')!;
   Object.assign(drawn, { paneLeft: 432, panelRight: 1448 });
-  const push = pushEditor(pane, panel, 384, false, null, 'right');
+  const push = pushEditor(pane, panel, 384, false, null);
   let hidden = true;
   files.getBoundingClientRect = () => new window.DOMRect(hidden ? -8 : 224, 0, 232, 600);
   const show = prepareFileSlide(pane);
@@ -312,65 +298,22 @@ test('showing the project before chat starts closing waits for space and carries
   push?.stop();
 });
 
-test('before the panel is loaded, the editor starts from where its edge was', t => {
-  const { pane, travels } = editor(t);
-  pushEditor(pane, null, 400, true, null);
-  assert.equal(travels.every(travel => travel.from === 'translateX(-400px)'), true);
-});
-
-test('a panel closed while it opens turns the editor around from where the panel stands', async t => {
+test('closing before the first frame cancels the slide without starting another', t => {
   const { pane, panel, travels, drawn } = editor(t);
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const opening = pushEditor(pane, panel, 400, true, null);
-  // A quarter of the way in when the reader closes it again: the editor is laid out at the stage's edge.
-  Object.assign(drawn, { paneLeft: 0, panelRight: 100 });
-  pushEditor(pane, panel, -400, false, opening);
-  const turned = travels.slice(6);
-  assert.equal(turned.length, 6);
-  assert.equal(turned.every(travel => travel.from === 'translateX(100px)'), true, 'the editor’s edge is at the panel’s, 100px from where it now belongs');
-  assert.equal(turned.every(travel => travel.duration === 50), true, 'a quarter of the way back takes a quarter of the time');
-  assert.equal(turned.every(travel => travel.state === 'running'), true, 'turning around does not wait for a frame');
-  assert.equal(travels.slice(0, 6).every(travel => travel.state === 'idle'), true);
-  await settled();
-  assert.equal(pane.dataset.agentTravel, 'out', 'the travel it replaced does not clear the new one’s mark');
-});
-
-test('a travel stopped with nothing to follow it leaves no mark on the editor', t => {
-  const { pane, panel, drawn } = editor(t);
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const push = pushEditor(pane, panel, 400, true, null);
+  drawn.panelRight = 1800;
+  const opening = pushEditor(pane, panel, -400, true, null);
   assert.equal(pane.dataset.agentTravel, 'in');
-  push?.stop();
-  assert.equal(pane.dataset.agentTravel, undefined, 'the shortcut closed the panel mid-slide');
-  assert.equal(push?.travelling(), false);
-});
-
-test('closed again before its first frame, the editor is where it belongs and nothing travels', t => {
-  const { pane, panel, travels, drawn } = editor(t);
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const opening = pushEditor(pane, panel, 400, true, null);
-  // The panel is still drawn off the stage, and the editor is laid out at the stage's edge again.
-  Object.assign(drawn, { paneLeft: 0, panelRight: 0 });
-  assert.equal(pushEditor(pane, panel, -400, false, opening), null);
-  assert.equal(travels.every(travel => travel.state === 'idle'), true);
+  // The panel is still offstage when the editor regains the full width.
+  pane.getBoundingClientRect = () => new window.DOMRect(0, 0, 1400, 600);
+  assert.equal(pushEditor(pane, panel, 400, false, opening), null);
+  assert.ok(travels.every(travel => travel.state === 'idle'));
   assert.equal(pane.dataset.agentTravel, undefined);
-});
-
-test('a rail folded away is not carried, and an edge that did not move carries nothing', t => {
-  const { pane, panel, travels, drawn } = editor(t);
-  pane.querySelector('.le-files-col')?.setAttribute('data-closed', '');
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  pushEditor(pane, panel, 400, true, null);
-  assert.equal(names(travels).includes('le-files-col'), false);
-  // On a window too narrow for a column the panel lies over the editor, whose edge stays.
-  Object.assign(drawn, { paneLeft: 0, panelRight: 0 });
-  assert.equal(pushEditor(pane, panel, 0, true, null), null);
 });
 
 test('a rail that narrows as the agent opens keeps the source in place until the first frame', t => {
   const { pane, panel, drawn, travels } = editor(t);
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const push = pushEditor(pane, panel, 400, true, null);
+  drawn.panelRight = 1800;
+  const push = pushEditor(pane, panel, -400, true, null);
   const initial = travels.length;
   alignEditorColumns(pane, { width: 916, files: 232, preview: 316 }, { width: 516, files: 172, preview: null }, push);
   const adjustments = travels.slice(initial);
@@ -379,41 +322,11 @@ test('a rail that narrows as the agent opens keeps the source in place until the
   assert.equal(source.from, 'translateX(60px)', 'the source still clears the former rail');
   assert.equal(source.state, 'paused');
   assert.equal(source.duration, travels[0].duration);
-  assert.ok(adjustments.some(move => move.element.classList.contains('le-preview-col')));
+  assert.ok(adjustments.some(move => move.element.classList.contains('le-preview-col') && move.frame.opacity === 0));
   push?.stop();
   assert.ok(adjustments.every(move => move.state === 'idle'), 'a reversal also stops the column adjustments');
-});
-
-test('reversing a partial fit keeps both columns and their dividers at the painted edges', t => {
-  const { pane, panel, drawn, offset } = editor(t);
-  Object.defineProperty(document, 'timeline', { configurable: true, value: { currentTime: 116 } });
-  t.after(() => { Reflect.deleteProperty(document, 'timeline'); });
-  const wide = { width: 1220, files: 232, preview: 440 };
-  const narrow = { width: 820, files: 172, preview: 280 };
-  const checkEdges = (grid: typeof wide, start: number, end: number) => {
-    const source = offset(pane.querySelector('.le-resizer[data-side="start"]')!);
-    const preview = offset(pane.querySelector('.le-preview-col')!);
-    assert.equal(drawn.paneLeft + grid.files + source, start);
-    assert.equal(wide.width - grid.preview + preview, end);
-    assert.equal(offset(pane.querySelector('.le-source-column')!), source);
-    assert.equal(offset(pane.querySelector('.le-resizer[data-side="end"]')!), preview);
-  };
-  Object.assign(drawn, { paneLeft: 400, panelRight: 0 });
-  const opening = pushEditor(pane, panel, 400, true, null);
-  alignEditorColumns(pane, wide, narrow, opening);
-  Object.assign(drawn, { paneLeft: 0, panelRight: 100, progress: 0.25 });
-  const closing = pushEditor(pane, panel, -400, false, opening);
-  checkEdges(narrow, 317, 820);
-  alignEditorColumns(pane, narrow, wide, closing);
-  checkEdges(wide, 317, 820);
-  const source = pane.querySelector('.le-source-column')!;
-  assert.deepEqual(source.getAnimations().slice(-3).map(move => move.startTime), [116, 116, 116],
-    'the source and both fit adjustments reverse on the same frame as the drawer');
-  Object.assign(drawn, { paneLeft: 400, panelRight: 50, progress: 0.5 });
-  const reopening = pushEditor(pane, panel, 400, true, closing);
-  checkEdges(wide, 274.5, 800);
-  alignEditorColumns(pane, wide, narrow, reopening);
-  checkEdges(narrow, 274.5, 800);
+  assert.equal(push?.travelling(), false);
+  assert.equal(pane.dataset.agentTravel, undefined);
 });
 
 for (const start of [224, 40]) {
@@ -452,21 +365,29 @@ for (const start of [224, 40]) {
 
 test('chat on the right carries only the preview and its edge over the shrunken editor', async t => {
   const { pane, panel, drawn, travels } = editor(t);
+  Object.defineProperty(document, 'timeline', { configurable: true, value: { currentTime: 116 } });
+  t.after(() => { Reflect.deleteProperty(document, 'timeline'); });
   // 1000px of editor + a 400px panel, still drawn outside the window.
   drawn.panelRight = 1800;
-  const opening = pushEditor(pane, panel, -400, true, null, 'right');
+  const opening = pushEditor(pane, panel, -400, true, null);
   assert.deepEqual(names(travels), ['le-bar-end', 'le-preview-col', 'le-resizer']);
-  assert.ok(travels.every(move => move.from === 'translateX(400px)' && move.duration === 240));
+  assert.ok(travels.every(move => move.from === 'translateX(400px)' && move.duration === 240 && move.state === 'paused'));
   assert.equal(travels.find(move => move.element.className === 'le-resizer')?.element.dataset.side, 'end');
   assert.equal(pane.dataset.agentTravel, 'in');
   // Reverse a quarter of the way through. The expanded editor now ends at x=1400.
   pane.getBoundingClientRect = () => new window.DOMRect(0, 0, 1400, 600);
   drawn.panelRight = 1700;
-  const closing = pushEditor(pane, panel, 400, false, opening, 'right');
+  const closing = pushEditor(pane, panel, 400, false, opening);
   assert.ok(travels.slice(0, 3).every(move => move.state === 'idle'));
   assert.ok(travels.slice(3).every(move => move.from === 'translateX(-100px)' && move.duration === 50 && move.state === 'running'));
   assert.equal(pane.dataset.agentTravel, 'out');
   assert.equal(travels.length, 6);
+  alignEditorColumns(pane, { width: 1000, files: 172, preview: 280 }, { width: 1400, files: 232, preview: 440 }, closing);
+  const source = pane.querySelector('.le-source-column')!;
+  assert.deepEqual(source.getAnimations().map(move => move.startTime), [116, 116]);
+  for (const move of travels.slice(3, 6)) assert.equal(move.element.getAnimations().find(a => a.playState === 'running')?.startTime, 116);
+  await settled();
+  assert.equal(pane.dataset.agentTravel, 'out', 'the cancelled slide cannot clear its replacement’s mark');
   travels.slice(3).forEach(move => move.finish());
   await settled();
   assert.equal(closing?.travelling(), false);

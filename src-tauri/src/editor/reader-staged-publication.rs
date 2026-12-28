@@ -121,6 +121,7 @@ fn publish_leased(
             let source = prepared.source.path();
             let output = match convert(
                 &account,
+                Some(&root),
                 source,
                 document,
                 &prepared.revision,
@@ -152,18 +153,19 @@ fn publish_leased(
         }
         Work::Version { source, revision } => {
             let main = reader_source::MAIN;
-            let output = match convert(&account, source.path(), main, &revision, stop, progress)? {
-                Ok(output) => output,
-                Err(failed) => {
-                    let base = {
-                        let _guard = lease.lock()?;
-                        staged.base_copy()
-                    };
-                    // As in `blame`, a base that cannot be checked leaves the change to blame.
-                    let paper = base
-                        .ok()
-                        .flatten()
-                        .and_then(|base| step_fails(base.path(), main, Step::Build, stop));
+            let output =
+                match convert(&account, None, source.path(), main, &revision, stop, progress)? {
+                    Ok(output) => output,
+                    Err(failed) => {
+                        let base = {
+                            let _guard = lease.lock()?;
+                            staged.base_copy()
+                        };
+                        // As in `blame`, a base that cannot be checked leaves the change to blame.
+                        let paper = base
+                            .ok()
+                            .flatten()
+                            .and_then(|base| step_fails(None, &base, main, Step::Build, stop));
                     if stop() {
                         return Err(PublicationError::cancelled());
                     }
@@ -273,6 +275,7 @@ fn prepare_staged(account: &Path, root: &Path, staged: &Staged) -> Publication<W
 /// build that failed. The caller holds COMPILES until the text's figures are saved.
 fn convert(
     account: &Path,
+    project_root: Option<&Path>,
     source: &Path,
     document: &str,
     revision: &str,
@@ -299,8 +302,14 @@ fn convert(
     progress("compiling");
     let compiler = source::Staging::new(account)?;
     source::copy_folder(source, compiler.path())?;
-    let build =
-        compile::build(compiler.path(), document, stop).map_err(PublicationError::compiler)?;
+    let build = match project_root {
+        Some(root) => build_for_reader(root, &compiler, None, document, stop)
+            .map(|(build, _)| build)
+            .map_err(PublicationError::compiler)?,
+        None => {
+            compile::build(compiler.path(), document, stop).map_err(PublicationError::compiler)?
+        }
+    };
     Ok(if build.success {
         Ok(Output {
             text: Err(failure),

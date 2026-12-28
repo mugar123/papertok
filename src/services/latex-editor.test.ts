@@ -208,6 +208,19 @@ test('an export response from a dialog opened before sign-out cannot report succ
 const readerSnapshot: EditorReaderAnnotationSnapshot = { paperId: 'W1', complete: true, annotations: [] };
 const readerState: EditorReaderAnnotations = { project: null, hasVerifiedSnapshot: false, annotations: [], revision: 'r1' };
 
+test('a missing highlights reply is a retryable failure, while a reply without a project is valid', async () => {
+  let answer: EditorReaderAnnotations | null = null;
+  mockDesktop(command => command.startsWith('editor_reader_annotations_') ? answer : undefined);
+  await latexEditor.setAccount('alice');
+  const scope = { uid: 'alice', paperKey: 'missing-reply' };
+  await assert.rejects(latexEditor.readerAnnotations(scope), /highlights/i);
+  await assert.rejects(latexEditor.syncReaderAnnotations(scope, readerSnapshot), /highlights/i);
+  await assert.rejects(latexEditor.flushReaderAnnotations(scope), /highlights/i);
+  answer = readerState;
+  assert.deepEqual(await latexEditor.syncReaderAnnotations(scope, readerSnapshot), readerState);
+  await latexEditor.flushReaderAnnotations(scope);
+});
+
 test('Reader snapshots are delivered in order and the agent waits for the newest one', async () => {
   const first = deferred<EditorReaderAnnotations>();
   const second = deferred<EditorReaderAnnotations>();

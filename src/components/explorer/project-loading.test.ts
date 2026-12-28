@@ -1,31 +1,18 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createElement, Profiler, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { createElement, Profiler } from 'react';
+import { Route, Routes } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { loadEntityExplorer } from '../../../tests/dom/component-modules.ts';
+import { explorerTree } from '../../../tests/dom/render-explorer.ts';
 import { createSessionCache } from '../../utils/session-cache.ts';
 
 function projectPage(app: Awaited<ReturnType<typeof loadEntityExplorer>>, visits: ReturnType<typeof createSessionCache>, onRender: () => void) {
-  const values: Record<string, unknown> = {
-    AuthContext: { user: null },
-    AnalyticsContext: { trackEvent() {}, consent: 'denied' },
-    LanguageContext: { language: 'en', locale: 'en-US' },
-    FollowingContext: { isFollowing: () => false, isFollowPending: () => false },
-    FeedContext: { likedPaperIds: new Set(), savedPaperIds: new Set(), readPaperIds: new Set(), interactionIdFor: (paper: { id: string }) => paper.id },
-    SimilarFeedContext: { openSimilar() {} },
-  };
-  let tree: ReactNode = createElement(app.CustomFeedsContext.Provider, { value: { feeds: [], status: 'ready' } },
-    createElement(BrowserRouter, null,
-      createElement(Profiler, { id: 'project', onRender },
-        createElement(Routes, null, createElement(Route, {
-          path: '/public/entity/:type/:id', element: createElement(app.Explorer, { visits, publicMode: true }),
-        })))));
-  for (const name of Object.keys(app.contexts) as Array<keyof typeof app.contexts>) {
-    if (name in values) tree = createElement(app.contexts[name].Provider, { value: values[name] }, tree);
-  }
-  return tree;
+  const route = createElement(Route, {
+    path: '/public/entity/:type/:id', element: createElement(app.Explorer, { visits, publicMode: true }),
+  });
+  return explorerTree(app, createElement(Profiler, { id: 'project', onRender }, createElement(Routes, null, route)));
 }
 
 test('a seeded project starts in its live layout, loads papers independently, and clears reservations after an unavailable lookup', async t => {

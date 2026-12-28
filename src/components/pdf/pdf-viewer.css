@@ -54,18 +54,14 @@ html:has(.pdf-overlay[data-shell][data-open]) {
   animation: none;
 }
 
-/* `data-open` / `data-closed` are the primitive's: it holds the popup in the
-   document until the closing animation has finished, and only then tells
-   app.tsx to unmount the viewer. The paper arrives and leaves as a detail
-   page does, on the same keyframes and clocks as `enter` and `leave` in
-   page-transition.css (220ms in, 180ms out). */
-.pdf-overlay[data-open] {
+/* The web reader follows a web detail page. The desktop shell uses the shared page layer. */
+:root:not([data-platform]) .pdf-overlay[data-open] {
   animation:
     pageEnterTravel var(--page-enter-ms) var(--ease-out-cubic) both,
     pageCover calc(var(--page-enter-ms) * 0.36) linear both;
 }
 
-.pdf-overlay[data-closed] {
+:root:not([data-platform]) .pdf-overlay[data-closed] {
   animation:
     pageLeaveTravel var(--page-leave-ms) var(--ease-out-cubic) both,
     pageFadeOut calc(var(--page-leave-ms) * 0.45) linear both;
@@ -289,11 +285,11 @@ html:has(.pdf-overlay[data-shell][data-open]) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pdf-overlay[data-open] {
+  :root:not([data-platform]) .pdf-overlay[data-open] {
     animation: pageCover 120ms linear both;
   }
 
-  .pdf-overlay[data-closed] {
+  :root:not([data-platform]) .pdf-overlay[data-closed] {
     animation: pageFadeOut 120ms linear both;
   }
 

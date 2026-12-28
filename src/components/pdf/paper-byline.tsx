@@ -4,7 +4,7 @@ import type { AuthorPortrait } from '../../models/author-portrait.ts';
 import type { WikiInfo } from '../../services/wiki-service.ts';
 import type { ReactNode } from 'react';
 import { isDesktop } from '../../services/desktop.ts';
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion, useIsPresent, usePresenceData, useReducedMotion } from 'framer-motion';
 import { useAuthorPortrait } from '../../hooks/use-author-portrait.ts';
 import { DESKTOP_READER_AUTHORS_SHOWN } from '../../hooks/use-byline-images.ts';
@@ -16,7 +16,6 @@ import { getEntityById, peekEntity } from '../../services/open-alex-service.ts';
 import { loadEntityWikiInfo } from '../../services/wiki-service.ts';
 import { authorExplorerPath, openAlexAuthorId } from '../../utils/explorer-paths.ts';
 import { explorerFollowEntity } from '../explorer/explorer-follow-entity.ts';
-import { ReaderActiveContext } from '../../context/reader-close-context.ts';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { useAuth } from '../../context/auth-context.tsx';
 import { useFollowing } from '../../context/following-context.tsx';
@@ -47,15 +46,13 @@ import './paper-byline.css';
 type Profile = OpenAlexAuthor | null | undefined;
 
 function AuthorPhoto({ name, src, inline = false }: { name: string; src?: string | null; inline?: boolean }) {
-  const [, refreshImage] = useState(0);
   const status = src ? portraitImageStatus(src) : undefined;
   const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join('').toUpperCase();
   return (
-    <span className={`ft-author-photo${inline ? ' ft-author-photo--inline' : ''}`} aria-hidden="true">
-      {inline && isDesktop() ? <User size={14} /> : <span>{initials}</span>}
+    <span className={`ft-author-photo profile-photo-slot${inline ? ' ft-author-photo--inline' : ''}`} aria-hidden="true">
+      {inline && isDesktop() ? <User size={14} /> : <span className="profile-initials">{initials}</span>}
       <ProfilePhoto src={status === 'failed' ? null : src} data-loaded={status === 'ready' || undefined}
-        onLoad={() => { if (src) recordPortraitImage(src, 'ready'); refreshImage(value => value + 1); }}
-        onError={() => { if (src) recordPortraitImage(src, 'failed'); refreshImage(value => value + 1); }} />
+        onError={() => { if (src) recordPortraitImage(src, 'failed'); }} />
     </span>
   );
 }
@@ -129,17 +126,7 @@ function AuthorCard({ id, author, path, profile, wiki, portrait, menuFor }: {
   );
 }
 
-function AuthorName({ author, paper }: { author: PaperAuthor; paper: Partial<Paper> }) {
-  // The card lives in a portal. A reader kept under a profile still owns the
-  // link, but must drop its card and ignore any pending hover.
-  const readerActive = useContext(ReaderActiveContext);
-  const { preview, trigger: link, menuFor } = useReaderProfileMenu({ author });
-  useLayoutEffect(() => {
-    if (!readerActive) {
-      preview.current?.close();
-      preview.current?.unmount();
-    }
-  }, [readerActive, preview]);
+const AuthorName = memo(function AuthorName({ author, paper }: { author: PaperAuthor; paper: Partial<Paper> }) {
   const id = openAlexAuthorId(author);
   const path = authorExplorerPath(author, paper);
   const [profile, setProfile] = useState<Profile>(() => id ? peekEntity('author', id) ?? undefined : null);
@@ -200,6 +187,7 @@ function AuthorName({ author, paper }: { author: PaperAuthor; paper: Partial<Pap
       }
     }).catch(() => { requested.current = false; if (mounted.current) { setProfile(null); setActive(true); } });
   }, [id, author.orcid, author.name]);
+  const { preview, trigger: link, menuFor } = useReaderProfileMenu({ author }, load);
   useEffect(() => {
     mounted.current = true;
     const observer = new IntersectionObserver(entries => {
@@ -215,10 +203,7 @@ function AuthorName({ author, paper }: { author: PaperAuthor; paper: Partial<Pap
   const menu = menuFor(author.name);
   if (!id && !author.orcid) return <ReaderLink className="ft-institution ft-author" href={path} {...menu}>{content}</ReaderLink>;
   return (
-    <PreviewCard actionsRef={preview} onOpenChange={(open, details) => {
-      if (open && (!readerActive || previewsHeld(link.current))) details.cancel();
-      else if (open) load();
-    }}>
+    <PreviewCard {...preview}>
       <PreviewCardTrigger ref={link} className="ft-institution ft-author" render={<ReaderLink href={path} />} delay={400} {...menu}>
         {content}
       </PreviewCardTrigger>
@@ -227,7 +212,7 @@ function AuthorName({ author, paper }: { author: PaperAuthor; paper: Partial<Pap
       </PreviewCardContent>
     </PreviewCard>
   );
-}
+});
 
 function BylineRemainder({ children, className }: { children: ReactNode; className: string }) {
   const present = useIsPresent();
@@ -286,7 +271,7 @@ function BylineGroup({ items, limit, label, className, language, group, initiall
   );
   return (
     <div className="ft-byline-group" role="group" aria-label={label} data-reader-byline={group}
-      onFocus={() => onFocusChange?.(true)}
+      onFocus={event => { if (!event.currentTarget.contains(event.relatedTarget)) onFocusChange?.(true); }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onFocusChange?.(false); }}>
       {desktop
         // Beside the first names, the button stays under the pointer while the rest unfolds below.

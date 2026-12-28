@@ -26,7 +26,7 @@ const settingsTabMemory: { index?: number; direction?: number | null } = {};
  * leaving and mis-reporting `data-nav-direction` for the rest of the run. One
  * caller, one answer, handed down.
  */
-const PageTransitionCustomContext = createContext<ReturnType<typeof usePageTransitionCustom>>({ direction: 0, lateral: false, historyDirection: 0, exploration: false });
+const PageTransitionCustomContext = createContext<ReturnType<typeof usePageTransitionCustom>>({ direction: 0, lateral: false, historyDirection: 0, exploration: false, overReader: false });
 
 export const PageTransitionCustomProvider = PageTransitionCustomContext.Provider;
 
@@ -77,7 +77,8 @@ export function usePageTransitionCustom() {
   const location = useLocation();
   // Both pages use the motion of the page on top. On Back that is the
   // previous entry, even when the page being revealed is the feed.
-  const detail = isDesktop() && (/^\/(explorer|public\/entity|paper)\//.test(location.pathname) || isReaderPageRoute(location) || location.state?.fromAgent === true);
+  const overReader = isReaderPageRoute(location);
+  const detail = isDesktop() && (/^\/(explorer|public\/entity|paper)\//.test(location.pathname) || overReader || location.state?.fromAgent === true);
   const [entry, setEntry] = useState({ key: location.key, detail, previousDetail: false });
   if (entry.key !== location.key) setEntry({ key: location.key, detail, previousDetail: entry.detail });
   const exploration = historyDirection === -1 ? entry.previousDetail : detail;
@@ -92,6 +93,6 @@ export function usePageTransitionCustom() {
   const lateral = exploration ? null : feedStep ?? settingsStep;
   // An explicit still navigation suppresses motion without losing the
   // history direction used for scroll restoration.
-  if (location.state?.pageMotion === 'still') return { direction: 0, lateral: false, still: true, historyDirection };
-  return { direction: lateral ?? historyDirection, lateral: lateral !== null, historyDirection, exploration };
+  if (location.state?.pageMotion === 'still') return { direction: 0, lateral: false, still: true, historyDirection, overReader };
+  return { direction: lateral ?? historyDirection, lateral: lateral !== null, historyDirection, exploration, overReader };
 }

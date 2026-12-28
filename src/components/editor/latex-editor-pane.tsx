@@ -27,7 +27,7 @@ import { SourceLines, SourceLoading, SourcePlaceholders } from './source-loading
 import { EditorBar } from './editor-bar.tsx';
 import { PaneResizer } from './pane-resizer.tsx';
 import { columnLayout, FILES_DEFAULT, FILES_MIN, PREVIEW_DEFAULT, PREVIEW_MIN, SEPARATOR } from './column-layout.ts';
-import { buildBlockedByHighlights, buildHighlightsNotice, placementDialogCopy, placementSummary, unplacedAnnotations, type UnplacedAnnotation } from './reader-placement.ts';
+import { buildBlockedByHighlights, buildHighlightsNotice, placementDialogCopy, placementRetryRuns, placementSummary, unplacedAnnotations, type UnplacedAnnotation } from './reader-placement.ts';
 import { PlacementBanner, PlacementDialog, PlacementIndicator, type PlacementIndicatorHandle } from './reader-placement-ui.tsx';
 import { AgentChatButton, type AgentToggle } from './agent-chat-button.tsx';
 import { alignEditorColumns, prepareFileSlide, pushEditor, type EditorPush } from './agent-push.ts';
@@ -742,7 +742,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
   // read again (their state checking, or the same as when it was pressed), and ends when they
   // settle or fail again, so its button stays where focus is (`trying` in the indicator).
   const [tryFrom, setTryFrom] = useState<{ sync: typeof placement } | null>(null);
-  const trying = tryFrom !== null && placementState?.state !== 'failed' && (placementState?.state === 'checking' || placement === tryFrom.sync);
+  const trying = tryFrom !== null && placementRetryRuns(placementState, placement, tryFrom.sync);
   if (tryFrom && !trying) setTryFrom(null);
   // Highlights the account did not give (it could not be reached, or its watcher ended) are asked
   // of the account again; a refused read or send is asked of the Mac app again.
@@ -1155,7 +1155,7 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
     if (right > 0) setBodyWidth(right);
     if (before === null || before === right) return;
     if (travelsWithAgent()) {
-      agentPush.current = pushEditor(element, agentPanel(), right - before, agentOpen, agentPush.current, 'right');
+      agentPush.current = pushEditor(element, agentPanel(), right - before, agentOpen, agentPush.current);
     } else {
       agentPush.current?.stop();
       agentPush.current = null;

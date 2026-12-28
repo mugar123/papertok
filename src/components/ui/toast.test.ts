@@ -274,6 +274,7 @@ test('an error of an action taken in the open overlay appears at once', () => {
   const error = toastError('List created, but still private');
   assert.ok(onScreen(error), 'the error is on screen over its own dialog');
   closeSaveDialog();
+  assert.deepEqual(toast.getToasts().map(item => item.id), [error], 'closing the dialog leaves one copy of the error');
   toast.dismiss();
 });
 
@@ -305,7 +306,7 @@ test('an error of an action whose overlay has closed since appears at once', () 
   const startedAt = actionStart();
   closePalette();
   const error = toastError('Could not follow Nature. Try again.', { startedAt });
-  assert.ok(onScreen(error), 'the error is on screen');
+  assert.deepEqual(toast.getToasts().map(item => item.id), [error], 'the error appears once');
   toast.dismiss();
 });
 
@@ -401,19 +402,14 @@ test('auth naming the same reader again keeps the toasts shown for them', () => 
 // names the same reader again while their Follow is still under way.
 test('auth naming the same reader again keeps their errors', () => {
   switchAccount();
+  openOverlay()();
   const onScreenBefore = toastError('The list could not be deleted');
+  assert.ok(onScreen(onScreenBefore), 'the error appears as soon as it is raised');
   const startedAt = actionStart();
   forgetAccountToasts(`reader-${readers}`);
   const error = toastError('Could not follow Nature. Try again.', { startedAt });
   assert.ok(onScreen(onScreenBefore), 'the error already on screen stays');
   assert.ok(onScreen(error), 'the refusal of their own press is shown');
-  toast.dismiss();
-});
-
-test('an error raised with no overlay open appears at once', () => {
-  openOverlay()();
-  const error = toastError('The list could not be deleted');
-  assert.ok(onScreen(error), 'the error toast is on screen');
   toast.dismiss();
 });
 

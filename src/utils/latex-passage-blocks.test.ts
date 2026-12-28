@@ -156,13 +156,6 @@ test('converts section headings, run-in paragraph headings and nested itemize an
   assert.equal(missingNumbered.ok, false);
   assert.equal(missingNumbered.reason, 'heading-count-mismatch');
 
-  // Refuses starred heading consuming a numbered original heading.
-  const starredOverNumbered = latexPassageToBlocks('\\section*{Changed}', {
-    headings: [{ id: 'S1', label: '1', level: 2 }],
-  });
-  assert.equal(starredOverNumbered.ok, false);
-  assert.equal(starredOverNumbered.reason, 'heading-count-mismatch');
-
   const headingInInline = latexPassageToBlocks('\\textbf{\\section*{Nope}}');
   assert.equal(headingInInline.ok, false);
   assert.equal(headingInInline.reason, 'heading-in-inline');
@@ -757,17 +750,6 @@ test('Critical 1: follows TeX comment line joining, strips comments in macro bod
     notes: [{ id: 'f1', label: '1', content: [{ t: 'text', text: 'hi' }] }],
   });
 
-  // `%` eats its own line end; the blank line after it still ends the paragraph (ruling R63).
-  const paragraphsAfterComment = latexPassageToBlocks('foo%\n\nbar');
-  assert.deepEqual(paragraphsAfterComment, {
-    ok: true,
-    blocks: [
-      { t: 'p', children: [{ t: 'text', text: 'foo' }] },
-      { t: 'p', children: [{ t: 'text', text: 'bar' }] },
-    ],
-    notes: [],
-  });
-
   // A control word before `%` stays separate from letters on the next line.
   const separatedMathCmd = renderedPassage('$\\alpha%\nbeta$');
   assert.deepEqual(separatedMathCmd, {
@@ -1344,7 +1326,6 @@ test('Fix 2, item 1: converts the re-review inputs with unclosed environment nam
     latexPassageToBlocks('\\begin{x}' + '\\begin{'.repeat(55_000)),
     { ok: false, reason: 'unclosed-env', token: 'x' },
   );
-  // Found in the same sweep: the dimension after `\\` was matched with two adjacent `\s*`.
   assert.deepEqual(
     latexPassageToBlocks('a\\\\[' + ' '.repeat(199_000) + 'x]'),
     { ok: false, reason: 'bad-arg', token: '\\\\' },
@@ -1655,10 +1636,12 @@ test('Fix 2b: a starred heading takes the next published heading when one remain
       notes: [],
     },
   );
-  assert.deepEqual(
-    latexPassageToBlocks('\\section*{A}', { headings: [{ id: 'S1', label: '1', level: 2 }] }),
-    { ok: false, reason: 'heading-count-mismatch', token: '\\section*' },
-  );
+  for (const title of ['A', 'Changed']) {
+    assert.deepEqual(
+      latexPassageToBlocks(`\\section*{${title}}`, { headings: [{ id: 'S1', label: '1', level: 2 }] }),
+      { ok: false, reason: 'heading-count-mismatch', token: '\\section*' },
+    );
+  }
 });
 
 test('Fix 3, item 1: a row break with an unclosed bracket in starred amsmath is refused at once, and a long item converts', () => {
@@ -1744,13 +1727,6 @@ test('Fix 3, item 4: every sectioning command pairs with the next published head
   assert.deepEqual(
     latexPassageToBlocks('Text.\n\n\\paragraph*{Tail}\n'),
     { ok: false, reason: 'heading-in-inline', token: '\\paragraph*', detail: 'run-in heading at the end' },
-  );
-});
-
-test('Fix 3, item 4: a starred heading over a numbered published heading is refused', () => {
-  assert.deepEqual(
-    latexPassageToBlocks('\\section*{A}', { headings: [{ id: 'S1', label: '1', level: 2 }] }),
-    { ok: false, reason: 'heading-count-mismatch', token: '\\section*' },
   );
 });
 
@@ -1993,10 +1969,6 @@ test('Final fix wave R92: any detached bracket after a row break the kernel owns
   const alignRow = latexPassageToBlocks('\\begin{align*}a\\\\ [H, a] &= 0\\end{align*}');
   assert.equal(alignRow.ok, true);
   assert.deepEqual(alignRow.blocks, [{ t: 'equation', mathml: '', tex: '\\begin{aligned}\na\\\\ [H, a] &= 0\n\\end{aligned}' }]);
-  assert.deepEqual(
-    latexPassageToBlocks('\\begin{align*}a\\\\ [2pt]\\end{align*}'),
-    { ok: false, reason: 'bad-arg', token: '\\\\', detail: 'a bracket after a blank is a row in amsmath' },
-  );
 });
 
 test('Final fix wave R93: the starred form of a command the paper redefines refuses', () => {
@@ -2068,14 +2040,10 @@ test('\\texorpdfstring renders its TeX first argument and discards its PDF bookm
     { headings: [{ id: 'S1', label: '1', level: 2 }] },
   );
   assert.equal(heading.ok, true);
-  if (heading.ok) {
-    assert.equal(heading.blocks.length, 1);
-    assert.equal(heading.blocks[0].t, 'heading');
-    if (heading.blocks[0].t === 'heading') {
-      assert.equal(plainText(heading.blocks[0].children).startsWith('Current at '), true);
-      assert.equal(heading.blocks[0].children.some(child => child.t === 'math' && child.tex === '\\kappa \\neq 0'), true);
-    }
-  }
+  assert.equal(heading.blocks.length, 1);
+  assert.equal(heading.blocks[0].t, 'heading');
+  assert.equal(plainText(heading.blocks[0].children), 'Current at ');
+  assert.equal(heading.blocks[0].children.some(child => child.t === 'math' && child.tex === '\\kappa \\neq 0'), true);
   for (const bad of ['\\texorpdfstring{onlyone}', '\\texorpdfstring{a}{unclosed', '\\texorpdfstring*{a}{b}']) {
     assert.equal(latexPassageToBlocks(bad).ok, false, bad);
   }

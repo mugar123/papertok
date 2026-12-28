@@ -99,8 +99,8 @@
 }
 
 /* A local Mac card and a routed paper share the same motion. A card
-   restored inside an arriving route moves with that route. The citation
-   graph and its papers are layers of the page too (`data-page-layer`). */
+   restored inside an arriving route moves with that route. The reader, citation
+   graph and its papers share the same page layer (`data-page-layer`). */
 :root[data-platform] .paper-overlay[data-open]:not(.paper-overlay--arriving),
 .paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving),
 [data-slot='dialog-content'][data-page-layer='enter'],
@@ -172,12 +172,12 @@
    another page. The background stays in place. Back slides the opaque page
    clear of the window in one animation: its end wakes the reader under it
    (pdf-viewer.tsx), so a shorter fade beside it would wake it mid-slide. */
-body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), .pdf-overlay[data-shell][data-open]:not([data-arrival='reveal'], [data-uncovering], [data-parked]), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
+body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
 .page-transition[data-exploration][data-page-motion="hold"] {
   animation: pageDim var(--page-enter-ms) linear both;
 }
 
-body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-closed]:not([data-exit='hold'], [data-parked], [data-uncovering]), [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
+body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
 .page-transition[data-exploration][data-page-motion="reveal"] {
   animation: pageUncover var(--page-enter-ms) var(--ease-out-cubic) both;
 }
@@ -232,9 +232,11 @@ body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-
   &[data-page-motion="rest"] { isolation: isolate; }
 }
 
-/* As Back uncovers the reader, its toolbar shows through the space above the card. */
-:root[data-shell='sidebar'] .page-transition[data-over-reader][data-page-motion='leave'] {
-  clip-path: inset(var(--nav-total) 0 0 -1px);
+/* The window title stays put. The page covers the reader's tabs below it
+   and uncovers them with the paper on Back, including in a scrolled window. */
+:root[data-shell='sidebar'] .page-transition[data-over-reader]:is([data-page-motion='enter'], [data-page-motion='leave']) {
+  z-index: 12114;
+  clip-path: inset(calc(var(--title-height) + 4px + var(--page-scroll-y, 0px)) 0 0 -1px);
 }
 
 .page-transition[data-exploration][data-page-motion="leave"]::before {
@@ -247,8 +249,8 @@ body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-
   background: var(--border-default);
 }
 
+/* An interrupted entrance can leave its current transform and opacity on the layer. */
 @keyframes pageLeaveOverReader {
-  from { transform: none; }
   to { transform: translateX(calc(100% + 1px)); }
 }
 
@@ -310,7 +312,6 @@ body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-
 }
 
 @keyframes pageFadeOut {
-  from { opacity: 1; }
   to { opacity: 0; }
 }
 
@@ -362,7 +363,7 @@ body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-
     animation: pageFadeOut var(--page-reduced-ms) linear both;
   }
 
-  body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), .pdf-overlay[data-shell][data-open]:not([data-arrival='reveal'], [data-uncovering], [data-parked]), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
+  body:has(.paper-overlay[data-shell][data-open]:not(.paper-overlay--arriving), [data-page-layer='enter']) #main-content > .page-transition[data-page-motion="rest"],
   .page-transition[data-page-motion="hold"],
   .page-transition[data-exploration][data-page-motion="hold"],
   .page-transition[data-page-motion="hold-lateral"] {
@@ -374,7 +375,7 @@ body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-
     animation: pageYield var(--page-reduced-ms) linear both;
   }
 
-  body:has(.paper-overlay[data-shell][data-closed], .pdf-overlay[data-shell][data-closed]:not([data-exit='hold'], [data-parked], [data-uncovering]), [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
+  body:has(.paper-overlay[data-shell][data-closed], [data-page-layer='leave']) #main-content > .page-transition[data-page-motion="rest"],
   .page-transition[data-page-motion="reveal"],
   .page-transition[data-exploration][data-page-motion="reveal"] {
     animation: pageUncover var(--page-reduced-ms) linear both;

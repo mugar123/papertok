@@ -20,10 +20,10 @@
   /* The reader's fixed controls sit over the title bar. Reserve their hit
      areas even when the Paper label or the search text collapses. */
   --reader-controls-left: calc(var(--shell-controls) + 99px);
-  &:has(.pdf-topbar:not([hidden]) > .pdf-window-chat) .dt-bar { --dt-trailing: var(--reader-chat-slot, 38px); }
+  &:has(.pdf-topbar:not([hidden], [data-exit]) > .pdf-window-chat) .dt-bar { --dt-trailing: var(--reader-chat-slot, 38px); }
   @media (width > 660px) {
-    &:has(.pdf-topbar:not([hidden])) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 92px); }
-    &:has(.pdf-topbar:not([hidden]) > .reader-return-controls) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 128px); }
+    &:has(.pdf-topbar:not([hidden], [data-exit])) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 92px); }
+    &:has(.pdf-topbar:not([hidden], [data-exit]) > .reader-return-controls) .dt-bar { --dt-leading: calc(var(--reader-controls-left) + 128px); }
   }
   .navbar-reader-slot .pdf-topbar:not([hidden]) {
     display: flex;
@@ -77,22 +77,26 @@
   .pdf-window-chat[aria-pressed='true'] { color: var(--text-primary); background: var(--selected); }
   .pdf-window-chat:hover, .pdf-topbar > [aria-label='Close paper']:hover { background: var(--bg-glass-hover); }
   .pdf-topbar .pdf-view-tools { margin-left: auto; gap: 10px; }
+  /* The destination owns the title bar while it slides over the reading controls. */
+  .navbar-reader-slot .pdf-topbar[data-exit='hold'] > :is([aria-label='Close paper'],.reader-return-controls,.pdf-window-chat) {
+    display: none;
+  }
   /* A 375 pt window at 200% zoom can be just 188 CSS pixels across. */
   @media (max-width: 260px) {
-    &:has(.pdf-topbar:not([hidden])) {
+    &:has(.pdf-topbar:not([hidden], [data-exit])) {
       --reader-chat-slot: 26px;
       .pdf-window-chat { min-width: 24px; width: 24px; right: calc(2px + var(--caption-right)); }
       .reader-return-controls {
         gap: 2px;
         .desktop-citation-control { width: 24px; min-width: 24px; }
       }
-      &:has(.pdf-topbar:not([hidden]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 50px); }
+      &:has(.pdf-topbar:not([hidden], [data-exit]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 50px); }
     }
   }
   @media (max-width: 660px) {
     .pdf-topbar > :is([aria-label='Close paper'],.reader-return-controls) { left: var(--shell-controls); }
-    &:has(.pdf-topbar:not([hidden])) .dt-left { padding-left: calc(var(--shell-controls) + 38px); }
-    &:has(.pdf-topbar:not([hidden]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 78px); }
+    &:has(.pdf-topbar:not([hidden], [data-exit])) .dt-left { padding-left: calc(var(--shell-controls) + 38px); }
+    &:has(.pdf-topbar:not([hidden], [data-exit]) .reader-return-controls) .dt-left { padding-left: calc(var(--shell-controls) + 78px); }
   }
   @media (max-width: 849px) {
     .navbar-reader-slot .pdf-view-tools { left: 8px; }
@@ -328,6 +332,7 @@
     color: var(--tint-blue-fg);
     background: var(--selected);
   }
+  :is(.ft-institution-logo, .ft-institution-photo).profile-photo-slot > img,
   .ft-institution-photo .profile-mark > img { object-fit: contain; }
   .ft-byline-more[data-slot='button'] {
     font: var(--caption);

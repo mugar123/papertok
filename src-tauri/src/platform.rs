@@ -336,9 +336,29 @@ fn exchange_in_steps(one: &Path, other: &Path) -> io::Result<()> {
     let mut aside = std::ffi::OsString::from(".exchange-");
     aside.push(name);
     let aside = other.with_file_name(aside);
-    // Recover from an interrupted prior exchange that left `other` at `.exchange-<name>`.
-    if aside.exists() && !other.exists() {
-        fs::rename(&aside, other)?;
+    if fs::symlink_metadata(&aside).is_ok_and(|entry| entry.is_dir()) {
+        match fs::symlink_metadata(other) {
+            // The previous exchange stopped before installing its candidate.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                rename_exclusive(&aside, other)?;
+            }
+            // Both folders remain. The old one may hold the only copy of an edit,
+            // so keep it beside the live version and free the recovery name.
+            Ok(entry) if entry.is_dir() => {
+                for number in 1.. {
+                    let previous = aside.with_added_extension(number.to_string());
+                    if let Err(error) = fs::symlink_metadata(&previous) {
+                        if error.kind() != io::ErrorKind::NotFound {
+                            return Err(error);
+                        }
+                        rename_exclusive(&aside, &previous)?;
+                        break;
+                    }
+                }
+            }
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) => return Err(error),
+        }
     }
     rename_exclusive(other, &aside)?;
     if let Err(error) = rename_exclusive(one, other) {
@@ -547,6 +567,41 @@ mod tests {
             assert_eq!(text(&other), "candidate");
             assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn another_exchange_keeps_both_versions_after_an_interruption() {
+        let scratch = Scratch::new();
+        let at = |name: &str| scratch.path().join(name);
+        let (candidate, live, aside) = (
+            at("candidate"),
+            at("paper.source"),
+            at(".exchange-paper.source"),
+        );
+        let put = |folder: &Path, text: &str| {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("main.tex"), text).unwrap();
+        };
+        let read = |folder: &Path| fs::read_to_string(folder.join("main.tex")).unwrap();
+        put(&aside, "original");
+        put(&candidate, "first");
+        // The app stopped before installing the new version.
+        exchange_in_steps(&candidate, &live).unwrap();
+        assert_eq!(read(&candidate), "original");
+        assert_eq!(read(&live), "first");
+
+        // Two later exchanges each stopped just after installing the new version.
+        for (installed, next) in [("second", "third"), ("fourth", "fifth")] {
+            fs::rename(&live, &aside).unwrap();
+            put(&live, installed);
+            fs::write(candidate.join("main.tex"), next).unwrap();
+            exchange_in_steps(&candidate, &live).unwrap();
+            assert_eq!(read(&candidate), installed);
+            assert_eq!(read(&live), next);
+            assert!(!aside.exists());
+        }
+        assert_eq!(read(&at(".exchange-paper.source.1")), "first");
+        assert_eq!(read(&at(".exchange-paper.source.2")), "third");
     }
 
     #[test]

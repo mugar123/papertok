@@ -348,13 +348,13 @@ optional Worker portrait service adds explicitly licensed images from verified
 profiles and photos published by an authenticated ORCID owner. External discovery
 requires an approved ORCID access mode and an audited host list; uploads require
 the dedicated portrait bucket. See the Worker README for activation and limits.
-Portraits also wait for source selection and decoding before appearing. On the
-web, the paper text can appear before the images. On Mac, the viewer waits for
-the photos and logos known when the byline is prepared, for up to four seconds
-once the text and author identities are available. An institution verified later
-can gain its logo while you read.
-Missing, ambiguous or uncleared portraits keep initials. Photo credits and licenses
-are available in the author preview and profile.
+Portraits appear once the reader has selected and decoded the image. On Mac,
+the first three author photos and two institution logos load alongside the
+paper. They can delay the text only during the first 300ms of opening. On the
+web, the text never waits for images. Late images replace their placeholders
+as you read. If a portrait is missing, ambiguous or lacks permission, the
+reader keeps the person icon or initials. The author preview and profile
+show photo credits and licenses.
 Returning to a paper restores each group's expansion and the link that opened
 the next page.
 

@@ -128,10 +128,10 @@ test('the words of a link are its name', () => {
   assert.equal(block.t === 'p' && inlineText(block.children), 'An Image is Worth 16x16 Words');
 });
 
-test('deep nesting and a long run of unclosed marks end without hanging', () => {
-  const nested = `${'- '.repeat(1)}${'  '.repeat(0)}x`;
-  assert.equal(parseAgentMarkdown(nested).length, 1);
-  const hostile = `${'['.repeat(20_000)}${'*'.repeat(20_000)}${'`'.repeat(999)}`;
+test('a long run of unmatched brackets stays literal and unclosed marks finish promptly', () => {
+  const brackets = '['.repeat(20_000);
+  assert.deepEqual(parseAgentMarkdown(brackets), [p(text(brackets))]);
+  const hostile = `${brackets}${'*'.repeat(20_000)}${'`'.repeat(999)}`;
   const started = Date.now();
   parseAgentMarkdown(hostile);
   assert.ok(Date.now() - started < 2000);

@@ -7,8 +7,10 @@ import { getOpenAlexEnrichmentId } from '../utils/feed-enrichment.ts';
 import { authorIdentity, mergeAuthorIdentities } from '../utils/paper-author-identities.ts';
 import { mergeWorkInstitutions } from '../utils/paper-institutions.ts';
 import { aboutFollowTargets } from '../components/feed/about-follow-targets.ts';
-import { INSTITUTION_IMAGE_LIMIT, warmInstitutionImages } from '../services/institution-image-service.ts';
+import { isDesktop } from '../services/desktop.ts';
+import { INSTITUTION_IMAGE_LIMIT, READER_INSTITUTIONS_SHOWN, warmInstitutionImages } from '../services/institution-image-service.ts';
 import { AUTHOR_PORTRAIT_LIMIT, authorPortraitKey, warmAuthorPortraits } from '../services/author-portrait-service.ts';
+import { visibleBylineAuthors } from './use-byline-images.ts';
 
 // A retry on reopening runs without holding the document for a second time.
 const ended = new Set<string>();
@@ -83,15 +85,17 @@ export function useReaderInstitutions<T extends Partial<Paper>>(paper: T, enable
       : { ...paper, ...(institutions && { institutions }), ...(authors && { authors }) };
   }, [paper, enrichment, hasEvidence, hasInstitutionIdentities, authorData]);
 
-  const imageKey = aboutFollowTargets(readerPaper).slice(0, INSTITUTION_IMAGE_LIMIT).map(({ id }) => id).join('|');
-  const warmImages = useEffectEvent(() => { void warmInstitutionImages(readerPaper); });
-  // Start with the known affiliations while the document loads. The paper viewer waits for them (use-byline-images.ts).
+  // Hidden institutions would queue ahead of visible authors in the shared OpenAlex client.
+  const limit = isDesktop() ? READER_INSTITUTIONS_SHOWN : INSTITUTION_IMAGE_LIMIT;
+  const imageKey = aboutFollowTargets(readerPaper).slice(0, limit).map(({ id }) => id).join('|');
+  const warmImages = useEffectEvent(() => { void warmInstitutionImages(readerPaper, { limit }); });
   useEffect(() => {
     if (enabled && imageKey) warmImages();
   }, [enabled, imageKey]);
 
-  const portraitKey = readerPaper.authors?.slice(0, AUTHOR_PORTRAIT_LIMIT).map(author => authorPortraitKey(authorIdentity(author))).filter(Boolean).join('|');
-  const warmPortraits = useEffectEvent(() => { void warmAuthorPortraits(readerPaper); });
+  const visible = visibleBylineAuthors(readerPaper);
+  const portraitKey = visible.authors?.slice(0, AUTHOR_PORTRAIT_LIMIT).map(author => authorPortraitKey(authorIdentity(author))).filter(Boolean).join('|');
+  const warmPortraits = useEffectEvent(() => { void warmAuthorPortraits(visible); });
   useEffect(() => {
     if (enabled && portraitKey) warmPortraits();
   }, [enabled, portraitKey]);

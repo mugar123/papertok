@@ -664,11 +664,21 @@ command takes the request ID and the staged version, and:
    a PDF and no text.
 
 Source, history, Reader selection, the Undo checkpoint and the receipt are published
-together by preparing a candidate copy of the project and exchanging the two folders
-atomically. A failure or a concurrent change leaves the live project as it was. With
+together by preparing a candidate copy of the project and exchanging the two folders.
+A failure or a concurrent change leaves the live project as it was. With
 the `project` base, the paper's project receives the staged files. With the `version`
 and `generated` bases, the new build has `source: "reader"` and the staged tree
 becomes its `.source` project.
+
+[Folder exchange](src-tauri/src/platform.rs) takes one step on macOS and on Linux
+file systems that support `RENAME_EXCHANGE`. On Windows and other Linux file
+systems, PaperTok sets the live folder aside as `.exchange-<name>`, installs
+the candidate and moves the old folder to the staging path. If a stop leaves
+both folders, the next exchange keeps the old one under the first free numbered
+name (`.exchange-<name>.1`, `.exchange-<name>.2`, and so on). These folders
+survive staging cleanup because they can hold the only copy of an edit.
+If the stop leaves only the old folder, the exchange routine can put it back.
+Opening a paper does not run that routine and may download a fresh source first.
 
 A private receipt binds the last chat/reply request ID to the saved build;
 retrying the same still-current publication selects that build without applying
@@ -688,6 +698,9 @@ first error line and the line after it, at most 400 characters). The codes are:
   Overleaf or My version has LaTeX edits that are not built;
 - `limit`: the conversion or the PDF build passed one of its limits;
 - `already_added`, `cancelled` and `other`.
+
+Each project PDF build can retry once when generated reader notes contain control
+characters.
 
 The publication emits `editor-reader-publication-progress` as it starts
 `converting`, `compiling` (only without Reader text) and `saving`. `editor_cancel_reader_publication` stops
@@ -737,7 +750,7 @@ selection from the change's checkpoint before offering Go to change. The latest 
 to determine which versions can be opened in the Reader.
 `editor_reader_undo` checks the original account generation, change ID, source/root,
 annotation snapshot and Overleaf status, then restores source and Reader selection
-in a candidate project and exchanges it atomically. Conflicts preserve the live
+in a candidate project and uses the same folder exchange. Conflicts preserve the live
 project. Its scoped `editor-reader-publication-changed` event carries the change ID,
 Undo availability and selected build, including null when returning to Original.
 Source-only Undo refuses annotation or mixed changes rather than leaving canonical
@@ -1080,6 +1093,12 @@ Stable `\PaperTokPassage{<64 lowercase hex characters>}{body}` wrappers keep
 their identities through translation. A generated support file uses LaTeX
 footnotes for notes and `soul`/`xcolor` for highlights. The first creation of
 that file while live requires pausing collaboration, syncing and reconnecting.
+The editor tries the original notes first because a paper can define its own
+characters. If pdfLaTeX fails and the generated notes contain control characters,
+the editor can retry once. A private copy replaces the controls with spaces,
+keeps paragraph breaks and omits notes left empty.
+The Reader converts that same input and caches it by its own revision. The
+project, Undo history, ZIP exports and Overleaf keep the original notes.
 Missing or malformed wrappers block compilation, with a kind the editor reads
 (`reconciliationErrorKind`: the source, the matching time limit, or live
 collaboration). A highlight that has no place does not: a build, the live build
@@ -1629,7 +1648,7 @@ ID or its ROR alias to reveal the selected link. Links in the body count from
 the start of the body, so new profile links cannot change their position.
 A byline with known authors and affiliation text can open while the reader
 looks up institutions. The Mac viewer waits for missing author identities
-before preparing the byline's images (below). A header without affiliations
+before showing the author links. A header without affiliations
 also waits for the work lookup. Both waits end after 1.5 seconds. The reader
 allows four seconds for the request itself. Once the author links are ready,
 later replies can add institution links without moving the authors. If the
@@ -1691,12 +1710,12 @@ existing compact schema; opening them restores this metadata in the reader.
 
 Institution logos start loading alongside the document as soon as the reader
 knows its affiliations. They use the same image cache and fallback order as
-institution pages. Preparation is limited to the
-first five institution chips, at the reader's maximum logo width and display
-pixel density. On macOS, an idle visible paper card can also
+institution pages. On opening the reader prepares the first two logos on
+Mac and the first five on the web, at the reader's maximum logo width and
+display pixel density. On macOS, an idle visible paper card can also
 prepare images from cached institution records, without requesting new provider
 metadata; this is skipped on data-saving connections. Slow or unavailable images
-keep the institution's initials until a logo is ready.
+keep the institution icon or initials until a logo is ready.
 The shared institution image owner records decoded dimensions. On the web it
 tries the site icon, the linked Wikimedia image and then Wikidata's logo image,
 stopping when a candidate meets the requested resolution and otherwise keeping
@@ -1719,8 +1738,9 @@ license checks, then incorporates verified Worker results with source and usage
 evidence. Uploaded portraits take precedence over provider images; a failed
 image can fall back to another verified candidate. Joint OpenAlex/ORCID checks
 settle before a new portrait appears. The reader also waits for decoding and
-prepares the first six authors at the hover photo size and display pixel density
-alongside the document. An idle visible Mac card can decode already selected
+prepares the first three authors on Mac and six on the web at the hover photo
+size and display pixel density. On Mac, opening either list loads the newly
+visible profiles. An idle visible Mac card can decode already selected
 cached portraits without requesting profile metadata or new sources. Visible
 consumers revalidate uploads
 after one minute and other portraits after five minutes; an expired upload is
@@ -1734,16 +1754,14 @@ cron drains due work every ten minutes. Revoked, unsettled cleanup records
 retain only an opaque storage key after their owner identity is detached. The
 Worker README owns the routes, activation, storage and revocation contract.
 
-In the Mac app, the viewer prepares images for the byline known when the
-text is ready (`use-byline-images.ts`). It waits for the portraits of the
-first six authors and the logos of the first two known institutions. An
-institution identified later can open its profile while its logo loads.
-On the web, images do not hold the text. A paper whose
-authors lack an identity first waits for the work lookup that can supply one,
-within that lookup's 1.5 seconds. The wait for images ends four seconds after
-the text and those identities are ready: the text is then shown with initials,
-and an image that arrives later takes its place. A paper without text does not
-wait for images, and neither does one that opens on My version. An image
+On Mac, `use-reader-institutions.ts` starts fetching images alongside the
+paper. Only the first three named authors and first two institutions can
+hold back the text. Their 300ms window starts when the reader opens
+(`use-byline-images.ts`). Fetching the text and looking up missing author
+identities count toward that time. The work lookup keeps its own 1.5 second
+limit. Late images replace their placeholders independently after decoding.
+An institution identified later can open its profile while its logo loads.
+The web reader, papers without text and My version never wait for images. An image
 answered earlier in the session does not hold a later opening while the
 session's bounded caches still remember it: a portrait answer older than its
 five minutes and a logo smaller than asked for are looked for again behind the

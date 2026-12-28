@@ -264,7 +264,8 @@ test('nested entity visits animate each forward and backward step, including an 
 async function pageStyles(t: TestContext, reduceMotion: boolean) {
   const app = await startAppModules();
   t.after(() => app.close());
-  const sheets = await Promise.all(['/src/styles/variables.css?inline', '/src/components/layout/page-transition.css?inline']
+  const sheets = await Promise.all(['/src/styles/variables.css?inline', '/src/components/layout/page-transition.css?inline',
+    '/src/components/pdf/pdf-viewer.css?inline', '/src/components/reader/paper-reader.css?inline']
     .map(path => app.load<{ default: string }>(path)));
   const css = sheets.map(sheet => sheet.default).join('');
   const style = document.createElement('style');
@@ -300,7 +301,7 @@ for (const [preference, reduceMotion, expected] of [
       navigate = useNavigate();
       const location = useLocation();
       const direction = useNavigationType() === 'PUSH' ? 1 : -1;
-      const custom = { direction, historyDirection: direction, lateral: false, exploration: true };
+      const custom = { direction, historyDirection: direction, lateral: false, exploration: true, overReader: source === 'reader' && direction === 1 };
       return createElement(PageTransitionCustomProvider, { value: custom },
         createElement(AnimatePresence, { mode: 'sync', initial: false, custom },
           createElement(Routes, { location, key: location.pathname }, createElement(Route, { path: '*', element: createElement(Visit) }))));
@@ -314,7 +315,13 @@ for (const [preference, reduceMotion, expected] of [
       return { names: animationName, longest: Math.max(...seconds(animationDuration)) };
     };
     act(() => { void navigate('/explorer/author/A1'); });
-    assert.deepEqual({ enter: motionOf('enter'), hold: motionOf('hold') }, { enter: expected.enter, hold: expected.hold });
+    assert.deepEqual(motionOf('enter'), expected.enter);
+    if (source === 'reader') {
+      // The feed already dimmed when the reader opened. No second animationend will release it.
+      assert.equal(view.queryByText('/feed'), null, 'the reader replaces the feed under the profile without another exit event');
+    } else {
+      assert.deepEqual(motionOf('hold'), expected.hold);
+    }
     act(() => { void navigate(-1); });
     // One animation: the reader below wakes on the first one that ends (pdf-viewer.tsx).
     assert.deepEqual({ leave: motionOf('leave'), reveal: motionOf('reveal') }, { leave: expected.leave, reveal: expected.reveal });
@@ -340,21 +347,30 @@ for (const [preference, reduceMotion, expectedDuration] of [
   const reader = document.createElement('div');
   reader.className = 'pdf-overlay';
   reader.dataset.shell = '';
+  reader.dataset.slot = 'dialog-content';
+  reader.dataset.pageLayer = 'enter';
   reader.dataset.open = '';
   document.body.append(main, reader);
   t.after(() => { main.remove(); reader.remove(); });
 
+  assert.equal(getComputedStyle(reader).animationName, reduceMotion ? 'pageCover' : 'pageEnterTravel, pageCover');
+  assert.equal(Math.max(...seconds(getComputedStyle(reader).animationDuration)), expectedDuration);
   assert.equal(getComputedStyle(rest).animationName, 'pageDim');
   assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
 
   // Returning to a parked reader via Back does not dim the underlying route.
+  delete reader.dataset.pageLayer;
   reader.dataset.arrival = 'reveal';
+  assert.equal(getComputedStyle(reader).animationName, 'none');
   assert.equal(getComputedStyle(rest).animationName, 'none');
 
   // Closing the reader normally uncovers the page underneath.
   delete reader.dataset.arrival;
   delete reader.dataset.open;
   reader.dataset.closed = '';
+  reader.dataset.pageLayer = 'leave';
+  assert.equal(getComputedStyle(reader).animationName, reduceMotion ? 'pageFadeOut' : 'pageLeaveOverReader');
+  assert.equal(Math.max(...seconds(getComputedStyle(reader).animationDuration)), expectedDuration);
   assert.equal(getComputedStyle(rest).animationName, 'pageUncover');
   assert.equal(Math.max(...seconds(getComputedStyle(rest).animationDuration)), expectedDuration);
 

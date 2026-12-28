@@ -32,7 +32,6 @@ function fakeTimers() {
       entries.forEach(([, entry]) => entry.callback());
     },
     get armed() { return pending.size; },
-    get delay() { return [...pending.values()][0]?.ms; },
     get delays() { return [...pending.values()].map(entry => entry.ms); },
   };
 }
@@ -330,54 +329,29 @@ test('an already-aborted signal never reads at all', () => {
   assert.equal(timers.armed, 0);
 });
 
-test('a read that never comes back is retried too, not just one that rejects', async () => {
-  const timers = fakeTimers();
-  const { makeAttempt, launched } = scriptedAttempts();
-  let late = null;
-  const read = patientRead(makeAttempt, {
-    ...timers, ...noAmbient, attempts: 1,
-    onLateResult: (value) => { late = value; },
+for (const delays of [[800], [800, 1600]]) {
+  test(`a stalled read recovers when retry ${delays.length} answers after the timeout`, async () => {
+    const timers = fakeTimers();
+    const { makeAttempt, launched } = scriptedAttempts();
+    let late = null;
+    const read = patientRead(makeAttempt, {
+      ...timers, ...noAmbient, attempts: 1,
+      onLateResult: value => { late = value; },
+    });
+
+    for (const [index, delay] of delays.entries()) {
+      timers.fire(6000);
+      assert.ok(timers.delays.includes(delay), `retry ${index + 1} waits ${delay} ms`);
+      timers.fire(delay);
+      assert.equal(launched.length, index + 2);
+    }
+    await assert.rejects(read, ReadTimedOutError);
+    launched[delays.length].resolve('the thread, eventually');
+    await tick();
+    assert.equal(late, 'the thread, eventually');
+    assert.equal(timers.armed, 0);
   });
-  read.catch(() => {});
-
-  timers.fire(6000);                 // the only attempt times out: budget spent
-  assert.ok(timers.delays.includes(800), 'a fresh read is queued behind the backoff');
-
-  // The first attempt is a hostage of the dead connection and will never
-  // answer. Only a new read can heal the screen.
-  timers.fire(800);
-  assert.equal(launched.length, 2, 'so a new one is issued');
-  launched[1].resolve('the thread, eventually');
-  await tick();
-  assert.equal(late, 'the thread, eventually');
-  assert.equal(timers.armed, 0, 'and the loop stops once the answer lands');
-});
-
-test('the healing loop survives a retry that also never comes back', async () => {
-  const timers = fakeTimers();
-  const { makeAttempt, launched } = scriptedAttempts();
-  let late = null;
-  const read = patientRead(makeAttempt, {
-    ...timers, ...noAmbient, attempts: 1,
-    onLateResult: (value) => { late = value; },
-  });
-  read.catch(() => {});
-
-  timers.fire(6000);                 // the verdict
-  timers.fire(800);                  // first healing read
-  assert.equal(launched.length, 2);
-
-  // It hangs exactly like the first one did. The loop must not stop here.
-  timers.fire(6000);
-  assert.ok(timers.delays.includes(1600), 'the next read is queued, at a longer pause');
-  timers.fire(1600);
-  assert.equal(launched.length, 3, 'the screen keeps asking while nobody is watching');
-
-  launched[2].resolve('the thread, eventually');
-  await tick();
-  assert.equal(late, 'the thread, eventually');
-  assert.equal(timers.armed, 0);
-});
+}
 
 // --- when a wait has waited long enough to be worth words -----------------
 

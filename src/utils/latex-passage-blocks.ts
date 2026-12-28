@@ -164,6 +164,19 @@ class Refusal extends Error {
   }
 }
 
+function requiredGroup(
+  src: string,
+  from: number,
+  command: string,
+  missing: 'bad-arg' | 'bad-label' | 'bad-begin' = 'bad-arg',
+): { start: number; end: number } {
+  const start = skipArgBlanks(src, from);
+  if (src[start] !== '{') throw new Refusal(missing, `\\${command}`);
+  const end = findGroupEnd(src, start);
+  if (end === -1) throw new Refusal('unclosed-group', `\\${command}`);
+  return { start, end };
+}
+
 function isReferenceCommand(name: string): name is ReferenceCommand {
   return REF_CMD_NAMES.has(name);
 }
@@ -764,10 +777,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     if (opts.inCode && ROMAN_CMDS.has(rawName)) {
       throw new Refusal('unknown-cmd', `\\${rawName}`, ROMAN_IN_TYPEWRITER);
     }
-    const openAt = skipArgBlanks(src, at);
-    if (src[openAt] !== '{') throw new Refusal('bad-arg', `\\${rawName}`);
-    const end = findGroupEnd(src, openAt);
-    if (end === -1) throw new Refusal('unclosed-group', `\\${rawName}`);
+    const { start: openAt, end } = requiredGroup(src, at, rawName);
     const kids = parseInlineString(src.slice(openAt + 1, end - 1), {
       ...opts,
       nestingDepth: opts.nestingDepth + 1,
@@ -800,9 +810,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
       if (optEnd === -1) throw new Refusal('unclosed-opt', `\\${written}`);
       at = skipArgBlanks(src, optEnd);
     }
-    if (src[at] !== '{') throw new Refusal('bad-arg', `\\${written}`);
-    const end = findGroupEnd(src, at);
-    if (end === -1) throw new Refusal('unclosed-group', `\\${written}`);
+    const { end } = requiredGroup(src, at, written);
     // A leading bold switch in a run-in title repeats the title's own face.
     const title = src.slice(at + 1, end - 1);
     const bold = RUNIN_HEADINGS.has(rawName) && !Object.hasOwn(macros ?? {}, 'bf') && /^\\bf(?![A-Za-z@*])/.test(title);
@@ -864,9 +872,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
       notes.push(src.slice(at + 1, optEnd - 1).trim());
       at = skipArgBlanks(src, optEnd);
     }
-    if (src[at] !== '{') throw new Refusal('bad-arg', `\\${written}`);
-    const end = findGroupEnd(src, at);
-    if (end === -1) throw new Refusal('unclosed-group', `\\${written}`);
+    const { end } = requiredGroup(src, at, written);
     const keys = src.slice(at + 1, end - 1).split(',').map(k => k.trim());
     if (keys.length === 0 || keys.some(k => k === '')) {
       throw new Refusal('empty-cite', `\\${written}`);
@@ -911,10 +917,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     written: string,
     acc: InlineAccumulator,
   ): number {
-    const at = skipArgBlanks(src, startAt);
-    if (src[at] !== '{') throw new Refusal('bad-arg', `\\${written}`);
-    const end = findGroupEnd(src, at);
-    if (end === -1) throw new Refusal('unclosed-group', `\\${written}`);
+    const { start: at, end } = requiredGroup(src, startAt, written);
     const refLabels = src.slice(at + 1, end - 1).split(',').map(l => l.trim());
     if (refLabels.length === 0 || refLabels.some(l => l === '')) {
       throw new Refusal('empty-ref', `\\${written}`);
@@ -956,9 +959,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     }
     const at = skipArgBlanks(src, startAt);
     if (src[at] === '[') throw new Refusal('unsupported-footnote-opt', '\\footnote');
-    if (src[at] !== '{') throw new Refusal('bad-arg', '\\footnote');
-    const end = findGroupEnd(src, at);
-    if (end === -1) throw new Refusal('unclosed-group', '\\footnote');
+    const { end } = requiredGroup(src, at, 'footnote');
     const origNote = origFootnotes[footnoteIdx++];
     if (!origNote) throw new Refusal('footnote-count-mismatch', '\\footnote');
     const noteContent = parseInlineString(src.slice(at + 1, end - 1), {
@@ -980,10 +981,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
   }
 
   function parseUrl(src: string, startAt: number, acc: InlineAccumulator): number {
-    const at = skipArgBlanks(src, startAt);
-    if (src[at] !== '{') throw new Refusal('bad-arg', '\\url');
-    const end = findGroupEnd(src, at);
-    if (end === -1) throw new Refusal('unclosed-group', '\\url');
+    const { start: at, end } = requiredGroup(src, startAt, 'url');
     const rawUrl = src.slice(at + 1, end - 1);
     const href = validateRawUrl(rawUrl);
     acc.pushInline({ t: 'link', href, children: [{ t: 'code', children: [{ t: 'text', text: rawUrl }] }] });
@@ -991,16 +989,10 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
   }
 
   function parseHref(src: string, startAt: number, acc: InlineAccumulator, opts: ParseOpts): number {
-    const at = skipArgBlanks(src, startAt);
-    if (src[at] !== '{') throw new Refusal('bad-arg', '\\href');
-    const urlEnd = findGroupEnd(src, at);
-    if (urlEnd === -1) throw new Refusal('unclosed-group', '\\href');
+    const { start: at, end: urlEnd } = requiredGroup(src, startAt, 'href');
     const rawUrl = src.slice(at + 1, urlEnd - 1);
     const href = validateRawUrl(rawUrl);
-    const textStart = skipArgBlanks(src, urlEnd);
-    if (src[textStart] !== '{') throw new Refusal('bad-arg', '\\href');
-    const textEnd = findGroupEnd(src, textStart);
-    if (textEnd === -1) throw new Refusal('unclosed-group', '\\href');
+    const { start: textStart, end: textEnd } = requiredGroup(src, urlEnd, 'href');
     const kids = parseInlineString(src.slice(textStart + 1, textEnd - 1), {
       ...opts,
       nestingDepth: opts.nestingDepth + 1,
@@ -1011,14 +1003,8 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
   }
 
   function parseTexorpdfstring(src: string, startAt: number, acc: InlineAccumulator, opts: ParseOpts): number {
-    const firstStart = skipArgBlanks(src, startAt);
-    if (src[firstStart] !== '{') throw new Refusal('bad-arg', '\\texorpdfstring');
-    const firstEnd = findGroupEnd(src, firstStart);
-    if (firstEnd === -1) throw new Refusal('unclosed-group', '\\texorpdfstring');
-    const secondStart = skipArgBlanks(src, firstEnd);
-    if (src[secondStart] !== '{') throw new Refusal('bad-arg', '\\texorpdfstring');
-    const secondEnd = findGroupEnd(src, secondStart);
-    if (secondEnd === -1) throw new Refusal('unclosed-group', '\\texorpdfstring');
+    const { start: firstStart, end: firstEnd } = requiredGroup(src, startAt, 'texorpdfstring');
+    const secondEnd = requiredGroup(src, firstEnd, 'texorpdfstring').end;
     const kids = parseInlineString(src.slice(firstStart + 1, firstEnd - 1), {
       ...opts,
       nestingDepth: opts.nestingDepth + 1,
@@ -1232,10 +1218,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     flushParagraph: (forcePendingRunIn?: boolean) => void,
     blocks: Block[],
   ): number {
-    const at = skipArgBlanks(src, startAt);
-    if (src[at] !== '{') throw new Refusal('bad-begin', '\\begin');
-    const envEnd = findGroupEnd(src, at);
-    if (envEnd === -1) throw new Refusal('unclosed-group', '\\begin');
+    const { start: at, end: envEnd } = requiredGroup(src, startAt, 'begin', 'bad-begin');
     const env = src.slice(at + 1, envEnd - 1).trim();
     const match = findMatchingEnd(src, env, envEnd);
     if (!match) throw new Refusal('unclosed-env', env);
@@ -1503,11 +1486,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
       }
 
       if (rawName === 'label' && !starred) {
-        const braceAt = skipArgBlanks(src, at);
-        if (src[braceAt] !== '{') throw new Refusal('bad-label', '\\label');
-        const end = findGroupEnd(src, braceAt);
-        if (end === -1) throw new Refusal('unclosed-group', '\\label');
-        i = end;
+        i = requiredGroup(src, at, 'label', 'bad-label').end;
         continue;
       }
 
@@ -1519,10 +1498,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
       }
 
       if (rawName === 'ensuremath' && !starred) {
-        const braceAt = skipArgBlanks(src, at);
-        if (src[braceAt] !== '{') throw new Refusal('bad-arg', '\\ensuremath');
-        const end = findGroupEnd(src, braceAt);
-        if (end === -1) throw new Refusal('unclosed-group', '\\ensuremath');
+        const { start: braceAt, end } = requiredGroup(src, at, 'ensuremath');
         emitInlineMath(src.slice(braceAt + 1, end - 1), acc, '\\ensuremath{');
         i = end;
         continue;

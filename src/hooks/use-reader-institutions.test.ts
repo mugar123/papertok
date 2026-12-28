@@ -2,7 +2,7 @@ import '../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
-import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor, within } from '@testing-library/react';
 import { loadPaperByline, loadReaderInstitutions } from '../../tests/dom/component-modules.ts';
 import type { Paper } from '../models/paper.ts';
 
@@ -61,6 +61,22 @@ test('portrait preparation runs beside an already settled reader header without 
   assert.equal(requests.length, 0, 'known identities need no work repair');
   await act(async () => { portraitRequests[0]({ status: 'not-found', portrait: null }); });
   assert.equal(view.result.current.paper, source);
+});
+
+test('opening on Mac leaves the image queue to the visible authors and institutions', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { useReaderInstitutions, portraitRequests, imageRequests } = await load(t);
+  const source = {
+    ...paper,
+    authors: Array.from({ length: 7 }, (_, i) => ({ name: `Author ${i}`, id: `A9901${i}` })),
+    institutions: Array.from({ length: 6 }, (_, i) => ({ displayName: `Institute ${i}`, id: `I9901${i}` })),
+  };
+  const view = renderHook(() => useReaderInstitutions(source));
+  await act(async () => {});
+  assert.equal(view.result.current.paper.authors.length, 7, 'all authors remain available to expand');
+  assert.deepEqual(imageRequests, ['/openalex/institutions/I99010', '/openalex/institutions/I99011']);
+  assert.equal(portraitRequests.length, 3);
 });
 
 test('reader repair adds work institutions and matched author metadata to an already enriched paper', async t => {
@@ -287,12 +303,7 @@ test('a focused ROR profile stays in place until the OpenAlex upgrade can take o
     }
     return workerFetch(input, init);
   });
-  const { PaperByline, close } = await loadPaperByline();
-  t.after(close);
-  function ReaderHeader() {
-    return createElement(PaperByline, { paper: useReaderInstitutions(paper).paper });
-  }
-  const view = render(createElement(ReaderHeader));
+  const view = await renderProfileLinks(t, paper, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);
   await waitFor(() => assert.equal(requests.length, 2));
@@ -364,15 +375,22 @@ for (const repeatFirstName of [true, false]) {
   });
 }
 
-test('a partial work response preserves both profile links and the focused second institution', async t => {
-  const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
-  const { PaperByline, close } = await loadPaperByline();
+async function renderProfileLinks(t: TestContext, source: Paper, useReaderInstitutions: Awaited<ReturnType<typeof load>>['useReaderInstitutions']) {
+  const { PaperByline, AuthContext, FollowingContext, close } = await loadPaperByline();
   t.after(close);
-  const source: Paper = { ...paper, authors: ['Ada Example'] };
   function ReaderHeader() {
     return createElement(PaperByline, { paper: useReaderInstitutions(source).paper });
   }
-  const view = render(createElement(ReaderHeader));
+  // Focus can open a guest preview before the work arrives. Its links live
+  // in a portal and must not stand in for the original byline links.
+  const view = render(createElement(AuthContext, { value: { user: null } },
+    createElement(FollowingContext, { value: {} }, createElement(ReaderHeader))));
+  return within(view.container);
+}
+
+test('a partial work response preserves both profile links and the focused second institution', async t => {
+  const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
+  const view = await renderProfileLinks(t, { ...paper, authors: ['Ada Example'] }, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);
   await waitFor(() => assert.equal(requests.length, 2));
@@ -407,15 +425,10 @@ test('a partial arXiv response retains the complete work byline from a previous 
 
 for (const profile of ['ORCID', 'OpenAlex', 'recovered'] as const) test(`an identified ${profile} author retains keyboard focus while institutions resolve`, async t => {
   const { useReaderInstitutions, enrichPapersBatch, requests } = await load(t);
-  const { PaperByline, close } = await loadPaperByline();
-  t.after(close);
   const identity = profile === 'ORCID' ? { orcid: '0000-0002-1825-0097' } : { id: 'A99010' };
   const source: Paper = { ...paper, authors: profile === 'recovered' ? ['Ada Example'] :
     [{ ...identity, name: 'Ada Example', affiliation: 'Source Institute' }] };
-  function ReaderHeader() {
-    return createElement(PaperByline, { paper: useReaderInstitutions(source).paper });
-  }
-  const view = render(createElement(ReaderHeader));
+  const view = await renderProfileLinks(t, source, useReaderInstitutions);
   await waitFor(() => assert.equal(requests.length, 1));
   if (profile === 'recovered') {
     const batch = enrichPapersBatch(['openalex:W99010', 'openalex:W99011']);

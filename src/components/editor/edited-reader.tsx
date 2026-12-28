@@ -14,6 +14,7 @@ import type { EditorPublicationCode } from '../../models/latex-editor.ts';
 import type { EditorLiveBuildState } from '../../services/editor-live-build.ts';
 import { refusalWords } from '../../services/reader-refusals.ts';
 import type { EditedVersion } from './use-edited-version.ts';
+import type { HighlightsNotice } from './use-placement-notice.ts';
 import { useNoticeRoom } from './reader-notice-room.ts';
 import { builtBeforeHighlights } from './reader-placement.ts';
 import './edited-reader.css';
@@ -74,7 +75,8 @@ export default function EditedReader({ version, parked = false, loading = false,
   onShowNewest: (withPointer: boolean) => void;
   onShown?: (buildId: string) => void;
   liveBuild?: EditorLiveBuildState | null;
-  annotationWarning?: string | null;
+  /** What the highlights in the source ask of the reader (use-placement-notice.ts). */
+  annotationWarning?: HighlightsNotice | null;
   onOpenEditor?: (withPointer: boolean) => void;
   /**
    * Brings the Reader up to the paper's latest source, for a stale source or a newer build. Rejects
@@ -224,6 +226,7 @@ export default function EditedReader({ version, parked = false, loading = false,
   const refusalId = useId();
   const offerTextId = useId();
   const readerErrorId = useId();
+  const highlightsId = useId();
 
   if (!version && !updating && !annotationWarning && !offer && !readerError) return null;
   const adding = offer?.status === 'adding';
@@ -371,14 +374,31 @@ export default function EditedReader({ version, parked = false, loading = false,
           </div>
         )}
         {annotationWarning && (
-          <div className="le-reader-notice" key="annotations">
+          <div className="le-reader-notice" key="annotations" data-detailed={annotationWarning.detail ? '' : undefined}
+            data-tone={annotationWarning.onRetry ? 'refused' : undefined} aria-busy={annotationWarning.retrying || undefined}>
             <div className="le-notice-body">
               <Highlighter className="le-notice-glyph" size={16} aria-hidden="true" />
-              <p className="le-notice-text" role="status">{annotationWarning}</p>
+              {/* A retry changes the key, so the same failure is announced again when it returns. */}
+              <div className="le-notice-copy" id={highlightsId} key={annotationWarning.retrying ? 'retrying' : 'said'}
+                role={annotationWarning.retrying ? undefined : annotationWarning.onRetry ? 'alert' : 'status'}>
+                <p className="le-notice-text">{annotationWarning.title}</p>
+                {annotationWarning.detail && <p className="le-notice-detail">{annotationWarning.detail}</p>}
+              </div>
             </div>
-            {onOpenEditor && (
+            {(annotationWarning.onRetry || onOpenEditor) && (
               <div className="le-notice-actions">
-                <Button variant="outline" size="sm" className="le-notice-action" onClick={event => onOpenEditor(event.detail > 0)}>Review highlights</Button>
+                {annotationWarning.onRetry && (
+                  <Button variant="outline" size="sm" className="le-notice-action" aria-describedby={highlightsId}
+                    disabled={annotationWarning.retrying} focusableWhenDisabled aria-busy={annotationWarning.retrying || undefined}
+                    onClick={annotationWarning.onRetry}>
+                    {annotationWarning.retrying ? <Working>Trying again…</Working> : 'Try again'}
+                  </Button>
+                )}
+                {onOpenEditor && (
+                  <Button variant={annotationWarning.onRetry ? 'ghost' : 'outline'} size="sm" className="le-notice-action" onClick={event => onOpenEditor(event.detail > 0)}>
+                    {annotationWarning.onRetry ? 'Open Editor' : 'Review highlights'}
+                  </Button>
+                )}
               </div>
             )}
           </div>
