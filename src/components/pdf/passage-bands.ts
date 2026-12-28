@@ -125,27 +125,42 @@ export function bandPainter(root: HTMLElement) {
   let pointing: HTMLElement | null = null;
   let selectedFormulas = new Set<Element>();
   // Observing an element reports its size once at once; only a size that then changes is a reflow.
-  const sizes = new WeakMap<Element, string>();
+  const sizes = new WeakMap<Element, { width: number; height: number }>();
   const resize = new ResizeObserver((entries) => {
-    let changed = false;
-    for (const { target, contentRect } of entries) {
-      const size = `${contentRect.width}x${contentRect.height}`;
-      if (sizes.has(target) && sizes.get(target) !== size) changed = true;
-      sizes.set(target, size);
+    let rewrapped = false;
+    const resized: Element[] = [];
+    for (const { target, contentRect: { width, height } } of entries) {
+      const was = sizes.get(target);
+      sizes.set(target, { width, height });
+      if (!was) continue;
+      // The height of the view moves no line of the text.
+      if (target === root) rewrapped ||= was.width !== width;
+      else if (was.width !== width || was.height !== height) resized.push(target);
     }
-    if (!changed) return;
+    if (!rewrapped && !resized.length) return;
     if (!painted.size) {
       schedule();
       return;
     }
     // A rewrap changes the line boxes in this layout. A frame later
     // would leave the old clip behind the new words for one paint.
-    cancelAnimationFrame(frame);
-    full = true;
-    paint();
+    if (rewrapped || !shown) {
+      cancelAnimationFrame(frame);
+      full = true;
+      paint();
+      return;
+    }
+    // Bands are placed from their own block, so a block that changed size leaves the others' right.
+    // A frame already asked for still comes, with the list or the selection it was asked for.
+    const all = bandsOver(shown);
+    const blocks = [...painted.keys()].filter(block => resized.some(element => element.contains(block)));
+    draw(near(blocks, reach(all)), all);
+    scheduleLater();
   });
   /** Raised whenever the text itself changes, which outdates every range found in it. */
   let textVersion = 0;
+  /** The blocks of one version of the text, in reading order (`listBlocks`). */
+  let listed: { version: number; blocks: HTMLElement[]; order: Map<Element, number> } | null = null;
   // The ink an arriving band is drawn with (agent-arrivals.ts) comes and goes outside `paint`.
   const decorative = (node: Node) => node instanceof Element && node.matches('.vn-band, .vn-ink');
   const mutation = new MutationObserver((records) => {
@@ -177,32 +192,44 @@ export function bandPainter(root: HTMLElement) {
     && a.range.compareBoundaryPoints(Range.START_TO_START, b.range) === 0
     && a.range.compareBoundaryPoints(Range.END_TO_END, b.range) === 0;
 
+  /** Every block of the text and its place in it, found once for each version of the text. */
+  function listBlocks() {
+    if (listed?.version !== textVersion) {
+      const blocks = [...content.querySelectorAll<HTMLElement>(paintedBlocks)];
+      listed = { version: textVersion, blocks, order: new Map(blocks.map((block, index) => [block, index])) };
+    }
+    return listed;
+  }
+
   /**
    * The bands each block is reached by. A band reaches the blocks from the one its range starts
    * in to the one it ends in, in document order, so its ends are enough: testing every block of
-   * a long paper against every band cost tens of milliseconds a reflow.
+   * a long paper against every band cost tens of milliseconds a reflow. One that stays in a block,
+   * as most do, needs no list of blocks at all.
    */
   function reach(bands: Band[]) {
-    // With nothing to paint, no block is reached, and a long paper's blocks need not be listed.
-    if (bands.length === 0) return new Map<HTMLElement, Band[]>();
-    const blocks = [...content.querySelectorAll<HTMLElement>(paintedBlocks)];
-    const order = new Map(blocks.map((block, index) => [block, index]));
     const at = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>(paintedBlocks);
     const reached = new Map<HTMLElement, Band[]>();
     const add = (block: HTMLElement, band: Band) => {
+      if (band.id === 'selection' && !block.hasAttribute(BANDED)) return;
+      if (!band.range.intersectsNode(block)) return;
       const list = reached.get(block);
       if (list) list.push(band);
       else reached.set(block, [band]);
     };
     for (const band of bands) {
-      const first = order.get(at(band.range.startContainer) as HTMLElement);
-      const last = order.get(at(band.range.endContainer) as HTMLElement);
+      const start = at(band.range.startContainer);
+      const end = at(band.range.endContainer);
+      if (start && start === end && content.contains(start)) {
+        add(start, band);
+        continue;
+      }
+      const { blocks, order } = listBlocks();
+      const first = start ? order.get(start) : undefined;
+      const last = end ? order.get(end) : undefined;
       // A range whose ends lie outside any block (around a whole section, say) is tested block by block.
       const [from, to] = first === undefined || last === undefined ? [0, blocks.length - 1] : [first, last];
-      for (let index = from; index <= to; index += 1) {
-        if (band.id === 'selection' && !blocks[index].hasAttribute(BANDED)) continue;
-        if (band.range.intersectsNode(blocks[index])) add(blocks[index], band);
-      }
+      for (let index = from; index <= to; index += 1) add(blocks[index], band);
     }
     return reached;
   }
@@ -252,7 +279,7 @@ export function bandPainter(root: HTMLElement) {
     // A list holds its items' formulas, and each item is a block of its own: the band is the item's.
     const owners = new Set<Element | null>();
     for (const formula of content.querySelectorAll(formulas)) owners.add(formula.closest(paintedBlocks));
-    for (const block of content.querySelectorAll<HTMLElement>(paintedBlocks)) block.toggleAttribute(BANDED, owners.has(block));
+    for (const block of listBlocks().blocks) block.toggleAttribute(BANDED, owners.has(block));
   }
 
   /** The selection, when it reaches the text: a copy, which stays where it was once the selection moves on. */
@@ -262,6 +289,10 @@ export function bandPainter(root: HTMLElement) {
   }
 
   const selectionBand = (range: Range): Band => ({ id: 'selection', range, color: 'selection' });
+  /** The bands to paint, the selection as it was last painted on top. */
+  function bandsOver(highlights: Band[]) {
+    return selection ? [selectionBand(selection), ...highlights] : highlights;
+  }
 
   /**
    * The blocks whose selection band differs between two selections: those between their two
@@ -292,7 +323,7 @@ export function bandPainter(root: HTMLElement) {
     if (marked !== textVersion) markFormulaBlocks();
     const was = selection;
     selection = selectedText();
-    const all: Band[] = selection ? [selectionBand(selection), ...shown] : shown;
+    const all = bandsOver(shown);
     // A new list measures again only the blocks it changes, and a selection that moved the
     // blocks with a formula it moved over. Anything else (a reflow, new fonts, changed text)
     // measures the blocks in sight now and the others on later frames: in a long paper with
@@ -310,8 +341,13 @@ export function bandPainter(root: HTMLElement) {
     full = false;
     listChanged = false;
     selectionMoved = false;
-    draw(only, all, selection);
+    draw(only, all);
+    markSelectedFormulas();
     fresh = null;
+    scheduleLater();
+  }
+
+  function scheduleLater() {
     if (deferred.size && !laterFrame) laterFrame = requestAnimationFrame(paintLater);
   }
 
@@ -320,8 +356,8 @@ export function bandPainter(root: HTMLElement) {
     laterFrame = 0;
     if (!shown) return;
     const chunk = new Set([...deferred].slice(0, root.querySelector('.ft-group') ? GROUPED_PER_FRAME : LATER_PER_FRAME));
-    draw(chunk, selection ? [selectionBand(selection), ...shown] : shown, selection);
-    if (deferred.size) laterFrame = requestAnimationFrame(paintLater);
+    draw(chunk, bandsOver(shown));
+    scheduleLater();
   }
 
   /** A highlight the reader took away fades out in place, as its entry leaves Notes. */
@@ -338,7 +374,33 @@ export function bandPainter(root: HTMLElement) {
     leaving.set(layer, window.setTimeout(gone, LEAVE_MS));
   }
 
-  function draw(only: Set<HTMLElement>, all: Band[], selected: Range | null) {
+  /** The formulas the selection reaches: looked for only in the element that holds all of it. */
+  function formulasIn(range: Range) {
+    const common = range.commonAncestorContainer;
+    const element = common instanceof Element ? common : common.parentElement;
+    const found = new Set<Element>();
+    const around = element?.closest('.ft-math');
+    if (around && content.contains(around)) found.add(around);
+    // Within one run of words there is no formula to look for.
+    if (!common.hasChildNodes()) return found;
+    const scope = element && content.contains(element) ? element : content;
+    for (const formula of scope.querySelectorAll('.ft-math')) if (range.intersectsNode(formula)) found.add(formula);
+    return found;
+  }
+
+  /**
+   * A formula's radicals and fraction bars are drawn rather than set as text, so the selection's
+   * text colour does not reach them; a selected formula is marked for the stylesheet to give them
+   * that colour.
+   */
+  function markSelectedFormulas() {
+    const covered = selection ? formulasIn(selection) : new Set<Element>();
+    for (const formula of selectedFormulas) if (!covered.has(formula)) formula.removeAttribute('data-selected');
+    for (const formula of covered) formula.setAttribute('data-selected', '');
+    selectedFormulas = covered;
+  }
+
+  function draw(only: Set<HTMLElement>, all: Band[]) {
     for (const block of only) deferred.delete(block);
     // Every box is measured before any block is painted, so the layout is read once.
     const next = new Map<HTMLElement, { band: Band; boxes: Box[] }[]>();
@@ -404,23 +466,18 @@ export function bandPainter(root: HTMLElement) {
         bands.set(band.id, { layer, boxes, order });
       });
     }
-    layersById.clear();
-    for (const bands of painted.values()) {
-      for (const [id, { layer }] of bands) {
-        const layers = layersById.get(id);
-        if (layers) layers.push(layer);
-        else layersById.set(id, [layer]);
+    if (only.size) {
+      layersById.clear();
+      for (const bands of painted.values()) {
+        for (const [id, { layer }] of bands) {
+          const layers = layersById.get(id);
+          if (layers) layers.push(layer);
+          else layersById.set(id, [layer]);
+        }
       }
+      // The decorative layers contain no text and do not change the measured lines.
+      mutation.takeRecords();
     }
-    // The decorative layers contain no text and do not change the measured lines.
-    mutation.takeRecords();
-    // A formula's radicals and fraction bars are drawn rather than set as text,
-    // so the selection's text colour does not reach them; a selected formula
-    // is marked for the stylesheet to give them that colour.
-    const covered = new Set(selected ? [...content.querySelectorAll('.ft-math')].filter(formula => selected.intersectsNode(formula)) : []);
-    for (const formula of selectedFormulas) if (!covered.has(formula)) formula.removeAttribute('data-selected');
-    for (const formula of covered) formula.setAttribute('data-selected', '');
-    selectedFormulas = covered;
     refreshHover?.();
   }
 
@@ -574,6 +631,7 @@ export function bandPainter(root: HTMLElement) {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(laterFrame);
       deferred.clear();
+      listed = null;
       resize.disconnect();
       mutation.disconnect();
       document.removeEventListener('selectionchange', scheduleSelection);

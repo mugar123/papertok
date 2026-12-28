@@ -782,3 +782,85 @@ test('beside an equation drawn without its source, which clips, the seam stays i
   assert.ok(seam >= 170 && seam + 2 <= 190, `the rule (${seam}–${seam + 2}px) lies between the paragraph (ends at 170px) and the equation (starts at 190px)`);
   stop();
 });
+
+/** The parts full-text-article.tsx draws, the body's blocks in a group and notes and references after it. */
+function drawArticle(root: HTMLElement, body: { text: string; box: Box }[]) {
+  root.innerHTML = `<article class="ft-article">
+    <section class="ft-abstract"><div lang="en"><p data-passage="a0">The abstract.</p></div></section>
+    <div lang="en"><div class="ft-group">${body.map(({ text }, index) => `<p data-passage="b${index}">${text}</p>`).join('')}</div></div>
+    <section class="ft-notes"><ol><li>A note.</li></ol></section>
+    <section class="ft-references"><ol><li>A reference.</li></ol></section>
+  </article>`;
+  const top = body[0].box.top;
+  const end = body.at(-1)!.box;
+  const place = (selector: string, box: Box) => { root.querySelector(selector)!.getBoundingClientRect = () => rect(box); };
+  place('.ft-abstract', { top: 100, height: 70 });
+  place('[data-passage="a0"]', { top: 100, height: 70 });
+  place('.ft-article > div', { top, height: end.top + end.height - top });
+  place('.ft-group', { top, height: end.top + end.height - top });
+  body.forEach(({ box }, index) => place(`[data-passage="b${index}"]`, box));
+}
+
+test('Undo that takes out the first paragraph of a grouped body marks the gap between the abstract and the body', t => {
+  const { root } = article(t);
+  drawArticle(root, [
+    { text: 'An added opening.', box: { top: 190, height: 90 } },
+    { text: 'The introduction.', box: { top: 300, height: 70 } },
+    { text: 'The setup.', box: { top: 390, height: 70 } },
+  ]);
+  const before = captureReaderDocument(root);
+  assert.deepEqual(before.between, [0, 0, 0, 0], 'the notes and references do not stand between the abstract and the body');
+  drawArticle(root, [
+    { text: 'The introduction.', box: { top: 190, height: 70 } },
+    { text: 'The setup.', box: { top: 280, height: 70 } },
+  ]);
+  const stop = replaceReaderDocument(root, before, { transition: 'revert' });
+  const hosts = root.querySelectorAll<HTMLElement>('[data-seam]');
+  assert.equal(hosts.length, 1);
+  const seam = seamAt(hosts[0]);
+  assert.ok(seam >= 170 && seam + 2 <= 190, `the rule (${seam}–${seam + 2}px) lies between the abstract (ends at 170px) and the body (starts at 190px)`);
+  stop();
+  assert.equal(root.querySelector('[data-seam]'), null);
+});
+
+test('switching versions lays out the groups around the passage read before measuring where it stands', t => {
+  const paint = frames(t);
+  const { root } = article(t);
+  Object.defineProperty(root, 'clientHeight', { value: 600 });
+  const real = new Set<Element>();
+  /** Fifteen groups of eight 100px blocks. Each counts as 500px tall until it has been laid out. */
+  const drawGroups = () => {
+    root.innerHTML = `<article class="ft-article"><div lang="en">${Array.from({ length: 15 }, (_, group) =>
+      `<div class="ft-group">${Array.from({ length: 8 }, (_, block) => `<p data-passage="b${group * 8 + block}">Paragraph ${group * 8 + block}</p>`).join('')}</div>`).join('')}</div></article>`;
+    const groups = [...root.querySelectorAll<HTMLElement>('.ft-group')];
+    const height = (group: HTMLElement) => {
+      if ('near' in group.dataset) real.add(group);
+      return real.has(group) ? 800 : 500;
+    };
+    const top = (index: number) => groups.slice(0, index).reduce((sum, group) => sum + height(group), 100 - root.scrollTop);
+    groups.forEach((group, index) => {
+      group.getBoundingClientRect = () => rect({ top: top(index), height: height(group) });
+      [...group.children].forEach((block, place) => {
+        block.getBoundingClientRect = () => rect({ top: top(index) + place * height(group) / 8, height: height(group) / 8 });
+      });
+    });
+    return groups;
+  };
+  drawGroups().forEach(group => real.add(group));
+  root.scrollTop = 7 * 800 + 230;
+  const before = captureReaderDocument(root);
+  assert.equal(before.passage, 'b58');
+  assert.equal(before.offset, -30);
+
+  const groups = drawGroups();
+  replaceReaderDocument(root, before, { transition: 'instant', comparison: true });
+  const near = groups.flatMap((group, index) => 'near' in group.dataset ? [index] : []);
+  assert.ok([6, 7, 8].every(index => near.includes(index)), `the passage's group and those beside it are laid out, not only ${near}`);
+  assert.ok(near.length < groups.length, 'the rest of the paper is not');
+  const offset = () => root.querySelector('[data-passage="b58"]')!.getBoundingClientRect().top - 100;
+  assert.equal(offset(), -30);
+  paint();
+  paint();
+  assert.equal(root.querySelector('[data-near]'), null);
+  assert.equal(offset(), -30, 'the next frames do not move it');
+});
