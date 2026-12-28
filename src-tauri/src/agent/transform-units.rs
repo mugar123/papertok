@@ -1358,6 +1358,29 @@ fn inline_literal_end(s: &str, at: usize, allow_spaces_before_brace: bool) -> us
     next.unwrap_or_else(|| line_end(s, at))
 }
 
+fn document_definition_end(s: &str, name: &str, after: usize) -> Option<usize> {
+    let mut at = spaces(s, after);
+    let rest = if name.ends_with("DocumentCommand") {
+        at = if s.as_bytes().get(at) == Some(&b'\\') {
+            command(s, at).1
+        } else {
+            argument(s, at)?.1
+        };
+        2
+    } else {
+        at = argument(s, at)?.1;
+        3
+    };
+    for _ in 0..rest {
+        let open = spaces(s, at);
+        if s.as_bytes().get(open) != Some(&b'{') {
+            return None;
+        }
+        at = balanced_end(s, open, true)?;
+    }
+    Some(at)
+}
+
 /// Skip a literal environment, verbatim command, discarded conditional branch, URL or definition
 /// when scanning for captions or headings.
 fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
@@ -1371,8 +1394,8 @@ fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
             }
         }
         "iffalse" | "ExplSyntaxOn" => Some(command_end(s, name, end).unwrap_or(end)),
-        "verb" | "lstinline" => Some(command_end(s, name, end).unwrap_or_else(|| line_end(s, end))),
-        "Verb" => Some(inline_literal_end(s, options(s, end), false)),
+        "verb" => Some(command_end(s, name, end).unwrap_or_else(|| line_end(s, end))),
+        "lstinline" | "Verb" => Some(inline_literal_end(s, options(s, end), false)),
         "SaveVerb" => {
             let Some((_, after_name)) = argument(s, options(s, end)) else {
                 return Some(end);
@@ -1385,11 +1408,7 @@ fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
             };
             Some(inline_literal_end(s, after_lang, true))
         }
-        "url" | "href" | "nolinkurl" => Some(
-            url_end(s, end)
-                .or_else(|| argument(s, end).map(|(_, close)| close))
-                .unwrap_or(end),
-        ),
+        "url" | "href" | "nolinkurl" => Some(url_end(s, end).unwrap_or(end)),
         "string" => {
             let next = spaces(s, end);
             (paragraph_breaks(&s[end..next]) == 0 && s[next..].starts_with('\\'))
@@ -1408,6 +1427,16 @@ fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
         | "DeclareRobustCommand"
         | "newenvironment"
         | "renewenvironment" => Some(command_end(s, name, end).unwrap_or(end)),
+        "NewDocumentCommand"
+        | "RenewDocumentCommand"
+        | "ProvideDocumentCommand"
+        | "DeclareDocumentCommand"
+        | "NewDocumentEnvironment"
+        | "RenewDocumentEnvironment"
+        | "ProvideDocumentEnvironment"
+        | "DeclareDocumentEnvironment" => {
+            Some(document_definition_end(s, name, end).unwrap_or(end))
+        }
         _ => None,
     }
 }
@@ -1475,6 +1504,12 @@ pub(super) fn headings(content: &str) -> Vec<&str> {
         }
         let (name, end) = command(content, at);
         at = end;
+        if name == "endinput"
+            || (name == "end"
+                && environment(content, end).is_some_and(|(env, _)| env == "document"))
+        {
+            break;
+        }
         if let Some(next) = skip_non_executed(content, name, end) {
             at = next;
             continue;
@@ -2942,6 +2977,10 @@ First\textemdash second\textellipsis\ and $42\%$.
             "\\mintinline[breaklines]{latex}|\\caption{Minted bar fake}|\n",
             "\\parbox{5cm}{\\mintinline{c}{\"%d\"}\n",
             "\\caption{After percent mintinline.}}\n",
+            "\\parbox{5cm}{\\lstinline[language=C]{\"%d\"}\n",
+            "\\caption{After percent lstinline.}}\n",
+            "\\parbox{5cm}{\\url{https://a.b/a\\_b%20c}\n",
+            "\\caption{After escaped URL.}}\n",
             "\\verb|50% \\begin{verbatim}| ",
             "\\url{https://example.org/a%20b} \\caption{After URL.}\n",
             "\\href{https://example.org/a%20b}{link} \\caption{After href.}\n",
@@ -2970,6 +3009,8 @@ First\textemdash second\textellipsis\ and $42\%$.
                 "After braced Verb.",
                 "After braced SaveVerb.",
                 "After percent mintinline.",
+                "After percent lstinline.",
+                "After escaped URL.",
                 "After URL.",
                 "After href.",
                 "After nolinkurl.",
@@ -3002,11 +3043,15 @@ First\textemdash second\textellipsis\ and $42\%$.
             "\\NewDocumentEnvironment{code}{m}\n",
             "{\\VerbatimEnvironment\\begin{minted}{#1}}\n",
             "{\\end{minted}}\n",
+            "\\NewDocumentCommand{\\myheading}{m}{\\section{#1}}\n",
             "\\makeatother\n",
             "\\newcommand{\\mysec}[1]{\\section{#1}}\n",
             "\\title{Real title}\n",
             "\\begin{document}\n",
             "\\section{Introduction}\n",
+            "\\begin{minted}{c}\n",
+            "\\section{Minted code}\n",
+            "\\end{minted}\n",
             "\\begin{verbatim}\n",
             "\\section{Example in code}\n",
             "\\end{verbatim}\n",
@@ -3017,7 +3062,8 @@ First\textemdash second\textellipsis\ and $42\%$.
             "\\fi\n",
             "\\verb|\\section{Inline code}|\n",
             "\\section{Conclusion}\n",
-            "\\end{document}"
+            "\\end{document}\n",
+            "\\section{Trailer section}"
         );
         assert_eq!(
             headings(content),
