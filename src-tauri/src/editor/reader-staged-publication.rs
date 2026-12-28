@@ -153,19 +153,26 @@ fn publish_leased(
         }
         Work::Version { source, revision } => {
             let main = reader_source::MAIN;
-            let output =
-                match convert(&account, None, source.path(), main, &revision, stop, progress)? {
-                    Ok(output) => output,
-                    Err(failed) => {
-                        let base = {
-                            let _guard = lease.lock()?;
-                            staged.base_copy()
-                        };
-                        // As in `blame`, a base that cannot be checked leaves the change to blame.
-                        let paper = base
-                            .ok()
-                            .flatten()
-                            .and_then(|base| step_fails(None, &base, main, Step::Build, stop));
+            let output = match convert(
+                &account,
+                None,
+                source.path(),
+                main,
+                &revision,
+                stop,
+                progress,
+            )? {
+                Ok(output) => output,
+                Err(failed) => {
+                    let base = {
+                        let _guard = lease.lock()?;
+                        staged.base_copy()
+                    };
+                    // As in `blame`, a base that cannot be checked leaves the change to blame.
+                    let paper = base
+                        .ok()
+                        .flatten()
+                        .and_then(|base| step_fails(None, &base, main, Step::Build, stop));
                     if stop() {
                         return Err(PublicationError::cancelled());
                     }
@@ -1254,6 +1261,68 @@ mod tests {
         assert_eq!(answer["unplacedAnnotations"], 1);
         assert_eq!(answer["buildId"], build_id);
         assert!(answer.get("build").is_none());
+    }
+
+    #[test]
+    fn a_control_in_a_note_neither_blocks_staged_build_or_publication_nor_hides_a_bad_edit() {
+        let paper = Paper::with_project(MAIN_TEX);
+        reader_change::begin(&paper.root, reader_change::Kind::Annotations).unwrap();
+        let rows = serde_json::json!([{
+            "id": "placed", "quote": "Second file, unchanged", "color": "yellow",
+            "kind": "user", "level": "full-text", "language": "en", "sectionId": "body",
+            "paragraphIndex": 0, "note": "See\u{1}below",
+        }]);
+        assert_eq!(
+            reader_annotations::sync_for_tests(&paper.root, rows),
+            [("placed".to_string(), "applied".to_string())]
+        );
+        // Hide the body behind a pdfTeX conditional so Reader conversion yields no text and
+        // publication must compile the PDF (exercising Staged::build, convert, and step_fails).
+        let before_hide = files::read(&paper.root, "main.tex").unwrap().content;
+        let current = before_hide.replace(
+            "Original paragraph.\n\\input{results}",
+            "\\ifdefined\\pdftexversion\nOriginal paragraph.\n\\input{results}\n\\fi",
+        );
+        assert_ne!(current, before_hide);
+        fs::write(paper.root.join("main.tex"), &current).unwrap();
+        let failure = reader_document::ConversionFailure {
+            message: "No text.".into(),
+            template: true,
+        };
+        save(&paper, reader::Text::Converted(Err(failure)));
+        let before_support = fs::read(paper.root.join(reader_annotations::SUPPORT)).unwrap();
+
+        let broken = paper.stage(chat("a"));
+        paper.edit(
+            &broken,
+            &current.replace("Original paragraph.", "\\undefinedcommandxyz\n\n"),
+        );
+        let broken_build = broken.build(&paper.lease, None, || {}, &|| false).unwrap();
+        assert!(!broken_build.build.success);
+        broken.mark_offered(&paper.lease, "Broken").unwrap();
+        let error = publish(&paper, "add-broken", broken.id()).err().unwrap();
+        assert_eq!(error.code, "build_failed", "{error:?}");
+        assert_eq!(
+            fs::read(paper.root.join(reader_annotations::SUPPORT)).unwrap(),
+            before_support
+        );
+
+        let valid = paper.stage(chat("b"));
+        paper.edit(
+            &valid,
+            &current.replace("Original paragraph.", "Translated paragraph."),
+        );
+        let built = valid.build(&paper.lease, None, || {}, &|| false).unwrap();
+        assert!(built.build.success, "{}", built.build.log);
+        assert!(built.reader_error.is_some());
+        valid.mark_offered(&paper.lease, "Translated").unwrap();
+        let (published, stages) = publish(&paper, "add-valid", valid.id()).unwrap();
+        assert_eq!(stages, ["converting", "compiling", "saving"]);
+        assert!(published.metadata.pdf_only && published.metadata.has_pdf);
+        assert_eq!(
+            fs::read(paper.root.join(reader_annotations::SUPPORT)).unwrap(),
+            before_support
+        );
     }
 
     #[test]

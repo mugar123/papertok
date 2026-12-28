@@ -1096,7 +1096,12 @@ impl Staged {
         // Before the compiler writes into the copy.
         let reader_error = self.text_error(snapshot.path(), &stop)?;
         starting();
-        let mut build = compile::build(snapshot.path(), document, &stop)?;
+        let mut build = match &self.base {
+            Base::Project { .. } => {
+                build_for_reader(&self.root, &snapshot, None, document, &stop)?.0
+            }
+            _ => compile::build(snapshot.path(), document, &stop)?,
+        };
         build.pdf_base64 = None;
         Ok(StagedBuild {
             build,
