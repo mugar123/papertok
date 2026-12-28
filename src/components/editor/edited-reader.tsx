@@ -135,7 +135,7 @@ export default function EditedReader({ version, parked = false, loading = false,
     setRequest(null);
   }, [updateKey, showsVersion, parked]);
   const current = request?.key === key ? request : null;
-  const pdfOnly = Boolean(version?.pdfOnly && version.recovery !== 'pending');
+  const pdfOnly = Boolean(version?.pdfOnly);
   const saidPdf = useRef<string | null>(null);
   const pdfNoticeLeft = useEffectEvent((build: string) => {
     if (build !== key || parked || !pdfOnly) return;
@@ -363,11 +363,6 @@ export default function EditedReader({ version, parked = false, loading = false,
               </div>
             )}
           </div>
-        )}
-        {version?.recovery && (
-          <p className="visually-hidden" role="status" key="recovery">
-            {status && version.recovery === 'recovered' && 'My version is now shown as Reader text.'}
-          </p>
         )}
         {/* One notice for one fact: the warning below has the count and the way to place them. */}
         {leftOut && !annotationWarning && (

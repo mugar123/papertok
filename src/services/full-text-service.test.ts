@@ -146,58 +146,7 @@ const sourceAnswer = (id: string) => ({
   document: '<html><body><article class="ltx_document"><section><h2 class="ltx_title">Methods</h2><p class="ltx_p">We measured twice.</p></section></article></body></html>',
 } as const);
 
-test('a source document asked for first is the Worker’s answer, and the text comes from the same request', async t => {
-  const { service, counted, answered } = await sourceService(t);
-  const paper = { arxivId: '2611.00006' };
-  const sent = sourceAnswer('2611.00006');
-  assert.deepEqual(await answered(() => service.getFullTextSource(paper), sent), sent);
-  assert.ok((await service.getFullText(paper)).doc);
-  assert.deepEqual(await service.getFullTextSource(paper), sent);
-  assert.equal(counted.requests, 1);
-});
-
-test('a text read without its source does not keep the source; asking for it fetches it once more and keeps it', async t => {
-  const { service, counted, answered } = await sourceService(t);
-  const paper = { arxivId: '2611.00008' };
-  const sent = sourceAnswer('2611.00008');
-  const { doc } = await answered(() => service.getFullText(paper), sent);
-  assert.ok(doc);
-  assert.deepEqual(await answered(() => service.getFullTextSource(paper), sent), sent);
-  assert.equal(counted.requests, 2);
-  assert.deepEqual(await service.getFullTextSource(paper), sent);
-  assert.ok((await service.getFullText(paper)).doc);
-  assert.equal(counted.requests, 2, 'from then on the paper’s entry holds both');
-});
-
-test('the text and its source asked for together share one request, which keeps both', async t => {
-  const { service, worker, counted } = await sourceService(t);
-  const paper = { arxivId: '2611.00009' };
-  const sent = sourceAnswer('2611.00009');
-  const route = worker.hold('/resources/full-text');
-  const text = service.getFullText(paper);
-  const source = service.getFullTextSource(paper);
-  await route.requested();
-  route.answer(sent);
-  const { doc } = await text;
-  assert.ok(doc);
-  assert.deepEqual(await source, sent);
-  assert.equal(service.recentFullText(paper), doc);
-  assert.deepEqual(await service.getFullTextSource(paper), sent);
-  assert.equal(counted.requests, 1);
-});
-
-test('a failed request keeps no source document', async t => {
-  const { service, worker, counted, answered } = await sourceService(t);
-  const paper = { arxivId: '2611.00010' };
-  const sent = sourceAnswer('2611.00010');
-  const route = worker.hold('/resources/full-text');
-  route.refuse(503, 'UNAVAILABLE');
-  assert.equal(await service.getFullTextSource(paper), null);
-  assert.deepEqual(await answered(() => service.getFullTextSource(paper), sent), sent);
-  assert.equal(counted.requests, 2);
-});
-
-test('a source document answered during a provider outage is asked for again', async t => {
+test('a text answered during a provider outage is asked for again', async t => {
   const { stubWorker } = await import('../../tests/dom/worker-stub.ts');
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => { Reflect.deleteProperty(globalThis, 'DOMParser'); });
@@ -211,16 +160,18 @@ test('a source document answered during a provider outage is asked for again', a
     source: 'arxiv', format: 'latexml', url: 'https://arxiv.org/html/2611.00007v1',
     document: '<html><body><article class="ltx_document"><section><h2 class="ltx_title">Methods</h2><p class="ltx_p">We measured once.</p></section></article></body></html>',
   } as const;
-  const asked = service.getFullTextSource(paper);
+  const asked = service.getFullText(paper);
   await first.requested();
   first.answer({ ...sent, unavailable: true });
-  assert.deepEqual(await asked, sent);
+  const { doc, failed } = await asked;
+  assert.ok(doc);
+  assert.equal(failed, false);
   assert.equal(service.recentFullText(paper), undefined);
   const second = worker.hold('/resources/full-text');
-  const again = service.getFullTextSource(paper);
+  const again = service.getFullText(paper);
   await second.requested();
   second.answer({ source: null, format: null, url: null, document: null });
-  assert.equal(await again, null);
+  assert.deepEqual(await again, { doc: null, failed: false });
 });
 
 test('large articles evict older parsed text while a recently reopened paper stays warm', async t => {
@@ -228,9 +179,9 @@ test('large articles evict older parsed text while a recently reopened paper sta
   const papers = ['2611.00041', '2611.00042', '2611.00043'].map(arxivId => ({ arxivId }));
   const load = (paper: { arxivId: string }) => {
     const source = sourceAnswer(paper.arxivId);
-    // Markup the reader drops can still make an article expensive to keep for later composition.
+    // Markup the reader drops can still make an article expensive to keep.
     const document = source.document.replace('<body>', '<body><!--' + 'x'.repeat(3_000_000) + '-->');
-    return answered(() => service.getFullTextSource(paper), { ...source, document });
+    return answered(() => service.getFullText(paper), { ...source, document });
   };
   assert.ok(await load(papers[0]));
   assert.ok(await load(papers[1]));

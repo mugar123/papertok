@@ -653,8 +653,9 @@ function realSession() {
     saveSettings: (patch) => { current = { ...current, ...patch, enabledAgents: { ...current.enabledAgents, ...patch.enabledAgents }, models: { ...current.models, ...patch.models }, permissions: { ...current.permissions, ...patch.permissions } }; },
     onListsWritten() {},
     notify: (message) => { notices.push(message); },
+    prepareSource: unused,
     // These chats offer nothing for the Reader.
-    readerVersion: { show: () => Promise.reject(new Error('unused')), selected: () => Promise.resolve(null), available: () => Promise.resolve({ canAdd: false, reason: 'no_source' }), add: () => Promise.reject(new Error('unused')), previewPdfPassages: () => Promise.resolve(null), warm: () => Promise.resolve(), onProgress: () => () => {}, cancel: () => Promise.resolve() },
+    readerVersion: { show: () => Promise.reject(new Error('unused')), selected: () => Promise.resolve(null), add: () => Promise.reject(new Error('unused')), discard: () => Promise.reject(new Error('unused')), onProgress: () => () => {}, cancel: () => Promise.resolve() },
     newId: () => `id-${ids += 1}`,
   });
   /** Asks beside `paper` in the chat on screen and waits for the agent to be launched. */
@@ -740,7 +741,7 @@ test('back on a paper while an answer runs in another project, the chat that was
 
 test('a version offered for the Reader is asked in the chat, under the answer that wrote it, beside its own paper only', async () => {
   const offer = {
-    kind: 'translation' as const, title: 'Spanish translation of section 3', markdown: 'Hola.', expectedRootFile: 'main.tex', edits: [], replyId: 'r1',
+    kind: 'translation' as const, title: 'Spanish translation of section 3', markdown: 'Hola.', stagingId: 'a'.repeat(64), readerText: 'available' as const, replyId: 'r1',
     paperKey: agentPaperKey(attention), chatId: 'chat-1', projectId: 'none', agent: 'codex' as const, status: 'asking' as const,
   };
   const chat = {
@@ -787,7 +788,7 @@ test('a version offered for the Reader is asked in the chat, under the answer th
 
 test('the card tells the session it shows the offer only while it is on screen', () => {
   const offer = {
-    kind: 'translation' as const, title: 'Spanish translation of section 3', markdown: 'Hola.', expectedRootFile: 'main.tex', edits: [], replyId: 'r1',
+    kind: 'translation' as const, title: 'Spanish translation of section 3', markdown: 'Hola.', stagingId: 'a'.repeat(64), readerText: 'available' as const, replyId: 'r1',
     paperKey: agentPaperKey(attention), chatId: 'chat-1', projectId: 'none', agent: 'codex' as const, status: 'asking' as const,
   };
   const chat = {

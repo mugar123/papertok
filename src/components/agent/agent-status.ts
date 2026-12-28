@@ -2,8 +2,7 @@ import type { AgentId, AgentStatus } from '../../models/agent-bridge.ts';
 import type { AgentReplyMessage } from '../../models/agent-thread.ts';
 import { AGENT_NAMES } from '../../context/agent-session-context.ts';
 import { thisComputer } from '../../services/desktop.ts';
-import { editorSourceWrite } from '../../utils/agent-tools.ts';
-import { leavesVersionUnfinished } from '../../utils/reader-version.ts';
+import { editorSourceWrite, finishedTransform } from '../../utils/agent-tools.ts';
 
 // The panel's states, in words: why the reader cannot ask right now, or why
 // the last answer did not finish. Each is a status screen (design.md): a
@@ -105,9 +104,10 @@ export function turnFailureView(reply: AgentReplyMessage, agents: AgentStatus[],
   const name = AGENT_NAMES[reply.agent];
   const failure = reply.failure ?? { code: 'agent_error' as const };
   const edits = reply.parts.flatMap(part => part.type === 'tool' && !part.undone ? editorSourceWrite(part) ?? [] : []);
-  const saved = edits.some(edit => edit.saved) ? ' Source edits were saved in Editor before it stopped.' : '';
-  // Trying again continues what the answer saved or prepared (AgentSession.send, retry).
-  const retry: AgentStatusAction = edits.length ? { id: 'retry', label: 'Continue editing' } : leavesVersionUnfinished(reply) ? { id: 'retry', label: 'Continue' } : RETRY;
+  const transformed = reply.parts.some(part => part.type === 'tool' && finishedTransform(part));
+  const saved = transformed || edits.some(edit => edit.saved) ? ' Its source edits were saved before it stopped.' : '';
+  // Trying again continues what the answer saved (AgentSession.send, retry).
+  const retry: AgentStatusAction = transformed || edits.length ? { id: 'retry', label: 'Continue editing' } : RETRY;
   switch (failure.code) {
     case 'usage_limit': {
       const other = agents.find(status => status.id !== reply.agent && status.state === 'ready');

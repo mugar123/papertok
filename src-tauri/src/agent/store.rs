@@ -1355,7 +1355,7 @@ mod tests {
             title: "A title\nwith a second line".into(),
             full_text: false,
             markdown: "## Abstract\n\nWe show X.".into(),
-            reader_text: None,
+            reader_source: None,
             source_id: None,
         };
         store.write_paper(&project, &paper).unwrap();
@@ -1413,7 +1413,7 @@ mod tests {
             title: "A title".into(),
             full_text: true,
             markdown: "# A title".into(),
-            reader_text: None,
+            reader_source: None,
             source_id: None,
         };
         store.write_paper(&project, &paper).unwrap();

@@ -1,6 +1,7 @@
 //! The shapes shared with the webview. `src/models/agent-bridge.ts` is the
 //! other half: change both together.
 
+use crate::editor::reader_staging::ReaderSource;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -126,9 +127,9 @@ pub(crate) struct AgentPaperContext {
     pub(crate) arxiv_id: Option<String>,
     pub(crate) full_text: bool,
     pub(crate) markdown: String,
-    /// Structured canonical Reader text (`papertok-reader-text`) when the open paper has Reader full text.
+    /// LaTeX of the complete text, staged when the paper has no source of its own.
     #[serde(default)]
-    pub(crate) reader_text: Option<String>,
+    pub(crate) reader_source: Option<ReaderSource>,
     /// A generated project belongs to one saved version, even if the user switches tabs.
     pub(crate) source_id: Option<String>,
 }
@@ -163,10 +164,6 @@ pub(crate) struct AgentTurnRequest {
     /// The selected words of a read-only explanation. The reader decides whether to save it.
     #[serde(default)]
     pub(crate) note_quote: Option<String>,
-    /// The turn continues the version the chat's earlier answers left unfinished, which holds
-    /// this many prepared passages (`annotations.rs`, `PlanChat`).
-    #[serde(default)]
-    pub(crate) continue_plan: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -516,6 +513,28 @@ mod tests {
         assert_eq!(request.resume_session_id.as_deref(), Some("s1"));
         assert!(!request.paper.unwrap().full_text);
         assert_eq!(request.binary_overrides[&AgentId::Codex], "/opt/codex");
+    }
+
+    #[test]
+    fn a_turn_request_ignores_the_fields_that_earlier_webviews_sent() {
+        let request: AgentTurnRequest = serde_json::from_value(json!({
+            "uid": "u1", "projectId": "none", "threadId": "t1", "agent": "claude",
+            "prompt": "Translate it", "instructions": "", "editor": true,
+            "mcp": {"url": "https://api.papertok.app/mcp", "token": null},
+            "paper": {
+                "key": "arxiv:1", "title": "T", "fullText": true, "markdown": "# T",
+                "readerText": "{\"body\": []}",
+            },
+            "continuePlan": 3,
+        }))
+        .unwrap();
+        assert!(request.editor && !request.annotations);
+        let paper = request.paper.unwrap();
+        assert_eq!(
+            (paper.key.as_str(), paper.markdown.as_str()),
+            ("arxiv:1", "# T")
+        );
+        assert!(paper.source_id.is_none() && paper.reader_source.is_none());
     }
 
     #[test]

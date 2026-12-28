@@ -2,8 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { isPdfOnlyBuild, isUnreadableBuild, type EditorReaderBuild, type EditorReaderDocument, type EditorScope } from '../../models/latex-editor.ts';
 import { thisComputer } from '../../services/desktop.ts';
 import { latexEditor } from '../../services/latex-editor.ts';
-import { startBackgroundLatexPdfSync } from '../../services/reader-latex-sync.ts';
-import { recoverReaderPassages } from '../../services/reader-passages-plan.ts';
+import { cancelReaderPdf, prepareReaderPdf } from '../../services/reader-latex-sync.ts';
 import { base64Blob } from './editor-bytes.ts';
 import { parseReaderBuild, UncomposedBuildError } from './editor-reader-document.ts';
 import type { FullText } from '../../utils/full-text.ts';
@@ -24,9 +23,8 @@ export type EditedVersion = {
    * and its stored record cannot be read or does not compose.
    */
   pdfOnly: boolean;
-  /** Whether this build also has a compiled PDF attached (false for Reader-native builds until optional LaTeX sync finishes). */
+  /** Whether this build has a PDF. One with Reader text may have none until its reader chooses PDF. */
   hasPdf: boolean;
-  recovery?: 'pending' | 'recovered';
   sourceRevision: string | null;
   publication?: EditorReaderBuild['publication'];
   annotationsRevision?: string;
@@ -46,7 +44,6 @@ type State = {
   displayed: string | null;
   /** The last document read, kept so going back and forth does not read it again. */
   loaded: Loaded | null;
-  recoveryBuild?: string;
   error: string | null;
   eventsError: string | null;
   failedBuild: string | null;
@@ -74,11 +71,13 @@ function message(cause: unknown, fallback: string) {
  * which of the two it shows: the original, always one press away, or theirs. The choice is kept by
  * the Mac app, so the paper opens next time as it was left, and Original never hides the way back:
  * the newest build is known without selecting it (`readerLatest`). A document is read only when it is
- * shown. The editor's Open in Reader, and the agent's tool of the same name, arrive through
+ * shown. The editor's Open in Reader arrives through
  * `editor-reader-opened`; the echo of the reader's own choice is not taken for a new request.
+ * `pdfRequested`: the PDF view is chosen. A version with Reader text and no PDF has its PDF prepared
+ * then, and only then. `pdfCancelled` is told when that preparation is stopped.
  */
 export function useEditedVersion(scope: EditorScope | null, onOpened: (withPointer?: boolean) => void, pdfRequested = false,
-  prepare?: (doc: FullText | null, current: () => boolean) => Promise<void> | undefined, arxivId?: string, title?: string, published?: () => Promise<FullText | null>) {
+  prepare?: (doc: FullText | null, current: () => boolean) => Promise<void> | undefined, title = '', pdfCancelled?: () => void) {
   const key = scope ? `${scope.uid}\n${scope.paperKey}` : '';
   const [state, setState] = useState<State | null>(null);
   const current = state?.scope === key ? state : null;
@@ -112,8 +111,6 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     if (!doc && asked === request.current && owner === live.current) originalRequest.current = asked;
     return layout.current?.(doc, () => owner === live.current && asked === request.current);
   }, []);
-  const publishedText = useRef(published);
-  useLayoutEffect(() => { publishedText.current = published; }, [published]);
   const readyCallback = useRef(onOpened);
   useLayoutEffect(() => { readyCallback.current = onOpened; }, [onOpened]);
   const echoes = useRef(new Map<string, number>());
@@ -216,6 +213,16 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     );
   }, [scope, key, update]);
 
+  const markPdfAttached = useCallback((buildId: string) => {
+    const resource = resources.current.get(buildId);
+    if (resource && resource.owner === key) resource.loaded = { ...resource.loaded, hasPdf: true };
+    update(key, previous => ({
+      ...previous,
+      loaded: previous.loaded?.buildId === buildId ? { ...previous.loaded, hasPdf: true } : previous.loaded,
+      latest: previous.latest?.buildId === buildId ? { ...previous.latest, hasPdf: true } : previous.latest,
+    }));
+    refreshLatest();
+  }, [key, update, refreshLatest]);
 
   /**
    * Reads a build's document, or its PDF when it has no Reader text. `known` is the build's metadata when
@@ -350,26 +357,14 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     Promise.all([
       latexEditor.onReaderOpened(scope, (buildId) => { if (live) void opened(buildId); }).then(keep),
       latexEditor.onChanged(scope, () => { if (live) refreshLatest(); }).then(keep),
-      latexEditor.onReaderPdfAttached(scope, (buildId) => {
-        if (!live) return;
-        const resource = resources.current.get(buildId);
-        if (resource && resource.owner === key) {
-          resource.loaded = { ...resource.loaded, hasPdf: true };
-        }
-        update(key, previous => ({
-          ...previous,
-          loaded: previous.loaded?.buildId === buildId ? { ...previous.loaded, hasPdf: true } : previous.loaded,
-          latest: previous.latest?.buildId === buildId ? { ...previous.latest, hasPdf: true } : previous.latest,
-        }));
-        refreshLatest();
-      }).then(keep),
+      latexEditor.onReaderPdfAttached(scope, (buildId) => { if (live) markPdfAttached(buildId); }).then(keep),
     ]).then(() => {
       if (live) update(key, previous => ({ ...previous, eventsError: null, retrying: false }));
     }, () => {
       if (live) update(key, previous => ({ ...previous, eventsError: 'The Reader could not receive editor updates.', retrying: false }));
     });
     return () => { live = false; stops.forEach(stop => stop()); };
-  }, [scope, key, refreshLatest, update, eventsAttempt]);
+  }, [scope, key, refreshLatest, markPdfAttached, update, eventsAttempt]);
 
   /**
    * Keeps a choice with the Mac app, in the order choices were made. A choice can be worked out
@@ -476,7 +471,7 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     if (!scope || !current) return;
     const asked = ++request.current;
     const show = () => {
-      if (asked === request.current && key === live.current) update(key, previous => ({ ...previous, selected: null, displayed: null, recoveryBuild: undefined, error: null, failedBuild: null }));
+      if (asked === request.current && key === live.current) update(key, previous => ({ ...previous, selected: null, displayed: null, error: null, failedBuild: null }));
     };
     const preparing = prepareLayout(null, key, asked);
     if (preparing) void preparing.then(show, cause => {
@@ -622,16 +617,11 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     doc: loaded?.doc ?? null,
     pdfOnly: loaded?.doc === null,
     hasPdf: pdfAvailable(loaded),
-    recovery: current?.recoveryBuild === buildId
-      ? loaded?.doc ? 'recovered' : undefined
-      : loaded?.doc === null && arxivId ? 'pending' : undefined,
     sourceRevision: loaded?.sourceRevision ?? null,
     publication: loaded?.publication,
     annotationsRevision: loaded?.annotationsRevision,
   });
   const cached = current?.loaded ?? null;
-  const textBuild = cached?.source === 'reader' && cached.buildId === selected ? cached
-    : latest?.source === 'reader' ? latest : null;
   const version = selected ? describe(selected, cached?.buildId === selected ? cached : null) : null;
 
   // The PDF and the displayed document share the same build ID and resource lifetime.
@@ -643,54 +633,43 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
   const pdfError = pdfResult?.owner === key && pdfResult.buildId === pdfBuild ? pdfResult.error : null;
   // A version without Reader text is its PDF: it is read whatever view is chosen, and there is no text to fall back on.
   const pdfOnly = cached?.doc === null;
-  const recover = pdfOnly && displayed === selected && selected === pdfBuild ? cached : null;
-  useEffect(() => {
-    if (!scope || !recover || !arxivId) return;
-    const controller = new AbortController();
-    const active = () => !controller.signal.aborted && key === live.current;
-    const { buildId } = recover;
-    const read = async () => {
-      if (!await recoverReaderPassages(latexEditor, scope, recover, arxivId, controller.signal)) return null;
-      // Opening the same build can advance the request during attachment or layout.
-      // Only a different displayed build or scope ends this recovery.
-      while (active()) {
-        const asked = request.current;
-        const answer = await latexEditor.readerDocument(scope, buildId);
-        if (!active() || !answer || answer.buildId !== buildId || answer.sourceRevision !== recover.sourceRevision) return null;
-        const loaded = await loadDocument(answer, scope, key, asked);
-        if (asked === request.current) return loaded;
-      }
-      return null;
-    };
-    void read().catch(() => null).then(loaded => {
-      if (!active()) return;
-      update(key, previous => previous.loaded === recover
-        ? { ...previous, loaded: loaded ?? recover, recoveryBuild: buildId }
-        : previous);
-      if (loaded?.doc) refreshLatest();
-    });
-    return () => controller.abort();
-  }, [scope, key, recover, arxivId, loadDocument, update, refreshLatest]);
 
   const hasPdf = pdfAvailable(cached);
-  // Prepare the PDF as soon as the saved text is available. Opening it only reads
-  // the bytes when requested. An interrupted job resumes when the paper reopens.
-  const pendingPdf = textBuild?.hasPdf === false && !(latest?.buildId === textBuild.buildId && latest.hasPdf)
-    ? textBuild.buildId : null;
+  // The version on screen that has no PDF yet, and whether its PDF was asked for. Once asked, going
+  // back to the text leaves the job running; another version or paper lets go of it.
+  const missingPdf = pdfBuild && displayed === pdfBuild && !hasPdf ? pdfBuild : null;
+  const missingKey = missingPdf && `${key}\n${missingPdf}`;
+  const [askedPdf, setAskedPdf] = useState<string | null>(null);
+  const asked = missingKey && (pdfRequested || askedPdf === missingKey) ? missingKey : null;
+  if (asked !== askedPdf) setAskedPdf(asked);
+  const [pdfFailure, setPdfFailure] = useState<{ key: string; message: string } | null>(null);
+  const buildError = missingKey && pdfFailure?.key === missingKey ? pdfFailure.message : null;
+  // A version that failed waits for Try again, however often its PDF is opened meanwhile.
+  const prepares = asked && !buildError ? asked : null;
+  const cancelPreparing = () => {
+    setAskedPdf(null);
+    pdfCancelled?.();
+  };
+  const cancelled = useEffectEvent(cancelPreparing);
   useEffect(() => {
-    if (!scope || !pendingPdf || title === undefined) return;
+    if (!scope || !missingPdf || !prepares) return;
     let active = true;
-    const template = arxivId && publishedText.current
-      ? { editor: latexEditor, paper: { arxivId, title, text: () => publishedText.current?.() ?? Promise.resolve(null) } } : undefined;
-    startBackgroundLatexPdfSync(latexEditor, scope, pendingPdf, title, undefined, template).then(() => {
-      if (active && key === live.current) refreshLatest();
-    }, (cause: unknown) => {
-      if (active && key === live.current) {
-        setPdfResult({ owner: key, buildId: pendingPdf, error: message(cause, 'The PDF could not be prepared. You can still read the text.') });
+    const prepare = async () => {
+      let outcome = await prepareReaderPdf(latexEditor, scope, missingPdf, title);
+      // The Editor can build another version of the paper meanwhile. This one is still wanted: it
+      // takes its turn once that one has ended, so the two never stop each other in a loop.
+      while (active && outcome.status === 'replaced') {
+        await outcome.by;
+        if (active) outcome = await prepareReaderPdf(latexEditor, scope, missingPdf, title);
       }
-    });
+      if (!active) return;
+      if (outcome.status === 'attached') markPdfAttached(missingPdf);
+      else if (outcome.status === 'failed') setPdfFailure({ key: prepares, message: outcome.message });
+      else cancelled();
+    };
+    void prepare();
     return () => { active = false; };
-  }, [scope, pendingPdf, title, arxivId, key, refreshLatest, pdfAttempt]);
+  }, [scope, missingPdf, prepares, title, markPdfAttached]);
   const textFallback = pdfOnly ? '' : ' You can still read its text.';
   useEffect(() => {
     if (!scope || !hasPdf || !(pdfRequested || pdfOnly) || !pdfBuild || displayed !== pdfBuild || pdfUrl) return;
@@ -720,6 +699,7 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
       delete resource.pdfUrl;
     }
     setPdfResult(null);
+    setPdfFailure(null);
     setPdfAttempt(attempt => attempt + 1);
   };
 
@@ -745,8 +725,17 @@ export function useEditedVersion(scope: EditorScope | null, onOpened: (withPoint
     dismissError: () => update(key, previous => previous.error
       ? { ...previous, error: null, failedBuild: null }
       : { ...previous, eventsError: null }),
-    pdf: { url: pdfUrl, error: pdfError },
+    pdf: {
+      url: pdfUrl,
+      error: pdfError,
+      /** The version on screen has no PDF: one is being prepared, or `error` says why there is none. Null when it has one. */
+      build: missingKey ? { error: buildError } : null,
+    },
     retryPdf,
+    cancelPdf: () => {
+      // Waiting for another version's PDF, it has no job of its own to stop.
+      if (scope && missingPdf && !cancelReaderPdf(scope, missingPdf)) cancelPreparing();
+    },
     pdfUnavailable,
     showOriginal,
     showEdited,

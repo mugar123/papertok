@@ -2,7 +2,6 @@ import type { Paper } from './paper.ts';
 import type { serializeLibraryPaper } from '../utils/reading-library.ts';
 import type { HighlightColor, UserHighlight } from '../services/user-highlight-service.ts';
 import type { findOpenAccessCopy } from '../services/unpaywall-service.ts';
-import type { FullText } from '../utils/full-text.ts';
 import type { ReaderPassages } from '../utils/reader-passages.ts';
 
 /** Native editor IPC contract; matched by src-tauri/src/editor. */
@@ -39,6 +38,8 @@ export interface EditorProject {
   rootFile: string | null;
   files: { path: string; size: number; kind: 'text' | 'image' | 'pdf' | 'binary' }[];
   source: 'arxiv' | 'import' | 'overleaf' | 'reconstruction' | 'version';
+  /** The remote images (`figure-N`) a version's LaTeX has a placeholder for, as they could not be downloaded. Absent when there are none. */
+  missingFigures?: string[];
 }
 export interface EditorReconstructionInput {
   title: string;
@@ -54,46 +55,39 @@ export interface EditorReconstruction {
   notice: string;
 }
 export interface EditorFile { path: string; content: string; revision: string }
-export type EditorReaderVersionUnit = { path: string; kind: 'prose' | 'frozen'; oldText: string; newText?: string };
-export type EditorReaderVersionUnits = { complete: boolean; units: EditorReaderVersionUnit[] };
-export type EditorReaderOriginalUnits = EditorReaderVersionUnits & { sourceRevision: string };
-export interface EditorPlannedReplacement { path: string; expectedRevision: string; oldText: string; newText: string }
-/** `passages`: used only if conversion gives no text when `passagesFallback` is true. */
-export interface EditorReaderPublication { requestId: string; expectedRootFile: string; edits: EditorPlannedReplacement[]; passages?: ReaderPassages; passagesFallback?: boolean }
-/** A complete Reader-native FullText build published directly without requiring LaTeX compilation. */
-export interface EditorReaderNativePublication {
-  requestId: string;
-  expectedSourceRevision: string;
-  /** The build being edited, or the latest build when a fresh edit of Original began. */
-  expectedBase?: { saved: string } | { original: string | null };
-  nextRevision: string;
-  document: FullText & { explicitBreaks: true };
-}
 /**
- * Why a version did not reach My version; the native publication rejects with `EditorPublicationFailure`.
- * `passages_refused`: the Mac app's check refused the publication's passages before anything was written.
+ * LaTeX generated from Reader text, for the Mac app to write as a source project. `assets` are the
+ * figures embedded in the text, under the names `tex` includes. `figures` are remote: `path` has no
+ * extension, and the Mac app writes each download beside `tex` as `<path>.<ext>`.
  */
-export type EditorPublicationCode = 'template_unsupported' | 'source_unsupported' | 'paper_does_not_build' | 'build_failed' | 'script_unsupported' | 'conflict' | 'limit' | 'cancelled' | 'not_shown' | 'already_added' | 'passages_refused' | 'other';
+export interface EditorReaderSource {
+  tex: string;
+  assets: { path: string; src: string }[];
+  figures: { path: string; url: string }[];
+}
+/** The staged version the reader accepted: the agent's private copy of the paper's LaTeX, published as My version. */
+export interface EditorStagedPublication { requestId: string; stagingId: string }
+/**
+ * How compiling a version's PDF on demand ended. `no_source`: the version has no LaTeX on disk yet;
+ * `stale_source`: its LaTeX changed after the version was saved.
+ */
+export type EditorReaderPdfBuild =
+  | { status: 'attached' }
+  | { status: 'failed'; reason: 'no_tex' | 'no_source' | 'stale_source' | 'build_failed' | 'cancelled'; detail?: string };
+/** Why a version did not reach My version; the native publication rejects with `EditorPublicationFailure`. */
+export type EditorPublicationCode = 'template_unsupported' | 'source_unsupported' | 'paper_does_not_build' | 'build_failed' | 'script_unsupported' | 'conflict' | 'limit' | 'cancelled' | 'not_shown' | 'already_added' | 'other';
 const PUBLICATION_CODES: Record<EditorPublicationCode, true> = {
-  template_unsupported: true, source_unsupported: true, paper_does_not_build: true, build_failed: true, script_unsupported: true, conflict: true, limit: true, cancelled: true, not_shown: true, already_added: true, passages_refused: true, other: true,
+  template_unsupported: true, source_unsupported: true, paper_does_not_build: true, build_failed: true, script_unsupported: true, conflict: true, limit: true, cancelled: true, not_shown: true, already_added: true, other: true,
 };
 /** Whether `code` is a reason this app knows: one from a newer Mac app, or from a file, may not be. */
 export const isEditorPublicationCode = (code: unknown): code is EditorPublicationCode => typeof code === 'string' && Object.hasOwn(PUBLICATION_CODES, code);
-/**
- * Why a paper's own source cannot become My version at all, whatever the version (`EditorReaderPreflight`).
- * A template that cannot convert (`template_unsupported`) is not one: My version is then a PDF without Reader text.
- */
-export type EditorConversionRefusal = Extract<EditorPublicationCode, 'source_unsupported' | 'paper_does_not_build'>;
-const CONVERSION_REFUSALS: Record<EditorConversionRefusal, true> = { source_unsupported: true, paper_does_not_build: true };
-export const isEditorConversionRefusal = (code: unknown): code is EditorConversionRefusal => typeof code === 'string' && Object.hasOwn(CONVERSION_REFUSALS, code);
 export interface EditorPublicationFailure { code: EditorPublicationCode; message: string; detail?: string }
 /** A stage a Reader publication has begun, said once each (`editor-reader-publication-progress`); a request answered from its receipt says none. */
 export interface EditorReaderPublicationProgress { requestId: string; stage: 'compiling' | 'converting' | 'saving' }
 export interface EditorAsset { dataBase64: string; mime: string }
-/** The LaTeX a paper was published with: its main file and every file with text. */
-export interface EditorReaderTemplate { rootFile: string; files: { path: string; content: string }[] }
 export interface EditorBuild {
   success: boolean;
+  engine?: 'pdflatex' | 'xelatex' | 'lualatex';
   pdfBase64?: string | null;
   log: string;
   buildId?: string | null;
@@ -116,7 +110,7 @@ export interface EditorReaderBuild {
   source: EditorProject['source'] | 'reader';
   /** Whether the build has Reader text; false for a PDF-only build, and for an old or damaged build record. `readerError` says why. */
   textAvailable: boolean;
-  /** Whether this build also has a compiled PDF attached; false for a Reader-native build until background LaTeX sync succeeds. Older Mac apps omit it (treated as true). */
+  /** Whether this build has a PDF; false for one with Reader text until its reader chooses PDF. Older Mac apps omit it (treated as true). */
   hasPdf?: boolean;
   /**
    * The build has a valid PDF and no Reader text, and is My version as a PDF only: its template could
@@ -133,7 +127,6 @@ export interface EditorReaderBuild {
  * it left out for want of a place in the source. Older Mac apps omit the count.
  */
 export interface EditorReaderPublished extends EditorReaderBuild {
-  composed: boolean;
   unplacedAnnotations?: number;
 }
 /** The build is shown as its PDF, having no Reader text (`pdfOnly`). */
@@ -147,12 +140,6 @@ export interface EditorReaderUndo { publication: EditorReaderChange; selected: E
 export interface EditorReaderPdf extends EditorReaderBuild { pdfBase64: string }
 export interface EditorSourceState { rootFile: string; revision: string }
 /**
- * Whether the paper's source, as it is, can become My version with Reader text; `reason` says why it cannot.
- * `template_unsupported` means it can still become a PDF only. A newer Mac app may name a reason this one
- * does not know (`isEditorConversionRefusal`).
- */
-export interface EditorReaderPreflight { sourceRevision: string; convertible: boolean; reason?: EditorConversionRefusal | 'template_unsupported'; detail?: string }
-/**
  * A build's Reader text: its source converted to a FullText document whose figure files are served
  * under `assetBase` (or to HTML with its files inside, in an older build), the published paper's
  * source document with accepted passages, or a complete Reader-native FullText document.
@@ -164,26 +151,6 @@ export type EditorReaderDocument = EditorReaderBuild & (
   | { native: unknown }
 );
 export type EditorDetectedLanguages = (string | null)[];
-/**
- * The macros the paper's preamble defines (editor_reader_preamble_macros): `macros`, the ones the
- * Reader can expand; `opaque`, names defined in a form it cannot expand; `complete`, false when a
- * bound was reached or a file could not be read, so a definition may be missing.
- */
-export type EditorPreamble = {
-  macros: Record<string, { args: number; body: string }>;
-  opaque: string[];
-  /**
-   * After stripping comments from a file it read for definitions, the Mac app found
-   * a control word containing `nameref` or `titleref`, ignoring ASCII case.
-   */
-  nameReferences?: boolean;
-  /**
-   * True when `complete` relies on private computed `\csname` definitions whose prefix
-   * isolation must also be verified against the proposed edits by a complete unit scan.
-   */
-  computedNames?: boolean;
-  complete: boolean;
-};
 export interface EditorHistory {
   /** `hash`: the digest of a file's content, the same for two files that hold the same bytes. */
   versions: { id: string; createdAt: string; reason: string; files: { path: string; size: number; hash: string }[]; totalBytes: number; initial: boolean; current: boolean }[];

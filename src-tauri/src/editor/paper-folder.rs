@@ -633,7 +633,7 @@ mod tests {
         assert!(!library.exists());
         let native =
             serde_json::json!({"body": [{"t":"p","children":[{"t":"text","text":"Mine."}]}]});
-        let saved = reader::persist_native(&root, &"1".repeat(64), native).unwrap();
+        let saved = reader::earlier::native(&root, &"1".repeat(64), native);
         reader::select(&root, Some(&saved.build_id)).unwrap();
         reader::attach_pdf(&root, &saved.build_id, b"%PDF-1.6 mine").unwrap();
         let folder = arrange(&library, "arxiv:1", &paper("Paper"), &root, &[]).unwrap();

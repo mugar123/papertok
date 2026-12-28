@@ -21,6 +21,7 @@ import type { AgentMessage, AgentReplyMessage } from '../../models/agent-thread.
 import type { ReaderChange, ReaderOffer } from '../../services/agent-session.ts';
 import type { AgentWrite } from '../../utils/agent-tools.ts';
 import { bareToolName, replyBlocks, toolPaperFacts } from '../../utils/agent-tools.ts';
+import { hasExpiredOffer, offeredReaderVersion } from '../../utils/reader-version.ts';
 import { PassageQuote } from './passage-prompt.tsx';
 import { ChatMessage } from './orbui/chat-message.tsx';
 import { SuggestionChips } from './orbui/suggestion-chips.tsx';
@@ -167,18 +168,20 @@ function Reply({ message, question, fresh = false, answerNotes, superseded, link
   const last = message.parts.at(-1);
   const [initialParts] = useState(() => fresh ? [] : message.parts);
   const runs = replyRuns(message.parts, message.status);
-  const translating = runs.some(run => run.type === 'work' && run.translation?.state === 'running');
+  const transforming = runs.some(run => run.type === 'work' && run.transform?.state === 'running');
   const thinking = running && (!last || (last.type === 'tool' && last.state !== 'running'));
   if (thinking && runs.at(-1)?.type !== 'work') runs.push({ type: 'work', key: `run-${runs.length}`, parts: [], writes: [], marks: [], edits: [], offers: false });
   const writes: AgentWrite[] = runs.flatMap(run => (run.type === 'work' ? run.writes.flatMap(outcome => (outcome.write && !outcome.undone ? [outcome.write] : [])) : []));
-  // The version is one card, in the run that translated or prepared it.
-  const home = runs.findLast(run => run.type === 'work' && (run.translation || run.offers))?.key;
+  // The agent is told not to offer a version of such a paper again (agent-instructions.ts).
+  const sourceRefused = message.readerOutcome?.code === 'source_unsupported' || message.readerOutcome?.code === 'paper_does_not_build';
+  // The version is one card, in the run that rewrote or prepared it.
+  const home = runs.findLast(run => run.type === 'work' && (run.transform || run.offers))?.key;
   const card = (run?: Extract<(typeof runs)[number], { type: 'work' }>) => {
     const offered = run?.parts.find(part => bareToolName(part.tool) === AGENT_READER_OFFER_TOOL && part.state === 'done');
     const asked = offered?.input as { title?: string; kind?: string } | undefined;
     return readerOffer && (
-      <ReaderVersionCard {...readerOffer} translation={run?.translation} parts={message.parts}
-        coming={running && offered && !translating ? { title: asked?.title ?? 'Reader version', kind: asked?.kind ?? 'rewrite' } : null} />
+      <ReaderVersionCard {...readerOffer} canAddAgain={offeredReaderVersion(message) !== null} transform={run?.transform}
+        coming={running && offered && !transforming ? { title: asked?.title ?? 'Reader version', kind: asked?.kind ?? 'rewrite' } : null} />
     );
   };
   return (
@@ -218,6 +221,7 @@ function Reply({ message, question, fresh = false, answerNotes, superseded, link
           </div>
         );
       })}
+      {hasExpiredOffer(message) && <p className="ag-notice">An earlier version of PaperTok prepared this, so it can no longer be added to the Reader.{sourceRefused ? '' : ' Ask for it again.'}</p>}
       {message.status === 'stopped' && runs.at(-1)?.type !== 'work' && <p className="ag-ended">Stopped</p>}
       {message.status === 'failed' && superseded && <p className="ag-ended">Did not finish</p>}
       {offerNote && note && <AgentAnswerNote draft={draft} onDraft={setDraft} notes={answerNotes} location={message.noteLocation} author={AGENT_NAMES[message.agent]} arrived={fresh} passage={passage} answer={note} />}
@@ -365,7 +369,7 @@ export default function AgentLog({ chat, answerNotes, passagePrompt, running, ag
   const time = (iso: string) => new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false });
   const last = chat.messages.at(-1);
   const lastBlocks = last?.role === 'agent' ? replyBlocks(last.parts, last.status) : undefined;
-  const translation = lastBlocks?.find(block => block.type === 'translation');
+  const transform = lastBlocks?.find(block => block.type === 'transform');
   const failure = last?.role === 'agent' && last.status === 'failed' ? turnFailureView(last, enabled, time, { modelPicked: Boolean(pickedModels[last.agent]) }) : null;
   const blocking = availability?.title ? availability : null;
   const status = failure ?? blocking;
@@ -435,5 +439,5 @@ export default function AgentLog({ chat, answerNotes, passagePrompt, running, ag
     </div>
   );
   // The log stays busy until the turn ends. Announce the job's start and outcome outside it.
-  return <>{log}<span className="visually-hidden" role="status">{translation?.sentence}</span></>;
+  return <>{log}<span className="visually-hidden" role="status">{transform?.sentence}</span></>;
 }

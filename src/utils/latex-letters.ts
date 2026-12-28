@@ -1,9 +1,8 @@
-import { FORMULA, lettersOf, marksOf } from '../components/pdf/agent-passage.ts';
-import { DISPLAY_MATH_ENVS, LIST_ENVS, TEXT_SYMBOLS, findEscapedMathClose, findInlineDollarClose, rowHasNoNumber, splitTopLevelRows, stripDisplayMathNoise } from './latex-passage-scan.ts';
+import { FORMULA, marksOf } from '../components/pdf/agent-passage.ts';
+import { DISPLAY_MATH_ENVS, LIST_ENVS, rowHasNoNumber, splitTopLevelRows } from './latex-passage-scan.ts';
 
 // A passage of a paper's LaTeX source (an agent's edit) read as the letters a reader of the
-// published paper sees, so it can be found in that paper's text by letters alone: each formula
-// one mark, citations and cross-references left out, floats and footnotes dropped. The source
+// published paper sees, so its ends can be compared with that paper's text: each formula one mark, citations and cross-references left out, floats and footnotes dropped. The source
 // comes from an agent, so every scan here is linear and nothing recurses without a bound.
 
 const CITATIONS = new Set([
@@ -13,8 +12,6 @@ const CITATIONS = new Set([
 const REFERENCES = new Set(['ref', 'eqref', 'cref', 'Cref', 'autoref', 'hyperlink']);
 /** Commands whose argument is not text of the passage. */
 const DROPPED_ARGUMENT = new Set(['label', 'footnote', 'caption', 'includegraphics', 'vspace', 'hspace']);
-/** Dropped-argument commands whose content the PDF prints (captions, footnotes, graphics). */
-const PRINTED_DROPPED_ARGUMENTS = new Set(['footnote', 'caption', 'includegraphics']);
 /** Standard LaTeX symbol accents (`\"`, `\'`, …) → their Unicode combining mark. */
 const SYMBOL_ACCENTS = new Map<string, string>([
   ['"', '\u0308'], ['\'', '\u0301'], ['`', '\u0300'], ['^', '\u0302'], ['~', '\u0303'], ['=', '\u0304'], ['.', '\u0307'],
@@ -194,110 +191,6 @@ function displayEnd(tex: string, at: number): number {
   return -1;
 }
 
-const SEPARATOR_QUIET = new Set([
-  'par', 'noindent', 'smallskip', 'medskip', 'bigskip', 'appendix',
-  'clearpage', 'newpage', 'pagebreak', 'nopagebreak', 'allowbreak', 'FloatBarrier',
-]);
-const SEPARATOR_ARG_QUIET = new Set(['label', 'vspace', 'hspace', 'input', 'include', 'subfile']);
-
-/**
- * If `source` consists solely of whitespace, comments, quiet structural commands and closed
- * display formulas (none redefined in `defined`), returns how many display formulas it holds;
- * otherwise null.
- */
-export function separatorEquations(source: string, defined: ReadonlySet<string>): number | null {
-  const prepared = prepare(source);
-  const { tex } = prepared;
-  let equations = 0;
-  let at = 0;
-  while (at < tex.length) {
-    if (/\s/.test(tex[at])) { at += 1; continue; }
-    if (tex.startsWith('\\\\', at)) return null;
-    if (tex.startsWith('\\[', at) || tex.startsWith('$$', at) || tex.startsWith('\\begin', at)) {
-      if (tex.startsWith('\\begin', at) && (defined.has('begin') || defined.has('end'))) return null;
-      const display = displayEnd(tex, at);
-      if (display < 0) return null;
-      if (display > 0) {
-        equations += 1;
-        at = display;
-        continue;
-      }
-    }
-    if (tex[at] !== '\\') return null;
-    COMMAND_NAME.lastIndex = at + 1;
-    const written = COMMAND_NAME.exec(tex)?.[0];
-    if (!written) return null;
-    const name = written.replace(/\*$/, '');
-    if (defined.has(name)) return null;
-    const end = at + 1 + written.length;
-    if (SEPARATOR_QUIET.has(name)) {
-      if ((name === 'pagebreak' || name === 'nopagebreak') && written === name) {
-        const opt = skipBlanks(tex, end);
-        const close = groupEnd(prepared, opt, '[');
-        at = close || end;
-      } else {
-        if (written !== name && name !== 'appendix') return null;
-        at = end;
-      }
-      continue;
-    }
-    if (SEPARATOR_ARG_QUIET.has(name)) {
-      if (written !== name && name !== 'vspace' && name !== 'hspace') return null;
-      const open = skipBlanks(tex, end, true);
-      const close = groupEnd(prepared, open, '{');
-      if (!close) return null;
-      if ((name === 'input' || name === 'include' || name === 'subfile') && /[\\{}]/.test(tex.slice(open + 1, close - 1))) return null;
-      at = close;
-      continue;
-    }
-    return null;
-  }
-  return equations;
-}
-
-/**
- * How many displayed formulas (`\[…\]`, `$$…$$` or a displayed formula's environment) a passage
- * starts with, and how many it ends with, blanks and labels between them aside. A formula left
- * open counts as other text.
- */
-export function edgeDisplayFormulas(source: string): { before: number; after: number } {
-  const prepared = prepare(source);
-  const { tex } = prepared;
-  /** Per piece of the passage in order: whether it is a displayed formula. */
-  const pieces: boolean[] = [];
-  let at = 0;
-  const skipTo = (close: string, from: number) => {
-    const found = tex.indexOf(close, from);
-    return found < 0 ? tex.length : found + close.length;
-  };
-  while (at < tex.length) {
-    if (/\s/.test(tex[at])) { at += 1; continue; }
-    const rest = tex.slice(at, at + 64);
-    const display = displayEnd(tex, at);
-    if (tex.startsWith('\\\\', at)) {
-      pieces.push(false);
-      at += 2;
-    } else if (display !== 0) {
-      pieces.push(display > 0);
-      at = display > 0 ? display : tex.length;
-    } else if (tex[at] === '$') {
-      pieces.push(false);
-      at = skipTo('$', at + 1);
-    } else if (tex.startsWith('\\(', at)) {
-      pieces.push(false);
-      at = skipTo('\\)', at + 2);
-    } else if (/^\\label(?![A-Za-z@])/.test(rest) && groupEnd(prepared, skipBlanks(tex, at + 6), '{')) {
-      at = groupEnd(prepared, skipBlanks(tex, at + 6), '{');
-    } else {
-      pieces.push(false);
-      at += tex[at] === '\\' ? 2 : 1;
-    }
-  }
-  const before = pieces.findIndex(piece => !piece);
-  const after = pieces.findLastIndex(piece => !piece);
-  return before < 0 ? { before: pieces.length, after: pieces.length } : { before, after: pieces.length - 1 - after };
-}
-
 /** Whether the passage leaves a formula open, or closes one it never opened: what it holds inside formulas would be a guess. */
 export function unbalancedFormulas(source: string): boolean {
   const walk = commands(prepare(source));
@@ -305,53 +198,6 @@ export function unbalancedFormulas(source: string): boolean {
   while (!step.done) step = walk.next();
   return step.value;
 }
-
-/** Each command in `names`, in order, with the comma-separated items of its required argument. */
-function argumentGroups(text: string, names: Set<string>) {
-  const source = prepare(text);
-  const groups: { command: string; items: string[] }[] = [];
-  for (const { name, end } of commands(source)) {
-    if (!names.has(name)) continue;
-    const start = skipOptional(source, skipBlanks(source.tex, end), source.tex.length);
-    const close = groupEnd(source, start, '{');
-    if (close) groups.push({ command: name, items: source.tex.slice(start + 1, close - 1).split(',').map(item => item.trim()).filter(Boolean) });
-  }
-  return groups;
-}
-
-/** A split title command must be outside any enclosing argument, including a macro body. */
-export function topLevelTitle(prefix: string) {
-  const { tex, closes } = prepare(prefix);
-  for (let at = 0; at < tex.length; at++) {
-    if (tex[at] === '\\') at++;
-    else if (tex[at] === '{' && !closes[at]) return false;
-  }
-  return true;
-}
-
-/** Separate notes have no mark in the passage that could identify their printed content. */
-export function separateNotes(text: string, title: boolean) {
-  const source = prepare(text);
-  const notes: string[] = [];
-  for (const { name, written, end } of commands(source)) {
-    if (name !== 'footnotetext' && name !== 'thanks' && !(title && name === 'footnote')) continue;
-    const start = skipOptional(source, skipBlanks(source.tex, end, true), source.tex.length);
-    const close = groupEnd(source, start, '{');
-    if (!close) return null;
-    notes.push(source.tex.slice(end - written.length, close));
-  }
-  return notes;
-}
-
-/** The keys of the passage's citations, in the order it cites them; a footnote's come where its mark is. */
-export const citationKeys = (source: string) => argumentGroups(source, CITATIONS).flatMap(group => group.items);
-
-/**
- * The passage's cross-reference commands in the order it makes them (a footnote's where its
- * mark is), each named without its backslash or star, with all its labels.
- */
-export const referenceCommands = (source: string): Array<{ command: string; labels: string[] }> =>
-  argumentGroups(source, REFERENCES).map(({ command, items }) => ({ command, labels: items }));
 
 const SECTIONING = new Set(['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']);
 const LISTS = new Set(['itemize', 'enumerate', 'description']);
@@ -363,12 +209,10 @@ const NUMBERING_COMMANDS = new Set([
   'footnote', 'footnotemark', 'footnotetext', 'nonumber', 'notag',
 ]);
 
-const COUNTER_ARITHMETIC = new Set(['advance', 'multiply', 'divide']);
-const COUNTER_WRITES = new Set(['setcounter', 'addtocounter', 'stepcounter', 'refstepcounter', 'numberwithin']);
-
 // These commands can change later passages even when their names stay the same.
 const DEFINITIONS = new Set([
-  ...COUNTER_ARITHMETIC, ...COUNTER_WRITES,
+  'advance', 'multiply', 'divide',
+  'setcounter', 'addtocounter', 'stepcounter', 'refstepcounter', 'numberwithin',
   'let', 'futurelet', 'glet', 'letcs', 'cslet', 'csletcs',
   'patchcmd', 'pretocmd', 'apptocmd', 'xpatchcmd', 'xpretocmd', 'xapptocmd',
 ]);
@@ -388,37 +232,6 @@ export function definesContext(entry: string) {
  * a formula, as a macro's body used only there. Two passages with the same skeleton number the paper alike.
  */
 export function numberingSkeleton(source: string, inMath = false): string[] {
-  return skeleton(source, inMath, false);
-}
-
-// A scanner unit may begin or end inside a list, without either delimiter.
-export function unitNumberingSkeleton(source: string) {
-  const entries = skeleton(source, false, true);
-  const { tex } = prepare(source);
-  if (/\\(?:csname\s*c@|(?:value|numexpr|count(?:def)?|newcount|advance|multiply|divide|global|[a-z]*counter|numberwithin|c@[A-Za-z@]+)(?![A-Za-z@]))/.test(tex)) {
-    // TeX permits an omitted equals sign. Outside a decimal literal, even a letter can be a digit.
-    const registers = /\\(?:csname\s*c@[^\\]*\\endcsname|c@[A-Za-z@]+|value\s*\{[^{}]*\}|count(?![A-Za-z@])\s*\d*)/g;
-    for (const match of tex.matchAll(registers)) {
-      const operand = tex.slice(match.index + match[0].length).trimStart();
-      if (!/^(?:=\s*)?[+-]?\s*\d+/.test(operand) && /^[=+'`"\\-]/.test(operand)) {
-        entries.push('register:unknown');
-        break;
-      }
-    }
-    const structure = tex.replace(/\\csname[\s\S]*?\\endcsname|\\[A-Za-z@]+|\\.|\p{L}+/gu,
-      token => token.startsWith('\\') ? token : '');
-    entries.push(structure.replace(/\s+/g, ''));
-  }
-  return entries;
-}
-
-export function* headingCommands(source: string) {
-  for (const { name, written } of commands(prepare(source))) {
-    if (SECTIONING.has(name)) yield written;
-  }
-}
-
-function skeleton(source: string, inMath: boolean, unit: boolean): string[] {
   const prepared = prepare(source);
   const { tex } = prepared;
   const argument = (at: number) => {
@@ -429,36 +242,13 @@ function skeleton(source: string, inMath: boolean, unit: boolean): string[] {
   const entries: string[] = [];
   const lists: string[] = [];
   for (const { name, written, end, math } of commands(prepared)) {
-    if (unit && COUNTER_ARITHMETIC.has(name)) {
-      // Primitive assignments can take an unbraced register and amount.
-      const operands = /^\s*\\[A-Za-z@]+\d*(?:\s*\{[^{}]*\})?\s*(?:by\s*)?[+-]?\d*/.exec(tex.slice(end))?.[0];
-      entries.push(written, operands ?? '');
-    } else if (unit && COUNTER_WRITES.has(name)) {
-      const first = groupEnd(prepared, skipBlanks(tex, end, true), '{');
-      const second = first && groupEnd(prepared, skipBlanks(tex, first, true), '{');
-      entries.push(written, tex.slice(end, second || first || end));
-    } else if (unit && (name === 'captionof' || name === 'hypertarget')) {
-      entries.push(written + '{' + argument(end) + '}');
-    } else if (unit && name === 'value') {
-      const close = groupEnd(prepared, skipBlanks(tex, end, true), '{');
-      const assignment = close && /^\s*=\s*[+-]?\d+/.exec(tex.slice(close))?.[0];
-      entries.push(written + '{' + argument(end) + '}' + (assignment || ''));
-    } else if (unit && (name === 'item' || name === 'thanks' || name.startsWith('footnote'))) {
-      const start = skipBlanks(tex, end, true);
-      const close = groupEnd(prepared, start, '[');
-      entries.push(written + (close ? tex.slice(start, close) : ''));
-    } else if (SECTIONING.has(name) || NUMBERING_COMMANDS.has(name) || definesContext(name)) entries.push(written);
+    if (SECTIONING.has(name) || NUMBERING_COMMANDS.has(name) || definesContext(name)) entries.push(written);
     else if (name === 'label' || name === 'tag') entries.push(`${written}:${argument(end)}`);
     else if (name === 'item') { if (lists.at(-1) === 'enumerate') entries.push(written); }
     else if (CITATIONS.has(name)) entries.push(`${written}:${argument(skipOptional(prepared, skipBlanks(tex, end), tex.length)).replace(/\s+/g, '')}`);
     else if (name === 'begin' || name === 'end') {
       const environment = argument(end);
       const kind = environment.replace(/\*$/, '');
-      if (unit && name === 'begin' && !inMath && !math) {
-        const open = skipBlanks(tex, groupEnd(prepared, skipBlanks(tex, end, true), '{'), true);
-        const close = skipOptional(prepared, open, tex.length);
-        if (close > open) entries.push(written + '{' + environment + '}' + tex.slice(open, close).trimEnd());
-      }
       if (LISTS.has(kind)) {
         if (name === 'begin') lists.push(kind);
         else lists.pop();
@@ -485,12 +275,8 @@ function skeleton(source: string, inMath: boolean, unit: boolean): string[] {
 /** The names of the commands a passage writes outside formulas. */
 export const textCommands = (source: string): string[] => Array.from(commands(prepare(source))).filter(({ math }) => !math).map(({ name }) => name);
 
-type Visit = (name: string, environment?: string) => void;
-
-const normalizeLetters = (text: string) => text.split(FORMULA).map(lettersOf).join(FORMULA).replace(/\uE000+/g, FORMULA);
-
-/** Reads the passage as a reader sees it; `visit` hears each command read as text and each dropped environment met. */
-function scan(source: string, visit?: Visit, separate?: string[]) {
+/** Reads the passage as a reader sees it. */
+function scan(source: string) {
   const prepared = prepare(source);
   // An opening with no close before the end has none after a later point either: look once.
   const unclosed = new Set<string>();
@@ -503,140 +289,7 @@ function scan(source: string, visit?: Visit, separate?: string[]) {
     unclosed.add(memo);
     return -1;
   };
-  return read(prepared, 0, prepared.tex.length, 0, findClose, visit, separate);
-}
-
-/** The letters a reader of the published paper sees in a LaTeX passage, each formula one mark. */
-export function latexLetters(source: string) {
-  return normalizeLetters(scan(source));
-}
-
-export function sourceLetters(source: string) {
-  // The text on either side of a note stays together in the running passage.
-  const separate: string[] = [];
-  const body = scan(source, undefined, separate);
-  return normalizeLetters(body + separate.join(''));
-}
-
-export function headingNames(source: string) {
-  const prepared = prepare(source);
-  const names: string[] = [];
-  for (const { name, end, math } of commands(prepared)) {
-    if (math || !SECTIONING.has(name)) continue;
-    const start = skipOptional(prepared, skipBlanks(prepared.tex, end, true), prepared.tex.length,
-      (from, to) => names.push(prepared.tex.slice(from, to)));
-    const open = skipBlanks(prepared.tex, start, true);
-    const close = groupEnd(prepared, open, '{');
-    if (close) names.push(prepared.tex.slice(open + 1, close - 1));
-  }
-  return names.map(latexLetters);
-}
-
-/** Only literal prose outside commands, their arguments and formulas can bound a failed expansion. */
-export function literalRuns(source: string, macros?: Record<string, { args: number }>) {
-  return scanRuns(source, macros).outside;
-}
-
-export function argumentRuns(source: string) {
-  return scanRuns(source).inside;
-}
-
-function scanRuns(source: string, macros?: Record<string, { args: number }>) {
-  const prepared = prepare(source);
-  const { tex } = prepared;
-  const inside: string[] = [];
-  const runs: string[] = [];
-  let start = 0;
-  let at = 0;
-  while (at < tex.length) {
-    if (tex[at] !== '\\' && tex[at] !== '$') { at++; continue; }
-    runs.push(lettersOf(tex.slice(start, at)));
-    const display = displayEnd(tex, at);
-    if (display < 0) return { outside: [], inside: [] };
-    if (display) at = display;
-    else if (tex[at] === '$' || tex.startsWith('\\(', at)) {
-      const dollar = tex[at] === '$';
-      const close = dollar ? findInlineDollarClose(tex, at + 1) : findEscapedMathClose(tex, at + 2, ')');
-      if (close < 0) return { outside: [], inside: [] };
-      at = close + (dollar ? 1 : 2);
-    } else {
-      COMMAND_NAME.lastIndex = at + 1;
-      const command = COMMAND_NAME.exec(tex)?.[0];
-      if (command === 'verb' || command === 'verb*') return { outside: [], inside: [] };
-      let required = command && macros && Object.hasOwn(macros, command) ? macros[command].args : 0;
-      at = skipBlanks(tex, at + 1 + (command?.length ?? 1), true);
-      while (tex[at] === '{' || tex[at] === '[') {
-        const bracket = tex[at] === '{' ? '{' : '[';
-        const close = groupEnd(prepared, at, bracket);
-        if (!close) return { outside: [], inside: [] };
-        for (const part of tex.slice(at + 1, close - 1).split(/\\[A-Za-z@]+\*?|\\.|[{}[\]$]/)) {
-          if (part) inside.push(lettersOf(part));
-        }
-        if (bracket === '{') required--;
-        at = skipBlanks(tex, close, true);
-      }
-      if (required > 0) return { outside: [], inside: [] };
-    }
-    start = at;
-  }
-  runs.push(lettersOf(tex.slice(start)));
-  return { outside: runs, inside };
-}
-
-/** Display evidence comes from the source itself, never from proximity to a paragraph. */
-export function sourceDisplays(source: string) {
-  const prepared = prepare(source);
-  const { tex } = prepared;
-  const displays: { kind: 'figure' | 'table' | 'equation'; label?: string; caption?: string; formula?: string }[] = [];
-  for (let at = 0; at < tex.length; at += tex[at] === '\\' ? 2 : 1) {
-    if (tex[at] !== '\\' && tex[at] !== '$') continue;
-    const float = /^\\begin\s*\{(figure|table)\*?\}/.exec(tex.slice(at, at + 64));
-    let end = displayEnd(tex, at);
-    if (float) {
-      const closing = float[0].replace('begin', 'end');
-      const close = tex.indexOf(closing, at + float[0].length);
-      if (close < 0) break;
-      end = close + closing.length;
-    }
-    if (end <= at) continue;
-    const display = tex.slice(at, end);
-    const label = /\\label\s*\{([^{}]+)\}/.exec(display)?.[1];
-    if (float) {
-      const command = /\\caption\*?\s*/.exec(display);
-      const start = command ? skipOptional(prepared, at + command.index + command[0].length, end) : end;
-      const close = groupEnd(prepared, start, '{', end);
-      const caption = close ? latexLetters(tex.slice(start + 1, close - 1)) : undefined;
-      displays.push({ kind: float[1] === 'figure' ? 'figure' : 'table', label, caption });
-    } else {
-      const inner = display.startsWith('\\begin')
-        ? display.replace(/^\\begin\s*\{[^{}]+\}/, '').replace(/\\end\s*\{[^{}]+\}$/, '')
-        : display.slice(2, -2);
-      const cleaned = stripDisplayMathNoise(inner);
-      displays.push({ kind: 'equation', label, formula: cleaned.ok ? cleaned.tex : undefined });
-    }
-    at = end - 1;
-  }
-  return displays;
-}
-
-/** How many `\footnote` commands the passage prints: none in comments, formulas or dropped environments. */
-export function footnoteCount(source: string): number {
-  let count = 0;
-  scan(source, name => { if (name === 'footnote') count += 1; });
-  return count;
-}
-
-/**
- * Whether the passage holds something the published text shows apart from its running text
- * (a float, a table, code, the bibliography, a caption or a graphic), outside comments and
- * formulas. The Reader cannot show what an edit does to it, so such a passage is not composed.
- */
-export function hasUnsupportedOldConstruct(source: string): boolean {
-  let found = false;
-  scan(source, (name, environment) => {
-    if (environment !== undefined ? DROPPED_ENVIRONMENTS.has(environment) : PRINTED_DROPPED_ARGUMENTS.has(name) && name !== 'footnote') found = true;
-  });
-  return found;
+  return read(prepared, 0, prepared.tex.length, 0, findClose);
 }
 
 /**
@@ -662,21 +315,6 @@ const QUIET_COMMANDS = new Set([
   'part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph',
   'bf', 'it', 'em', 'rm', 'sf', 'tt', 'sc', 'sl', 'bfseries', 'itshape', 'slshape', 'scshape', 'mdseries', 'upshape', 'normalfont', 'rmfamily', 'sffamily', 'ttfamily',
 ]);
-
-export function lossyProse(source: string) {
-  return textCommands(source).some(name => !knownCommand(name) && !NUMBERING_COMMANDS.has(name)
-    && !TEXT_SYMBOLS.has(name) && !LITERAL_ARGUMENT.has(name)
-    && name !== 'begin' && name !== 'end' && name !== 'item' && name !== 'textcolor');
-}
-
-function knownCommand(name: string) {
-  return QUIET_COMMANDS.has(name) || CITATIONS.has(name) || REFERENCES.has(name)
-    || SPECIAL_LETTERS.has(name) || LETTER_ACCENTS.has(name) || name === 'footnotetext' || name === 'endgroup' || name === 'texorpdfstring';
-}
-
-export function knownProse(source: string) {
-  return textCommands(source).every(knownCommand);
-}
 
 /** Characters TeX gives a meaning of its own: never punctuation. */
 const TEX_SPECIAL = /[\\$&#^_%]/;
@@ -888,67 +526,6 @@ export function passageEdges(source: string, paper: ReadonlyMap<string, number |
   };
 }
 
-/** Characters TeX does not read as `%` comments in these commands and environments. */
-const CONTROL_WORD = /[A-Za-z@]+/y;
-const LITERAL_PERCENT =/\\(?:url|href|verb|path)(?![A-Za-z@])|\\begin\s*\{(?:verbatim|lstlisting|minted|comment)\*?\}/;
-
-/**
- * The source as TeX reads it for comparison: comments removed as TeX removes them (the rest of
- * the line, its end and the next line's leading blanks, a control word kept apart from the
- * letters that follow), blank lines one paragraph break, other runs of blanks one space.
- */
-function sourceText(source: string): string {
-  const tex = source.replace(/\r\n?/g, '\n');
-  let out = '';
-  let controlWord = false;
-  for (let at = 0; at < tex.length; at += 1) {
-    const char = tex[at];
-    if (char === '\\') {
-      CONTROL_WORD.lastIndex = at + 1;
-      const name = CONTROL_WORD.exec(tex)?.[0] ?? '';
-      const written = name ? `\\${name}` : tex.slice(at, at + 2);
-      out += written;
-      at += written.length - 1;
-      controlWord = name !== '';
-      continue;
-    }
-    if (char === '%') {
-      let next = tex.indexOf('\n', at);
-      if (next === -1) break;
-      next += 1;
-      while (tex[next] === ' ' || tex[next] === '\t') next += 1;
-      // An empty line after a comment still ends the paragraph.
-      if (tex[next] === '\n') out += '\n';
-      else if (controlWord && /[A-Za-z@]/.test(tex[next] ?? '')) out += ' ';
-      at = next - 1;
-      continue;
-    }
-    out += char;
-    controlWord = false;
-  }
-  // A space at either end is no text; a paragraph break there is.
-  return out.replace(/[ \t\n]+/g, blanks => (blanks.split('\n').length > 2 ? '\n\n' : ' ')).replace(/^ | $/g, '');
-}
-
-/**
- * Whether a passage has a paragraph break (a blank line or `\par`, comments read as TeX reads
- * them) anywhere before its first letter, and anywhere after its last, whatever stands beside it.
- */
-export function paragraphEdges(source: string): { start: boolean; end: boolean } {
-  const { firstPrinted, lastPrinted, breaks } = readEdges(sourceText(source), new Map());
-  return { start: breaks.some(at => at < firstPrinted), end: breaks.some(at => at >= lastPrinted) };
-}
-
-/**
- * Whether two passages are the same LaTeX but for comments and how blanks are laid out: an edit
- * the PDF cannot show. Every other difference counts, however small. Where `%` is no comment
- * (a URL, verbatim text) only identical sources are the same.
- */
-export function sameLatexSource(before: string, after: string): boolean {
-  if (LITERAL_PERCENT.test(before) || LITERAL_PERCENT.test(after)) return before.replace(/\r\n?/g, '\n') === after.replace(/\r\n?/g, '\n');
-  return sourceText(before) === sourceText(after);
-}
-
 type FindClose = (close: string, from: number, to: number) => number;
 
 /** The accented letter after an accent command, with or without braces, or null when nothing accentable follows. */
@@ -976,7 +553,7 @@ function readAccent(source: Source, from: number, to: number, mark: string): { t
 }
 
 /** The text of `source` between `from` and `to` as a reader sees it, formulas as marks. */
-function read(source: Source, from: number, to: number, depth: number, findClose: FindClose, visit?: Visit, separate?: string[]) {
+function read(source: Source, from: number, to: number, depth: number, findClose: FindClose) {
   const { tex } = source;
   let out = '';
   let at = from;
@@ -1041,9 +618,7 @@ function read(source: Source, from: number, to: number, depth: number, findClose
       const kind = environment.replace(/\*$/, '');
       const close = `\\end{${environment}}`;
       if (name === 'begin' && FORMULA_ENVIRONMENTS.has(kind) && enclose(nameEnd, close, FORMULA)) continue;
-      // An environment's begin or end alone is met too: the passage may hold only part of it.
-      if (DROPPED_ENVIRONMENTS.has(kind)) visit?.(name, kind);
-      if (!separate && name === 'begin' && DROPPED_ENVIRONMENTS.has(kind) && enclose(nameEnd, close, ' ')) continue;
+      if (name === 'begin' && DROPPED_ENVIRONMENTS.has(kind) && enclose(nameEnd, close, ' ')) continue;
       out += ' ';
       at = nameEnd || end;
       continue;
@@ -1051,7 +626,7 @@ function read(source: Source, from: number, to: number, depth: number, findClose
     if (CITATIONS.has(name)) {
       // The note of a citation ("Section II.B") is text the published paper shows.
       const afterNotes = skipOptional(source, next, to, (start, stop) => {
-        if (depth < MAX_NOTE_DEPTH) out += ` ${read(source, start, stop, depth + 1, findClose, visit)} `;
+        if (depth < MAX_NOTE_DEPTH) out += ` ${read(source, start, stop, depth + 1, findClose)} `;
       });
       at = groupEnd(source, afterNotes, '{', to) || afterNotes;
       continue;
@@ -1063,7 +638,6 @@ function read(source: Source, from: number, to: number, depth: number, findClose
       continue;
     }
     if (COLOR_COMMANDS.has(name)) {
-      visit?.(name);
       // A framed box can specify separate models for the frame and background.
       at = end;
       for (let count = name === 'fcolorbox' ? 2 : 1; count > 0; count--) {
@@ -1075,11 +649,10 @@ function read(source: Source, from: number, to: number, depth: number, findClose
       continue;
     }
     if (written === 'texorpdfstring') {
-      visit?.(name);
       const firstStart = skipBlanks(tex, end, true);
       const firstEnd = groupEnd(source, firstStart, '{', to);
       if (firstEnd) {
-        if (depth < MAX_NOTE_DEPTH) out += read(source, firstStart + 1, firstEnd - 1, depth + 1, findClose, visit, separate);
+        if (depth < MAX_NOTE_DEPTH) out += read(source, firstStart + 1, firstEnd - 1, depth + 1, findClose);
         const secondStart = skipBlanks(tex, firstEnd, true);
         at = groupEnd(source, secondStart, '{', to) || firstEnd;
       } else {
@@ -1089,12 +662,8 @@ function read(source: Source, from: number, to: number, depth: number, findClose
     }
     // Of a command with a second argument, only the first is skipped: the second is then read like any group.
     if (DROPPED_ARGUMENT.has(name) || SECOND_ARGUMENT.has(name)) {
-      visit?.(name);
       const start = skipOptional(source, next, to);
       at = groupEnd(source, start, '{', to) || start;
-      if (separate && at > start && (name === 'caption' || name === 'footnote')) {
-        separate.push(read(source, start + 1, at - 1, depth + 1, findClose));
-      }
       continue;
     }
     out += ' ';

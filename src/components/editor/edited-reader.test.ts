@@ -476,7 +476,7 @@ test('the notice goes when the chat shows the card', async t => {
   const { EditedReader, close } = await loadEditedReader();
   t.after(async () => { cleanup(); await close(); });
   const held: ReaderOffer = {
-    kind: 'translation', title: 'Spanish translation of section 3', markdown: 'El modelo.', expectedRootFile: 'main.tex', edits: [],
+    kind: 'translation', title: 'Spanish translation of section 3', markdown: 'El modelo.', stagingId: 'a'.repeat(64), readerText: 'available',
     replyId: 'r1', chatId: 'c1', projectId: 'none', paperKey: 'p1', agent: 'claude', status: 'asking',
   };
   const { offer } = offered();
@@ -841,27 +841,4 @@ test('a version shown as its PDF is said to be the edited version', async t => {
   render(createElement(EditedReader, { version: pdfOnly, pdfOnlySaid: true, onShowNewest() {} }));
   assert.equal(pdfOnlyNotice(), undefined);
   assert.ok(screen.getByText('You are reading your edited version as a PDF. Reader text is unavailable. The published original is unchanged.'));
-});
-
-test('recovery waits for a verdict and announces text in place without moving focus', async t => {
-  const { EditedReader, close } = await loadEditedReader();
-  t.after(async () => { cleanup(); await close(); });
-  const pending = { ...version, doc: null, pdfOnly: true, recovery: 'pending' as const };
-  const view = render(createElement(EditedReader, { version: pending, onShowNewest() {} }));
-  const status = screen.getByRole('status');
-  const focus = document.activeElement;
-  assert.equal(status.textContent, '');
-  assert.doesNotMatch(view.container.textContent, /as a PDF/);
-  const recovered = { ...version, pdfOnly: false, recovery: 'recovered' as const };
-  view.rerender(createElement(EditedReader, { version: recovered, onShowNewest() {} }));
-  assert.ok(screen.getByRole('status') === status);
-  assert.equal(status.textContent, 'My version is now shown as Reader text.');
-  assert.equal(document.activeElement, focus);
-  view.rerender(createElement(EditedReader, { version: { ...pending, buildId: 'b2' }, onShowNewest() {} }));
-  assert.equal(pdfOnlyNotice(), undefined);
-  const refused = { ...version, buildId: 'b2', doc: null, pdfOnly: true };
-  view.rerender(createElement(EditedReader, { version: refused, onShowNewest() {} }));
-  assert.ok(pdfOnlyNotice());
-  assert.equal(screen.queryByRole('status'), null, 'Sonner alone announces the PDF fallback');
-  assert.equal(document.activeElement, focus);
 });

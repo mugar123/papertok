@@ -118,7 +118,7 @@ test('calls group by kind and writes stand alone', () => {
 });
 
 test('editor calls on the reader server form their own group and unknown reader calls stand alone', () => {
-  const names = ['editor_open', 'editor_read_file', 'editor_write_file', 'editor_replace_text', 'editor_build', 'editor_show_in_reader'];
+  const names = ['editor_open', 'editor_read_file', 'editor_write_file', 'editor_replace_text', 'editor_replace_lines', 'editor_build', 'editor_show_in_reader'];
   const parts = names.map((name, index) => tool({ id: `e${index}`, server: 'papertok_reader', tool: `mcp__papertok_reader__${name}` }));
   for (const name of names) assert.equal(toolGroupKind({ server: 'papertok_reader', tool: name }), 'editor');
   assert.deepEqual(replyBlocks(parts, 'completed'), [{ type: 'group', kind: 'editor', parts }]);
@@ -126,51 +126,102 @@ test('editor calls on the reader server form their own group and unknown reader 
   assert.equal(toolGroupKind({ server: 'another_server', tool: 'editor_build' }), 'files');
 });
 
-const start = tool({ id: 'start', server: 'papertok_reader', tool: 'mcp__papertok_reader__translate_paper', result: { structuredContent: { status: 'started', units: 8, parts: 2, bytes: 19000 } } });
+const start = tool({ id: 'start', server: 'papertok_reader', tool: 'mcp__papertok_reader__transform_paper', input: { instruction: 'Translate it.', language: 'Spanish' }, result: { structuredContent: { status: 'started', units: 8 } } });
+const rewrite = { ...start, input: { instruction: 'Simplify it for a first-year student.' } };
 const poll = (id: string, result: unknown, state: AgentToolPart['state'] = 'done') =>
-  tool({ id, server: 'papertok_reader', tool: 'translation_status', state, result });
+  tool({ id, server: 'papertok_reader', tool: 'transform_status', state, result });
 
-test('one translation row keeps the last reported progress across text, delivered passages and a pending poll', () => {
+test('one transformation row keeps the last reported progress across text and a pending poll', () => {
   const text = { type: 'text' as const, text: 'I’ll wait for the rest.' };
-  const passage = tool({ id: 'translation-1', server: 'papertok_reader', tool: 'prepare_reader_edit', result: { status: 'prepared', index: 1 } });
-  const manual = { ...passage, id: 'manual' };
-  const parts = [start, poll('one', { status: 'running', units: 8, unitsDone: 1 }), text, passage,
-    poll('two', [{ type: 'text', text: '{"status":"running","units":8,"unitsDone":6}' }]), poll('three', undefined, 'running'), manual];
+  const read = tool({ id: 'read', server: 'papertok_reader', tool: 'editor_read_file' });
+  const parts = [start, poll('one', { status: 'running', units: 8, unitsDone: 1 }), text,
+    poll('two', [{ type: 'text', text: '{"status":"running","units":8,"unitsDone":6}' }]), poll('three', undefined, 'running'), read];
   assert.deepEqual(replyBlocks(parts, 'running'), [
-    { type: 'translation', id: 'start', state: 'running', sentence: 'Translating the paper', percent: 75 },
+    { type: 'transform', id: 'start', state: 'running', language: 'Spanish', sentence: 'Translating the paper', percent: 75, unitsDone: 6, units: 8 },
     { type: 'text', index: 2, part: text },
-    { type: 'tool', part: manual },
+    { type: 'group', kind: 'editor', parts: [read] },
   ]);
-  assert.deepEqual(replyBlocks([start], 'running'), [{ type: 'translation', id: 'start', state: 'running', sentence: 'Translating the paper', percent: 0 }]);
-  const other = [start, passage, poll('poll', {})].map(part => ({ ...part, server: 'another_server' }));
+  assert.deepEqual(replyBlocks([start], 'running'), [
+    { type: 'transform', id: 'start', state: 'running', language: 'Spanish', sentence: 'Translating the paper', percent: 0, unitsDone: 0, units: 8 },
+  ]);
+  const other = [start, poll('poll', {})].map(part => ({ ...part, server: 'another_server' }));
   assert.deepEqual(replyBlocks(other, 'running'), [{ type: 'group', kind: 'files', parts: other }]);
 });
 
-test('a finished translation reports both counts, including in a saved chat', () => {
-  const done = poll('last', { status: 'done', units: 8, translated: 7, kept: 1, preparedEdits: 2 });
+test('a job that counts its parts after it starts shows them from the first poll that has them', () => {
+  const uncounted = { ...rewrite, result: { status: 'started' } };
+  const waiting = { type: 'transform', id: 'start', state: 'running', language: null, sentence: 'Rewriting the paper', percent: 0, unitsDone: 0 };
+  assert.deepEqual(replyBlocks([uncounted], 'running'), [waiting]);
+  assert.deepEqual(replyBlocks([uncounted, poll('one', { status: 'running', unitsDone: 0 })], 'running'), [waiting]);
+  assert.deepEqual(replyBlocks([uncounted, poll('one', { status: 'running', units: 4, unitsDone: 1 })], 'running'), [{ ...waiting, percent: 25, unitsDone: 1, units: 4 }]);
+});
+
+test('a finished transformation reports both counts, including in a saved chat', () => {
+  const done = poll('last', { status: 'done', units: 8, transformed: 7, kept: 1, converts: true });
   const stored = [start, done].map(part => ({ ...part, result: storedToolResult(part) }));
   assert.deepEqual(replyBlocks(stored, 'completed'), [
-    { type: 'translation', id: 'start', state: 'done', sentence: 'Translated 7 paragraphs. 1 stayed in the original language.' },
+    { type: 'transform', id: 'start', state: 'done', language: 'Spanish', transformed: 7, kept: 1, sentence: 'Translated 7 parts. 1 stayed unchanged.' },
   ]);
-  assert.deepEqual(replyBlocks([start, poll('last', { status: 'done', units: 8, translated: 8, kept: 0 })], 'running'), [
-    { type: 'translation', id: 'start', state: 'done', sentence: 'Translated 8 paragraphs.' },
+  assert.deepEqual(replyBlocks([rewrite, done], 'running'), [
+    { type: 'transform', id: 'start', state: 'done', language: null, transformed: 7, kept: 1, sentence: 'Rewrote 7 parts. 1 stayed unchanged.' },
+  ]);
+  assert.deepEqual(replyBlocks([rewrite, poll('last', { status: 'done', units: 1, transformed: 1, kept: 0 })], 'running'), [
+    { type: 'transform', id: 'start', state: 'done', language: null, transformed: 1, kept: 0, sentence: 'Rewrote 1 part.' },
   ]);
 });
 
-test('a failed or interrupted translation never reports a completed version', () => {
-  const failed = [{ type: 'translation', id: 'start', state: 'failed', sentence: 'Translation failed' }];
+test('a failed or interrupted transformation never reports a completed version', () => {
+  const failed = [{ type: 'transform', id: 'start', state: 'failed', language: 'Spanish', sentence: 'Translation failed' }];
   assert.deepEqual(replyBlocks([start, poll('last', { status: 'failed', message: 'No response.' }, 'failed')], 'running'), failed);
-  assert.deepEqual(replyBlocks([start, poll('last', { status: 'done', units: 8, translated: -1, kept: 9 })], 'completed'), failed);
-  assert.deepEqual(replyBlocks([start, poll('last', { status: 'done', units: 10, translated: 7, kept: 1 })], 'completed'), failed);
+  assert.deepEqual(replyBlocks([start, poll('last', { status: 'done', units: 8, transformed: -1, kept: 9 })], 'completed'), failed);
+  assert.deepEqual(replyBlocks([start, poll('last', { status: 'done', units: 10, transformed: 7, kept: 1 })], 'completed'), failed);
   assert.deepEqual(replyBlocks([start, poll('last', { status: 'running', units: 8, unitsDone: 9 })], 'running'), failed);
-  assert.deepEqual(replyBlocks([{ ...start, state: 'failed', result: { status: 'nothing_to_translate' } }], 'completed'), failed);
-  assert.deepEqual(replyBlocks([start], 'failed'), failed);
-  const stopped = [{ type: 'translation', id: 'start', state: 'stopped', sentence: 'Translation stopped' }];
+  assert.deepEqual(replyBlocks([{ ...start, state: 'failed', result: { status: 'nothing_to_transform' } }], 'completed'), failed);
+  assert.deepEqual(replyBlocks([rewrite, poll('last', { status: 'failed' }, 'failed')], 'failed'), [{ type: 'transform', id: 'start', state: 'failed', language: null, sentence: 'Rewrite failed' }]);
+  const stopped = [{ type: 'transform', id: 'start', state: 'stopped', language: 'Spanish', sentence: 'Translation stopped' }];
   assert.deepEqual(replyBlocks([start, poll('last', undefined, 'stopped')], 'stopped'), stopped);
   assert.deepEqual(replyBlocks([start, poll('last', { status: 'running', units: 8, unitsDone: 5 })], 'stopped'), stopped);
-  const missing = poll('first', { status: 'not_started' }, 'failed');
-  assert.deepEqual(replyBlocks([missing, { ...missing, id: 'second' }], 'completed'), [
-    { type: 'translation', id: 'first', state: 'failed', sentence: 'Translation failed' },
+  // The answer ended for another reason, and the job with it.
+  assert.deepEqual(replyBlocks([start], 'failed'), stopped);
+});
+
+test('a transformation the end of the answer cut short is stopped, not failed', () => {
+  const stopped = [{ type: 'transform', id: 'start', state: 'stopped', language: 'Spanish', sentence: 'Translation stopped' }];
+  const progress = poll('one', { status: 'running', units: 8, unitsDone: 2 });
+  for (const status of ['turn_ended', 'cancelled']) {
+    const last = poll('last', { status, message: 'Nothing was done.' }, 'failed');
+    for (const reply of ['running', 'stopped', 'completed', 'failed'] as const) {
+      assert.deepEqual(replyBlocks([start, progress, last], reply), stopped, `${status} in a ${reply} answer`);
+    }
+    assert.deepEqual(replyBlocks([{ ...start, state: 'failed', result: { status } }], 'stopped'), stopped);
+    const stored = [start, progress, last].map(part => ({ ...part, result: storedToolResult(part) }));
+    assert.deepEqual(replyBlocks(stored, 'stopped'), stopped);
+  }
+});
+
+test('a refused poll leaves the job as the last answer left it', () => {
+  const progress = poll('one', { status: 'running', units: 8, unitsDone: 2 });
+  const running = { type: 'transform', id: 'start', state: 'running', language: 'Spanish', sentence: 'Translating the paper', percent: 25, unitsDone: 2, units: 8 };
+  for (const refused of [{ status: 'invalid_arguments' }, { status: 'call_limit' }, { status: 'not_started' }, undefined, 'Tool call timed out.']) {
+    assert.deepEqual(replyBlocks([start, progress, poll('bad', refused, 'failed')], 'running'), [running]);
+  }
+  const done = poll('last', { status: 'done', units: 8, transformed: 8, kept: 0 });
+  assert.deepEqual(replyBlocks([start, done, poll('bad', { status: 'invalid_arguments' }, 'failed')], 'completed'), [
+    { type: 'transform', id: 'start', state: 'done', language: 'Spanish', transformed: 8, kept: 0, sentence: 'Translated 8 parts.' },
+  ]);
+  // With no job started there is nothing to say failed.
+  assert.deepEqual(replyBlocks([poll('first', { status: 'not_started' }, 'failed')], 'completed'), []);
+});
+
+test('a second transformation takes the row once it starts, and a refused one does not', () => {
+  const failed = poll('last', { status: 'failed' }, 'failed');
+  const second = { ...rewrite, id: 'second', result: { status: 'started', units: 4 } };
+  assert.deepEqual(replyBlocks([start, failed, second], 'running'), [
+    { type: 'transform', id: 'second', state: 'running', language: null, sentence: 'Rewriting the paper', percent: 0, unitsDone: 0, units: 4 },
+  ]);
+  const limit = { ...second, state: 'failed' as const, result: { status: 'transform_limit' } };
+  assert.deepEqual(replyBlocks([start, failed, limit], 'running'), [
+    { type: 'transform', id: 'start', state: 'failed', language: 'Spanish', sentence: 'Translation failed' },
   ]);
 });
 
@@ -179,15 +230,21 @@ test('a corrected start and a busy refusal leave one job with its own progress',
   const busy = { ...refused, id: 'busy', result: { status: 'busy' } };
   const parts = [refused, start, poll('last', { status: 'running', units: 8, unitsDone: 4 }), busy];
   assert.deepEqual(replyBlocks(parts, 'running'), [
-    { type: 'translation', id: 'start', state: 'running', sentence: 'Translating the paper', percent: 50 },
+    { type: 'transform', id: 'start', state: 'running', language: 'Spanish', sentence: 'Translating the paper', percent: 50, unitsDone: 4, units: 8 },
   ]);
+});
+
+test('a chat of an earlier PaperTok hides the passages its translation job delivered, and shows those the agent prepared', () => {
+  const delivered = tool({ id: 'translation-1', server: 'papertok_reader', tool: 'prepare_reader_edit', result: { status: 'prepared', index: 1 } });
+  const manual = { ...delivered, id: 'manual' };
+  assert.deepEqual(replyBlocks([delivered, manual], 'completed'), [{ type: 'tool', part: manual }]);
 });
 
 test('editor summaries describe completed actions and preserve failed, running and stopped states', () => {
   const completed = [
     ['editor_open', 'source opened'], ['editor_read_file', 'file read'],
     ['editor_write_file', 'file saved'], ['editor_replace_text', 'text replaced'],
-    ['editor_build', 'PDF built'], ['editor_show_in_reader', 'PDF selected for Reader'],
+    ['editor_replace_lines', 'lines replaced'], ['editor_build', 'PDF built'], ['editor_show_in_reader', 'PDF selected for Reader'],
   ];
   for (const [name, summary] of completed) {
     assert.equal(toolSummary(tool({ server: 'papertok_reader', tool: name, ms: 1200 })), `${summary} · 1.2 s`);

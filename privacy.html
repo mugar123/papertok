@@ -741,7 +741,7 @@
         This can include an Undo. If the Reader is showing the added version and
         has marked passages as available only in the PDF, the message can include
         that count. Sending a follow-up instead of answering the offer withdraws
-        it without reporting a decision to the agent.
+        it, and that message tells the agent the version was not added.
         The agent works in the project's folder on that
         Mac, so it can also read the other chats, notes, paper copies and added files kept
         there; Codex can also read other files on the Mac, as it can when you use it on its own.
@@ -805,7 +805,10 @@
         The Mac LaTeX editor stores source projects, their figures and local copies of your Reader notes on
         this Mac, separately for each PaperTok account. It also keeps compiled PDFs,
         edited Reader text with its figures, and local version history in that account's project. These generated documents and local history files
-        are not included in source exports or sent to Overleaf. A local list keeps project
+        are not included in source exports or sent to Overleaf. Your agent edits private copies of
+        a paper's LaTeX, kept in the same account folder and also left out of exports and
+        Overleaf: at most 4 per paper and 48 in all. A copy is removed when you discard its
+        version or keep it only in the chat, and when newer copies replace it. A local list keeps project
         details: paper identifiers, titles, authors, available abstracts, publication and
         citation information, source links and the last project activity time. This list
         belongs to your account on this Mac and lets you reopen source projects from the
@@ -815,14 +818,16 @@
         the originals stay where you selected them. Preparing a reconstruction keeps the
         full reader text, its parsed structure, known conversion gaps, available figures
         and a record of their sources in that local project. Downloading its figures sends
-        the requested image URL and your IP address to the image host. Signing out leaves
+        the requested image URL and your IP address to the image host. PaperTok makes the same
+        downloads when it prepares the LaTeX of My version or of your agent's private copy
+        from the Reader text. Signing out leaves
         the local copies, including the project list.
         Deleting your account in the Mac app removes that account's editor copies on this Mac.
         Exported archives and copies on other devices are not removed.
       </p>
       <p>
         When you add a version based on Reader text, PaperTok saves a separate LaTeX
-        project on this Mac and prepares its PDF in the background. PaperTok can print
+        project on this Mac and prepares its PDF when you choose PDF. PaperTok can print
         the saved text to PDF locally when the LaTeX tools cannot render it. You can
         export this project from My version. PaperTok does not sync it to Overleaf.
       </p>
@@ -862,15 +867,16 @@
         also removes its saved Overleaf session on this Mac.
       </p>
       <p>
-        When you ask your agent to work in the editor, it can read and edit the open paper's
-        LaTeX project through PaperTok's local tools, including translating text.
+        When you ask your agent to work in the editor, it can read the open paper's LaTeX
+        project and edit a private copy of it through PaperTok's local tools, including
+        translating text.
         Source text it reads goes to that agent's provider under your own
         account. Build logs returned by its tools also go to that provider and may include
         source excerpts. This includes Reader notes and highlights copied into source that
         the agent reads. With editor access, your next message after an offer for
         the Reader tells the agent the outcome only when the chat has recorded one
         for that version. A follow-up sent instead of answering the offer withdraws
-        it and sends no decision. If the change causes PaperTok’s
+        it and tells the agent the version was not added. If the change causes PaperTok’s
         source check, PDF build or conversion to Reader text to fail, the
         message can include up to 400 characters of the error. This excerpt
         can contain text from the paper’s source. Opening the source

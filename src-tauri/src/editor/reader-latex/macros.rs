@@ -1263,12 +1263,12 @@ impl Converter<'_> {
     pub(super) fn adopt_proven_macros(&mut self) -> Result<()> {
         // It reads the project again, by itself, up to the text a project may have.
         self.input.charge(TEXT_LIMIT / 4)?;
-        let Ok(Some(preamble)) =
+        let Ok(Some(proven)) =
             preamble_macros::extract(self.sources.snapshot(), Some(self.sources.root()))
         else {
             return Ok(());
         };
-        for (name, proven) in preamble.macros {
+        for (name, proven) in proven {
             let id = self.names.id(&name);
             // A name LaTeX has, which only a class gave another body, keeps LaTeX's meaning.
             let known = self.names.get(id).command != Command::Unknown

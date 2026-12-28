@@ -366,30 +366,58 @@ function workLine(view: ReturnType<typeof answer>, name: RegExp) {
   return { line, steps, rows: () => within(steps).getAllByRole('button') };
 }
 
-test('Reader preparation and destination offers have readable labels only for the trusted server', () => {
+test('an offer for the Reader has a readable label only for the trusted server', () => {
   const view = answer([
-    call('prepare', { server: 'papertok_reader', tool: 'prepare_reader_edit', result: { status: 'prepared', index: 1 } }),
+    call('edit', { server: 'papertok_reader', tool: 'editor_replace_lines', input: { path: 'main.tex', startLine: 4, endLine: 6 }, result: { status: 'saved', path: 'main.tex', revision: 'a'.repeat(64) } }),
     call('offer', { server: 'papertok_reader', tool: 'offer_reader_version', result: { status: 'offered' } }),
     call('other', { server: 'other', tool: 'offer_reader_version', result: { status: 'offered' } }),
   ]);
-  const { line, steps } = workLine(view, /^Prepared the change/);
+  const { line, steps } = workLine(view, /^Edited 1 file/);
   fireEvent.click(line);
-  assert.ok(within(steps).getByRole('button', { name: /^Prepared the change/ }));
+  assert.ok(within(steps).getByRole('button', { name: /^Edited main\.tex/ }));
   assert.equal(within(steps).getAllByRole('button', { name: /^Prepared the version/ }).length, 1, 'only the trusted server’s offer reads as one');
   assert.ok(within(steps).getByRole('button', { name: /^Used offer reader version/ }));
 });
 
+/** The offer of an answer about the open paper, as the Mac app of one version or another answered it. */
+const offeringChat = (answer: Record<string, unknown>): AgentChat => ({ ...initialChat, messages: [{
+  role: 'agent', id: 'a1', at: '', agent: 'codex', status: 'completed', readerOutcome: { state: 'asking', paperKey: 'paper' },
+  parts: [call('offer', { server: 'papertok_reader', tool: 'offer_reader_version', input: { kind: 'translation' }, result: { status: 'offered', kind: 'translation', title: 'Spanish translation', ...answer } })],
+}] });
+
+test('an offer an earlier PaperTok left unanswered says it can no longer be added, and one the reader can still answer does not', () => {
+  const expired = /An earlier version of PaperTok prepared this/;
+  const view = render(createElement(app.Log, { ...props, running: false, chat: offeringChat({ expectedRootFile: 'main.tex', preparedEdits: 3 }) }));
+  assert.ok(view.getByText(expired));
+  assert.equal(view.queryByRole('button', { name: 'Add to Reader' }), null);
+  view.rerender(createElement(app.Log, { ...props, running: false, chat: offeringChat({ stagingId: 'c'.repeat(64), readerText: 'available' }) }));
+  assert.equal(view.queryByText(expired), null);
+});
+
+test('an old offer refused for its paper’s source does not suggest asking for it again', () => {
+  const refused = (code: 'build_failed' | 'source_unsupported' | 'paper_does_not_build'): AgentChat => {
+    const chat = offeringChat({ expectedRootFile: 'main.tex', preparedEdits: 3 });
+    return { ...chat, messages: chat.messages.map(message => (message.role === 'agent' ? { ...message, readerOutcome: { state: 'failed', paperKey: 'paper', code } } : message)) };
+  };
+  const view = render(createElement(app.Log, { ...props, running: false, chat: refused('build_failed') }));
+  assert.ok(view.getByText(/can no longer be added to the Reader\. Ask for it again\.$/));
+  for (const code of ['source_unsupported', 'paper_does_not_build'] as const) {
+    view.rerender(createElement(app.Log, { ...props, running: false, chat: refused(code) }));
+    assert.ok(view.getByText(/can no longer be added to the Reader\.$/));
+    assert.equal(view.queryByText(/Ask for it again/), null, code);
+  }
+});
+
 test('translation progress changes in place without moving focus or announcing each poll', () => {
   const reader = (id: string, tool: string, result: unknown) => call(id, { server: 'papertok_reader', tool, result });
-  const start = reader('start', 'translate_paper', { status: 'started', units: 4 });
-  const passage = reader('translation-1', 'prepare_reader_edit', { status: 'prepared', index: 1 });
+  const start = { ...reader('start', 'transform_paper', { status: 'started', units: 4 }), input: { instruction: 'Translate it.', language: 'Spanish' } };
   const draw = (parts: AgentToolPart[]) => {
     const chat: AgentChat = { ...initialChat, messages: [{ role: 'agent', id: 'a1', at: '', agent: 'codex', status: 'running', parts }] };
     return createElement(app.Log, { ...props, chat });
   };
   // An old poll may precede the accepted request. Its progress must not
   // leak into the new job, even when both papers have the same unit count.
-  const earlier = reader('earlier', 'translation_status', { status: 'running', units: 4, unitsDone: 3 });
+  const earlier = reader('earlier', 'transform_status', { status: 'running', units: 4, unitsDone: 3 });
   const view = render(draw([earlier, start]));
   const log = view.getByRole('log');
   log.focus();
@@ -400,28 +428,29 @@ test('translation progress changes in place without moving focus or announcing e
   assert.equal(progress.getAttribute('aria-valuemin'), '0');
   assert.equal(progress.getAttribute('aria-valuemax'), '100');
   assert.equal(progress.getAttribute('aria-valuenow'), '0');
-  assert.equal(progress.getAttribute('aria-valuetext'), '0 of 4 paragraphs');
+  assert.equal(progress.getAttribute('aria-valuetext'), '0 of 4 parts');
   const fill = progress.firstElementChild;
   assert.ok(fill instanceof window.HTMLElement);
   assert.equal(fill.style.transform, 'scaleX(0)');
-  const parts = [start, passage, reader('poll', 'translation_status', { status: 'running', units: 4, unitsDone: 3 })];
+  const parts = [start, reader('poll', 'transform_status', { status: 'running', units: 4, unitsDone: 3 })];
   view.rerender(draw(parts));
   assert.equal(progress.getAttribute('aria-valuenow'), '75');
-  assert.equal(progress.getAttribute('aria-valuetext'), '3 of 4 paragraphs');
-  assert.ok(view.getByText('3 of 4 paragraphs'));
+  assert.equal(progress.getAttribute('aria-valuetext'), '3 of 4 parts');
+  assert.ok(view.getByText('3 of 4 parts'));
   assert.equal(progress.firstElementChild, fill);
   assert.equal(fill.style.transform, 'scaleX(0.75)');
   assert.equal(status.textContent, 'Translating the paper');
   const pressable = view.queryAllByRole('button').filter(button => !button.closest('[inert]') && button.getAttribute('aria-disabled') !== 'true' && !button.hasAttribute('disabled'));
   assert.ok(pressable.every(button => button.hasAttribute('aria-expanded')), 'nothing to answer while the paper is translated, only its steps to unfold');
   assert.equal(view.queryByText('Thinking'), null);
-  const finalising = reader('finishing', 'translation_status', { status: 'running', units: 4, unitsDone: 4 });
+  const finalising = reader('finishing', 'transform_status', { status: 'running', units: 4, unitsDone: 4 });
   view.rerender(draw([...parts, finalising]));
   assert.equal(progress.getAttribute('aria-valuenow'), '100');
-  assert.ok(view.getByText('4 of 4 paragraphs'));
+  assert.ok(view.getByText('4 of 4 parts'));
   assert.equal(view.queryByLabelText('Complete'), null);
-  view.rerender(draw([...parts, finalising, reader('last', 'translation_status', { status: 'done', units: 4, translated: 3, kept: 1 })]));
-  assert.equal(status.textContent, 'Translated 3 paragraphs. 1 stayed in the original language.');
+  view.rerender(draw([...parts, finalising, reader('last', 'transform_status', { status: 'done', units: 4, transformed: 3, kept: 1 })]));
+  assert.equal(status.textContent, 'Translated 3 parts. 1 stayed unchanged.');
+  assert.ok(view.getByText('3 parts, 1 kept unchanged'), 'the card says what the announcement says');
   assert.equal(view.queryByRole('progressbar'), null);
   assert.ok(progress.isConnected, 'the track stays in place after completion');
   assert.ok(progress.closest('[inert]'), 'and folds out of reach');

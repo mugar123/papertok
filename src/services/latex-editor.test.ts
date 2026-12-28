@@ -78,46 +78,32 @@ test('native edit conflicts remain failures and retain the draft revision sent',
 
 test('a coded Reader publication refusal keeps its code and detail, and a plain refusal stays an Error', async () => {
   const scope = { uid: 'alice', paperKey: 'paper-a' };
-  const publication = { requestId: 'chat:reply', expectedRootFile: 'main.tex', edits: [] };
+  const publication = { requestId: 'chat:reply', stagingId: 'c'.repeat(64) };
   let refusal: unknown = { code: 'build_failed', message: 'm', detail: 'd' };
-  mockDesktop(command => (command === 'editor_publish_reader_version' ? Promise.reject(refusal) : undefined));
+  mockDesktop(command => (command === 'editor_publish_reader_staged' ? Promise.reject(refusal) : undefined));
   await latexEditor.setAccount('alice');
-  const coded = await latexEditor.publishReaderVersion(scope, publication).then(() => null, (error: unknown) => error);
+  const coded = await latexEditor.publishReaderStaged(scope, publication).then(() => null, (error: unknown) => error);
   assert.ok(coded instanceof ReaderPublicationError);
   assert.deepEqual([coded.code, coded.message, coded.detail], ['build_failed', 'm', 'd']);
 
   refusal = { code: 'something_new', message: 'Not known yet.' };
-  const unknown = await latexEditor.publishReaderVersion(scope, publication).then(() => null, (error: unknown) => error);
+  const unknown = await latexEditor.publishReaderStaged(scope, publication).then(() => null, (error: unknown) => error);
   assert.ok(unknown instanceof ReaderPublicationError);
   assert.deepEqual([unknown.code, unknown.message, unknown.detail], ['other', 'Not known yet.', undefined]);
 
   refusal = 'The paper could not be published.';
-  const plain = await latexEditor.publishReaderVersion(scope, publication).then(() => null, (error: unknown) => error);
+  const plain = await latexEditor.publishReaderStaged(scope, publication).then(() => null, (error: unknown) => error);
   assert.ok(plain instanceof Error);
   assert.ok(!(plain instanceof ReaderPublicationError));
   assert.equal(plain.message, 'The paper could not be published.');
 });
 
 test('a paper that does not compile keeps its own refusal code', async () => {
-  mockDesktop(command => (command === 'editor_publish_reader_version' ? Promise.reject({ code: 'paper_does_not_build', message: 'The paper does not compile.' }) : undefined));
+  mockDesktop(command => (command === 'editor_publish_reader_staged' ? Promise.reject({ code: 'paper_does_not_build', message: 'The paper does not compile.' }) : undefined));
   await latexEditor.setAccount('alice');
-  const refused = await latexEditor.publishReaderVersion({ uid: 'alice', paperKey: 'paper-a' }, { requestId: 'chat:reply', expectedRootFile: 'main.tex', edits: [] }).then(() => null, (error: unknown) => error);
+  const refused = await latexEditor.publishReaderStaged({ uid: 'alice', paperKey: 'paper-a' }, { requestId: 'chat:reply', stagingId: 'c'.repeat(64) }).then(() => null, (error: unknown) => error);
   assert.ok(refused instanceof ReaderPublicationError);
   assert.equal(refused.code, 'paper_does_not_build');
-});
-
-test('the Reader preflight asks the Mac app about the paper and returns its answer', async () => {
-  const answer = { sourceRevision: 'r1', convertible: false, reason: 'source_unsupported' };
-  const asked: unknown[] = [];
-  mockDesktop((command, args) => {
-    if (command !== 'editor_reader_preflight') return undefined;
-    asked.push(args);
-    return answer;
-  });
-  await latexEditor.setAccount('alice');
-  assert.deepEqual(await latexEditor.readerPreflight({ uid: 'alice', paperKey: 'paper-a' }, false), answer);
-  assert.deepEqual(await latexEditor.readerPreflight({ uid: 'alice', paperKey: 'paper-a' }, true), answer);
-  assert.deepEqual(asked, [{ uid: 'alice', paperKey: 'paper-a', cachedOnly: false }, { uid: 'alice', paperKey: 'paper-a', cachedOnly: true }]);
 });
 
 test('a publication’s stages reach only its own account and paper, and Cancel names the request', async () => {
@@ -436,43 +422,22 @@ test('manual annotation placement sends both source and annotation revisions wit
   assert.deepEqual(await latexEditor.placeReaderAnnotation(scope, placement), readerState);
 });
 
-test('Reader units use the same project, root and exact edits as publication', async () => {
+test('a staged version is published or dropped by its ID alone', async () => {
   const scope = { uid: 'alice', paperKey: 'paper-a' };
-  const edits = [{ path: 'body.tex', expectedRevision: 'old-revision', oldText: 'Original.', newText: 'Revised.' }];
-  const answer = { complete: true, units: [{ path: 'body.tex', kind: 'prose', oldText: 'Original.', newText: 'Revised.' }] };
+  const stagingId = 'c'.repeat(64);
+  const sent: unknown[] = [];
   mockDesktop((command, args) => {
-    if (command !== 'editor_reader_version_units') return undefined;
-    assert.deepEqual(args, { ...scope, rootFile: 'main.tex', edits });
-    return answer;
+    if (command === 'editor_set_account') return undefined;
+    sent.push([command, args]);
+    return command === 'editor_publish_reader_staged' ? { buildId: 'b1' } : null;
   });
   await latexEditor.setAccount('alice');
-  assert.deepEqual(await latexEditor.readerVersionUnits(scope, edits, 'main.tex'), answer);
-});
-
-test('publication sends the record as a fallback and reads the saved composition verdict on replay', async () => {
-  const scope = { uid: 'alice', paperKey: 'paper-a' };
-  const publication = {
-    requestId: 'chat:reply', expectedRootFile: 'main.tex',
-    edits: [{ path: 'body.tex', expectedRevision: 'old-revision', oldText: 'Original.', newText: 'Revised.' }],
-    passagesFallback: true,
-    passages: {
-      base: { format: 'latexml' as const, source: 'arxiv' as const, url: 'https://arxiv.org/html/1706.03762', document: '<article><p>Original.</p></article>' },
-      changes: [{ id: '0123456789abcdef', operations: [{
-        from: 0, to: 0, head: 0, tail: 0, citations: {}, labels: {}, was: { letters: 8, start: 'original', end: 'original' },
-        shown: { letters: 0, start: '', end: '' }, pdfOnly: { passages: 1 },
-      }] }],
-    },
-  };
-  mockDesktop((command, args) => {
-    if (command !== 'editor_publish_reader_version') return undefined;
-    assert.deepEqual(args, { ...scope, ...publication });
-    return { buildId: 'b1', sourceRevision: 'new', currentSourceRevision: 'new', builtAt: '', stale: false,
-      rootFile: 'main.tex', source: 'arxiv', textAvailable: true, composed: true };
-  });
-  await latexEditor.setAccount('alice');
-  const first = await latexEditor.publishReaderVersion(scope, publication);
-  const replay = await latexEditor.publishReaderVersion(scope, publication);
-  assert.deepEqual([first.buildId, first.composed, replay.buildId, replay.composed], ['b1', true, 'b1', true]);
+  assert.equal((await latexEditor.publishReaderStaged(scope, { requestId: 'chat:reply', stagingId })).buildId, 'b1');
+  await latexEditor.discardReaderStaged(scope, stagingId);
+  assert.deepEqual(sent, [
+    ['editor_publish_reader_staged', { ...scope, requestId: 'chat:reply', stagingId }],
+    ['editor_discard_reader_staged', { ...scope, stagingId }],
+  ]);
 });
 
 function acceptedAnswer() {

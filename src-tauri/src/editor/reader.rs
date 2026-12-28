@@ -9,7 +9,7 @@ const BUILD_MISSING: &str =
     "This compiled PDF is no longer saved. Build the source again or open its latest PDF.";
 
 /// Original remembers which copy an accepted offer would replace, including no copy yet.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum NativeBase {
     Original(Option<String>),
@@ -130,14 +130,13 @@ struct StoredBuild {
     reader_error_template: bool,
 }
 impl StoredBuild {
-    fn attach_passages(&mut self, revision: &str, hash: &str) -> Result<()> {
-        if !pdf_only(self) || self.source_revision != revision {
-            return Err("The saved Reader build records disagree.".into());
-        }
-        self.passages_sha256 = Some(hash.into());
-        self.reader_error = None;
-        self.reader_error_template = false;
-        Ok(())
+    /// Whether the build has Reader text that does not need its PDF, so it can be saved without
+    /// one and receive it later. Passages and a build shown as a PDF only always have theirs.
+    fn stands_without_pdf(&self) -> bool {
+        self.native_sha256.is_some() || self.document_sha256.is_some()
+    }
+    fn awaits_pdf(&self) -> bool {
+        self.stands_without_pdf() && self.pdf_sha256.is_empty()
     }
 }
 
@@ -148,21 +147,11 @@ pub(super) struct SavedSelection {
     selected: Option<StoredBuild>,
 }
 impl SavedSelection {
-    pub(super) fn attach(&mut self, id: &str, revision: &str, hash: &str) -> Result<bool> {
-        let mut changed = false;
-        for stored in [&mut self.latest, &mut self.selected].into_iter().flatten() {
-            if stored.build_id == id {
-                stored.attach_passages(revision, hash)?;
-                changed = true;
-            }
-        }
-        Ok(changed)
-    }
     pub(super) fn attach_pdf(&mut self, id: &str, revision: &str, pdf_hash: &str) -> Result<bool> {
         let mut changed = false;
         for stored in [&mut self.latest, &mut self.selected].into_iter().flatten() {
             if stored.build_id == id {
-                if stored.native_sha256.is_none() || stored.source_revision != revision {
+                if !stored.stands_without_pdf() || stored.source_revision != revision {
                     return Err("The saved Reader build records disagree.".into());
                 }
                 if stored.pdf_sha256.is_empty() {
@@ -196,29 +185,17 @@ impl SavedSelection {
         self.latest_build_id() == other.latest_build_id()
             && self.selected_build_id_ref() == other.selected_build_id_ref()
     }
-    pub(super) fn matches_native_base(
-        &self,
-        revision: &str,
-        expected: Option<&NativeBase>,
-    ) -> bool {
-        let base = match expected {
-            Some(NativeBase::Original(latest)) => {
-                return self.latest_build_id() == latest.as_deref();
-            }
-            Some(NativeBase::Saved(id)) => {
-                // The user can switch to Original before accepting the offer.
-                let saved = self.selected.as_ref().or(self.latest.as_ref());
-                if saved.is_none_or(|record| &record.build_id != id) {
-                    return false;
-                }
-                saved
-            }
-            // Offers saved by earlier versions only carry the source revision.
-            None => self.selected.as_ref(),
-        };
-        base.is_none_or(|record| {
-            record.native_sha256.is_none() || record.source_revision == revision
-        })
+    /// Whether the version a new one was made from is still the one it would replace.
+    pub(super) fn matches_base(&self, expected: &NativeBase) -> bool {
+        match expected {
+            NativeBase::Original(latest) => self.latest_build_id() == latest.as_deref(),
+            // The user can switch to Original before accepting the offer.
+            NativeBase::Saved(id) => self
+                .selected
+                .as_ref()
+                .or(self.latest.as_ref())
+                .is_some_and(|record| &record.build_id == id),
+        }
     }
     pub(super) fn build_ids(&self) -> Vec<String> {
         [&self.latest, &self.selected]
@@ -254,13 +231,13 @@ pub(super) fn restore_selection(root: &Path, saved: &SavedSelection) -> Result<(
             }
             if name == "selected.json" {
                 selectable(root, stored)?;
-            } else if stored.native_sha256.is_some() {
+            } else {
                 stored_native(root, stored)?;
-                if !stored.pdf_sha256.is_empty() {
+                if stored.awaits_pdf() {
+                    reader_text(root, stored)?;
+                } else {
                     pdf_bytes(root, stored)?;
                 }
-            } else {
-                pdf_bytes(root, stored)?;
             }
             publish(root, name, stored)?;
         } else {
@@ -268,10 +245,6 @@ pub(super) fn restore_selection(root: &Path, saved: &SavedSelection) -> Result<(
         }
     }
     prune(root)
-}
-/// Whether the project keeps any Reader build, latest or selected.
-pub(super) fn has_build(root: &Path) -> Result<bool> {
-    Ok(record(root, "latest.json")?.is_some() || record(root, "selected.json")?.is_some())
 }
 pub(super) fn selected(root: &Path) -> Result<Option<ReaderBuild>> {
     record(root, "selected.json")?
@@ -296,7 +269,7 @@ struct StoredPassages {
     changes: Vec<reader_passages::Change>,
 }
 /// A Reader-native build's complete structured FullText document.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredNative {
     build_id: String,
@@ -429,11 +402,7 @@ fn validated_record(stored: StoredBuild) -> Result<StoredBuild> {
     let kinds = usize::from(stored.document_sha256.is_some())
         + usize::from(stored.passages_sha256.is_some())
         + usize::from(stored.native_sha256.is_some());
-    let pdf_ok = if stored.native_sha256.is_some() {
-        stored.pdf_sha256.is_empty() || valid_id(&stored.pdf_sha256)
-    } else {
-        valid_id(&stored.pdf_sha256)
-    };
+    let pdf_ok = stored.awaits_pdf() || valid_id(&stored.pdf_sha256);
     if !valid_id(&stored.build_id)
         || !valid_id(&stored.source_revision)
         || !pdf_ok
@@ -570,17 +539,12 @@ fn pdf_only(stored: &StoredBuild) -> bool {
         && stored.reader_error.is_some()
         && stored.reader_error_template
 }
-/// The Reader can show a build when its Reader text is intact (including Reader-native builds
-/// without a compiled PDF), or when its PDF is intact and its template refused conversion.
+/// The Reader can show a build when its Reader text is intact, with or without a compiled PDF,
+/// or when its PDF is intact and its template refused conversion.
 fn selectable(root: &Path, stored: &StoredBuild) -> Result<()> {
-    if stored.native_sha256.is_some() {
-        stored_native(root, stored)?;
-        if !stored.pdf_sha256.is_empty() {
-            pdf_bytes(root, stored)?;
-        }
-        return Ok(());
+    if !stored.awaits_pdf() {
+        pdf_bytes(root, stored)?;
     }
-    pdf_bytes(root, stored)?;
     reader_text(root, stored)?;
     Ok(())
 }
@@ -751,7 +715,7 @@ pub(super) fn pdf(root: &Path, requested: Option<&str>) -> Result<Option<ReaderP
         };
         stored
     };
-    if stored.native_sha256.is_some() && stored.pdf_sha256.is_empty() {
+    if stored.awaits_pdf() {
         return Ok(None);
     }
     let bytes = pdf_bytes(root, &stored)?;
@@ -780,6 +744,7 @@ pub(super) fn saved_source_build(root: &Path, id: &str) -> Result<Option<Build>>
     }
     let mut result = Build {
         success: true,
+        engine: None,
         pdf_base64: Some(pdf.pdf_base64),
         log: String::new(),
         build_id: None,
@@ -1027,21 +992,8 @@ pub(super) fn original(root: &Path) -> Result<()> {
     remove_record(root, "selected.json")?;
     prune(root)
 }
-pub(super) fn persist(
-    root: &Path,
-    document: &str,
-    revision: &str,
-    source: &str,
-    annotations_revision: Option<&str>,
-    build: &Build,
-    text: Text,
-) -> Result<ReaderBuild> {
-    if annotations_revision.is_some_and(|revision| !valid_id(revision)) {
-        return Err("The saved annotations revision is invalid.".into());
-    }
-    if let Text::Passages(passages) = &text {
-        reader_passages::validate(passages)?;
-    }
+/// The PDF of a successful build.
+pub(super) fn built_pdf(build: &Build) -> Result<Vec<u8>> {
     if !build.success {
         return Err("Only a successful compilation can replace the reader PDF.".into());
     }
@@ -1060,64 +1012,79 @@ pub(super) fn persist(
             "The compilation did not produce a valid PDF within the 64 MB reader limit.".into(),
         );
     }
-    let directory = directory(root);
-    files::private_dir(&directory)?;
+    Ok(bytes)
+}
+fn new_build_id() -> Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let build_id = digest(&random);
-    let save_document = |conversion: reader_conversions::Conversion| -> Result<String> {
-        conversion.document.validate()?;
-        let unsaved =
-            |error| format!("Reader text could not be saved. Rebuild the source: {error}");
-        let saved = save_assets(root, &build_id, &conversion)
-            .map_err(unsaved)
-            .and_then(|()| {
-                let saved = StoredDocument {
-                    build_id: build_id.clone(),
-                    source_revision: revision.into(),
-                    document: reader_document::Document::Structured(conversion.document),
-                };
-                let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-                if bytes.len() as u64 > reader_document::DOCUMENT_LIMIT {
-                    return Err("The reader document exceeds 64 MB.".into());
-                }
-                publish_bytes(root, &format!("{build_id}.document.json"), &bytes)
-                    .map_err(unsaved)?;
-                Ok(digest(&bytes))
-            });
-        if saved.is_err() {
-            let _ = fs::remove_dir_all(assets_folder(root, &build_id));
-        }
-        saved
-    };
+    Ok(digest(&random))
+}
+/// Writes the document of a new build and its figures. Returns the document's hash.
+fn save_document(
+    root: &Path,
+    build_id: &str,
+    revision: &str,
+    conversion: reader_conversions::Conversion,
+) -> Result<String> {
+    conversion.document.validate()?;
+    let unsaved = |error| format!("Reader text could not be saved. Rebuild the source: {error}");
+    let saved = save_assets(root, build_id, &conversion)
+        .map_err(unsaved)
+        .and_then(|()| {
+            let saved = StoredDocument {
+                build_id: build_id.into(),
+                source_revision: revision.into(),
+                document: reader_document::Document::Structured(conversion.document),
+            };
+            let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > reader_document::DOCUMENT_LIMIT {
+                return Err("The reader document exceeds 64 MB.".into());
+            }
+            publish_bytes(root, &format!("{build_id}.document.json"), &bytes).map_err(unsaved)?;
+            Ok(digest(&bytes))
+        });
+    if saved.is_err() {
+        let _ = fs::remove_dir_all(assets_folder(root, build_id));
+    }
+    saved
+}
+/// Saves a build of the paper's source. `build` is `None` for one saved with its Reader text
+/// alone, whose PDF `attach_pdf` adds later.
+pub(super) fn persist<'a>(
+    root: &Path,
+    document: &str,
+    revision: &str,
+    source: &str,
+    annotations_revision: Option<&str>,
+    build: impl Into<Option<&'a Build>>,
+    text: Text,
+) -> Result<ReaderBuild> {
+    if annotations_revision.is_some_and(|revision| !valid_id(revision)) {
+        return Err("The saved annotations revision is invalid.".into());
+    }
+    if let Text::Passages(passages) = &text {
+        reader_passages::validate(passages)?;
+    }
+    let pdf = build.into().map(built_pdf).transpose()?;
+    let directory = directory(root);
+    files::private_dir(&directory)?;
+    let build_id = new_build_id()?;
     let (document_sha256, passages_sha256, reader_error, reader_error_template) = match text {
         Text::Passages(passages) => {
             let hash = save_passages(root, &build_id, revision, passages)?;
             (None, Some(hash), None, false)
         }
         Text::Version(conversion, dir) => {
-            let hash = save_document(conversion)?;
+            let hash = save_document(root, &build_id, revision, conversion)?;
             reader_source::retain(root, &build_id, &dir, revision)?;
             (Some(hash), None, None, false)
         }
         Text::Converted(result) => {
-            // Only a failed conversion tells us that the template cannot supply text.
-            let template = result.as_ref().is_err_and(|failure| failure.template);
-            let saved_document = result
-                .map_err(|failure| failure.message)
-                .and_then(save_document);
-            match saved_document {
-                Ok(hash) => (Some(hash), None, None, false),
-                Err(error) => (
-                    None,
-                    None,
-                    Some(error.chars().take(1000).collect()),
-                    template,
-                ),
-            }
+            let (hash, error, template) = converted(root, &build_id, revision, result);
+            (hash, None, error, template)
         }
     };
-    if source == "reader" && document_sha256.is_none() {
+    if (source == "reader" || pdf.is_none()) && document_sha256.is_none() {
         return Err(
             reader_error.unwrap_or_else(|| "The new LaTeX could not be read as text.".into())
         );
@@ -1129,96 +1096,137 @@ pub(super) fn persist(
         annotations_revision: annotations_revision.map(str::to_string),
         root_file: document.into(),
         source: source.into(),
-        pdf_sha256: digest(&bytes),
+        pdf_sha256: pdf.as_deref().map(digest).unwrap_or_default(),
         document_sha256,
         passages_sha256,
         native_sha256: None,
         reader_error,
         reader_error_template,
     };
-    let pdf = directory.join(format!("{}.pdf", stored.build_id));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&pdf)
-        .map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())?;
+    if let Some(bytes) = &pdf {
+        write_pdf(root, &stored.build_id, bytes)?;
+    }
     let target = if keep_native_version(root)? {
         PREVIEW
     } else {
         "latest.json"
     };
     if let Err(error) = publish(root, target, &stored) {
-        let _ = fs::remove_file(&pdf);
-        let _ = fs::remove_file(directory.join(format!("{}.document.json", stored.build_id)));
+        for name in ["pdf", "document.json", "passages.json"] {
+            let _ = fs::remove_file(directory.join(format!("{}.{name}", stored.build_id)));
+        }
         let _ = fs::remove_dir_all(assets_folder(root, &stored.build_id));
-        let _ = fs::remove_file(directory.join(format!("{}.passages.json", stored.build_id)));
         return Err(error);
     }
     prune(root)?;
     describe(root, stored)
 }
-/// Persists a Reader-native My version without requiring a LaTeX source project or compiled PDF.
-pub(super) fn persist_native(
+/// Saves what a conversion gave: the document's hash or, without one, the reason, and whether
+/// that is the template's refusal. Only a failed conversion tells that it cannot supply text.
+fn converted(
+    root: &Path,
+    build_id: &str,
+    revision: &str,
+    result: std::result::Result<reader_conversions::Conversion, reader_document::ConversionFailure>,
+) -> (Option<String>, Option<String>, bool) {
+    let template = result.as_ref().is_err_and(|failure| failure.template);
+    match result
+        .map_err(|failure| failure.message)
+        .and_then(|conversion| save_document(root, build_id, revision, conversion))
+    {
+        Ok(hash) => (Some(hash), None, false),
+        Err(error) => (None, Some(error.chars().take(1000).collect()), template),
+    }
+}
+fn write_pdf(root: &Path, build_id: &str, bytes: &[u8]) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory(root).join(format!("{build_id}.pdf")))
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+/// Saves a My version of its own LaTeX in place of the latest one: `tree`, whose revision is
+/// `revision`, becomes its source project. `build` has the PDF of a version whose template
+/// has no Reader text; one with text needs none. Call it on a private candidate: a failure
+/// leaves the files it had written.
+///
+/// Pruning waits for `select`, after `reader_change::published_native` records the previous
+/// version, so an unselected earlier build is never deleted before its Undo checkpoint exists.
+pub(super) fn persist_version(
     root: &Path,
     revision: &str,
-    document: serde_json::Value,
+    tree: &Path,
+    build: Option<&Build>,
+    text: std::result::Result<reader_conversions::Conversion, reader_document::ConversionFailure>,
 ) -> Result<ReaderBuild> {
-    if !valid_id(revision) {
-        return Err("The Reader-native version revision is invalid.".into());
+    let pdf = build.map(built_pdf).transpose()?;
+    files::private_dir(&directory(root))?;
+    let build_id = new_build_id()?;
+    let readable = text.is_ok();
+    let (document_sha256, reader_error, reader_error_template) =
+        converted(root, &build_id, revision, text);
+    // Text that converted but could not be saved is a failure, not a PDF-only version.
+    if document_sha256.is_none() && (readable || pdf.is_none()) {
+        return Err(
+            reader_error.unwrap_or_else(|| "The new LaTeX could not be read as text.".into())
+        );
     }
-    validate_native_document(&document)?;
-    let directory = directory(root);
-    files::private_dir(&directory)?;
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-    let build_id = digest(&random);
-    let saved = StoredNative {
-        build_id: build_id.clone(),
-        source_revision: revision.into(),
-        document,
-    };
-    let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > NATIVE_LIMIT {
-        return Err("The Reader-native document exceeds the 32 MB limit.".into());
+    reader_source::adopt(root, &build_id, tree, revision)?;
+    if let Some(bytes) = &pdf {
+        write_pdf(root, &build_id, bytes)?;
     }
-    let native_sha256 = digest(&bytes);
-    publish_bytes(root, &format!("{build_id}.native.json"), &bytes)?;
     let stored = StoredBuild {
         build_id,
         built_at: crate::agent::now_iso(),
         source_revision: revision.into(),
         annotations_revision: None,
-        root_file: READER_NATIVE_ROOT.into(),
+        root_file: reader_source::MAIN.into(),
         source: "reader".into(),
-        pdf_sha256: String::new(),
-        document_sha256: None,
+        pdf_sha256: pdf.as_deref().map(digest).unwrap_or_default(),
+        document_sha256,
         passages_sha256: None,
-        native_sha256: Some(native_sha256),
-        reader_error: None,
-        reader_error_template: false,
+        native_sha256: None,
+        reader_error,
+        reader_error_template,
     };
     remove_record(root, PREVIEW)?;
-    if let Err(error) = publish(root, "latest.json", &stored) {
-        let _ = fs::remove_file(directory.join(format!("{}.native.json", stored.build_id)));
-        return Err(error);
-    }
-    // Defer pruning to `select` (after `reader_change::published_native` records `previous`),
-    // so an unselected prior `latest` build is never deleted before its Undo checkpoint exists.
+    publish(root, "latest.json", &stored)?;
     describe(root, stored)
 }
-/// Whether `id` names a currently retained Reader-native build without a compiled PDF yet.
+/// Whether `id` names a currently retained build with Reader text and no compiled PDF yet.
 pub(super) fn awaiting_pdf(root: &Path, id: &str) -> Result<bool> {
     if !root.exists() {
         return Ok(false);
     }
     files::validate_tree(root)?;
-    Ok(current_record(root, id)?
-        .is_some_and(|stored| stored.native_sha256.is_some() && stored.pdf_sha256.is_empty()))
+    Ok(current_record(root, id)?.is_some_and(|stored| stored.awaits_pdf()))
 }
-/// Attaches a background-compiled PDF to an existing Reader-native build without altering its text.
+/// The LaTeX a saved build was made from, to compile its PDF.
+pub(super) struct BuildSource {
+    pub has_pdf: bool,
+    /// Its own project, `reader_source::path`; otherwise the paper's.
+    pub version: bool,
+    pub root_file: String,
+    pub revision: String,
+}
+pub(super) fn build_source(root: &Path, id: &str) -> Result<BuildSource> {
+    let stored = load(root, Some(id))?;
+    let version = stored.source == "reader";
+    Ok(BuildSource {
+        has_pdf: !stored.awaits_pdf(),
+        version,
+        root_file: if version {
+            reader_source::MAIN.into()
+        } else {
+            stored.root_file
+        },
+        revision: stored.source_revision,
+    })
+}
+/// Attaches a PDF to a build saved with its Reader text alone, without altering that text.
 pub(super) fn attach_pdf(root: &Path, id: &str, bytes: &[u8]) -> Result<Option<ReaderBuild>> {
     if bytes.len() as u64 > PDF_LIMIT || !bytes.starts_with(b"%PDF-") {
         return Err("The compiled PDF is not valid or exceeds 64 MB.".into());
@@ -1230,18 +1238,17 @@ pub(super) fn attach_pdf(root: &Path, id: &str, bytes: &[u8]) -> Result<Option<R
     let Some(stored) = current_record(root, id)? else {
         return Ok(None);
     };
-    if stored.native_sha256.is_none() || !stored.pdf_sha256.is_empty() {
+    if !stored.awaits_pdf() {
         return Ok(None);
     }
     let pdf_hash = digest(bytes);
     publish_bytes(root, &format!("{id}.pdf"), bytes)?;
-    let mut selection = saved_selection(root)?;
-    selection.attach_pdf(id, &stored.source_revision, &pdf_hash)?;
-    for (name, record) in [
-        ("latest.json", selection.latest),
-        ("selected.json", selection.selected),
-    ] {
-        if let Some(record) = record.filter(|record| record.build_id == id) {
+    for name in ["latest.json", "selected.json", PREVIEW] {
+        if let Some(mut record) = record(root, name)?.filter(|record| record.build_id == id) {
+            if record.source_revision != stored.source_revision {
+                return Err("The saved Reader build records disagree.".into());
+            }
+            record.pdf_sha256 = pdf_hash.clone();
             publish(root, name, &record)?;
         }
     }
@@ -1249,36 +1256,6 @@ pub(super) fn attach_pdf(root: &Path, id: &str, bytes: &[u8]) -> Result<Option<R
     let updated = current_record(root, id)?.ok_or(BUILD_MISSING)?;
     describe(root, updated).map(Some)
 }
-/// Called on a private candidate. The selected and latest records can name the same PDF.
-pub(super) fn attach(
-    root: &Path,
-    id: &str,
-    passages: reader_passages::Passages,
-) -> Result<(ReaderBuild, bool)> {
-    let stored = load(root, Some(id))?;
-    pdf_bytes(root, &stored)?;
-    if !pdf_only(&stored) {
-        if stored_passages(root, &stored)?.as_ref() == Some(&passages) {
-            return Ok((describe(root, stored)?, false));
-        }
-        return Err("Only a PDF-only build can receive Reader passages.".into());
-    }
-    let hash = save_passages(root, id, &stored.source_revision, passages)?;
-    for name in ["latest.json", "selected.json", PREVIEW] {
-        if let Some(mut record) = record(root, name)?.filter(|record| record.build_id == id) {
-            if record.pdf_sha256 != stored.pdf_sha256 {
-                return Err("The saved Reader build records disagree.".into());
-            }
-            record.attach_passages(&stored.source_revision, &hash)?;
-            publish(root, name, &record)?;
-        }
-    }
-    reader_change::attach(root, id, &stored.source_revision, &hash)?;
-    let document =
-        document(root, Some(id))?.ok_or("The attached Reader text could not be read.")?;
-    Ok((document.metadata, true))
-}
-
 /// Writes the figure files a build's document lists, before the document that names them.
 fn save_assets(root: &Path, id: &str, conversion: &reader_conversions::Conversion) -> Result<()> {
     if conversion.document.assets.is_empty() {
@@ -1325,6 +1302,95 @@ fn save_passages(
     Ok(digest(&record))
 }
 
+/// Builds in the formats of earlier versions, as the files those versions left.
+#[cfg(test)]
+pub(super) mod earlier {
+    use super::*;
+
+    const PDF: &[u8] = b"%PDF-1.7\nSaved before";
+
+    /// Saves `files`, named by what follows the build's id, and the record that names them.
+    fn save(root: &Path, id: &str, files: &[(&str, &[u8])], record: serde_json::Value) {
+        let directory = directory(root);
+        files::private_dir(&directory).unwrap();
+        for (suffix, bytes) in files {
+            fs::write(directory.join(format!("{id}.{suffix}")), bytes).unwrap();
+        }
+        remove_record(root, PREVIEW).unwrap();
+        fs::write(directory.join("latest.json"), record.to_string()).unwrap();
+    }
+
+    /// A build whose text is a complete Reader document, without a PDF.
+    pub fn native(root: &Path, revision: &str, document: serde_json::Value) -> ReaderBuild {
+        let id = new_build_id().unwrap();
+        let text = serde_json::json!({
+            "buildId": id, "sourceRevision": revision, "document": document,
+        })
+        .to_string();
+        let record = serde_json::json!({
+            "buildId": id,
+            "builtAt": crate::agent::now_iso(),
+            "sourceRevision": revision,
+            "rootFile": "papertok-reader-text",
+            "source": "reader",
+            "pdfSha256": "",
+            "nativeSha256": digest(text.as_bytes()),
+        });
+        save(root, &id, &[("native.json", text.as_bytes())], record);
+        latest(root).unwrap().unwrap()
+    }
+
+    /// The record of a build of `main.tex` with a PDF; `hash` names its text.
+    fn built(id: &str, revision: &str, hash: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "buildId": id,
+            "builtAt": "2026-11-01T10:00:00.000Z",
+            "sourceRevision": revision,
+            "rootFile": "main.tex",
+            "source": "import",
+            "pdfSha256": digest(PDF),
+            hash: digest(text.as_bytes()),
+        })
+    }
+
+    /// A build whose text is the page a TeX conversion wrote, with its figures inside.
+    pub fn html(root: &Path, revision: &str, html: &str) -> ReaderBuild {
+        let id = new_build_id().unwrap();
+        let figure = STANDARD.encode(b"%PDF-1.7\na figure");
+        let text = serde_json::json!({
+            "buildId": id,
+            "sourceRevision": revision,
+            "document": {"html": html, "assets": [
+                {"path": "plot.pdf", "mimeType": "application/pdf", "base64": figure},
+            ]},
+        })
+        .to_string();
+        let files = [("pdf", PDF), ("document.json", text.as_bytes())];
+        let record = built(&id, revision, "documentSha256", &text);
+        save(root, &id, &files, record);
+        latest(root).unwrap().unwrap()
+    }
+
+    /// A build whose text is the published paper with accepted changes.
+    pub fn passages(root: &Path, revision: &str, passages: serde_json::Value) -> ReaderBuild {
+        let id = new_build_id().unwrap();
+        let base = passages["base"].to_string();
+        let base_hash = digest(base.as_bytes());
+        let text = serde_json::json!({
+            "buildId": id,
+            "sourceRevision": revision,
+            "baseSha256": base_hash,
+            "changes": passages["changes"],
+        })
+        .to_string();
+        let files = [("pdf", PDF), ("passages.json", text.as_bytes())];
+        let record = built(&id, revision, "passagesSha256", &text);
+        save(root, &id, &files, record);
+        fs::write(directory(root).join(format!("{base_hash}.base.json")), base).unwrap();
+        latest(root).unwrap().unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1350,27 +1416,6 @@ mod tests {
                 .unwrap();
         assert!(!failure.template, "{}", failure.message);
         failure
-    }
-    /// Puts `html` in place of the text of a saved build, as earlier versions stored it.
-    fn store_legacy(root: &Path, id: &str, html: &str) {
-        let mut stored = load(root, Some(id)).unwrap();
-        let document = serde_json::json!({"html": html, "assets": [
-            {"path": "plot.pdf", "mimeType": "application/pdf", "base64": STANDARD.encode(FIGURE)}
-        ]});
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "buildId": id, "sourceRevision": stored.source_revision, "document": document,
-        }))
-        .unwrap();
-        fs::write(directory(root).join(format!("{id}.document.json")), &bytes).unwrap();
-        stored.document_sha256 = Some(digest(&bytes));
-        for name in ["latest.json", "selected.json"] {
-            if super::record(root, name)
-                .unwrap()
-                .is_some_and(|build| build.build_id == id)
-            {
-                publish(root, name, &stored).unwrap();
-            }
-        }
     }
     const FIGURE: &[u8] = b"%PDF-1.7\na figure";
     /// Saves a build whose text has `figure`, which `folder` keeps as a conversion would.
@@ -1496,21 +1541,7 @@ mod tests {
         let root = project.path();
         let revision = source_revision(root, "main.tex").unwrap();
         let html = "<html><body><p>Earlier text.</p></body></html>";
-        let save = |bytes: &[u8]| {
-            persist(
-                root,
-                "main.tex",
-                &revision,
-                "import",
-                None,
-                &build(bytes),
-                Text::Converted(rich_text()),
-            )
-            .unwrap()
-            .build_id
-        };
-        let legacy = save(b"%PDF-1.7\nearlier");
-        store_legacy(root, &legacy, html);
+        let legacy = earlier::html(root, &revision, html).build_id;
         select(root, Some(&legacy)).unwrap();
         let saved = saved_selection(root).unwrap();
         let read = || {
@@ -1525,14 +1556,22 @@ mod tests {
             assert!(answer.get(absent).is_none(), "{absent}");
         }
         // A newer build leaves it where it is while it is selected.
-        save(b"%PDF-1.7\nnewer");
+        persist(
+            root,
+            "main.tex",
+            &revision,
+            "import",
+            None,
+            &build(b"%PDF-1.7\nnewer"),
+            Text::Converted(rich_text()),
+        )
+        .unwrap();
         assert_eq!(saved_files(root, ".document.json").len(), 2);
         assert_eq!(read(), answer);
         original(root).unwrap();
         assert!(document(root, Some(&legacy)).is_err());
         // Undo restores the selection from the files it retained.
-        let legacy = save(b"%PDF-1.7\nearlier");
-        store_legacy(root, &legacy, html);
+        let legacy = earlier::html(root, &revision, html).build_id;
         select(root, Some(&legacy)).unwrap();
         let retained = saved_selection(root).unwrap();
         assert!(restore_selection(root, &saved).is_err());
@@ -1553,6 +1592,7 @@ mod tests {
     fn build(bytes: &[u8]) -> Build {
         Build {
             success: true,
+            engine: None,
             pdf_base64: Some(STANDARD.encode(bytes)),
             log: String::new(),
             build_id: None,
@@ -1897,21 +1937,8 @@ mod tests {
     fn legacy_malformed_reader_artifact_is_rejected_even_with_a_matching_hash() {
         let project = project();
         let revision = source_revision(project.path(), "main.tex").unwrap();
-        let saved = persist(
-            project.path(),
-            "main.tex",
-            &revision,
-            "import",
-            None,
-            &build(b"%PDF-1.7\nfirst"),
-            Text::Converted(rich_text()),
-        )
-        .unwrap();
-        store_legacy(
-            project.path(),
-            &saved.build_id,
-            "<html><body><p><a></p></a></body></html>",
-        );
+        let malformed = "<html><body><p><a></p></a></body></html>";
+        let saved = earlier::html(project.path(), &revision, malformed);
         assert!(select(project.path(), None)
             .err()
             .unwrap()
@@ -3269,7 +3296,7 @@ mod tests {
             let native = serde_json::json!({
                 "body": [{"t":"p","children":[{"t":"text","text":"My changes."}]}]
             });
-            let saved = persist_native(root, &"1".repeat(64), native.clone()).unwrap();
+            let saved = earlier::native(root, &"1".repeat(64), native.clone());
             select(root, Some(&saved.build_id)).unwrap();
             let before = saved_selection(root).unwrap();
             if original_first {
@@ -3330,12 +3357,11 @@ mod tests {
     fn original_preserves_native_text_selected_before_the_preview_was_stored_separately() {
         let project = project();
         let root = project.path();
-        let saved = persist_native(
+        let saved = earlier::native(
             root,
             &"1".repeat(64),
             serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Edit."}]}]}),
-        )
-        .unwrap();
+        );
         select(root, Some(&saved.build_id)).unwrap();
         let compiled = persist(
             root,
@@ -3362,17 +3388,10 @@ mod tests {
             compiled.build_id
         );
         assert!(pdf(root, Some(&compiled.build_id)).unwrap().is_some());
-        let sent = record("<html>Published text.</html>");
-        let passages = serde_json::from_value(sent.clone()).unwrap();
-        let (recovered, changed) = attach(root, &compiled.build_id, passages).unwrap();
-        assert!(changed && recovered.text_available);
-        let preview = document(root, Some(&compiled.build_id)).unwrap().unwrap();
-        assert_eq!(serde_json::to_value(preview).unwrap()["passages"], sent);
-        assert_eq!(latest(root).unwrap().unwrap().build_id, saved.build_id);
     }
 
     #[test]
-    fn native_build_persists_without_pdf_attaches_pdf_and_refuses_pdf_only_blocks() {
+    fn a_native_build_opens_without_a_pdf_attaches_one_and_refuses_pdf_only_blocks() {
         let project = project();
         let root = project.path();
         let rev = "1".repeat(64);
@@ -3386,25 +3405,20 @@ mod tests {
             "conversionErrors": 0
         });
 
-        // Refuses pdf-only placeholder blocks in body or abstract.
-        assert!(persist_native(
-            root,
-            &rev,
-            serde_json::json!({"abstract": [], "body": [{"t": "pdf-only", "passages": 1}]}),
-        )
-        .is_err());
-        assert!(persist_native(
-            root,
-            &rev,
+        // Placeholders for text only the PDF has, in the body, the abstract or a list.
+        let hidden = serde_json::json!({"t": "pdf-only", "passages": 1});
+        for document in [
+            serde_json::json!({"abstract": [], "body": [hidden]}),
+            serde_json::json!({"abstract": [hidden], "body": [{"t": "p", "children": []}]}),
             serde_json::json!({
-                "abstract": [{"t": "pdf-only", "passages": 1}],
-                "body": [{"t": "p", "children": []}]
+                "body": [{"t": "list", "ordered": false, "items": [], "itemBlocks": [[hidden]]}]
             }),
-        )
-        .is_err());
+        ] {
+            let saved = earlier::native(root, &rev, document);
+            assert!(select(root, Some(&saved.build_id)).is_err());
+        }
 
-        // Persists without any LaTeX project or PDF.
-        let saved = persist_native(root, &rev, native_doc.clone()).unwrap();
+        let saved = earlier::native(root, &rev, native_doc.clone());
         assert_eq!(saved.source, "reader");
         assert_eq!(saved.root_file, READER_NATIVE_ROOT);
         assert!(saved.text_available);

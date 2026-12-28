@@ -1,7 +1,7 @@
 import { base64Blob } from '../components/editor/editor-bytes.ts';
 import { drawingDocument } from '../components/pdf/pdf-drawing-document.ts';
 import { safeExternalUrl } from '../utils/external-url.ts';
-import { plainText, type Block, type FigureImage, type Formula, type FullText, type Inline } from '../utils/full-text.ts';
+import { isBuildAsset, plainText, type Block, type FigureImage, type Formula, type FullText, type Inline } from '../utils/full-text.ts';
 import { readerCitation } from '../utils/reader-source.ts';
 import { loadTemml, temmlMarkup } from '../utils/temml-loader.ts';
 import { invoke } from './desktop.ts';
@@ -49,10 +49,49 @@ const styles = `
 `;
 
 type PdfPanel = { src: string; image: HTMLImageElement };
+/** What the document may still hold of pictures added while it is prepared. */
+type Room = { bytes: number };
+
+async function dataUrl(blob: Blob) {
+  const reader = new FileReader();
+  await new Promise<void>(resolve => {
+    reader.onloadend = () => resolve();
+    reader.readAsDataURL(blob);
+  });
+  return typeof reader.result === 'string' ? reader.result : '';
+}
+
+/** A figure's file, unless it is larger than what the document may still hold. */
+async function readFigure(src: string, room: Room, signal: AbortSignal) {
+  const response = await fetch(src, { credentials: 'omit', signal });
+  const blob = response.ok ? await response.blob() : null;
+  return blob && blob.size <= room.bytes ? blob : null;
+}
+
+// The print page loads nothing, so a figure the desktop app serves from disk is copied into the
+// document. A file that cannot be read keeps its caption and unavailable notice. A PDF is left for
+// `drawPdfPanels` to read when its turn comes: together, a paper's PDF figures can exceed any budget.
+async function embedFigureFiles(files: PdfPanel[], pdfPanels: PdfPanel[], room: Room, signal: AbortSignal, deadline: Promise<null>) {
+  for (const { src, image } of files) {
+    const read = async () => {
+      if (src.endsWith('.pdf')) {
+        pdfPanels.push({ src, image });
+        return;
+      }
+      const blob = await readFigure(src, room, signal);
+      // The blob of an older version's PDF figure has only its type to tell it.
+      if (blob?.type === 'application/pdf') pdfPanels.push({ src, image });
+      if (!blob?.type.startsWith('image/')) return;
+      room.bytes -= blob.size;
+      image.src = await dataUrl(blob);
+    };
+    if (await Promise.race([read().catch(() => undefined), deadline]) === null) return;
+  }
+}
 
 // One private worker draws the paper's PDF figures, one page at a time. PDF.js
 // waits for worker startup in destroy(), so a stalled worker needs a direct stop.
-async function drawPdfPanels(panels: PdfPanel[], deadline: Promise<null>) {
+async function drawPdfPanels(panels: PdfPanel[], room: Room, signal: AbortSignal, deadline: Promise<null>) {
   const modules = await Promise.race([deadline, Promise.all([
     import('pdfjs-dist/legacy/build/pdf.min.mjs'),
     import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
@@ -63,11 +102,12 @@ async function drawPdfPanels(panels: PdfPanel[], deadline: Promise<null>) {
   const canvas = ownerDocument.createElement('canvas');
   const port = new Worker(url, { type: 'module' });
   const worker = PDFWorker.create({ port });
-  // Base64 expands 24 MiB to 32 MiB, leaving room for the saved Reader document.
-  let remaining = 24 * 1024 * 1024;
 
   async function draw({ src, image }: PdfPanel) {
-    const data = await base64Blob(src.slice(src.indexOf(',') + 1), 'application/pdf').arrayBuffer();
+    const file = src.startsWith('data:') ? base64Blob(src.slice(src.indexOf(',') + 1), 'application/pdf')
+      : await readFigure(src, room, signal);
+    if (!file) return;
+    const data = await file.arrayBuffer();
     const loading = getDocument({ data, ownerDocument, worker, enableXfa: false, useWorkerFetch: false });
     try {
       const pdf = await loading.promise;
@@ -81,14 +121,9 @@ async function drawPdfPanels(panels: PdfPanel[], deadline: Promise<null>) {
       canvas.height = Math.ceil(viewport.height);
       await page.render({ canvas, viewport }).promise;
       const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!png || png.size > remaining) return;
-      remaining -= png.size;
-      const reader = new FileReader();
-      await new Promise<void>(resolve => {
-        reader.onloadend = () => resolve();
-        reader.readAsDataURL(png);
-      });
-      if (typeof reader.result === 'string') image.src = reader.result;
+      if (!png || png.size > room.bytes) return;
+      room.bytes -= png.size;
+      image.src = await dataUrl(png);
     } finally {
       await loading.destroy();
     }
@@ -121,15 +156,17 @@ function unavailable(parent: HTMLElement, message: string) {
   add(parent, 'i', message).lang = 'en';
 }
 
-function picture(parent: HTMLElement, src: string, kind: 'Figure' | 'Formula', alt?: string, caption?: string) {
+function picture(parent: HTMLElement, files: PdfPanel[], src: string, kind: 'Figure' | 'Formula', alt?: string, caption?: string) {
   const message = `[${kind} unavailable in this PDF]${alt && alt !== caption ? ' ' + alt : ''}`;
   const pdf = src.startsWith('data:application/pdf;base64,');
-  if (!pdf && !src.startsWith('data:image/')) return unavailable(parent, message);
+  const file = isBuildAsset(src);
+  if (!pdf && !file && !src.startsWith('data:image/')) return unavailable(parent, message);
   const image = add(parent, 'img');
   image.alt = alt || caption || kind;
   image.dataset.unavailable = message;
   if (pdf) return image;
-  image.src = src;
+  if (file) files.push({ src, image });
+  else image.src = src;
 }
 
 /** Print the whole saved Reader document, including blocks the viewer has yet to mount. */
@@ -137,11 +174,15 @@ export async function printReaderPdf(doc: FullText, title: string): Promise<stri
   const page = document.implementation.createHTMLDocument();
   if (doc.lang) page.documentElement.lang = doc.lang;
   add(page.head, 'style', styles);
+  const signal = AbortSignal.timeout(30_000);
   const deadline = new Promise<null>(resolve => {
-    AbortSignal.timeout(30_000).addEventListener('abort', () => resolve(null), { once: true });
+    signal.addEventListener('abort', () => resolve(null), { once: true });
   });
   const temml = await Promise.race([loadTemml(), deadline]);
   const pdfPanels: PdfPanel[] = [];
+  const files: PdfPanel[] = [];
+  // Base64 expands 24 MiB to 32 MiB, leaving room for the saved Reader document.
+  const room: Room = { bytes: 24 * 1024 * 1024 };
 
   function formula(parent: HTMLElement, value: Formula, display: boolean) {
     let markup = value.mathml;
@@ -157,7 +198,7 @@ export async function printReaderPdf(doc: FullText, title: string): Promise<stri
       box.className = 'math';
       // parseNativeFullText already rebuilt the source MathML from its allowlist.
       box.innerHTML = markup;
-    } else if (value.image) picture(parent, value.image, 'Formula', value.tex);
+    } else if (value.image) picture(parent, files, value.image, 'Formula', value.tex);
     else if (value.tex) add(parent, 'code', value.tex);
     else unavailable(parent, '[Formula unavailable]');
   }
@@ -168,7 +209,7 @@ export async function printReaderPdf(doc: FullText, title: string): Promise<stri
         case 'text': parent.append(node.text); break;
         case 'break': add(parent, 'br'); break;
         case 'math': formula(parent, node, false); break;
-        case 'formula-image': picture(parent, node.src, 'Formula'); break;
+        case 'formula-image': picture(parent, files, node.src, 'Formula'); break;
         case 'highlight': inline(parent, node.children); break;
         case 'language': {
           const span = add(parent, 'span');
@@ -201,7 +242,7 @@ export async function printReaderPdf(doc: FullText, title: string): Promise<stri
     const box = add(parent, 'figure');
     if (image.id) box.id = 'pt-' + image.id;
     const src = image.insets?.length ? '' : image.src;
-    const pending = picture(box, src, 'Figure', image.alt, plainText(image.caption ?? figureCaption));
+    const pending = picture(box, files, src, 'Figure', image.alt, plainText(image.caption ?? figureCaption));
     if (pending) pdfPanels.push({ image: pending, src });
     caption(box, image);
   }
@@ -309,6 +350,7 @@ export async function printReaderPdf(doc: FullText, title: string): Promise<stri
       add(citation, 'a', ref.url).href = safeExternalUrl(ref.url);
     }
   }
-  if (pdfPanels.length) await drawPdfPanels(pdfPanels, deadline);
+  await embedFigureFiles(files, pdfPanels, room, signal, deadline);
+  if (pdfPanels.length) await drawPdfPanels(pdfPanels, room, signal, deadline);
   return invoke<string>('reader_print_pdf', { html: '<!doctype html>' + page.documentElement.outerHTML });
 }

@@ -1,6 +1,6 @@
 //! The passages record of a composed Reader version: a snapshot of the published paper's
-//! source document and the agent's accepted changes, in order. The frontend plans and
-//! replays them; the Reader build store checks, keeps and returns them.
+//! source document and the agent's accepted changes, in order. The frontend replays them; the
+//! Reader build store checks, keeps and returns them.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -362,7 +362,7 @@ pub(crate) fn validate(passages: &Passages) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn json_fits(value: &impl Serialize, limit: usize) -> Result<bool> {
+fn json_fits(value: &impl Serialize, limit: usize) -> Result<bool> {
     struct Remaining(Option<usize>);
     impl std::io::Write for Remaining {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -390,15 +390,6 @@ fn json_limit_counts_escaped_bytes_including_the_quotes() {
     assert!(!json_fits(&"\0", 7).unwrap());
 }
 
-/// Whether `next` is `shown` with exactly one more change: the same base, then the same
-/// changes in the same order.
-pub(crate) fn extends(shown: &Passages, next: &Passages) -> bool {
-    next.base == shown.base
-        && next
-            .changes
-            .split_last()
-            .is_some_and(|(_, earlier)| earlier == shown.changes.as_slice())
-}
 fn check_fingerprints(was: &Was, shown: &Was) -> Result<()> {
     if [was, shown]
         .into_iter()

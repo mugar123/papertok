@@ -10,10 +10,8 @@ import { editorLibrary } from '../services/editor-library.ts';
 import { agentBridge } from '../services/agent-bridge.ts';
 import { createAgentSession, resolveAgent } from '../services/agent-session.ts';
 import { requestAgentMcpAccess } from '../services/agent-token.ts';
-import { canAddReaderVersion, clearReaderNativeBases, pdfPassages, publishPlannedVersion, publishReaderNativeVersion } from '../services/reader-version-publish.ts';
-import { clearReaderPlans, planReaderPassages, prefetchPassagesBase } from '../services/reader-passages-plan.ts';
-import { cancelReaderLatexSyncs } from '../services/reader-latex-sync.ts';
-import { isReaderNativeVersion } from '../utils/reader-native-version.ts';
+import { addReaderVersion } from '../services/reader-version-publish.ts';
+import { dropReaderPdfs, openReaderSource } from '../services/reader-latex-sync.ts';
 import { requestWindowAttention } from '../services/window-attention.ts';
 import { clampAgentPanelWidth, readAgentSettings, saveAgentSettings, subscribeAgentSettings } from '../utils/agent-settings.ts';
 import { forgetOwnLists } from '../utils/profile-session-caches.ts';
@@ -57,22 +55,12 @@ export function AgentSessionProvider({ uid, children }: PropsWithChildren<{ uid:
     onListsWritten: () => refreshLists(uid),
     onWritten: write => writeListeners.forEach(listener => listener(write)),
     notify: message => toast.error(message),
+    prepareSource: (scope, sourceId, title) => openReaderSource(latexEditor, scope, sourceId, title),
     readerVersion: {
       selected: latexEditor.readerSelected,
       show: latexEditor.showInReader,
-      available: (scope, arxivId, cachedOnly, version) => canAddReaderVersion(latexEditor, scope, arxivId, cachedOnly, version),
-      // Planned again as it is added: My version may have changed since the offer was asked.
-      add: async (scope, version, by) => {
-        if (isReaderNativeVersion(version)) {
-          return publishReaderNativeVersion(latexEditor, scope, version, by);
-        }
-        const plan = await planReaderPassages(latexEditor, scope, version, by);
-        return publishPlannedVersion(latexEditor, scope, version, by, plan);
-      },
-      previewPdfPassages: async (scope, version, by) => (
-        isReaderNativeVersion(version) ? 0 : pdfPassages(await planReaderPassages(latexEditor, scope, version, by))
-      ),
-      warm: (scope, arxivId) => prefetchPassagesBase(latexEditor, scope, arxivId),
+      add: (scope, version, requestId) => addReaderVersion(latexEditor, scope, version, requestId),
+      discard: latexEditor.discardReaderStaged,
       onProgress: (scope, progressed) => latexEditor.onReaderPublicationProgress(scope, progressed),
       cancel: (scope, requestId) => latexEditor.cancelReaderPublication(scope, requestId),
     },
@@ -91,9 +79,7 @@ export function AgentSessionProvider({ uid, children }: PropsWithChildren<{ uid:
       closed = true;
       session?.dispose();
       stopLibrary();
-      clearReaderPlans();
-      clearReaderNativeBases();
-      cancelReaderLatexSyncs();
+      dropReaderPdfs();
       void latexEditor.setAccount(null, session?.flushSaves()).catch(() => { toast.error('The editor could not close its connection. Quit PaperTok to disconnect.'); });
     };
   }, [uid, session]);

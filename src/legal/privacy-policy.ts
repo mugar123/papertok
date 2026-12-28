@@ -316,7 +316,7 @@ export const PRIVACY_POLICY_CHANGE_EVIDENCE: {
     ['deleting your account in the Mac app removes its local copies', /Deleting your account in the Mac app removes that account's editor copies on this Mac/],
     ['Connecting Overleaf stores its session on this Mac', /Connecting Overleaf stores its session on this Mac in your account's private editor folder/],
     ['Sync and live editing share source, Reader notes and highlights with its collaborators', /Sync and live editing send that source, including Reader notes and highlights, to Overleaf, where project collaborators can read it/],
-    ['When editing, your agent sends', /When you ask your agent to work in the editor, it can read and edit the open paper's LaTeX project through PaperTok's local tools, including translating text/],
+    ['When editing, your agent sends', /When you ask your agent to work in the editor, it can read the open paper's LaTeX project and edit a private copy of it through PaperTok's local tools, including translating text/],
     ['source text, build logs', /Source text it reads goes to that agent's provider under your own account\. Build logs returned by its tools also go to that provider and may include source excerpts/],
     ['Reader annotation details it reads to its provider under your account', /Opening the source project also gives the agent the saved annotation quotes, notes, colors and placement status, including annotations not yet placed in LaTeX\. Those annotation details go to the agent's provider even when they have not been inserted into source/],
   ],

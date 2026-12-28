@@ -809,12 +809,11 @@ mod tests {
         let root = account.path().join(digest(b"pmc-paper"));
         fs::create_dir_all(root.join(".research/papertok-reader")).unwrap();
         assert_eq!(project_time(account.path(), "pmc-paper").unwrap(), None);
-        let saved = reader::persist_native(
+        let saved = reader::earlier::native(
             &root,
             &"a".repeat(64),
             serde_json::json!({"body":[{"t":"p","children":[{"t":"text","text":"Saved."}]}]}),
-        )
-        .unwrap();
+        );
         reader::select(&root, Some(&saved.build_id)).unwrap();
         reader::original(&root).unwrap();
         let mut cache = initialized();

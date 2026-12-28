@@ -13,7 +13,7 @@ const REFUSALS: Partial<Record<EditorPublicationCode, Refusal & { inChat?: strin
   build_failed: { reason: 'The paper did not compile with this change.', outcome: 'My version is unchanged.' },
   script_unsupported: { reason: 'This paper’s LaTeX setup cannot typeset this script.', outcome: 'My version is unchanged.' },
   conflict: { reason: 'The paper changed after this was prepared.', outcome: 'Nothing was replaced.' },
-  limit: { reason: 'Building this version took too long.', outcome: 'My version is unchanged.' },
+  limit: { reason: 'This version passed PaperTok’s time or size limit.', outcome: 'My version is unchanged.' },
   already_added: { reason: 'This version is already in My version.', outcome: 'The paper has changed since.' },
 };
 

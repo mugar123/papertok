@@ -204,6 +204,42 @@ test('only stored, supported image data becomes a local asset and each caption s
   assert.ok(!tex.includes('base64,'));
 });
 
+test('images on the web are named without an extension and listed to download, numbered with the stored ones', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const remote = 'https://arxiv.org/html/1706.03762/x1.png';
+  const doc = paper(
+    { t: 'p', children: [{ t: 'formula-image', src: 'https://example.org/formula.svg' }] },
+    { t: 'figure', label: 'Figure 1', images: [{ src: png }, { src: remote, alt: 'Attention' }], caption: prose('The model') },
+  );
+  const { tex, assets, figures } = readerSource(doc, 'Figures', { remoteFigures: true });
+  assert.deepEqual(assets, [{ path: 'figure-2.png', src: png }]);
+  assert.deepEqual(figures, [{ path: 'figure-1', url: 'https://example.org/formula.svg' }, { path: 'figure-3', url: remote }]);
+  const article = tex.split('\\begin{document}')[1];
+  assert.match(article, /\\includegraphics\[[^\]]*\]\{figure-1\}/);
+  assert.ok(article.includes('{figure-2.png}'));
+  assert.match(article, /\\includegraphics\[[^\]]*alt=\{Attention\}\]\{figure-3\}/);
+  // Without the option an image on the web stays out of the project.
+  assert.deepEqual(readerSource(doc, 'Figures').figures, []);
+});
+
+test('an image the Mac app would not download stays out of the source with its caption', () => {
+  const at = (length: number) => 'https://example.org/'.padEnd(length, 'a');
+  const figure = (src: string) => readerSource(paper({ t: 'figure', images: [{ src, alt: 'Spectrum' }], caption: prose('Photoemission data') }), 'Signals', { remoteFigures: true });
+  assert.deepEqual(figure(at(8192)).figures, [{ path: 'figure-1', url: at(8192) }]);
+  // The Mac app gets the encoded address: each é takes six characters.
+  for (const src of [at(8193), `https://example.org/${'é'.repeat(1500)}`, 'http://example.org/x.png', 'ftp://example.org/x.png', 'https://user:key@example.org/x.png']) {
+    const { tex, figures, assets } = figure(src);
+    assert.deepEqual([figures, assets], [[], []], src.slice(0, 40));
+    assert.ok(tex.includes('Spectrum unavailable in LaTeX'));
+    assert.ok(tex.includes('Photoemission data'));
+    assert.ok(!tex.includes('\\includegraphics'));
+    assert.ok(!tex.includes(src));
+  }
+  // The other figures of the paper are still attached.
+  const both = readerSource(paper({ t: 'figure', images: [{ src: at(8193) }, { src: at(40) }], caption: [] }), 'Signals', { remoteFigures: true });
+  assert.deepEqual(both.figures, [{ path: 'figure-1', url: at(40) }]);
+});
+
 test('a malformed or oversized asset keeps its caption and cannot block source preparation', () => {
   for (const src of [
     'data:image/png;base64,AAAA', 'data:image/jpeg;base64,JVBERi0xLjY=',
@@ -277,6 +313,21 @@ test('a picture-only inline formula needs a replacement before editing if TeX ca
   assert.ok(!embedded.tex.includes('ReaderMissingFormula'));
   assert.equal(embedded.needsPrint, false);
   assert.deepEqual(embedded.assets, [{ path: 'figure-1.png', src: png }]);
+});
+
+test('only a formula with neither LaTeX nor a picture makes the source incomplete, whatever else must be printed', () => {
+  const missing = (block: Block, remoteFigures = false) => readerSource(paper(block), 'Formula', { remoteFigures });
+  const unwritable = '<math><mfenced><mi>x</mi></mfenced></math>';
+  const script = missing({ t: 'equation', tex: '\\mathscr{L}' });
+  assert.deepEqual([script.missingFormula, script.needsPrint], [true, true]);
+  assert.equal(missing({ t: 'p', children: [{ t: 'math', mathml: unwritable }] }).missingFormula, true);
+  // Text to print, a figure without its file and a formula with a picture are not lost formulas.
+  const greek = missing(paragraph('Ελληνικά'));
+  assert.deepEqual([greek.missingFormula, greek.needsPrint], [false, true]);
+  assert.equal(missing({ t: 'figure', images: [], caption: prose('Lost') }).missingFormula, false);
+  assert.equal(missing({ t: 'equation', mathml: unwritable, image: 'data:image/png;base64,iVBORw0KGgo=' }).missingFormula, false);
+  const picture: Block = { t: 'p', children: [{ t: 'formula-image', src: 'https://example.org/formula.png' }] };
+  assert.deepEqual([missing(picture).missingFormula, missing(picture, true).missingFormula], [true, false]);
 });
 
 test('a formula with both MathML and a local image keeps the source and an editable image path', () => {

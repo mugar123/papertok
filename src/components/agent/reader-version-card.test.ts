@@ -15,14 +15,12 @@ after(async () => app.close());
 afterEach(cleanup);
 
 const EXPLANATION: ReaderOffer = {
-  kind: 'explanation', title: 'Section 3 in plain words', section: '3 Results', markdown: 'It works.', expectedRootFile: 'main.tex',
-  insertion: { path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'Text.', side: 'after', level: 1 },
+  kind: 'explanation', title: 'Section 3 in plain words', section: '3 Results', markdown: 'It works.', stagingId: 'a'.repeat(64), readerText: 'available',
   replyId: 'r1', chatId: 'chat-1', projectId: 'none', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg', agent: 'claude', status: 'asking',
 };
-// A translation's text is its prepared passages: its answer does not show it.
+// A translation's text is only in its source: its answer does not show it.
 const TRANSLATION: ReaderOffer = {
-  kind: 'translation', title: 'Spanish translation of section 3', expectedRootFile: 'main.tex',
-  edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'Hello.', newText: 'Hola.' }],
+  kind: 'translation', title: 'Spanish translation of section 3', stagingId: 'b'.repeat(64), readerText: 'available',
   replyId: 'r2', chatId: 'chat-1', projectId: 'none', paperKey: 'YXJ4aXY6MTcwNi4wMzc2Mg', agent: 'codex', status: 'asking',
 };
 
@@ -173,11 +171,10 @@ test('the plan under the card counts the steps, waits while cancelling, and fold
   assert.equal(list.getAttribute('aria-hidden'), 'true', 'the status says the step; the plan is for the eye');
   assert.ok(folded(), 'asked, there is nothing to count');
   const counted: Array<[Pick<ReaderOffer, 'stage' | 'cancelling'>, string[]]> = [
-    [{}, ['now', 'next', 'next']],
-    [{ stage: 'compiling' }, ['now', 'next', 'next']],
-    [{ stage: 'converting' }, ['done', 'now', 'next']],
-    [{ stage: 'saving' }, ['done', 'done', 'now']],
-    [{ stage: 'showing' }, ['done', 'done', 'done']],
+    [{}, ['now', 'next']],
+    [{ stage: 'converting' }, ['now', 'next']],
+    [{ stage: 'saving' }, ['done', 'now']],
+    [{ stage: 'showing' }, ['done', 'done']],
   ];
   for (const [patch, expected] of counted) {
     view.rerender(createElement(app.Card, { ...props, offer: { ...TRANSLATION, status: 'adding', ...patch } }));
@@ -185,7 +182,7 @@ test('the plan under the card counts the steps, waits while cancelling, and fold
     assert.deepEqual(steps(), expected);
   }
   view.rerender(createElement(app.Card, { ...props, offer: { ...TRANSLATION, status: 'adding', stage: 'converting', cancelling: true } }));
-  assert.deepEqual(steps(), ['done', 'now', 'next']);
+  assert.deepEqual(steps(), ['now', 'next']);
   // Added, the card confirms the change and the plan is out of reach.
   view.rerender(createElement(app.Card, { ...props, offer: null, change: { changeId: 'c1', title: TRANSLATION.title, kind: 'translation', author: 'codex', status: 'ready', canUndo: true } }));
   assert.ok(folded());
@@ -195,35 +192,34 @@ test('the plan under the card counts the steps, waits while cancelling, and fold
 });
 
 for (const [pdfOnlyPassages, noun, verb] of [[1, 'paragraph', 'is'], [4, 'paragraphs', 'are']] as const) {
-  test(`only the confirmation names the ${pdfOnlyPassages} ${noun} only in the PDF`, async () => {
-    const props = { onAnswer() {}, onLeave() {} };
-    const view = render(createElement(app.Card, { ...props, offer: { ...TRANSLATION, pdfOnlyPassages } }));
-    assert.ok(screen.getByText('Some paragraphs may appear only in the PDF of My version.'));
+  test(`a version saved with ${pdfOnlyPassages} ${noun} only in its PDF still says so`, () => {
     const change: ReaderChange = {
       changeId: 'c1', chatId: TRANSLATION.chatId, replyId: TRANSLATION.replyId, paperKey: TRANSLATION.paperKey,
       title: TRANSLATION.title, kind: 'translation', author: 'codex', status: 'ready', canUndo: true, pdfOnlyPassages,
     };
-    view.rerender(createElement(app.Card, { ...props, offer: null, change }));
+    render(createElement(app.Card, { offer: null, change, onAnswer() {}, onLeave() {} }));
     assert.ok(screen.getByText(`It is in My version. ${pdfOnlyPassages} ${noun} ${verb} only in its PDF. Original stays as published.`));
-    await settled(screen.getByRole('group', { name: TRANSLATION.title }));
     assert.ok(screen.getByRole('button', { name: 'Undo' }));
   });
 }
 
-test('a version that may need the PDF counts two steps when conversion is skipped and has no change to go to', async () => {
+test('a version without Reader text counts the compilation and has no change to go to', async () => {
   const props = { onAnswer() {}, onCancel() {}, onLeave() {} };
-  const offer: ReaderOffer = { ...TRANSLATION, pdfOnly: true };
+  const offer: ReaderOffer = { ...TRANSLATION, readerText: 'unavailable', pdfOnly: true };
   const view = render(createElement(app.Card, { ...props, offer }));
   const card = screen.getByRole('group', { name: 'Spanish translation of section 3' });
-  assert.ok(within(card).getByText('Some paragraphs may appear only in the PDF of My version.'));
+  assert.ok(within(card).getByText('It has no Reader text, so My version would show it as a PDF. Original stays as published.'));
   const [primary] = within(card).getAllByRole('button');
   primary.focus();
-  view.rerender(createElement(app.Card, { ...props, offer: { ...offer, status: 'adding', stage: 'compiling' } }));
-  assert.equal(within(card).getByRole('status').textContent, 'Building the PDF…');
-  assert.deepEqual(plan(card).steps(), ['now', 'next']);
-  view.rerender(createElement(app.Card, { ...props, offer: { ...offer, status: 'adding', stage: 'saving' } }));
-  assert.equal(within(card).getByRole('status').textContent, 'Adding to My version…');
-  assert.deepEqual(plan(card).steps(), ['done', 'now']);
+  for (const [stage, said, steps] of [
+    ['converting', 'Preparing Reader text…', ['now', 'next', 'next']],
+    ['compiling', 'Building the PDF…', ['done', 'now', 'next']],
+    ['saving', 'Adding to My version…', ['done', 'done', 'now']],
+  ] as const) {
+    view.rerender(createElement(app.Card, { ...props, offer: { ...offer, status: 'adding', stage } }));
+    assert.equal(within(card).getByRole('status').textContent, said);
+    assert.deepEqual(plan(card).steps(), steps);
+  }
   // Added: the card says where it is, and focus that was on Add to Reader goes to Undo, the button left.
   const change = { changeId: 'c1', title: TRANSLATION.title, kind: 'translation' as const, author: 'codex' as const, status: 'ready' as const, canUndo: true, pdfOnly: true as const };
   view.rerender(createElement(app.Card, { ...props, offer: null, change }));
@@ -247,21 +243,16 @@ test('a version added while a highlight has no place in the source says how many
   assert.ok(card.textContent?.includes('In My version'));
 });
 
-test('conversion counts even when the preview expected only a PDF', () => {
-  // The paper was thought to have no Reader text, and its text is prepared after all.
-  const props = { onAnswer() {}, onCancel() {}, onLeave() {} };
-  render(createElement(app.Card, { ...props, offer: { ...TRANSLATION, pdfOnly: true, status: 'adding', stage: 'converting' } }));
-  const card = screen.getByRole('group', { name: 'Spanish translation of section 3' });
-  assert.equal(within(card).getByRole('status').textContent, 'Preparing Reader text…');
-  assert.deepEqual(plan(card).steps(), ['done', 'now', 'next']);
-});
-
-test('a paper found to have no Reader text while its version is added keeps the three steps it was counting', () => {
+test('a version that turns out to need its PDF counts the compilation from the step it starts', () => {
   const props = { onAnswer() {}, onCancel() {}, onLeave() {} };
   const view = render(createElement(app.Card, { ...props, offer: { ...TRANSLATION, status: 'adding', stage: 'converting' } }));
   const card = screen.getByRole('group', { name: 'Spanish translation of section 3' });
-  view.rerender(createElement(app.Card, { ...props, offer: { ...TRANSLATION, status: 'adding', stage: 'showing', pdfOnly: true } }));
-  assert.deepEqual(plan(card).steps(), ['done', 'done', 'done']);
+  assert.deepEqual(plan(card).steps(), ['now', 'next']);
+  const steps: Array<[ReaderOffer['stage'], string[]]> = [['compiling', ['done', 'now', 'next']], ['saving', ['done', 'done', 'now']], ['showing', ['done', 'done', 'done']]];
+  for (const [stage, expected] of steps) {
+    view.rerender(createElement(app.Card, { ...props, offer: { ...TRANSLATION, status: 'adding', stage } }));
+    assert.deepEqual(plan(card).steps(), expected);
+  }
 });
 
 // What happened, what that leaves, and what can still be done about it.
@@ -271,7 +262,7 @@ const FAILURES: Array<[EditorPublicationCode, string, string | null, string[]]> 
   ['build_failed', 'The paper did not compile with this change.', 'My version is unchanged.', ['Ask Claude Code to fix it', 'Keep in chat']],
   ['script_unsupported', 'This paper’s LaTeX setup cannot typeset this script.', 'My version is unchanged.', ['Ask Claude Code to fix it', 'Keep in chat']],
   ['conflict', 'The paper changed after this was prepared.', 'Nothing was replaced.', ['Ask Claude Code to prepare it again', 'Keep in chat']],
-  ['limit', 'Building this version took too long.', 'My version is unchanged.', ['Try again', 'Keep in chat']],
+  ['limit', 'This version passed PaperTok’s time or size limit.', 'My version is unchanged.', ['Try again', 'Keep in chat']],
   ['already_added', 'This version is already in My version.', 'The paper has changed since.', ['Keep in chat']],
   ['other', 'The native error, as the Mac app said it.', null, ['Try again', 'Keep in chat']],
   ['not_shown', 'The native error, as the Mac app said it.', null, ['Try again', 'Keep in chat']],
@@ -397,15 +388,6 @@ test('a source that cannot be changed safely offers no Try again', async () => {
   assert.equal(document.activeElement, within(card).getByRole('button', { name: 'Keep in chat' }));
 });
 
-test('a translation with multiple source edits leaves the passage count open', () => {
-  const edit = TRANSLATION.kind === 'translation' ? TRANSLATION.edits[0] : null;
-  assert.ok(edit);
-  render(createElement(app.Card, { offer: { ...TRANSLATION, edits: [edit, { ...edit, oldText: 'World.\n\nAnother paragraph.' }, { ...edit, oldText: 'Again.' }] }, onAnswer() {}, onLeave() {} }));
-  const card = screen.getByRole('group', { name: 'Spanish translation of section 3' });
-  assert.ok(card.textContent?.includes('Replaces the text it covers in My version. Original stays as published.'));
-  assert.ok(!/\d+ (passages|paragraphs)/.test(card.textContent ?? ''), 'no count is promised before the passages are known');
-});
-
 test('once the session lets the offer go its actions fold out of reach, and focus on it goes on', () => {
   const left: string[] = [];
   const { view, onAnswer, onLeave, card } = shown([], left);
@@ -430,12 +412,13 @@ type Change = NonNullable<Parameters<typeof app.Card>[0]['change']>;
 const ADDED: Change = { changeId: 'change-1', title: 'Spanish translation of section 3', kind: 'translation', author: 'codex', status: 'ready', canUndo: true };
 
 /** The card confirming a change, with what Go to change, Undo and Add to Reader were pressed for, and how. */
-function confirmed(change: Change, offer: ReaderOffer | null = null) {
+function confirmed(change: Change, offer: ReaderOffer | null = null, canAddAgain = false) {
   const pressed: string[] = [];
   const how = (withPointer?: boolean) => (withPointer ? 'pointer' : 'keys');
   const props = {
     onAnswer: (replyId: string, choice: string, withPointer?: boolean) => { pressed.push(`${choice} ${replyId} ${how(withPointer)}`); },
     onLeave() {},
+    canAddAgain,
     onGoTo: (id: string, withPointer: boolean) => { pressed.push(`go to ${id} ${how(withPointer)}`); },
     onUndo: (id: string, withPointer: boolean) => { pressed.push(`undo ${id} ${how(withPointer)}`); },
   };
@@ -538,15 +521,15 @@ test('an undone change stays in the chat as a record, and focus on Undo stays on
   show({ ...ADDED, status: 'undoing' });
   show({ ...ADDED, status: 'undone', canUndo: false });
   await settled(card);
-  assert.equal(within(card).queryAllByRole('button').length, 0, 'with no reply to add it from, nothing is offered');
+  assert.equal(within(card).queryAllByRole('button').length, 0, 'with no version to add again, nothing is offered');
   assert.ok(card.textContent?.includes('Removed from My version'));
   assert.ok(!card.textContent?.includes('In My version'));
   assert.equal(document.activeElement, card);
 });
 
-test('an undone change whose reply is known offers to add the same version again, and focus on Undo moves to it', async () => {
+test('an undone change whose version can be added offers to add the same version again, and focus on Undo moves to it', async () => {
   const back: Change = { ...ADDED, replyId: 'r2' };
-  const { pressed, show, card } = confirmed(back);
+  const { pressed, show, card } = confirmed(back, null, true);
   within(card).getByRole('button', { name: 'Undo' }).focus();
   show({ ...back, status: 'undoing' });
   show({ ...back, status: 'undone', canUndo: false });
@@ -641,16 +624,8 @@ test('a step taken with the pointer lets the card unfold; one taken from the key
   assert.ok(edits.card.hasAttribute('data-instant'));
 });
 
-test('a partial addition that goes straight to saving has two steps and no jump without a destination', async () => {
-  const props = { onAnswer() {}, onCancel() {}, onLeave() {} };
-  const offer: ReaderOffer = { ...TRANSLATION, status: 'adding', stage: 'compiling', pdfOnlyPassages: 1 };
-  const view = render(createElement(app.Card, { ...props, offer }));
-  view.rerender(createElement(app.Card, { ...props, offer: { ...offer, stage: 'saving' } }));
-  assert.equal(screen.getByRole('status').textContent, 'Adding to My version…');
-  const card = screen.getByRole('group', { name: TRANSLATION.title });
-  assert.deepEqual(plan(card).steps(), ['done', 'now']);
-  const change = { changeId: 'c1', title: TRANSLATION.title, kind: 'translation' as const, author: 'codex' as const, status: 'ready' as const, canUndo: true, canReveal: false };
-  view.rerender(createElement(app.Card, { ...props, offer: null, change }));
+test('a change with no place in the Reader to go to offers only Undo', async () => {
+  const { card } = confirmed({ ...ADDED, canReveal: false });
   await settled(card);
   assert.deepEqual(labels(card), ['Undo']);
 });

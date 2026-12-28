@@ -296,7 +296,7 @@ function useComposerDraft(base: string, scope?: string) {
  * session (context/agent-session-provider.tsx), so it is still there, and may
  * still be answering, when the paper is opened again.
  */
-export default function AgentPanel({ id, open, instant, arrive, session, paper, doc, answerNotes, passageDraft, draftOwner, summaryLevel, originalDoc = null, latestBuildId, sourceId, abstractShown, showingEditedSource = false, editedPdfOnly = false, readerAnnotations, readerVisible = true, readerNoticesVisible = readerVisible, onClose, onLeaveTo, onOpenCard, onMoved, uncovered = 0 }: {
+export default function AgentPanel({ id, open, instant, arrive, session, paper, doc, answerNotes, passageDraft, draftOwner, summaryLevel, latestBuildId, sourceId, abstractShown, showingEditedSource = false, editedPdfOnly = false, readerAnnotations, readerVisible = true, readerNoticesVisible = readerVisible, onClose, onLeaveTo, onOpenCard, onMoved, uncovered = 0 }: {
   id: string;
   open: boolean;
   /** How many times Back has uncovered the viewer, which waited under a page opened from it (pdf-viewer.tsx). */
@@ -316,8 +316,6 @@ export default function AgentPanel({ id, open, instant, arrive, session, paper, 
   answerNotes?: AnswerNotes;
   passageDraft?: PassageDraft;
   draftOwner?: string;
-  /** Original published Reader full text, used as a complete Reader-native base if `doc` contains `pdf-only` placeholders. */
-  originalDoc?: FullText | null;
   latestBuildId?: string;
   sourceId?: string;
   /** The viewer starts that text with its abstract, which the reader's setting decides. */
@@ -524,7 +522,6 @@ export default function AgentPanel({ id, open, instant, arrive, session, paper, 
       ...(showingEditedSource ? { displayedContent: editedPdfOnly ? 'edited-pdf' as const : 'edited-local' as const } : {}),
       ...(readerAnnotations ? { readerAnnotations } : {}),
       ...(doc ? { doc } : {}),
-      ...(originalDoc ? { originalDoc } : {}),
       ...(latestBuildId ? { latestBuildId } : {}),
       ...(sourceId ? { sourceId } : {}),
       file: reference,
@@ -828,7 +825,7 @@ export default function AgentPanel({ id, open, instant, arrive, session, paper, 
         onUndo={undo}
         onRedo={redo}
         readerOffer={cardOffer}
-        onAnswerReaderOffer={(reply, choice, pointer) => session.answerReaderOffer(reply, choice, pointer, { paper, doc: originalDoc })}
+        onAnswerReaderOffer={session.answerReaderOffer}
         onAskAgentAboutReaderOffer={(replyId) => { if (!availability && !waiting) session.askAgentAboutOffer(replyId, turnPaper()); }}
         onCancelReaderOffer={session.cancelReaderOffer}
         onLeaveReaderOffer={() => input.current?.focus({ preventScroll: true })}

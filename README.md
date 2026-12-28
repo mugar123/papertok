@@ -367,11 +367,9 @@ in Settings.
 - **Original** opens the paper's source project. Editor can load arXiv
   source with figures and supporting files, import a folder or ZIP, or
   open an Overleaf project.
-- After you add an agent's edits to the paper's structured text, choose
-  **My version** and open **Editor**. PaperTok writes your changes into a separate
-  copy of the paper's arXiv source, so the PDF keeps the published template. When
-  there is no source, or your changes do not build with it, PaperTok generates
-  `my-version.tex` from your saved copy. Editing it leaves the original files and
+- After you add an agent's version made from the paper's text, choose
+  **My version** and open **Editor**. PaperTok keeps its LaTeX in `my-version.tex`,
+  a separate project. Editing it leaves the original files and
   Overleaf unchanged.
 - **Show in Finder** opens a folder named after the paper, with its PDF, your
   highlights and notes, and the LaTeX files. The LaTeX files are links; to send the
@@ -382,7 +380,7 @@ Editor saves your LaTeX edits automatically. To put changes to
 This needs MacTeX or BasicTeX for the PDF. Both the PDF and the text conversion must
 succeed. Until you open the preview, Reader keeps showing your saved copy.
 If you edit the source after a build, build it again before opening it.
-If a new agent edit would replace unpublished LaTeX changes, PaperTok
+If a new agent version would replace unpublished LaTeX changes, PaperTok
 asks you to build and open them first.
 
 **Editor** in the Mac sidebar lists your five most recent projects, including
@@ -403,30 +401,36 @@ content must stay unknown. Review the result, including equations and references
 and the paper's license before sharing an adaptation. An
 abstract or a PDF-only view does not provide the extracted full text this needs.
 
-An agent editing or preparing a source version can work for up to one hour while
+An agent editing a paper can work for up to one hour while
 it makes progress. Ten minutes without new text or tool activity stops it; ordinary
-answers keep their ten-minute limit. Stopping or timing out keeps confirmed source
-saves. **Continue editing** starts a new request only when you choose it, checks the
-current source, and asks the agent to finish the remaining work. Review saved edits
-in Editor before continuing if you are unsure where the answer stopped.
+answers keep their ten-minute limit. Stopping or timing out keeps the edits already
+saved in the agent's copy. **Continue editing** starts a new request only when you
+choose it and asks the agent to reopen that copy and finish the remaining work.
 
-A version for the Reader too long for one answer, such as the translation of a
-very long paper, is prepared over several. The agent stops before its calls or its hour
-run out and asks you to reply "continue"; the next answer beside the same paper
-prepares the rest and offers the whole version. After an answer that stopped with
-an error, **Continue** does the same. The prepared passages are kept on this Mac
-until PaperTok quits; after that, or when the paper's source changes between
-answers, the agent has to prepare the version again from its start.
+A change too long for one answer continues in the next. The agent says what remains and
+asks you to reply "continue"; the next answer beside the same paper goes on from the
+same copy and offers the whole version when it is done. The copy stays on this Mac
+after PaperTok quits. If the paper's source or My version changes between answers, or you
+switch between **Original** and **My version**, the agent starts from a new copy and the
+unfinished one is removed. If you answer an offer with another request, the agent can go
+on from the version it offered. PaperTok keeps up to four copies per paper and 48 per
+account, and removes the ones unused for longest.
 
 Edit source files, save with ⌘S, and export the
 project as a ZIP. Build PDF (⌘↩) saves the edited files and builds a preview on
-this Mac. Building requires MacTeX or BasicTeX with `pdflatex` at
-`/Library/TeX/texbin/pdflatex`. PaperTok runs PDFLaTeX with shell escape disabled.
-It uses a supplied `.bbl` bibliography or runs local BibTeX when needed, with
-three PDFLaTeX passes when BibTeX runs and two otherwise. Because shell escape is
+this Mac. Building requires MacTeX or BasicTeX. PaperTok looks for it in
+`/Library/TeX/texbin`, `/usr/local/bin` and the TeX folders on your `PATH`. It runs
+PDFLaTeX, XeLaTeX or LuaLaTeX depending on what the root file asks for, through a
+`% !TEX program =` line or packages such as `fontspec`. If PDFLaTeX cannot typeset a
+character or a package needs another engine, PaperTok tries XeLaTeX and then LuaLaTeX when
+they are installed. It uses XeLaTeX and LuaLaTeX only on macOS. A build with either of
+them fails when the PDF would leave out a character that the fonts lack, and the log
+names it. Every engine runs with shell escape disabled, in a sandbox without
+network access that can write only to a temporary copy of the project.
+PaperTok uses a supplied `.bbl` bibliography or runs local BibTeX when needed, with
+three passes when BibTeX runs and two otherwise. Because shell escape is
 off, Ghostscript at `/usr/local/bin/gs`, when installed, converts EPS figures to PDF
-before the first pass. It does not run Biber,
-XeLaTeX or LuaLaTeX, so projects needing those tools or missing packages can fail to build;
+before the first pass. It does not run Biber, so projects needing it or missing packages can fail to build;
 the log reports the failure and the source remains editable and exportable.
 
 Opening the original project brings in your saved Reader passage notes and highlights.
@@ -476,11 +480,10 @@ and the version opens as PDF.
 Tables keep merged cells. A table inside a cell keeps its line breaks, not its
 grid.
 
-While you read, PaperTok builds the agent's saved edits to the original LaTeX
-project when its turn ends. If Reader is hidden, queued edits wait until you
-return to the same open paper and account. For versions made from LaTeX, a completed build can appear
-before the turn ends. Saved passage notes or highlights can also trigger a
-build once the agent finishes editing. A copy saved directly as Reader text
+While you read, saved passage notes or highlights can trigger a build of the
+original LaTeX project once the agent finishes answering. LaTeX you save in Editor
+during an answer is built when it ends. If Reader is hidden, queued changes wait until you
+return to the same open paper and account. A copy saved directly as Reader text
 shows those annotations without rebuilding. If an automatic build fails, the
 current document stays visible. Open **Editor** for **Original** and choose **Build PDF**
 to retry and read the errors in the log. When the saved source is ahead of the
@@ -493,7 +496,7 @@ and the Reader preserves your reading position where it can identify the passage
 If the Reader cannot match the passage or its neighbours, matching heading
 levels let it estimate the same relative place in the corresponding section.
 **Listen** reads the selected version's available text even with its PDF open.
-It skips passages marked as PDF only. Your edited version uses local
+It skips passages marked as PDF only in versions saved by earlier releases. Your edited version uses local
 Mac voices, switching language between passages when recognized; unavailable
 voices produce an explanation and retry. Edited text is not sent to the audio service.
 
@@ -515,7 +518,7 @@ Source changes after compilation mark the compiled document as out of date.
 
 **Version history** keeps the initial LaTeX source and recent saved versions
 of the project, including its figures. It groups consecutive saves of the
-same file within 30 seconds. Agent edits, builds and Overleaf syncs create
+same file within 30 seconds. Agent versions, builds and Overleaf syncs create
 checkpoints. The generated project has its own source history.
 You can restore an earlier source version after saving or setting aside your
 draft and stopping live editing. The source before a restore remains in history
@@ -540,81 +543,54 @@ stay in the editor until saved. A dropped connection or a changed file tree stop
 live editing: review the status, sync, then reconnect. The Overleaf panel also reads comments
 and supports replies when the account can write.
 
-The reader's agent can open Editor, read source, translate or edit passages,
-compile the result and show it in Reader. For an explicit LaTeX edit,
-select the project under **Paper** before sending your request.
-If you ask for a translation,
-explanation or rewrite without saying where it should go, the agent prepares
-a version for the Reader. For a translation, the chat offers **Add to Reader**
-or **Discard**. Once you add it, open **My version** to read the translation.
+The reader's agent can read a paper's LaTeX, translate or edit it, and compile the
+result. It works on a private copy, so your project, **My version** and **Original** stay
+as they are until you accept what it offers. The copy starts from the version shown in
+Reader: the LaTeX of **My version**, or for **Original** the paper's source project or
+arXiv source. If there is no source, or PaperTok cannot read its text or it is too long to
+convert, PaperTok generates LaTeX from the complete text in Reader and downloads its
+figures. A figure that is not available as PNG, JPEG or PDF leaves a notice in its place,
+and the agent tells you which ones are missing.
+
+The agent cannot edit a project linked to Overleaf, a paper with only an abstract or a PDF
+and no source, or a version with formulas PaperTok cannot write as LaTeX. If **My version**
+has LaTeX edits you have not built, build and open them before asking for a change.
+
+When a translation, explanation or rewrite is ready, the chat offers **Add to Reader**
+or **Discard**. Once you add it, open **My version** to read it.
 When the chat shows the text, as it does for an explanation, you can choose
 **Keep in chat** instead. Translations and rewrites replace the requested
 passages. An explanation names its author and sits beside the passage it explains.
 If you quit before accepting an offer, open **Chat history** and choose the
-chat marked **Version ready**. If the saved copy has changed, ask the agent
+chat marked **Version ready**. If the paper has changed, ask the agent
 to prepare the edit again on the current text.
 
-When the agent has complete structured text from arXiv, ar5iv, Europe PMC or
-an existing version, it can prepare **My version** directly from that text,
-including a whole-paper translation. **Add to Reader** opens the edited text
-right away. PaperTok prepares a matching PDF in the background while you
-read or use another tab. Choose **PDF** to check progress or read the result.
-If you quit before it finishes, opening the paper again restarts the work.
-
-If PDFLaTeX is missing or cannot render the document, PaperTok can print
+**Add to Reader** opens the edited text without waiting for a PDF. The first time you
+choose **PDF**, PaperTok compiles it on this Mac. You can cancel, return to **Text**
+or use another tab while it works. If no TeX installation is found or LaTeX cannot
+build the version, PaperTok prints
 the saved text to PDF offline. This preserves text in other scripts, math,
 tables and supported embedded figures. A notice marks figures that need a
-download, are damaged or too large, or span multiple PDF pages. If the PDF
+download, are damaged or too large, or span multiple PDF pages. If the version's LaTeX
+still needs figures from the web and they cannot be downloaded, PaperTok prints nothing
+and offers **Try again**. If the PDF
 fails, you can retry it or keep reading in **Text**.
 
-For PDF-only papers without Reader text, when you ask to translate a whole paper
-into a language written in Latin script
-and leave the destination open, PaperTok sends groups of paragraphs to several
-sessions of your agent at once, using the chat's model. PaperTok copies
-the LaTeX commands and environments it recognizes for figures, tables,
-captions, images, drawings, math and code. Author details, the bibliography
-and the bracketed name of a theorem or similar block
-(`\begin{theorem}[Name]`) stay as written too. One row in the chat shows
-progress, then counts how many paragraphs were translated and how many stayed
-in the original language, including any PaperTok couldn't read safely.
-If a session fails or sends no text for 120 seconds, PaperTok retries its
-part once. If your agent still gives no answer for that part, its paragraphs
-stay in the original language and the agent tells you why. If most parts get
-no answer, the translation fails and the agent tells you why. The translation
-stops after 30 minutes or when you stop the answer.
-PaperTok does not offer the parallel translation tools to Antigravity, so
-the agent prepares passages one at a time. For parallel translation, PaperTok
-follows literal file names in `\input`, `\include`, `\subfile`, `\subfileinclude`
-and `\InputIfFileExists` in the body, even inside groups and command arguments.
-It skips the preamble's inputs, your generated notes, known non-prose files
-and inputs in blocks it copies unchanged. If a body file is missing,
-PaperTok cannot tell which files to read or a file's LaTeX cannot be read to
-its end, the agent prepares individual passages. This includes papers that use the `import` package's commands in
-the body. If the project refuses prepared edits, the agent tells
-you why it cannot prepare a version.
-For part of a paper, other supported scripts and rewrites, the agent prepares
-one passage at a time, with instructions to leave those same elements unchanged.
+To translate, simplify or rewrite a whole paper, PaperTok splits the source into parts and
+sends up to three at once to separate sessions of your agent. A first session prepares a short sheet of
+style and terminology that every part follows. PaperTok checks that each part keeps its
+formulas, citations, figures and your highlights. A part that fails keeps the text it
+had. One row in the chat shows how many parts are done, then how many were kept. The
+work stops when you stop the answer, and after 30 minutes. Claude Code and Codex work
+this way; Antigravity edits the files one by one.
 
-Accepting a version starts no new agent turn. PaperTok checks the text the
-agent worked from and asks for a new proposal if it changed.
-For versions prepared from LaTeX, PaperTok builds and validates the proposed
-version before changing the source or Reader.
-Original stays as published. Even when the template cannot convert, PaperTok
-can show prose edits over the published text if they preserve numbering and
-reference targets. A marker can cover passages it cannot place. Choose
-**View PDF** there to open the PDF of My version. Listen and copy skip the
-markers. After a complete source scan, PaperTok checks for old wording
-left in the Reader. For short passages it compares whole blocks with text
-it can render from unchanged source, including files the edit leaves
-untouched. It can miss a short phrase in a paragraph or even a whole
-sentence if a word appears as a cross-reference or formula. If the scan
-is incomplete, Add to Reader tries to place the edits directly unless the
-preamble passed only by isolating computed command names. An edit
-to text LaTeX skips can replace an identical passage.
-Without a usable plan or converted text, a saved version opens as a PDF.
-When you open a version saved with only a PDF, including an earlier one,
-you can read it while PaperTok checks whether it can recover text from
-the original arXiv source.
+Accepting a version starts no new agent turn. PaperTok checks that the source the
+agent copied is still current and asks for a new version if it changed.
+It converts the LaTeX to Reader text before changing the source or Reader.
+Original stays as published. If the source has no text PaperTok can read, PaperTok
+compiles it and shows My version as a PDF; the chat says so before you accept.
+Versions saved by earlier releases still open. Some mark passages that are only in
+the PDF: choose **View PDF** there to open it. Listen and copy skip the markers.
 
 The agent's Reader tools create passage notes and highlights on available text.
 The chat identifies the selected document: the original reference or My version.

@@ -77,7 +77,6 @@ export type LatexRefusalReason =
   | 'unclosed-math'
   | 'display-math-in-inline'
   | 'math-render'
-  | 'math-declined'
   | 'multi-numbered-equation'
   | 'equation-count-mismatch'
   | 'heading-in-inline'
@@ -105,12 +104,6 @@ export type LatexRefusalReason =
   | 'unknown-cmd'
   | 'unknown-symbol-cmd';
 
-export type MathCheckResult =
-  | { ok: true }
-  | { ok: false; reason: 'math-declined' | 'math-render'; token: string; detail?: string };
-
-export type MathCheck = (tex: string, display: boolean, mathMacros?: Record<string, string>) => MathCheckResult;
-
 export type LatexPassageContext = {
   macros?: Record<string, PreambleMacro>;
   opaque?: readonly string[];
@@ -119,7 +112,6 @@ export type LatexPassageContext = {
   footnotes?: PassageFootnote[];
   headings?: PassageHeadingMeta[];
   equations?: PassageEquationMeta[];
-  checkMath?: MathCheck;
   /** Match before normalizing TeX, since normalization can erase a change of command or label. */
   publishedFormula?: (source: string, display: boolean) => { mathml: string; tex?: string } | undefined;
 };
@@ -532,14 +524,11 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     }
   }
 
-  const mathMacrosRaw = macros ? mathMacrosFrom(macros) : undefined;
-  const mathMacros = mathMacrosRaw && Object.keys(mathMacrosRaw).length > 0 ? mathMacrosRaw : undefined;
   const citations = context?.citations ?? {};
   const labels = context?.labels ?? {};
   const origFootnotes = context?.footnotes ?? [];
   const origHeadings = context?.headings ?? [];
   const origEquations = context?.equations ?? [];
-  const checkMath = context?.checkMath;
 
   const collectedNotes: Note[] = [];
   let footnoteIdx = 0;
@@ -585,22 +574,8 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     if (hit) throw new Refusal('bad-arg', hit.token, hit.detail);
   }
 
-  function verifiedFormula(tex: string, display: boolean, source: string) {
-    const published = context?.publishedFormula?.(source, display);
-    if (published) return published;
-    const formula = { mathml: '', tex };
-    if (!checkMath) return formula;
-    let res: MathCheckResult;
-    try {
-      res = checkMath(tex, display, mathMacros);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new Refusal('math-render', 'math-error', detail.slice(0, 80));
-    }
-    if (!res.ok) {
-      throw new Refusal(res.reason, res.token, res.detail);
-    }
-    return formula;
+  function formulaOf(tex: string, display: boolean, source: string) {
+    return context?.publishedFormula?.(source, display) ?? { mathml: '', tex };
   }
 
   function consumeNumberedEquation(token: string): { id?: string; label: string } {
@@ -623,7 +598,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     if (forbidden) throw new Refusal('math-render', forbidden);
     refuseMisreadRowBreak(rawInner, null);
     const tex = normalizeMathTex(rawInner.trim());
-    acc.pushInline({ t: 'math', ...verifiedFormula(tex, false, delimiter + rawInner) });
+    acc.pushInline({ t: 'math', ...formulaOf(tex, false, delimiter + rawInner) });
   }
 
   function emitDisplayMathDelimiter(
@@ -639,7 +614,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     refuseMisreadRowBreak(rawInner, null);
     const stripRes = stripDisplayMathNoise(rawInner);
     if (!stripRes.ok) throw new Refusal(stripRes.reason, stripRes.token);
-    const formula = verifiedFormula(stripRes.tex, true, token + rawInner);
+    const formula = formulaOf(stripRes.tex, true, token + rawInner);
     flushParagraph(true);
     blocks.push({ t: 'equation', ...formula });
   }
@@ -690,7 +665,7 @@ export function latexPassageToBlocks(latex: string, context?: LatexPassageContex
     else if (baseEnv === 'gather') finalTex = `\\begin{gathered}\n${stripped}\n\\end{gathered}`;
     else if (baseEnv === 'multline') finalTex = `\\begin{multline*}\n${stripped}\n\\end{multline*}`;
 
-    const formula = verifiedFormula(finalTex, true, env + ':' + body);
+    const formula = formulaOf(finalTex, true, env + ':' + body);
     const meta = numberedRows === 1 ? consumeNumberedEquation(env) : {};
     flushParagraph(true);
     blocks.push({ t: 'equation', ...meta, ...formula });

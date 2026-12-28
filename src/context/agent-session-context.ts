@@ -3,7 +3,6 @@ import type { AgentDocumentsAdded, AgentId, AgentProject, AgentProjectDocuments,
 import type { ReadingLevel } from '../utils/user-settings.ts';
 import type { AgentPassage } from '../models/reader-passage.ts';
 import type { AgentMessage } from '../models/agent-thread.ts';
-import type { ReaderOriginal } from '../services/reader-version-publish.ts';
 import type { FullText } from '../utils/full-text.ts';
 import type { PaperMarkdown } from '../utils/agent-paper-markdown.ts';
 import type { AgentSettings } from '../utils/agent-settings.ts';
@@ -31,8 +30,6 @@ export interface AgentTurnPaper {
   readerAnnotations?: ReaderAnnotationsAvailability;
   /** Structured Reader full text currently displayed (absent for PDF-only papers). */
   doc?: FullText | null;
-  /** Original published Reader full text, used as a complete base if My version has `pdf-only` gaps. */
-  originalDoc?: FullText | null;
   /** The saved version a new edit of Original would replace. */
   latestBuildId?: string;
   /** Bind source tools to the edition selected when the message was sent. */
@@ -81,7 +78,7 @@ export interface AgentSessionValue {
    * Adds the offered version to the Reader as part of My version (`reader`), or leaves everything as
    * it is (`chat`). `withPointer` is false for a key press, which the Reader answers at once.
    */
-  answerReaderOffer(replyId: string, choice: 'reader' | 'chat', withPointer?: boolean, original?: ReaderOriginal): void;
+  answerReaderOffer(replyId: string, choice: 'reader' | 'chat', withPointer?: boolean): void;
   /** Asks the offered version being added to stop, while it is still built; it does nothing otherwise. */
   cancelReaderOffer(replyId: string): void;
   /**
@@ -115,7 +112,7 @@ export interface AgentSessionValue {
   undoReaderChange(changeId: string, withPointer: boolean): void;
   /**
    * Sends a prompt. With `retry`, asks the last prompt again in place of the reply that failed, or
-   * after it when that reply saved source edits or prepared part of a version, to continue them.
+   * after it when that reply saved source edits, to continue them.
    */
   send(prompt: string, paper: AgentTurnPaper | null, options?: { retry?: boolean; passage?: AgentPassage }): void;
   stop(): void;

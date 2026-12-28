@@ -521,98 +521,6 @@ fn verified_blob(directory: &Path, file: &StoredFile) -> Result<Vec<u8>> {
 
 pub(super) const ARXIV_ORIGINAL: &str = "Original arXiv source";
 
-pub(super) fn arxiv_original(root: &Path) -> Result<Option<Revision>> {
-    files::validate_tree(root)?;
-    let source = root.join(".research/papertok-source");
-    if !source.try_exists().map_err(|e| e.to_string())?
-        || files::read_bytes(&source, 256)? != b"arxiv"
-    {
-        return Ok(None);
-    }
-    let directory = root.join(DIRECTORY);
-    let index = read_index(&directory.join("index.json"))?;
-    Ok(index
-        .versions
-        .into_iter()
-        .next()
-        .filter(|v| v.reason == ARXIV_ORIGINAL))
-}
-
-pub(super) fn original_reader_revision(root: &Path, document: &str) -> Result<Option<String>> {
-    let Some(original) = arxiv_original(root)? else {
-        return Ok(None);
-    };
-    reader_revision(document, &original.files).map(Some)
-}
-
-fn reader_revision(document: &str, files: &[StoredFile]) -> Result<String> {
-    let mut sources = Vec::with_capacity(files.len());
-    for file in files {
-        // read_index validates every hash as 64 ASCII hex digits.
-        let mut contents = [0; 32];
-        for (i, byte) in contents.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&file.hash[2 * i..2 * i + 2], 16)
-                .map_err(|_| "The saved source hash is invalid.")?;
-        }
-        sources.push((file.path.clone(), contents));
-    }
-    Ok(reader::source_digest(document, sources))
-}
-
-pub(super) struct ArxivSnapshot {
-    pub(super) source: source::Staging,
-    initial: Revision,
-    current: Vec<StoredFile>,
-}
-
-/// Keep even unchanged inputs stable while recovery resolves the document's reading order.
-pub(super) fn arxiv_snapshot(root: &Path) -> Result<Option<ArxivSnapshot>> {
-    let Some(initial) = arxiv_original(root)? else {
-        return Ok(None);
-    };
-    let source = source::Staging::new(&std::env::temp_dir())?;
-    let current = scan(root, Some(source.path()), |bytes| Ok(digest(bytes)))?;
-    Ok(Some(ArxivSnapshot {
-        source,
-        initial,
-        current,
-    }))
-}
-
-pub(super) fn arxiv_changes(
-    root: &Path,
-    snapshot: &ArxivSnapshot,
-    document: &str,
-    mut changed: impl FnMut(&str, Option<Vec<u8>>, Option<Vec<u8>>) -> Result<()>,
-) -> Result<String> {
-    let directory = root.join(DIRECTORY);
-    let mut earlier: BTreeMap<_, _> = snapshot
-        .initial
-        .files
-        .iter()
-        .map(|f| (f.path.as_str(), f))
-        .collect();
-    for file in &snapshot.current {
-        let old = earlier.remove(file.path.as_str());
-        if old == Some(file) {
-            continue;
-        }
-        let bytes = files::read_bytes(&snapshot.source.path().join(&file.path), PROJECT_LIMIT)?;
-        if digest(&bytes) != file.hash {
-            return Err("The source changed while reading its history.".into());
-        }
-        changed(
-            &file.path,
-            old.map(|f| verified_blob(&directory, f)).transpose()?,
-            Some(bytes),
-        )?;
-    }
-    for (path, file) in earlier {
-        changed(path, Some(verified_blob(&directory, file)?), None)?;
-    }
-    reader_revision(document, &snapshot.current)
-}
-
 fn write_files(directory: &Path, revision: &Revision, destination: &Path) -> Result<()> {
     for file in &revision.files {
         let relative = relative(&file.path)?;
@@ -624,15 +532,6 @@ fn write_files(directory: &Path, revision: &Revision, destination: &Path) -> Res
         fs::write(target, bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
-}
-
-/// Copies the source as arXiv sent it to `destination`; `false` when the project came from elsewhere.
-pub(super) fn write_arxiv_original(root: &Path, destination: &Path) -> Result<bool> {
-    let Some(revision) = arxiv_original(root)? else {
-        return Ok(false);
-    };
-    write_files(&root.join(DIRECTORY), &revision, destination)?;
-    Ok(true)
 }
 
 fn materialize(root: &Path, revision: &Revision) -> Result<()> {
@@ -813,37 +712,9 @@ mod tests {
     }
 
     #[test]
-    fn recovery_revision_identifies_the_compared_files_even_if_the_source_moves() {
+    fn a_saved_build_of_an_import_with_hidden_and_nested_files_is_still_of_its_source() {
         let staged = fixture();
         let root = staged.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
-        fs::write(root.join("results.tex"), "Old result.").unwrap();
-        capture(root, ARXIV_ORIGINAL).unwrap();
-        fs::write(root.join("main.tex"), "New paragraph.").unwrap();
-        let compared = reader::source_revision(root, "main.tex").unwrap();
-        let snapshot = arxiv_snapshot(root).unwrap().unwrap();
-        let revision = arxiv_changes(root, &snapshot, "main.tex", |path, _, new| {
-            assert_eq!(path, "main.tex");
-            assert_eq!(new.unwrap(), b"New paragraph.");
-            fs::write(root.join("results.tex"), "Corrected result.").unwrap();
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(revision, compared);
-        assert_eq!(
-            fs::read(snapshot.source.path().join("results.tex")).unwrap(),
-            b"Old result."
-        );
-        assert_ne!(revision, reader::source_revision(root, "main.tex").unwrap());
-    }
-
-    #[test]
-    fn original_reader_revision_matches_import_with_hidden_and_nested_files() {
-        let staged = fixture();
-        let root = staged.path();
-        fs::create_dir(root.join(".research")).unwrap();
-        fs::write(root.join(".research/papertok-source"), "arxiv").unwrap();
         fs::create_dir_all(root.join("figures/sub")).unwrap();
         fs::create_dir(root.join("figures/.cache")).unwrap();
         fs::write(root.join("figures/.cache/file"), "hidden").unwrap();
@@ -857,16 +728,8 @@ mod tests {
             imported,
             "88ffdbfc963bcf8b0515592c7e721c2251e46d3610266f04648955877f435fbc"
         );
-        assert_eq!(
-            original_reader_revision(root, "main.tex").unwrap(),
-            Some(imported.clone())
-        );
         fs::write(root.join("figures/sub/plot.tex"), "Changed.").unwrap();
         assert_ne!(reader::source_revision(root, "main.tex").unwrap(), imported);
-        assert_eq!(
-            original_reader_revision(root, "main.tex").unwrap(),
-            Some(imported)
-        );
     }
 
     #[test]

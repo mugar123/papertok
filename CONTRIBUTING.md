@@ -88,11 +88,13 @@ failed import can retry, and success or a permanent skip ends future attempts.
 The WebKit data must remain intact.
 
 Source editing and export work without a compiler. Install MacTeX or BasicTeX
-for manual PDF builds. The build uses `/Library/TeX/texbin/pdflatex` and
+for manual PDF builds. The build uses `pdflatex`, `xelatex` or `lualatex` from
+`/Library/TeX/texbin`, `/usr/local/bin` or the `PATH`, and
 local BibTeX when a required bibliography is missing its `.bbl` file.
+XeLaTeX and LuaLaTeX build only on macOS.
 It does not install missing packages or run Biber. Converting LaTeX to Reader
 text needs no TeX installation. Figures drawn in code, such as TikZ, are compiled
-with the same `pdflatex` when it is installed, and keep only their caption without it.
+with `pdflatex` when it is installed, and keep only their caption without it.
 PDF builds and the Reader text use Ghostscript, when installed, to convert EPS figures.
 The Rust tests of those figures compile TikZ, pgfplots, circuitikz and bussproofs
 snippets with the `standalone` class, which MacTeX has and BasicTeX lacks.
@@ -117,17 +119,32 @@ npm run check
 
 Use a paper with structured text and no original source. After an agent
 rewrites a passage, choose **Add to Reader**. Check that **My version**
-opens immediately in **Text**, with **PDF** available during preparation.
-Stay on Text or switch tabs while it builds. Interrupt preparation and
-reopen the paper to check recovery. Repeat the edit and confirm a late PDF
+opens in **Text** and that no PDF is prepared until you choose **PDF**.
+While it is prepared, check **Cancel**, return to Text, switch tabs and choose PDF
+again: one job must serve them all, and focus must move to My version after Cancel.
+A failure must wait for **Try again**, however often PDF is
+reopened. Repeat the edit during preparation and confirm a late PDF
 cannot attach to the newer version. Undoing the only saved version should
 remove a paper without original source from the project list.
 
-Check the offline print path without PDFLaTeX and with text it cannot
+Check the engine fallback with a source that loads `fontspec`, one with
+`% !TEX program = lualatex`, and one for PDFLaTeX that contains a character it is
+not set up for and the fonts of XeLaTeX have. Each must build with an installed engine.
+Use a character those fonts lack and check that the build fails and its log names the
+character. Then break the source for every engine and check that the log ends with the
+reason for each.
+
+Check the offline print path without a TeX installation and with text no engine can
 typeset. Include non-Latin text, math, tables, embedded images and a
 single-page PDF figure. Check that remote, damaged, oversized and multipage
 figures have an unavailable notice. A failed PDF must leave Text readable
 and offer a retry.
+
+For a paper whose structured text has figures on the web and no original source, ask the
+agent for a change with the network on and then off. Offline, nothing must be prepared
+and the message must ask to try again. For a figure that LaTeX cannot use, such as a
+GIF, check that the agent names it, that the LaTeX says `[Figure unavailable in LaTeX]`
+and that Editor reports the count when **My version** opens.
 
 Under **Paper**, select **My version** and open **Editor**. Verify that
 `my-version.tex` contains the edited passage. Change it, let autosave finish
@@ -137,16 +154,17 @@ keeps the previous text until **Open in Reader**. Exercise conversion
 failure and change the source both during compilation and after a successful
 build. A stale preview must never replace the saved text. Repeat with an
 original project linked to Overleaf and check its files stay unchanged.
-Test an explicit agent edit to `my-version.tex` as well. Check that the
-agent reads, writes, builds and opens only the selected project's source.
+Ask the agent to change My version as well. Check that it reads, writes and builds
+only its staged copy, and that `my-version.tex` changes only after **Add to Reader**.
 Select **Original** under Paper to reopen that project in Editor.
 
 Use a disposable source project with a figure to check import,
 editing, save/reopen, stale revisions, Reader annotations, ZIP export and PDF builds.
 Exercise missing source, malformed archives, a failed build, account changes,
 keyboard operation and dirty-buffer conflict resolution. For agent tests, ask
-the reader agent to translate one passage explicitly in the LaTeX source and inspect
-the changed source, retained figures and note. Live agent calls can consume
+the reader agent to translate one passage, add the version and inspect
+the changed source, retained figures and note. Check that **Discard**, a stopped turn
+and an unanswered offer leave the project unchanged. Live agent calls can consume
 the reader's own provider allowance; report any use.
 
 Save Reader highlights with and without passage notes, then open the original project and
@@ -161,7 +179,7 @@ Ask the agent to translate wrapped LaTeX text and confirm that stable
 annotation tokens preserve highlights and passage-note controls in the native
 Reader. Personal notes belong in the Notes panel and remain numbered footnotes
 in the Editor PDF; scientific footnotes stay in both documents. Removing or
-corrupting a wrapper must block compilation. Test source
+corrupting a wrapper must block compilation and the agent's offer. Test source
 and annotation revision conflicts during manual placement. Offline, edits
 remain available; building without a first verified snapshot fails, while a
 previously verified local snapshot remains usable with its freshness warning.
@@ -188,15 +206,15 @@ not kept. These checks cover separate persistence from saved native source.
 Build a valid edited paper and open it in Reader, switch back to Original,
 then reopen the edited native text. Change the source and verify the stale-build
 state. A failed build must preserve the older document and Editor PDF, without
-reporting a new success. Ask the agent to translate the LaTeX source, compile and show the result
+reporting a new success. Ask the agent to translate the paper, then choose **Add to Reader**
 while staying in Reader. Check the source edits, native paragraphs, highlights,
 notes and citations, including paragraphs that wrap onto more lines. Switch
 between Reader and Editor rapidly, with pointer and keyboard and with reduced
 motion. Neither view may remain blank or covered by an animation. Listen must
 read the selected version; edited passages use local voices for their languages.
-Check an unavailable local voice and a failed native-text conversion, then retry. With source editing disabled, neither build
-nor show tools should be available. Test account changes and stopped turns
-before a pending reader-open action completes.
+Check an unavailable local voice and a failed native-text conversion, then retry. With source editing disabled, no
+editor tool should be available. Test account changes and stopped turns
+before a pending publication completes.
 
 Save a user annotation and an agent annotation while reading a source build.
 Verify that it updates after confirmation without opening Editor. Rapid
@@ -207,7 +225,7 @@ from `.bib` sources, then change the bibliography and rebuild. Check a generated
 TikZ figure whose drawing extends beyond its labels, including its crop and
 captions in the native Reader.
 
-For version history, save a source edit, make an agent edit, and restore an
+For version history, save a source edit, add an agent version, and restore an
 earlier version with a figure. Confirm that the source just replaced can be
 restored in turn, that private notes and Overleaf sessions stay unchanged, and
 that restore is blocked during live editing or while a draft needs a decision.

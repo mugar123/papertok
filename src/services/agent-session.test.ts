@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mockDesktop } from '../../tests/dom/desktop.ts';
-import type { AgentAnnotationAnswer, AgentAnnotationRequest, AgentDocument, AgentThread, AgentTurnEvent, AgentTurnRequest } from '../models/agent-bridge.ts';
+import type { AgentAnnotationAnswer, AgentAnnotationRequest, AgentDocument, AgentsSnapshot, AgentThread, AgentTurnEvent, AgentTurnRequest } from '../models/agent-bridge.ts';
 import type { AgentTurnPaper } from '../context/agent-session-context.ts';
 import type { AgentMessage, AgentToolPart, ReaderOutcome } from '../models/agent-thread.ts';
 import type { AgentSettings } from '../utils/agent-settings.ts';
@@ -14,9 +14,7 @@ import type { AgentSessionDeps, ReaderChangeHandlers, ReaderOffer } from './agen
 import { addingProgress, AgentProjectBusyError, chosenModel, createAgentSession, offerActions, offerPresentation, resolveAgent, storableMessages, undoneVersions } from './agent-session.ts';
 import { ReaderPublicationError } from './latex-editor.ts';
 import { requestWindowAttention } from './window-attention.ts';
-import { clearReaderNativeBases, type ReaderAvailability } from './reader-version-publish.ts';
 import type { FullText } from '../utils/full-text.ts';
-import { READER_NATIVE_PATH, serializeReaderNativeSnapshot, sha256Hex } from '../utils/reader-native-version.ts';
 
 const settings = (patch: Partial<AgentSettings> = {}): AgentSettings => ({
   panelWidth: 400,
@@ -63,36 +61,32 @@ function harness({ uid = 'ada', grant = { state: 'account', mcp: { url: 'https:/
   let annotationsFailed = false;
   const annotationScopes: Array<{ uid: string; paperKey: string }> = [];
   let writes: Promise<void> | null = null;
-  // The Reader's side of an offered version: whether the paper has a source, and each addition,
-  // which waits for the test to settle it.
+  // The Reader's side of an offered version: each addition waits for the test to settle it.
   const versions = {
     selected: null as { buildId: string } | null,
     selections: [] as string[],
     shown: [] as Array<{ scope: { uid: string; paperKey: string }; buildId: string }>,
     finishShow: [] as Array<(error?: Error) => void>,
-    available: { canAdd: true } as ReaderAvailability,
-    checks: [] as Array<{ scope: { uid: string; paperKey: string }; arxivId?: string; cachedOnly?: true }>,
-    checkedVersions: [] as Array<unknown>,
-    added: [] as Array<{ scope: { uid: string; paperKey: string }; version: unknown; by: unknown }>,
+    added: [] as Array<{ scope: { uid: string; paperKey: string }; stagingId: string; requestId: string }>,
+    discarded: [] as Array<{ scope: { uid: string; paperKey: string }; stagingId: string }>,
+    refuseDiscard: false,
+    /** Each version of the reader whose source was asked for before its turn. */
+    prepared: [] as Array<{ scope: { uid: string; paperKey: string }; sourceId: string; title: string }>,
+    preparing: Promise.resolve<void>(undefined),
     held: null as Promise<void> | null,
-    settle: [] as Array<(outcome?: Error | { buildId: string; pdfOnly?: boolean; pdfOnlyPassages?: number | null; unplacedAnnotations?: number }) => void>,
+    settle: [] as Array<(outcome?: Error | { buildId: string; pdfOnly?: boolean; unplacedAnnotations?: number }) => void>,
     /** Who listens for a publication's stages, while they listen; `later` holds each new listener until the test lets it in. */
     listening: [] as Array<{ scope: { uid: string; paperKey: string }; heard: (progress: { requestId: string; stage: 'compiling' | 'converting' | 'saving' }) => void }>,
     later: null as Promise<void> | null,
     cancels: [] as Array<{ scope: { uid: string; paperKey: string }; requestId: string }>,
     refuseCancel: false,
-    /** A preview counts PDF-only passages. Null means no plan, and an error means the check failed. */
-    previewCount: null as number | null | Error | Promise<number>,
-    composing: [] as Array<{ scope: { uid: string; paperKey: string }; version: unknown; by: unknown }>,
-    /** Each fetch ahead of the published text an offer may be composed over. */
-    warming: [] as Array<{ scope: { uid: string; paperKey: string }; arxivId?: string }>,
   };
   // A turn hashes the paper's key off the main thread before it reaches the bridge, so
   // the tests wait for the bridge to be asked instead of for a length of time.
   let asked = 0;
   let entered = 0;
   const bridge = {
-    snapshot: () => Promise.resolve({ agents: [{ id: 'claude' as const, state: 'ready' as const, models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }] }, { id: 'codex' as const, state: 'signed_out' as const, signInCommand: 'codex login' }] }),
+    snapshot: (): Promise<AgentsSnapshot> => Promise.resolve({ agents: [{ id: 'claude', state: 'ready', models: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }] }, { id: 'codex', state: 'signed_out', signInCommand: 'codex login' }] }),
     startTurn: async (request: AgentTurnRequest, emit: (event: AgentTurnEvent) => void) => {
       entered += 1;
       await launch;
@@ -139,6 +133,7 @@ function harness({ uid = 'ada', grant = { state: 'account', mcp: { url: 'https:/
   const deps: AgentSessionDeps = {
     bridge,
     flushReaderAnnotations: scope => { annotationScopes.push(scope); return annotationsFailed ? Promise.reject(new Error('Reader annotations unavailable')) : annotationsReady; },
+    prepareSource: (scope, sourceId, title) => { versions.prepared.push({ scope, sourceId, title }); return versions.preparing; },
     requestAccess: () => { asked += 1; return Promise.resolve(grant); },
     readSettings: () => current,
     saveSettings: (patch) => { current = { ...current, ...patch, enabledAgents: { ...current.enabledAgents, ...patch.enabledAgents }, models: { ...current.models, ...patch.models }, permissions: { ...current.permissions, ...patch.permissions } }; },
@@ -158,20 +153,14 @@ function harness({ uid = 'ada', grant = { state: 'account', mcp: { url: 'https:/
         await versions.held;
         return selected;
       },
-      available: async (scope, arxivId, cachedOnly, version) => {
-        versions.checks.push({ scope, ...(arxivId ? { arxivId } : {}), ...(cachedOnly ? { cachedOnly } : {}) });
-        versions.checkedVersions.push(version);
-        await versions.held;
-        return versions.available;
-      },
-      add: (scope, version, by) => {
-        versions.added.push({ scope, version, by });
+      add: (scope, { stagingId }, requestId) => {
+        versions.added.push({ scope, stagingId, requestId });
         return new Promise((resolve, reject) => {
           versions.settle.push(outcome => {
             if (outcome instanceof Error) return reject(outcome);
             const build = outcome ?? { buildId: 'b'.repeat(64) };
             versions.selected = build;
-            resolve({ pdfOnly: false, pdfOnlyPassages: 0, unplacedAnnotations: 0, ...build });
+            resolve({ pdfOnly: false, unplacedAnnotations: 0, ...build });
           });
         });
       },
@@ -188,13 +177,9 @@ function harness({ uid = 'ada', grant = { state: 'account', mcp: { url: 'https:/
         versions.cancels.push({ scope, requestId });
         return versions.refuseCancel ? Promise.reject(new Error('The editor account changed. Reopen this paper.')) : Promise.resolve();
       },
-      previewPdfPassages: (scope, version, by) => {
-        versions.composing.push({ scope, version, by });
-        return versions.previewCount instanceof Error ? Promise.reject(versions.previewCount) : Promise.resolve(versions.previewCount);
-      },
-      warm: (scope, arxivId) => {
-        versions.warming.push({ scope, ...(arxivId ? { arxivId } : {}) });
-        return Promise.reject(new Error('The full text could not be fetched.'));
+      discard: (scope, stagingId) => {
+        versions.discarded.push({ scope, stagingId });
+        return versions.refuseDiscard ? Promise.reject(new Error('The version is no longer there.')) : Promise.resolve();
       },
     },
     now: () => Date.parse('2026-11-26T14:02:00Z'),
@@ -214,7 +199,7 @@ function harness({ uid = 'ada', grant = { state: 'account', mcp: { url: 'https:/
       versions.later = new Promise((resolve) => { release = resolve; });
       return release;
     },
-    /** Holds source and selection checks until the returned function is called. */
+    /** Holds selection checks until the returned function is called. */
     holdVersionChecks() {
       let release = () => {};
       versions.held = new Promise((resolve) => { release = resolve; });
@@ -332,6 +317,22 @@ test('a reader turn carries source identity for editor tools without enabling pa
   assert.ok(request.instructions.includes('Call editor_open first.'));
   assert.equal(request.instructions.includes('highlight_passage'), false);
   h.session.dispose();
+});
+
+test('only the agents that receive the whole-paper tools are told to use them', async () => {
+  for (const [id, transforms] of [['claude', true], ['codex', true], ['antigravity', false]] as const) {
+    const h = harness();
+    h.bridge.snapshot = () => Promise.resolve({ agents: [{ id, state: 'ready' }] });
+    h.session.start();
+    await settle();
+    h.session.send('Translate the whole paper.', paper);
+    await h.sent();
+    const { request } = h.turns[0];
+    assert.equal(request.agent, id);
+    assert.equal(request.editor, true);
+    assert.equal(request.instructions.includes('transform_paper'), transforms, id);
+    h.session.dispose();
+  }
 });
 
 test('the active turn keeps its paper identity when another paper opens with the chat panel closed', async () => {
@@ -474,7 +475,7 @@ test('a chat beside edited native text annotates the selected version with the R
   assert.equal(request.annotations, true, 'the Reader locates quoted passages in the selected native document');
   assert.ok(request.instructions.includes('The reader is showing their edited version as native text.'));
   assert.ok(request.instructions.includes('The supplied paper file contains that version, not the published original.'));
-  assert.ok(request.instructions.includes('Use editor_open and editor_read_file before editing the LaTeX source.'));
+  assert.ok(request.instructions.includes('Its LaTeX source is what editor_open opens.'));
   assert.equal(request.instructions.includes('highlight_passage'), true);
   h.session.dispose();
 });
@@ -1625,17 +1626,18 @@ test('back on a paper from a page its chat opened, that chat stays, whichever pa
 
 // ── A version offered for the Reader ──
 
-const PREPARED_EDIT = { path: 'results.tex', expectedRevision: 'a'.repeat(64), oldText: 'The model reaches 28.4 BLEU.', newText: 'El modelo alcanza 28.4 BLEU.' };
+/** The staged version the Mac app holds for an offer. */
+const STAGED = 'c'.repeat(64);
+
+const TRANSLATION_OFFER = { status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', stagingId: STAGED, readerText: 'available' };
 
 /** What an agent's turn sends when its offer carries `text` for the Reader (annotations.rs, OFFER_TOOL). */
-function offering(text: string | undefined, answer: Record<string, unknown> = { status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', expectedRootFile: 'main.tex', preparedEdits: 1 }): AgentTurnEvent[] {
+function offering(text: string | undefined, answer: Record<string, unknown> = TRANSLATION_OFFER): AgentTurnEvent[] {
   return [
     { type: 'started' },
     { type: 'tool_started', id: 'read-1', server: 'claude', tool: 'Read', input: { file_path: 'papers/a.md' } },
     { type: 'tool_completed', id: 'read-1', ok: true },
-    { type: 'tool_started', id: 'prepare-1', server: 'papertok_reader', tool: 'prepare_reader_edit', input: PREPARED_EDIT },
-    { type: 'tool_completed', id: 'prepare-1', ok: true, result: { status: 'prepared', index: 1 } },
-    { type: 'tool_started', id: 'offer-1', server: 'papertok_reader', tool: 'mcp__papertok_reader__offer_reader_version', input: { kind: answer.kind, title: answer.title, section: answer.section, expectedRootFile: answer.expectedRootFile, markdown: text } },
+    { type: 'tool_started', id: 'offer-1', server: 'papertok_reader', tool: 'mcp__papertok_reader__offer_reader_version', input: { kind: answer.kind, title: answer.title, section: answer.section, markdown: text } },
     { type: 'tool_completed', id: 'offer-1', ok: answer.status === 'offered', result: [{ type: 'text', text: JSON.stringify(answer) }] },
     { type: 'text_delta', text: 'PaperTok will ask where it goes.' },
   ];
@@ -1651,10 +1653,9 @@ test('accepted offer content appears once in chat and survives Keep in chat and 
   h.session.send('Explain the equation and offer it for the Reader.', paper);
   await h.sent();
   const markdown = '\nEnergy and mass are equivalent. The conversion factor is $c^2$.\n';
-  const answer = { status: 'offered', kind: 'explanation', title: 'The equation', expectedRootFile: 'main.tex', preparedEdits: 0,
-    insertion: { path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: '\\[ E = mc^2 \\]', side: 'after', level: 0 } };
+  const answer = { status: 'offered', kind: 'explanation', title: 'The equation', stagingId: STAGED, readerText: 'available' };
   const emit = h.turns[0].emit;
-  emit({ type: 'tool_started', id: 'offer', server: 'papertok_reader', tool: 'offer_reader_version', input: { kind: answer.kind, title: answer.title, expectedRootFile: answer.expectedRootFile, insertion: answer.insertion, markdown } });
+  emit({ type: 'tool_started', id: 'offer', server: 'papertok_reader', tool: 'offer_reader_version', input: { kind: answer.kind, title: answer.title, markdown } });
   emit({ type: 'tool_completed', id: 'offer', ok: true, result: answer });
   emit({ type: 'tool_completed', id: 'offer', ok: true, result: answer });
   assert.deepEqual(h.reply().parts.filter(part => part.type === 'text').map(part => part.text), [markdown]);
@@ -1697,23 +1698,18 @@ function readerOn(h: ReturnType<typeof harness>, paperKey = paper.key, displayed
   return { asked, reveals, undos, detach: h.session.attachReaderChanges(handlers) };
 }
 
-// Availability and the preview count exist from the start. The before callback
-// runs with the answer still streaming so the test can change the active reader.
+// The before callback runs with the answer still streaming so the test can change the active reader.
 async function offered({
   end = { type: 'completed', sessionId: 's1' }, events = offering(SPANISH),
-  turnPaper = paper, available, previewCount, before, attention,
+  turnPaper = paper, before, attention,
 }: {
   end?: AgentTurnEvent;
   events?: AgentTurnEvent[];
   turnPaper?: AgentTurnPaper;
-  available?: ReaderAvailability;
-  previewCount?: number | Error;
   before?: (h: ReturnType<typeof harness>) => void;
   attention?: () => void;
 } = {}) {
   const h = harness({ attention });
-  if (available) h.versions.available = available;
-  if (previewCount !== undefined) h.versions.previewCount = previewCount;
   h.session.start();
   await settle();
   h.session.showBeside(turnPaper.key);
@@ -1742,9 +1738,8 @@ test('a version is offered only once its answer has ended, and Keep in chat leav
   assert.ok(offer);
   assert.deepEqual(
     offer,
-    { kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', expectedRootFile: 'main.tex', edits: [PREPARED_EDIT], markdown: SPANISH, status: 'asking', paperKey: paper.key, agent: 'claude', replyId: h.reply().id, chatId: h.session.getState().chat.id, projectId: 'none' },
+    { kind: 'translation', title: 'Spanish translation of section 3', section: '3 Results', stagingId: STAGED, readerText: 'available', markdown: SPANISH, status: 'asking', paperKey: paper.key, agent: 'claude', replyId: h.reply().id, chatId: h.session.getState().chat.id, projectId: 'none' },
   );
-  assert.deepEqual(h.versions.checks, [{ scope: { uid: 'ada', paperKey: paper.key } }]);
 
   h.session.answerReaderOffer('another-reply', 'chat');
   assert.ok(h.session.getState().readerOffer, 'an answer for another reply does nothing');
@@ -1764,8 +1759,8 @@ test('Add to Reader adds the text already written, once, with no new turn, and s
   assert.equal(h.session.getState().readerOffer?.withPointer, false, 'a press with no pointer is a key press, which the Reader answers at once');
   assert.deepEqual(h.versions.added, [{
     scope: { uid: 'ada', paperKey: paper.key },
-    version: { kind: 'translation', title: 'Spanish translation of section 3', markdown: SPANISH, section: '3 Results', expectedRootFile: 'main.tex', edits: [PREPARED_EDIT] },
-    by: { author: 'Claude Code', requestId: `${offer.chatId}:${offer.replyId}` },
+    stagingId: STAGED,
+    requestId: `${offer.chatId}:${offer.replyId}`,
   }]);
   // While it is being added, neither a second press nor Keep in chat does anything.
   h.session.answerReaderOffer(offer.replyId, 'reader');
@@ -2041,7 +2036,7 @@ test('pressing Add to Reader twice publishes once', async () => {
   assert.equal(progressOf(h).canCancel, false);
   h.versions.settle[0](CANCELLED);
   await settle();
-  assert.deepEqual(h.versions.added.map(added => (added.by as { requestId: string }).requestId), [requestId, requestId]);
+  assert.deepEqual(h.versions.added.map(added => added.requestId), [requestId, requestId]);
   h.stage(requestId, 'compiling');
   assert.equal(progressOf(h).canCancel, true);
 });
@@ -2069,13 +2064,11 @@ test('ordinary, stopped and failed answers and refused offers ask nothing', asyn
     events: [{ type: 'started' }, { type: 'text_delta', text: 'The model drops recurrence.' }],
   });
   assert.equal(plain.session.getState().readerOffer, null);
-  assert.equal(plain.versions.checks.length, 0);
 
   // Stopped by the reader after the offer, or failed: the result is not ready.
   for (const end of [{ type: 'failed', code: 'stopped' }, { type: 'failed', code: 'usage_limit' }] satisfies AgentTurnEvent[]) {
     const h = await offered({ end });
     assert.equal(h.session.getState().readerOffer, null, end.code);
-    assert.equal(h.versions.checks.length, 0, end.code);
     assert.deepEqual(h.reply().parts.filter(part => part.type === 'text').map(part => part.text), [SPANISH, 'PaperTok will ask where it goes.']);
     const chatId = h.session.getState().chat.id;
     h.session.newChat();
@@ -2114,65 +2107,6 @@ test('ordinary, stopped and failed answers and refused offers ask nothing', asyn
   assert.deepEqual(untrusted.reply().parts.filter(part => part.type === 'text').map(part => part.text), ['PaperTok will ask where it goes.']);
 });
 
-test('a paper that cannot convert shows why and offers no Add to Reader', async () => {
-  const h = await offered({ available: { canAdd: false, reason: 'source_unsupported' } });
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  const replyId = h.reply().id;
-  assert.deepEqual([offer.replyId, offer.status, offer.failure, offer.error, offer.restored], [replyId, 'failed', { code: 'source_unsupported' }, undefined, undefined]);
-  assert.equal(offerActions('source_unsupported').primary, null);
-  assert.deepEqual(savedOutcome(h, replyId), { state: 'failed', paperKey: paper.key, code: 'source_unsupported' });
-  assert.equal(h.written.at(-1)?.pendingReaderOffer, undefined, 'nothing waits for the reader in the history');
-
-  // Reopened, the refusal is shown from what the reply records, without checking the paper again or saying it.
-  const chatId = offer.chatId;
-  const checks = h.versions.checks.length;
-  h.session.newChat();
-  const said = h.session.getState().announcement;
-  const saves = h.written.length;
-  await h.session.openChat(chatId);
-  await settle();
-  const restored = h.session.getState().readerOffer;
-  assert.deepEqual([restored?.status, restored?.failure, restored?.restored], ['failed', { code: 'source_unsupported' }, true]);
-  assert.equal(h.versions.checks.length, checks);
-  assert.equal(h.session.getState().announcement, said);
-  assert.equal(h.written.length, saves);
-
-  // An offer still asked when it was saved, whose paper is now found not to build, comes back refused and is recorded so.
-  const asked = await offered();
-  const askedReply = asked.reply().id;
-  const askedChat = asked.session.getState().chat.id;
-  asked.session.newChat();
-  asked.versions.available = { canAdd: false, reason: 'paper_does_not_build' };
-  await asked.session.openChat(askedChat);
-  await settle();
-  const refused = asked.session.getState().readerOffer;
-  assert.deepEqual([refused?.status, refused?.failure, refused?.error, refused?.restored], ['failed', { code: 'paper_does_not_build' }, undefined, true]);
-  assert.deepEqual(savedOutcome(asked, askedReply), { state: 'failed', paperKey: paper.key, code: 'paper_does_not_build' });
-});
-
-test('a paper with no source to add it to is not asked about, and an arXiv id is carried to fetch one', async () => {
-  const h = harness();
-  h.versions.available = { canAdd: false, reason: 'no_source' };
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Explain section 3', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed' });
-  await settle();
-  assert.equal(h.versions.checks.length, 1);
-  assert.equal(h.session.getState().readerOffer, null);
-
-  const arxiv = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' } });
-  assert.deepEqual(arxiv.versions.checks, [{ scope: { uid: 'ada', paperKey: paper.key }, arxivId: '1706.03762' }]);
-  const offer = arxiv.session.getState().readerOffer;
-  assert.ok(offer);
-  arxiv.session.answerReaderOffer(offer.replyId, 'reader');
-  assert.deepEqual(arxiv.versions.added[0].by, { author: 'Claude Code', requestId: `${offer.chatId}:${offer.replyId}`, arxivId: '1706.03762' });
-});
-
 test('an offer for a paper the panel has left is never asked, and leaving takes one being asked off screen', async () => {
   // The panel opened beside another paper while the answer ran: it ended in another chat.
   const h = harness();
@@ -2186,7 +2120,6 @@ test('an offer for a paper the panel has left is never asked, and leaving takes 
   h.turns[0].emit({ type: 'completed' });
   await settle();
   assert.equal(h.session.getState().readerOffer, null);
-  assert.equal(h.versions.checks.length, 0);
 
   // A chat started beside another paper stays on screen when the panel goes back to that paper:
   // the answer asked beside this one ends there, and its version is not that paper's to take.
@@ -2208,7 +2141,6 @@ test('an offer for a paper the panel has left is never asked, and leaving takes 
   back.turns[1].emit({ type: 'completed' });
   await settle();
   assert.equal(back.session.getState().readerOffer, null);
-  assert.equal(back.versions.checks.length, 0);
 
   // Asked, then the panel opens beside another paper: the offer goes from the screen, nothing was
   // added, and its chat still records the question, to ask it again there.
@@ -2221,28 +2153,11 @@ test('an offer for a paper the panel has left is never asked, and leaving takes 
   assert.deepEqual(savedOutcome(asked, replyId), { state: 'asking', paperKey: paper.key });
 });
 
-test('a new prompt makes an offer moot, even one still being checked', async () => {
-  const h = harness();
-  const release = h.holdVersionChecks();
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate section 3', paper);
-  await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.turns[0].emit({ type: 'completed' });
-  await settle();
-  // While the source is checked, the reader asks something else.
-  h.session.send('And section 4?', paper);
-  await h.sent();
-  release();
-  await settle();
+test('a new prompt makes an offer moot', async () => {
+  const h = await offered();
+  assert.ok(h.session.getState().readerOffer);
+  h.session.send('Thanks', paper);
   assert.equal(h.session.getState().readerOffer, null);
-
-  const asked = await offered();
-  assert.ok(asked.session.getState().readerOffer);
-  asked.session.send('Thanks', paper);
-  assert.equal(asked.session.getState().readerOffer, null);
 });
 
 test('chat and project navigation take a Reader offer off screen, and another chat cannot accept it', async () => {
@@ -2272,39 +2187,6 @@ test('chat and project navigation take a Reader offer off screen, and another ch
     assert.equal(h.session.getState().readerOffer?.replyId ?? null, destination === 'history' ? earlierReply : null, destination);
     h.session.answerReaderOffer(offer.replyId, 'reader');
     assert.equal(h.versions.added.length, 0, `${destination} cannot publish the previous chat’s result`);
-  }
-});
-
-test('a chat left while its offer was checked asks it again once reopened, and the earlier check shows nothing', async () => {
-  for (const destination of ['new', 'history', 'project'] as const) {
-    const h = await offered();
-    const earlierChat = h.session.getState().chat.id;
-    h.session.newChat();
-    const release = h.holdVersionChecks();
-    h.session.send('Explain section 3', paper);
-    await h.sent();
-    for (const event of offering('The explanation.')) h.turns[1].emit(event);
-    h.turns[1].emit({ type: 'completed' });
-    await settle();
-    const offeredChat = h.session.getState().chat.id;
-    const replyId = h.reply().id;
-    assert.equal(h.versions.checks.length, 2);
-
-    if (destination === 'new') h.session.newChat();
-    else if (destination === 'history') await h.session.openChat(earlierChat);
-    else {
-      h.session.chooseProject('thesis');
-      h.session.chooseProject('none');
-    }
-    await h.session.openChat(offeredChat);
-    release();
-    await settle();
-
-    assert.equal(h.session.getState().chat.id, offeredChat, destination);
-    // Asked from what its chat records, not by the check from before the reader left.
-    assert.deepEqual([h.session.getState().readerOffer?.replyId, h.session.getState().readerOffer?.restored], [replyId, true], destination);
-    h.session.answerReaderOffer(replyId, 'reader');
-    assert.deepEqual(h.versions.added.map(added => (added.by as { requestId: string }).requestId), [`${offeredChat}:${replyId}`], destination);
   }
 });
 
@@ -2399,13 +2281,11 @@ test('when the session ends, an offer goes and an addition that answers afterwar
 // ── What became of an offer, kept with the answer that made it ──
 
 test('an offer asked in a chat is asked again when that chat is reopened', async () => {
-  // A paper with an arXiv id: the offer asked again still carries it, to fetch a source with.
-  const h = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' } });
+  const h = await offered();
   const first = h.session.getState().readerOffer;
   assert.ok(first);
-  assert.equal(first.arxivId, '1706.03762');
   const chatId = first.chatId;
-  const ofPaper = { paperKey: paper.key, arxivId: '1706.03762' };
+  const ofPaper = { paperKey: paper.key };
   assert.deepEqual(savedOutcome(h, first.replyId), { state: 'asking', ...ofPaper });
 
   // Opened again from the history, the saved chat asks the same question, and says and saves nothing for it.
@@ -2416,8 +2296,6 @@ test('an offer asked in a chat is asked again when that chat is reopened', async
   await h.session.openChat(chatId);
   await settle();
   assert.deepEqual(h.session.getState().readerOffer, { ...first, restored: true });
-  // Asked again, it reads only a verdict already found, and never starts a check.
-  assert.deepEqual(h.versions.checks.at(-1), { scope: { uid: 'ada', paperKey: paper.key }, arxivId: '1706.03762', cachedOnly: true });
   assert.equal(h.session.getState().announcement, announcement);
   assert.equal(h.written.length, saves);
 
@@ -2439,13 +2317,13 @@ test('an offer asked in a chat is asked again when that chat is reopened', async
   await settle();
   assert.equal(h.session.getState().readerOffer?.status, 'asking');
   h.session.answerReaderOffer(first.replyId, 'reader');
-  const by = { author: 'Claude Code', requestId: `${chatId}:${first.replyId}`, arxivId: '1706.03762' };
+  const publication = { scope: { uid: 'ada', paperKey: paper.key }, stagingId: STAGED, requestId: `${chatId}:${first.replyId}` };
   // It waits for the first publication of that request to settle, which the offer it left never hears.
-  assert.deepEqual(h.versions.added.map(added => added.by), [by]);
+  assert.deepEqual(h.versions.added, [publication]);
   h.versions.settle[0](new Error('The editor operation stopped unexpectedly.'));
   await settle();
   assert.equal(h.session.getState().readerOffer?.status, 'adding');
-  assert.deepEqual(h.versions.added.map(added => added.by), [by, by]);
+  assert.deepEqual(h.versions.added, [publication, publication]);
 
   // A failure comes back with why, LaTeX's words cut to their stored length, and is not announced again.
   const detail = `! Undefined control sequence.${'x'.repeat(3000)}`;
@@ -2556,7 +2434,7 @@ test('an answered offer is not asked again', async () => {
   await publish();
   h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Your edits', canUndo: true });
   assert.equal(h.session.getState().readerOffer, null);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 0 });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1' });
   h.session.newChat();
   await h.session.openChat(offer.chatId);
   await settle();
@@ -2580,7 +2458,6 @@ test('an answer that finished while another chat was on screen is offered when i
   h.turns[0].emit({ type: 'completed' });
   await settle();
   assert.equal(h.session.getState().readerOffer, null, 'never asked away from its paper');
-  assert.equal(h.versions.checks.length, 0);
   const replyId = readStoredMessages(h.written.at(-1)?.messages ?? []).at(-1)?.id;
   assert.ok(replyId);
   assert.deepEqual(savedOutcome(h, replyId), { state: 'asking', paperKey: paper.key });
@@ -2601,7 +2478,6 @@ test('a new prompt withdraws the offer for good', async () => {
   assert.equal(h.session.getState().readerOffer, null);
   await h.sent();
   assert.equal(h.turns[1].request.editor, true);
-  assert.equal(h.turns[1].request.instructions.includes('## Your last offered version'), false);
   h.turns[1].emit({ type: 'completed' });
   await settle();
   assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'withdrawn', paperKey: paper.key });
@@ -2660,28 +2536,30 @@ test('the next prompt tells the agent what happened to its offer', async () => {
   assert.ok(told.includes(`${heading}\n“Spanish translation of section 3” could not be added: the paper did not compile with your change.`));
   assert.ok(told.includes('! Undefined control sequence.\nl.42 \\foo'));
 
-  // Never answered: nothing is said of it.
+  // Never answered: the new prompt withdraws it, and says so again if its own answer is tried again.
+  const withdrawn = `${heading}\n“Spanish translation of section 3” was not added to My version. If this request builds on it, call editor_open with continueOffered: true.`;
   const unanswered = await offered();
-  unanswered.session.send('Something else', paper);
+  unanswered.session.send('Explain section 2 in the Reader', paper);
   await unanswered.sent();
-  assert.equal(unanswered.turns[1].request.instructions.includes(heading), false);
-});
-
-test('a paper refused before it is asked keeps what LaTeX said, for the card and for its chat', async () => {
-  const h = await offered({ available: { canAdd: false, reason: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' } });
-  const offer = h.session.getState().readerOffer;
-  assert.deepEqual(offer?.failure, { code: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' });
-  assert.ok(offer);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo', paperKey: paper.key });
-  // Asked again from its chat, it says so again.
-  h.session.newChat();
-  await h.session.openChat(offer.chatId);
+  assert.ok(unanswered.turns[1].request.instructions.includes(withdrawn));
+  assert.deepEqual(unanswered.versions.discarded, [], 'the agent may still go on with it');
+  unanswered.turns[1].emit({ type: 'failed', code: 'agent_error' });
   await settle();
-  assert.deepEqual(h.session.getState().readerOffer?.failure, { code: 'paper_does_not_build', detail: '! Undefined control sequence. l.12 \\foo' });
+  unanswered.session.send('', paper, { retry: true });
+  await unanswered.sent();
+  assert.ok(unanswered.turns[2].request.instructions.includes(withdrawn));
+  unanswered.turns[2].emit({ type: 'completed' });
+  await settle();
+  unanswered.session.send('Thanks', paper);
+  await unanswered.sent();
+  assert.equal(unanswered.turns[3].request.instructions.includes(heading), false);
 });
 
 test('keeping a refused version in chat still tells the agent why it was refused', async () => {
-  const h = await offered({ available: { canAdd: false, reason: 'source_unsupported' } });
+  const h = await offered();
+  h.session.answerReaderOffer(h.reply().id, 'reader');
+  h.versions.settle[0](new ReaderPublicationError({ code: 'source_unsupported', message: 'Refused.' }));
+  await settle();
   const offer = h.session.getState().readerOffer;
   assert.equal(offer?.status, 'failed');
   assert.ok(offer);
@@ -2692,12 +2570,10 @@ test('keeping a refused version in chat still tells the agent why it was refused
   assert.equal(h.written.at(-1)?.pendingReaderOffer, undefined);
 
   // Reopened, a version kept in the chat asks nothing.
-  const checks = h.versions.checks.length;
   h.session.newChat();
   await h.session.openChat(offer.chatId);
   await settle();
   assert.equal(h.session.getState().readerOffer, null);
-  assert.equal(h.versions.checks.length, checks);
 
   h.session.send('And section 4?', paper);
   await h.sent();
@@ -2718,9 +2594,8 @@ test('a chat with a waiting version is marked in the history', async () => {
   assert.equal(h.written.at(-1)?.pendingReaderOffer, undefined);
   assert.equal(rowOf(h, offer.chatId)?.pendingReaderOffer, undefined);
 
-  // A failure with something left to try keeps the mark, and so does a template's refusal, which is
-  // asked again when the chat opens; one with nothing left to try does not.
-  for (const [code, marked] of [['build_failed', true], ['limit', true], ['template_unsupported', true], ['source_unsupported', undefined]] as const) {
+  // A failure with something left to try keeps the mark; one with nothing left to try does not.
+  for (const [code, marked] of [['build_failed', true], ['limit', true], ['source_unsupported', undefined]] as const) {
     const refused = await offered();
     const replyId = refused.reply().id;
     refused.session.answerReaderOffer(replyId, 'reader');
@@ -2753,7 +2628,7 @@ test('a chat with a waiting version is marked in the history', async () => {
 
 test('offerPresentation asks in the chat beside the paper, else in the Reader showing it, else nowhere', () => {
   const offer: ReaderOffer = {
-    kind: 'translation', title: 'Spanish translation of section 3', markdown: SPANISH, expectedRootFile: 'main.tex', edits: [PREPARED_EDIT],
+    kind: 'translation', title: 'Spanish translation of section 3', markdown: SPANISH, stagingId: STAGED, readerText: 'available',
     replyId: 'r1', chatId: 'c1', projectId: 'none', paperKey: paper.key, agent: 'claude', status: 'asking',
   };
   const inItsChat = { panelOpen: true, panelChatId: 'c1', besidePaperKey: paper.key, readerPaperKey: paper.key };
@@ -2822,7 +2697,7 @@ test('Add to Reader from the notice publishes the same request as the card', asy
   h.session.answerReaderOffer(offer.replyId, 'reader', true);
   assert.equal(h.session.getState().readerOffer?.status, 'adding');
   assert.deepEqual(h.versions.added, card.versions.added);
-  assert.equal((h.versions.added[0].by as { requestId: string }).requestId, `${offer.chatId}:${offer.replyId}`);
+  assert.equal(h.versions.added[0].requestId, `${offer.chatId}:${offer.replyId}`);
   await settle();
   assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'adding', paperKey: paper.key });
 
@@ -2835,7 +2710,7 @@ test('Add to Reader from the notice publishes the same request as the card', asy
   // No panel is open to say where it went, so the Reader on its paper says it.
   assert.deepEqual(h.session.getState().announcement, { text: 'Claude Code’s translation is in the Reader, in My version.', n: h.session.getState().announcement.n, inReader: paper.key });
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 0 });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1' });
   assert.equal(h.session.getState().chat.messages.length, 0);
   await h.session.openChat(offer.chatId);
   await settle();
@@ -2931,15 +2806,6 @@ test('the Dock is asked for attention once when the window is not focused', asyn
   await settle();
   assert.deepEqual(asked, [bounce]);
 
-  // A paper that cannot take the version is told, not asked: nothing bounces, and only the answer is said.
-  focused = false;
-  const refused = await offered({ before: (h) => { h.versions.available = { canAdd: false, reason: 'source_unsupported' }; }, attention });
-  showOffer(refused);
-  await settle();
-  assert.equal(refused.session.getState().readerOffer?.status, 'failed');
-  assert.equal(refused.session.getState().announcement.text, 'Claude Code replied.');
-  assert.deepEqual(asked, [bounce]);
-
   // A window that refuses the request, for want of the permission, leaves nothing unhandled.
   const unhandled: unknown[] = [];
   const record = (reason: unknown) => { unhandled.push(reason); };
@@ -3011,17 +2877,15 @@ test('chats and projects left for others keep an offer a Reader open on its pape
     assert.deepEqual(reply?.role === 'agent' ? reply.readerOutcome : null, { state: 'kept', paperKey: paper.key }, destination);
   }
 
-  // Its chat opened again, it is asked there as the session holds it, without checking the paper again.
+  // Its chat opened again, it is asked there as the session holds it, unchanged.
   const h = await offered();
   readerOn(h);
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   h.session.newChat();
-  const checks = h.versions.checks.length;
   await h.session.openChat(offer.chatId);
   assert.equal(h.session.getState().chat.id, offer.chatId);
   assert.equal(h.session.getState().readerOffer, offer);
-  assert.equal(h.versions.checks.length, checks);
 
   // Its project deleted, it goes: nothing is written into a deleted project.
   const project = harness();
@@ -3050,7 +2914,7 @@ test('chats and projects left for others keep an offer a Reader open on its pape
 
 test('an answer that arrives after everything left its paper does not hold the offer', async () => {
   for (const [answer, outcome] of [
-    ['published', { state: 'failed', paperKey: paper.key, code: 'not_shown', buildId: 'build-1', pdfOnlyPassages: 0 }],
+    ['published', { state: 'failed', paperKey: paper.key, code: 'not_shown', buildId: 'build-1' }],
     ['refused', { state: 'failed', paperKey: paper.key, code: 'build_failed' }],
   ] as const) {
     const h = await offered();
@@ -3235,7 +3099,7 @@ test('a version the Reader cannot read stops waiting and says so', async () => {
   const failed = h.session.getState().readerOffer;
   assert.deepEqual([failed?.status, failed?.error, failed?.failure], ['failed', NOT_SHOWN, { code: 'not_shown' }]);
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', paperKey: paper.key });
   for (let attempt = 0; attempt < 2; attempt++) {
     h.session.answerReaderOffer(offer.replyId, 'reader');
     const showing = h.session.getState().readerOffer;
@@ -3265,7 +3129,7 @@ test('a version the Reader never reports stops waiting after 20 s', async (t) =>
   const failed = h.session.getState().readerOffer;
   assert.deepEqual([failed?.status, failed?.error, failed?.failure], ['failed', NOT_SHOWN, { code: 'not_shown' }]);
   await new Promise(setImmediate);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', paperKey: paper.key });
 
   // Ended with its session, a wait fires for nothing.
   ending.h.versions.settle[0]({ buildId: 'build-1' });
@@ -3291,7 +3155,7 @@ test('the wait for the Reader ends when the version is shown', async (t) => {
   assert.equal(h.session.getState().readerOffer, null);
   assert.equal(h.session.getState().announcement, said);
   assert.deepEqual(shownAs(h).map(made => [made.changeId, made.replyId]), [['change-1', offer.replyId]]);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
 });
 
 test('an added version the Reader has not shown says so in the same words when its chat asks it again', async () => {
@@ -3308,7 +3172,7 @@ test('an added version the Reader has not shown says so in the same words when i
 });
 
 test('a paper that can only be added as a PDF is offered so, and its change is confirmed as PDF only', async () => {
-  const h = await offered({ available: { canAdd: true, pdfOnly: true } });
+  const h = await offered({ events: offering(SPANISH, { ...TRANSLATION_OFFER, readerText: 'unavailable' }) });
   const offer = h.session.getState().readerOffer;
   assert.ok(offer);
   assert.deepEqual([offer.status, offer.pdfOnly], ['asking', true]);
@@ -3338,65 +3202,6 @@ test('a paper that can only be added as a PDF is offered so, and its change is c
   assert.equal(h.session.getState().readerChanges[0]?.status, 'undone');
 });
 
-test('a paper that can only be added as a PDF is offered as text when its passages can be placed', async () => {
-  const h = await offered({ available: { canAdd: true, pdfOnly: true }, previewCount: 0 });
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  assert.deepEqual([offer.status, offer.pdfOnly], ['asking', undefined]);
-  assert.deepEqual(h.versions.warming, [], 'composing it fetched the text already');
-  // Asked as the addition will be: the same request, so the same change.
-  assert.deepEqual(h.versions.composing.map(({ scope, by }) => ({ scope, by })), [{ scope: { uid: 'ada', paperKey: paper.key }, by: { author: 'Claude Code', requestId: `${offer.chatId}:${offer.replyId}` } }]);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  assert.deepEqual(h.versions.added.map(({ by }) => by), [{ author: 'Claude Code', requestId: `${offer.chatId}:${offer.replyId}` }]);
-});
-
-test('an offer for a paper that converts fetches the published text once, ahead of Add to Reader', async () => {
-  const h = await offered();
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  assert.equal(offer.pdfOnly, undefined);
-  assert.deepEqual(h.versions.warming, [{ scope: { uid: 'ada', paperKey: paper.key } }]);
-  assert.deepEqual(h.versions.composing, []);
-  // Tried again after a failure, it is not fetched again.
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  h.versions.settle[0](new ReaderPublicationError({ code: 'other', message: 'The PDF build could not run.' }));
-  await settle();
-  assert.equal(h.session.getState().readerOffer?.status, 'failed');
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  await settle();
-  assert.equal(h.versions.added.length, 2);
-  assert.equal(h.versions.composing.length, 0);
-  assert.equal(h.versions.warming.length, 1);
-});
-
-test('a paper whose passages cannot be checked is offered as a PDF', async () => {
-  const h = await offered({
-    available: { canAdd: true, pdfOnly: true },
-    previewCount: new Error('The editor account changed. Reopen this paper.'),
-  });
-  assert.deepEqual([h.session.getState().readerOffer?.status, h.session.getState().readerOffer?.pdfOnly], ['asking', true]);
-});
-
-test('Add to Reader with passages is confirmed as added, not PDF only', async () => {
-  const h = await offered({ available: { canAdd: true, pdfOnly: true }, previewCount: 0 });
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  readerOn(h);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  // Composed over the published text, the build has Reader text.
-  h.versions.settle[0]({ buildId: 'build-1', pdfOnly: false });
-  await settle();
-  h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Paper updated', canUndo: true });
-  const [change] = h.session.getState().readerChanges;
-  assert.deepEqual([change?.replyId, change?.status, change?.pdfOnly], [offer.replyId, 'ready', undefined]);
-  await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
-  h.session.send('Now section 4', paper);
-  await h.sent();
-  assert.ok(h.turns[1].request.instructions.includes('## Your last offered version\n“Spanish translation of section 3” is in the Reader, in My version.'));
-  assert.equal(h.turns[1].request.instructions.includes('is in My version, shown as a PDF'), false);
-});
-
 test('a version published as a PDF only is known so while it waits, and once its chat is reopened', async () => {
   const { h, reader, offer } = await published();
   assert.equal(offer.pdfOnly, undefined, 'nothing said it would be a PDF before it was published');
@@ -3421,45 +3226,6 @@ test('a version published as a PDF only is known so while it waits, and once its
   assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnly: true, paperKey: paper.key });
 });
 
-test('an offer previews PDF passages and confirms the count from the plan used to publish', async () => {
-  const h = await offered({ before: app => { app.versions.available = { canAdd: true, pdfOnly: true }; app.versions.previewCount = 2; } });
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  assert.deepEqual([offer.status, offer.pdfOnly, offer.pdfOnlyPassages], ['asking', undefined, 2]);
-  readerOn(h);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  assert.equal(h.session.getState().readerOffer?.pdfOnlyPassages, 2);
-  h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 1 });
-  await settle();
-  assert.equal(h.session.getState().readerOffer?.pdfOnlyPassages, 1);
-  h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Paper updated', canUndo: true });
-  assert.equal(h.session.getState().readerChanges[0]?.pdfOnlyPassages, 1);
-  await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 1, paperKey: paper.key });
-  h.session.send('Now section 4', paper);
-  await h.sent();
-  assert.ok(h.turns[1].request.instructions.includes('“Spanish translation of section 3” is in My version as Reader text. 1 passage is only in its PDF.'));
-});
-
-test('a restored publication keeps its PDF passage count even when a new preview would be PDF only', async () => {
-  const { h, reader, offer } = await published();
-  h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 3 });
-  await settle();
-  reader.detach();
-  await settle();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.session.newChat();
-  await h.session.openChat(offer.chatId);
-  await settle();
-  const restored = h.session.getState().readerOffer;
-  assert.deepEqual([restored?.restored, restored?.pdfOnly, restored?.pdfOnlyPassages], [true, undefined, 3]);
-  readerOn(h);
-  h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Paper updated', canUndo: true });
-  assert.equal(h.session.getState().readerChanges[0]?.pdfOnlyPassages, 3);
-  await settle();
-  assert.equal(savedOutcome(h, offer.replyId)?.pdfOnlyPassages, 3);
-});
-
 test('a version added without some highlights keeps how many on its change and in its reply', async () => {
   const { h, offer } = await published();
   h.versions.settle[0]({ buildId: 'build-1', unplacedAnnotations: 2 });
@@ -3469,7 +3235,7 @@ test('a version added without some highlights keeps how many on its change and i
   const [change] = h.session.getState().readerChanges;
   assert.deepEqual([change?.replyId, change?.status, change?.unplacedHighlights], [offer.replyId, 'ready', 2]);
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, unplacedHighlights: 2, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', unplacedHighlights: 2, paperKey: paper.key });
 });
 
 test('a version that left no highlight out records no count', async () => {
@@ -3481,7 +3247,7 @@ test('a version that left no highlight out records no count', async () => {
   assert.equal(change?.replyId, offer.replyId);
   assert.equal(change && 'unplacedHighlights' in change, false);
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
 });
 
 test('the count reaches a change the Reader showed before the publication answered', async () => {
@@ -3491,7 +3257,7 @@ test('the count reaches a change the Reader showed before the publication answer
   await settle();
   const [change] = h.session.getState().readerChanges;
   assert.deepEqual([change?.replyId, change?.unplacedHighlights], [offer.replyId, 1]);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, unplacedHighlights: 1, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', unplacedHighlights: 1, paperKey: paper.key });
 });
 
 test('a version the Reader has not shown keeps its count once its chat is reopened, and its change gets it when shown', async () => {
@@ -3500,7 +3266,7 @@ test('a version the Reader has not shown keeps its count once its chat is reopen
   await settle();
   reader.detach();
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', pdfOnlyPassages: 0, unplacedHighlights: 1, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'not_shown', buildId: 'build-1', unplacedHighlights: 1, paperKey: paper.key });
   h.session.newChat();
   await h.session.openChat(offer.chatId);
   await settle();
@@ -3511,7 +3277,7 @@ test('a version the Reader has not shown keeps its count once its chat is reopen
   const [change] = h.session.getState().readerChanges;
   assert.deepEqual([change?.replyId, change?.unplacedHighlights], [offer.replyId, 1]);
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, unplacedHighlights: 1, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', unplacedHighlights: 1, paperKey: paper.key });
 });
 
 test('a new prompt records a version the Reader has not shown as added, with its count', async () => {
@@ -3524,49 +3290,7 @@ test('a new prompt records a version the Reader has not shown as added, with its
   await h.sent();
   h.turns[1].emit({ type: 'completed' });
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, unplacedHighlights: 3, paperKey: paper.key });
-});
-
-test('an offer once refused for its template is asked again', async () => {
-  const h = await offered();
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  // As a Mac app that could not add such a paper answered.
-  h.versions.settle[0](new ReaderPublicationError({ code: 'template_unsupported', message: 'This paper’s LaTeX template cannot be shown as Reader text yet.' }));
-  await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'failed', code: 'template_unsupported', paperKey: paper.key });
-  assert.equal(offerActions('template_unsupported').primary, null);
-
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.session.newChat();
-  await h.session.openChat(offer.chatId);
-  await settle();
-  const again = h.session.getState().readerOffer;
-  assert.deepEqual([again?.status, again?.failure, again?.error, again?.restored, again?.pdfOnly], ['asking', undefined, undefined, true, true]);
-  assert.deepEqual(h.versions.checks.at(-1), { scope: { uid: 'ada', paperKey: paper.key }, cachedOnly: true });
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  assert.equal(h.session.getState().readerOffer?.status, 'adding');
-  assert.equal(h.versions.added.length, 2);
-});
-
-test('a prompt sent while a version once refused for its template waits again tells the agent nothing of it', async () => {
-  const h = await offered();
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  h.versions.settle[0](new ReaderPublicationError({ code: 'template_unsupported', message: 'Refused.' }));
-  await settle();
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.session.newChat();
-  await h.session.openChat(offer.chatId);
-  await settle();
-  assert.equal(h.session.getState().readerOffer?.status, 'asking');
-  // The reader goes on without answering: the version could have been added, so it was not refused.
-  h.session.send('And section 4?', paper);
-  await h.sent();
-  assert.equal(h.turns.at(-1)?.request.instructions.includes('## Your last offered version'), false);
-  assert.equal(h.session.getState().readerOffer, null, 'the prompt withdraws the question');
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', unplacedHighlights: 3, paperKey: paper.key });
 });
 
 test('the next prompt tells the agent about a past publication when the Reader cannot confirm the version', async () => {
@@ -3584,7 +3308,7 @@ test('the next prompt tells the agent about a past publication when the Reader c
   // Its answer records what the agent was told, so the Reader showing the build later confirms it there.
   unshown.h.turns[1].emit({ type: 'completed' });
   await settle();
-  assert.deepEqual(savedOutcome(unshown.h, unshown.offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(unshown.h, unshown.offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
   readerOn(unshown.h);
   unshown.h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Paper updated', canUndo: true });
   assert.deepEqual(shownAs(unshown.h).map(made => [made.changeId, made.replyId]), [['change-1', unshown.offer.replyId]]);
@@ -3595,7 +3319,7 @@ test('the next prompt tells the agent about a past publication when the Reader c
   await kept.publish();
   kept.h.session.answerReaderOffer(kept.offer.replyId, 'chat');
   await settle();
-  assert.deepEqual(savedOutcome(kept.h, kept.offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(kept.h, kept.offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
   kept.h.session.send('Now section 4', paper);
   await kept.h.sent();
   assert.ok(kept.h.turns[1].request.instructions.includes(added));
@@ -3627,7 +3351,7 @@ test('an added version the Reader had not shown is confirmed under its answer on
   assert.deepEqual(shownAs(h).map(made => [made.changeId, made.replyId, made.kind]), [['change-0', null, 'edit'], ['change-1', offer.replyId, 'translation']]);
   assert.equal(h.session.getState().announcement.text, 'Claude Code’s translation is in the Reader, in My version.');
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
 
   // Its paper was left, so no offer is held: the Reader opened on it shows the build before the
   // question is asked again, and the question is not asked.
@@ -3643,7 +3367,7 @@ test('an added version the Reader had not shown is confirmed under its answer on
   await settle();
   assert.equal(left.h.session.getState().readerOffer, null);
   assert.deepEqual(shownAs(left.h).map(made => [made.changeId, made.replyId]), [['change-1', left.offer.replyId]]);
-  assert.deepEqual(savedOutcome(left.h, left.offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(left.h, left.offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
 });
 
 test('a version added after the reader left is confirmed under its answer on return', async () => {
@@ -3655,7 +3379,7 @@ test('a version added after the reader left is confirmed under its answer on ret
   assert.equal(h.session.getState().readerOffer, null, 'with neither the panel nor a Reader on its paper, the offer goes');
   h.versions.settle[0]({ buildId: 'build-1' });
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
   // Back on the paper, its Reader shows the build: the change is the answer's.
   h.session.showBeside(paper.key);
   readerOn(h);
@@ -3671,7 +3395,7 @@ test('a version added after the reader left is confirmed under its answer on ret
   assert.notEqual(away.h.session.getState().chat.id, away.offer.chatId);
   away.h.versions.settle[0]({ buildId: 'build-1' });
   await settle();
-  assert.deepEqual(savedOutcome(away.h, away.offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(away.h, away.offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
   away.h.session.showBeside(paper.key);
   await away.h.session.openChat(away.offer.chatId);
   assert.equal(away.h.session.getState().readerOffer, null, 'an added version is not asked again');
@@ -3853,7 +3577,7 @@ test('manual recovery preserves persisted source progress and checks current sou
   h.session.send('', paper, { retry: true });
   await h.sent();
   assert.equal(h.turns.length, 2);
-  assert.match(h.turns[1].request.prompt, /First open and read the current source/);
+  assert.match(h.turns[1].request.prompt, /First open that copy with editor_open/);
   assert.match(h.turns[1].request.prompt, /Do not repeat completed edits/);
   assert.ok(h.turns[1].request.prompt.endsWith('Translate the full paper into French.'));
   const messages = h.session.getState().chat.messages;
@@ -3863,7 +3587,7 @@ test('manual recovery preserves persisted source progress and checks current sou
   h.turns[1].emit({ type: 'failed', code: 'agent_error' });
   h.session.send('', paper, { retry: true });
   await h.sent();
-  assert.match(h.turns[2].request.prompt, /First open and read the current source/, 'earlier saved progress still matters when a continuation fails before a new tool');
+  assert.match(h.turns[2].request.prompt, /First open that copy with editor_open/, 'earlier saved progress still matters when a continuation fails before a new tool');
 });
 
 for (const sourceId of [undefined, 'b'.repeat(64)]) {
@@ -3894,7 +3618,7 @@ for (const sourceId of [undefined, 'b'.repeat(64)]) {
     h.session.send('', target, { retry: true });
     await h.sent();
     assert.equal(h.turns[1].request.paper?.sourceId, sourceId);
-    assert.match(h.turns[1].request.prompt, /First open and read the current source/);
+    assert.match(h.turns[1].request.prompt, /First open that copy with editor_open/);
     h.turns[1].emit({ type: 'failed', code: 'timed_out' });
     h.session.send('', { ...target, sourceId: 'c'.repeat(64) }, { retry: true });
     await h.sent();
@@ -3952,7 +3676,7 @@ test('retry remembers the source even when a long answer pushes the write out of
   assert.equal(h.turns.length, 1);
   h.session.send('', target, { retry: true });
   await h.sent();
-  assert.match(h.turns[1].request.prompt, /First open and read the current source/);
+  assert.match(h.turns[1].request.prompt, /First open that copy with editor_open/);
 });
 
 test('source recovery refuses a different or closed paper without starting another turn', async () => {
@@ -3994,7 +3718,7 @@ test('source edits saved beside another paper of the chat are continued beside t
   assert.equal(h.notices.at(-1), 'Open the paper these edits belong to before continuing.');
   h.session.send('', otherPaper, { retry: true });
   await h.sent();
-  assert.match(h.turns[2].request.prompt, /First open and read the current source/);
+  assert.match(h.turns[2].request.prompt, /First open that copy with editor_open/);
   assert.ok(h.turns[2].request.prompt.endsWith('Translate this other paper’s source.'));
 });
 
@@ -4022,169 +3746,29 @@ test('manual source continuation preserves the editing permission and existing p
 
 // ── A version prepared over several answers ──
 
-/** The reader's tools prepared a passage as the `index`th of a version (annotations.rs, PREPARE_TOOL). */
-const preparing = (index: number): AgentTurnEvent[] => [
-  { type: 'tool_started', id: `prepare-${index}`, server: 'papertok_reader', tool: 'prepare_reader_edit', input: { ...PREPARED_EDIT, oldText: `Paragraph ${index} of the paper.`, newText: `Párrafo ${index} del artículo.` } },
-  { type: 'tool_completed', id: `prepare-${index}`, ok: true, result: { status: 'prepared', index } },
-];
-
-/** A session beside `paper` whose first answer prepared `passages` and ended as `end` says. */
-async function preparedFirst(passages: number, end: AgentTurnEvent, current = settings()) {
-  const h = harness({ current });
-  h.session.start();
-  await settle();
-  h.session.showBeside(paper.key);
-  h.session.send('Translate the whole paper into Spanish', paper);
-  await h.sent();
-  assert.equal(h.turns[0].request.continuePlan, undefined);
-  for (let index = 1; index <= passages; index += 1) for (const event of preparing(index)) h.turns[0].emit(event);
-  h.turns[0].emit(end);
-  await settle();
-  return h;
-}
-
-test('a version too long for one answer goes on in the next and is offered whole, to add or discard', async () => {
-  const h = await preparedFirst(2, { type: 'completed', sessionId: 's1' });
-  assert.equal(h.session.getState().readerOffer, null, 'nothing is offered before the version is whole');
-
-  h.session.send('continue', paper);
-  await h.sent();
-  const { request } = h.turns[1];
-  assert.equal(request.continuePlan, 2);
-  assert.ok(request.instructions.includes('Earlier answers in this chat prepared passages 1 to 2 of a version for the Reader'));
-  assert.ok(request.instructions.includes('The last one replaces text in results.tex that ends “Paragraph 2 of the paper.”.'));
-  for (const event of [
-    ...preparing(3),
-    { type: 'tool_started', id: 'offer-1', server: 'papertok_reader', tool: 'offer_reader_version', input: { kind: 'translation', title: 'Spanish translation', expectedRootFile: 'main.tex' } },
-    { type: 'tool_completed', id: 'offer-1', ok: true, result: { status: 'offered', kind: 'translation', title: 'Spanish translation', expectedRootFile: 'main.tex', preparedEdits: 3 } },
-    { type: 'completed', sessionId: 's2' },
-  ] satisfies AgentTurnEvent[]) h.turns[1].emit(event);
-  await settle();
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer && offer.kind === 'translation');
-  assert.deepEqual(offer.edits.map(edit => edit.newText), ['Párrafo 1 del artículo.', 'Párrafo 2 del artículo.', 'Párrafo 3 del artículo.']);
-  // Its text is only its passages: the chat does not show it, so the reader discards it rather than keeping it there.
-  assert.equal(offer.markdown, undefined);
-  assert.deepEqual(h.reply().parts.filter(part => part.type === 'text'), []);
-  h.session.readerOfferShown(offer.replyId, 'card');
-  assert.equal(h.session.getState().announcement.text, 'Claude Code finished a translation for the Reader. Add to Reader or Discard, under its answer.');
-  h.session.answerReaderOffer(offer.replyId, 'chat');
-
-  h.session.send('Thanks', paper);
-  await h.sent();
-  assert.equal(h.turns[2].request.continuePlan, undefined, 'an offered version is done');
-  assert.ok(h.turns[2].request.instructions.includes('The reader discarded “Spanish translation”. It is not in the Reader.'));
-});
-
-test('Try again after an answer that stopped mid-version continues that version beside its paper', async () => {
-  const h = await preparedFirst(1, { type: 'failed', code: 'usage_limit' });
-  h.session.send('', otherPaper, { retry: true });
-  await settle();
-  assert.equal(h.turns.length, 1);
-  assert.equal(h.notices.at(-1), 'Open the paper this version belongs to before continuing.');
-
-  h.session.send('', paper, { retry: true });
-  await h.sent();
-  const { request } = h.turns[1];
-  assert.equal(request.continuePlan, 1);
-  assert.equal(request.prompt, 'Continue the unfinished request below. An earlier answer stopped after preparing part of its version for the Reader; prepare only what remains.\n\nOriginal request:\nTranslate the whole paper into Spanish');
-  // The answer that prepared its first passage stays in the chat, so the version can be offered whole.
-  assert.deepEqual(h.session.getState().chat.messages.map(message => message.role), ['user', 'agent', 'agent']);
-});
-
-test('an unfinished version is continued only beside its paper and while source editing is allowed', async () => {
-  const preferences = settings();
-  const h = await preparedFirst(1, { type: 'completed', sessionId: 's1' }, preferences);
-  h.session.send('What does figure 2 of this other paper show?', otherPaper);
-  await h.sent();
-  assert.equal(h.turns[1].request.continuePlan, undefined);
-  assert.equal(h.turns[1].request.instructions.includes('## The version being prepared'), false);
-  h.turns[1].emit({ type: 'completed', sessionId: 's2' });
-  await settle();
-
-  preferences.permissions.editPaperSource = false;
-  h.session.send('continue', paper);
-  await h.sent();
-  assert.equal(h.turns[2].request.continuePlan, undefined);
-  assert.equal(h.turns[2].request.instructions.includes('## The version being prepared'), false);
-  h.turns[2].emit({ type: 'completed', sessionId: 's3' });
-  await settle();
-
-  // The answers in between prepared nothing, so the version is still there to continue.
-  preferences.permissions.editPaperSource = true;
-  h.session.send('continue', paper);
-  await h.sent();
-  assert.equal(h.turns[3].request.continuePlan, 1);
-});
-
-test('a version prepared beside another paper of the chat continues beside that paper', async () => {
-  const h = await preparedFirst(2, { type: 'completed', sessionId: 's1' });
-  h.session.send('Translate this other paper into Spanish', otherPaper);
-  await h.sent();
-  assert.equal(h.turns[1].request.continuePlan, undefined, 'the first paper’s version is not this one');
-  for (const event of preparing(1)) h.turns[1].emit(event);
-  h.turns[1].emit({ type: 'failed', code: 'usage_limit' });
-  await settle();
-
-  h.session.send('', paper, { retry: true });
-  await settle();
-  assert.equal(h.turns.length, 2);
-  assert.equal(h.notices.at(-1), 'Open the paper this version belongs to before continuing.');
-
-  h.session.send('', otherPaper, { retry: true });
-  await h.sent();
-  assert.equal(h.turns[2].request.continuePlan, 1);
-  assert.equal(h.turns[2].request.prompt, 'Continue the unfinished request below. An earlier answer stopped after preparing part of its version for the Reader; prepare only what remains.\n\nOriginal request:\nTranslate this other paper into Spanish');
-  h.turns[2].emit({ type: 'completed', sessionId: 's3' });
-  await settle();
-
-  h.session.send('continue', paper);
-  await h.sent();
-  assert.equal(h.turns[3].request.continuePlan, 2, 'the first paper’s version is still there');
-});
-
-test('a possible conversion defers the marker count until publication and uses only the offer’s arXiv id', async () => {
-  for (const count of [0, 2]) {
-    const h = await offered({ turnPaper: { ...paper, arxivId: '1706.03762' }, before: app => {
-      app.versions.previewCount = count;
-      app.session.attachReaderChanges({
-        paperKey: paper.key,
-        displays: () => false, report() {}, reveal: () => Promise.resolve(null), undo: () => Promise.resolve({ undone: true }),
-      });
-    } });
-    const offer = h.session.getState().readerOffer;
-    assert.ok(offer);
-    assert.deepEqual([offer.pdfOnly, offer.pdfOnlyPassages], [undefined, undefined]);
-    h.session.answerReaderOffer(offer.replyId, 'reader');
-    const by = { author: 'Claude Code', requestId: `${offer.chatId}:${offer.replyId}`, arxivId: '1706.03762' };
-    assert.deepEqual(h.versions.composing, []);
-    assert.deepEqual(h.versions.warming, [{ scope: { uid: 'ada', paperKey: paper.key }, arxivId: '1706.03762' }]);
-    assert.deepEqual(h.versions.added[0].by, by);
-    h.versions.settle[0]({ buildId: 'converted', pdfOnlyPassages: count });
-    await settle();
-    assert.equal(h.session.getState().readerOffer?.pdfOnlyPassages, count);
-    h.session.dispose();
-  }
-});
-
-test('even a known unsupported template asks within five seconds when its preview stalls', async t => {
+test('a transformation that finished before the turn failed is continued, not started again', async () => {
   const h = harness();
   h.session.start();
   await settle();
   h.session.showBeside(paper.key);
-  h.session.send('Translate section 3 into Spanish', paper);
+  h.session.send('Simplify the whole paper.', paper);
   await h.sent();
-  for (const event of offering(SPANISH)) h.turns[0].emit(event);
-  h.versions.available = { canAdd: true, pdfOnly: true };
-  h.versions.previewCount = new Promise(() => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  h.turns[0].emit({ type: 'completed', sessionId: 's1' });
-  await new Promise(setImmediate);
-  assert.equal(h.session.getState().readerOffer, null);
-  t.mock.timers.tick(5000);
-  await new Promise(setImmediate);
-  assert.equal(h.session.getState().readerOffer?.status, 'asking');
-  assert.equal(h.session.getState().readerOffer?.pdfOnly, true);
+  const { emit } = h.turns[0];
+  emit({ type: 'tool_started', id: 'start', server: 'papertok_reader', tool: 'transform_paper', input: { instruction: 'Simplify it.' } });
+  emit({ type: 'tool_completed', id: 'start', ok: true, result: { status: 'started', units: 2 } });
+  emit({ type: 'tool_started', id: 'poll', server: 'papertok_reader', tool: 'transform_status', input: {} });
+  emit({ type: 'tool_completed', id: 'poll', ok: true, result: { status: 'done', units: 2, transformed: 2, kept: 0 } });
+  emit({ type: 'failed', code: 'usage_limit' });
+  await settle();
+  // Read back from its file, the reply still says that the source was rewritten.
+  const chatId = h.session.getState().chat.id;
+  h.session.newChat();
+  await h.session.openChat(chatId);
+  h.session.send('', paper, { retry: true });
+  await h.sent();
+  const { prompt } = h.turns[1].request;
+  assert.ok(prompt.includes('editor_open') && prompt.endsWith('Simplify the whole paper.'), prompt);
+  assert.deepEqual(h.session.getState().chat.messages.map(message => message.role), ['user', 'agent', 'agent']);
 });
 
 test('recovered text replaces the PDF claim in the card, saved outcome and next turn', async () => {
@@ -4234,7 +3818,7 @@ test('opening the offering chat after recovery updates its saved PDF outcome', a
 for (const path of ['card', 'notification'] as const) {
   test(`Undo by ${path} reverses the saved offer before the next prompt`, async () => {
     const { h, offer, reader } = await published();
-    h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 3 });
+    h.versions.settle[0]({ buildId: 'build-1' });
     await settle();
     h.session.reportReaderChange({ paperKey: paper.key, changeId: 'change-1', buildId: 'build-1', kind: 'edit', author: 'reader', title: 'Updated', canUndo: true, pdfOnlyPassages: 3 });
     if (path === 'card') {
@@ -4266,7 +3850,7 @@ for (const shown of [false, true]) {
   test(`Undo in a new chat reaches the ${shown ? 'confirmed' : 'unshown'} offer after leaving its paper`, async () => {
     const { h, reader, offer } = await published();
     if (!shown) reader.detach();
-    h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 3 });
+    h.versions.settle[0]({ buildId: 'build-1' });
     await settle();
     if (shown) {
       h.session.reportReaderChange(reportedVersion);
@@ -4366,7 +3950,7 @@ async function unshownVersion() {
 
 async function retryDisplay() {
   const { h, offer } = await published();
-  h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 2, unplacedAnnotations: 1 });
+  h.versions.settle[0]({ buildId: 'build-1', unplacedAnnotations: 1 });
   await settle();
   h.session.reportReaderShowFailure({ paperKey: paper.key, buildId: 'build-1', error: 'Could not show' });
   await settle();
@@ -4377,7 +3961,7 @@ async function retryDisplay() {
 
 test('a display retry keeps the receipt through rejection, dismissal and Undo', async () => {
   const { h, offer } = await retryDisplay();
-  const receipt = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 };
+  const receipt = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 };
   assert.equal(h.session.getState().readerOffer?.status, 'adding');
   assert.deepEqual(savedOutcome(h, offer.replyId), receipt);
   h.versions.finishShow[0](new Error('lost connection'));
@@ -4387,7 +3971,7 @@ test('a display retry keeps the receipt through rejection, dismissal and Undo', 
   assert.deepEqual(savedOutcome(h, offer.replyId), receipt);
   h.session.answerReaderOffer(offer.replyId, 'chat');
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 });
   h.session.reportReaderChange(reportedVersion);
   h.session.updateReaderChange('change-1', { canUndo: false, undone: true });
   await settle();
@@ -4408,7 +3992,7 @@ test('a display retry failure stays out of the follow-up about a published versi
     '“Spanish translation of section 3” was added to My version.');
   h.turns[1].emit({ type: 'completed', sessionId: 's2' });
   await settle();
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 });
   h.session.dispose();
 });
 
@@ -4418,7 +4002,7 @@ test('a display retry cannot return after another build is selected', async () =
   h.versions.finishShow[0](new Error('lost connection'));
   await settle();
   assert.equal(h.session.getState().readerOffer, null);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 });
   h.session.dispose();
 });
 
@@ -4435,7 +4019,7 @@ test('a display retry interrupted by restart still offers only the selected buil
   await h.session.openChat(offer.chatId);
   await settle();
   assert.equal(h.session.getState().readerOffer?.failure?.code, 'not_shown');
-  assert.deepEqual(h.reply().readerOutcome, { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 });
+  assert.deepEqual(h.reply().readerOutcome, { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 });
   readerOn(h, paper.key, 'original');
   h.session.answerReaderOffer(offer.replyId, 'reader');
   assert.deepEqual(h.versions.shown, [{ scope: { uid: 'ada', paperKey: paper.key }, buildId: 'build-1' }]);
@@ -4469,7 +4053,7 @@ test('a display retry that succeeds waits for the Reader and confirms the reply 
   h.versions.finishShow[0]();
   await settle();
   assert.equal(h.session.getState().readerOffer?.stage, 'showing');
-  assert.equal(savedOutcome(h, offer.replyId)?.pdfOnlyPassages, 2);
+  assert.equal(savedOutcome(h, offer.replyId)?.unplacedHighlights, 1);
   h.session.reportReaderChange(reportedVersion);
   h.session.reportReaderChange(reportedVersion);
   await settle();
@@ -4482,11 +4066,11 @@ test('a display retry that succeeds waits for the Reader and confirms the reply 
 async function returnToPublication(turns = 1, events = offering(SPANISH)) {
   const { h, offer, reader } = await published('build-1', events);
   const s = h.session;
-  h.versions.settle[0]({ buildId: 'build-1', pdfOnlyPassages: 2, unplacedAnnotations: 1 });
+  h.versions.settle[0]({ buildId: 'build-1', unplacedAnnotations: 1 });
   await settle();
   reader.detach();
   await settle();
-  const receipt = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 };
+  const receipt = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 };
   s.showBeside(otherPaper.key);
   await s.openChat(offer.chatId);
   for (let index = 1; index <= turns; index++) {
@@ -4567,7 +4151,7 @@ for (const action of ['Keep in chat', 'Dismiss', 'display and Undo']) {
   });
 }
 
-async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', beside: AgentTurnPaper, turns: number, damaged?: ReaderOutcome) {
+async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', beside: AgentTurnPaper, turns: number) {
   const { h: first, offer } = await returnToPublication(turns);
   const thread = first.written.findLast(item => item.id === offer.chatId);
   assert.ok(thread);
@@ -4579,13 +4163,6 @@ async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', be
   reply.readerOutcome.buildId = buildId;
   if (identity === 'conflicting') reply.readerOutcome.paperKey = otherPaper.key;
   if (identity === 'legacy') delete reply.paperKey;
-  if (damaged) {
-    const last = messages.at(-1);
-    assert.ok(last?.role === 'agent' && last !== reply);
-    last.paperKey = damaged.paperKey;
-    last.readerBase = null;
-    last.readerOutcome = damaged;
-  }
   for (const message of messages) message.id = 'saved-' + message.id;
   const h = harness();
   const s = h.session;
@@ -4598,20 +4175,6 @@ async function reopenReceipt(identity: 'conflicting' | 'matching' | 'legacy', be
   await settle();
   return { h, s, reply, buildId };
 }
-
-test('a damaged last reply keeps its receipt without hiding an older display retry', async () => {
-  const receipt: ReaderOutcome = { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'c'.repeat(64) };
-  const { h, s, reply, buildId } = await reopenReceipt('legacy', paper, 1, receipt);
-  assert.equal(s.getState().readerOffer?.replyId, reply.id);
-  s.answerReaderOffer(reply.id, 'chat');
-  await settle();
-  assert.equal(savedOutcome(h, reply.id)?.buildId, buildId);
-  assert.equal(savedOutcome(h, reply.id)?.state, 'added');
-  const last = readStoredMessages(h.written.at(-1)?.messages ?? []).at(-1);
-  assert.ok(last?.role === 'agent');
-  assert.deepEqual(last.readerOutcome, receipt);
-  s.dispose();
-});
 
 for (const beside of [paper, otherPaper]) {
   for (const turns of [0, 1]) {
@@ -4645,7 +4208,6 @@ for (const beside of [paper, otherPaper]) {
       assert.ok(saved && h.written.length > 1);
       assert.deepEqual(readStoredMessages(saved.messages).find(message => message.id === reply.id), reply);
       assert.deepEqual(h.versions.selections, []);
-      assert.deepEqual(h.versions.checks, []);
       s.dispose();
     });
   }
@@ -4664,7 +4226,7 @@ for (const identity of ['matching', 'legacy'] as const) {
     await settle();
     s.answerReaderOffer(reply.id, 'chat');
     await settle();
-    assert.deepEqual(savedOutcome(h, reply.id), { state: 'added', paperKey: paper.key, buildId, pdfOnlyPassages: 2, unplacedHighlights: 1 });
+    assert.deepEqual(savedOutcome(h, reply.id), { state: 'added', paperKey: paper.key, buildId, unplacedHighlights: 1 });
     s.send('What did you change?', paper);
     await h.sent();
     const { request } = h.turns[0];
@@ -4734,7 +4296,7 @@ for (const action of ['Dismiss', 'Keep in chat']) {
     s.answerReaderOffer(offer.replyId, 'chat');
     await settle();
     assert.equal(s.getState().readerOffer, null);
-    assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 2, unplacedHighlights: 1 });
+    assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', unplacedHighlights: 1 });
     s.newChat();
     await s.openChat(offer.chatId);
     await settle();
@@ -4936,7 +4498,7 @@ for (const selection of ['same', 'other', 'shown']) {
     else assert.equal(retry, null);
     assert.deepEqual(h.reply().readerOutcome, selection === 'shown'
       ? { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 3 }
-      : { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1', pdfOnlyPassages: 0 });
+      : { state: 'failed', code: 'not_shown', paperKey: paper.key, buildId: 'build-1' });
     h.session.dispose();
   });
 }
@@ -5049,7 +4611,7 @@ test('a native selection supersedes a pending display before it can offer a retr
   h.session.reportReaderShowFailure({ paperKey: paper.key, buildId: 'build-1', error: 'Superseded' });
   await settle();
   assert.equal(h.session.getState().readerOffer, null);
-  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', pdfOnlyPassages: 0, paperKey: paper.key });
+  assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', buildId: 'build-1', paperKey: paper.key });
   h.session.dispose();
 });
 
@@ -5352,219 +4914,215 @@ test('a chat reopened on Original uses the last report for its build in either d
   assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1', pdfOnly: true });
 });
 
-test('a source edit in My version targets that copy even if the paper also has original LaTeX', async t => {
-  const h = harness();
-  t.after(() => { h.session.dispose(); clearReaderNativeBases(); });
-  h.session.start();
-  await settle();
-  const sourceId = 'c'.repeat(64);
-  const doc: FullText = {
-    source: 'editor', sourceUrl: `papertok-editor://${sourceId}`,
-    abstract: [], body: [{ t: 'p', children: [{ t: 'text', text: 'My field measurements.' }] }],
-    references: [], notes: [], conversionErrors: 0,
-  };
-  h.session.showBeside(paper.key);
-  h.session.send('Edit my LaTeX source', { ...paper, sourceId, doc, displayedContent: 'edited-local' });
-  await h.sent();
-  assert.equal(h.turns[0].request.paper?.sourceId, sourceId);
-  assert.ok(h.turns[0].request.paper?.readerText?.includes('My field measurements.'));
+const measured = (patch: Partial<FullText> = {}): FullText => ({
+  source: 'arxiv', sourceUrl: 'https://arxiv.org/html/1706.03762',
+  abstract: [], body: [
+    { t: 'p', children: [{ t: 'text', text: 'Field measurements.' }] },
+    { t: 'figure', images: [{ src: 'https://arxiv.org/html/1706.03762/x1.png' }], caption: [{ t: 'text', text: 'The field.' }] },
+  ],
+  references: [], notes: [], conversionErrors: 0, ...patch,
 });
 
-test('a turn with structured Reader FullText sends readerText, uses Reader-native instructions, and skips LaTeX warm on offer', async () => {
-  const h = harness();
+/** The request of one prompt sent beside `beside`. */
+async function requestBeside(beside: AgentTurnPaper, current = settings()) {
+  const h = harness({ current });
   h.session.start();
   await settle();
-  const doc: FullText = {
-    source: 'europepmc',
-    sourceUrl: 'https://europepmc.org/article/PMC/PMC42',
-    abstract: [{ t: 'p', children: [{ t: 'text', text: 'Abstract text.' }] }],
-    body: [{ t: 'p', children: [{ t: 'text', text: 'Body sentence.' }] }],
-    references: [],
-    notes: [],
-    conversionErrors: 0,
-  };
-  const nativePaper: AgentTurnPaper = {
-    ...paper,
-    latestBuildId: '4'.repeat(64),
-    doc,
-  };
-  h.session.showBeside(nativePaper.key);
-  h.session.send('Translate this paper to Spanish', nativePaper);
+  h.session.showBeside(beside.key);
+  h.session.send('Translate this paper', beside);
   await h.sent();
-  const sent = h.turns[0];
-  const expectedText = serializeReaderNativeSnapshot(doc, nativePaper.title).content;
-  const expectedRev = await sha256Hex(expectedText);
-  assert.equal(sent.request.paper?.readerText, expectedText);
-  assert.ok(sent.request.instructions.includes('Do not call editor_open for Reader-native versions'));
-
-  // Offer a Reader-native version on papertok-reader-text.
-  sent.emit({
-    type: 'tool_started',
-    id: 'prep-1',
-    server: 'papertok_reader',
-    tool: 'prepare_reader_edit',
-    input: { path: READER_NATIVE_PATH, expectedRevision: expectedRev, oldText: '<<<b:0>>>\nBody sentence.', newText: '<<<b:0>>>\nOración del cuerpo.' },
-  });
-  sent.emit({ type: 'tool_completed', id: 'prep-1', ok: true, result: { status: 'prepared', index: 1, start: 0, end: 10 } });
-  sent.emit({
-    type: 'tool_started',
-    id: 'offer-1',
-    server: 'papertok_reader',
-    tool: 'offer_reader_version',
-    input: { kind: 'translation', title: 'Traducción al español', expectedRootFile: READER_NATIVE_PATH },
-  });
-  sent.emit({
-    type: 'tool_completed',
-    id: 'offer-1',
-    ok: true,
-    result: { status: 'offered', kind: 'translation', title: 'Traducción al español', expectedRootFile: READER_NATIVE_PATH, preparedEdits: 1 },
-  });
-  sent.emit({ type: 'completed' });
-  await settle();
-
-  assert.equal(h.versions.checks.length, 1);
-  assert.equal((h.versions.checkedVersions[0] as { expectedRootFile?: string } | undefined)?.expectedRootFile, READER_NATIVE_PATH);
-  assert.equal(h.versions.warming.length, 0, 'Reader-native offers do not warm LaTeX passages');
-  assert.equal(h.session.getState().readerOffer?.expectedRootFile, READER_NATIVE_PATH);
-  assert.equal(h.session.getState().readerOffer?.status, 'asking');
-  const offer = h.session.getState().readerOffer;
-  assert.ok(offer);
-  readerOn(h);
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  const persisted = readStoredMessages(storableMessages(h.session.getState().chat.messages)).at(-1);
-  assert.ok(persisted?.role === 'agent');
-  const base = { buildId: null, title: paper.title, latestBuildId: nativePaper.latestBuildId };
-  assert.deepEqual(persisted.readerBase, base);
-  assert.deepEqual(offer.readerBase, base);
-  assert.deepEqual(h.versions.added[0].version, h.versions.checkedVersions[0]);
-  h.versions.settle[0]({ buildId: 'native-build' });
-  await settle();
-  h.session.reportReaderShowFailure({ paperKey: paper.key, buildId: 'native-build', error: 'Could not open' });
-  clearReaderNativeBases();
-  h.session.answerReaderOffer(offer.replyId, 'reader');
-  assert.equal(h.versions.added.length, 1, 'display never runs the patch again');
-  assert.deepEqual(h.versions.shown, [{ scope: { uid: 'ada', paperKey: paper.key }, buildId: 'native-build' }]);
-  h.versions.finishShow[0]();
-  h.session.reportReaderChange({ ...reportedVersion, buildId: 'native-build' });
-  assert.equal(h.session.getState().readerOffer, null);
-  assert.equal(h.reply().readerOutcome?.state, 'added');
+  const { request } = h.turns[0];
   h.session.dispose();
+  return { h, request };
+}
+
+test('a turn beside Original carries its Reader text as LaTeX, with the pictures to fetch and the version it would replace', async () => {
+  const latestBuildId = 'd'.repeat(64);
+  const { h, request } = await requestBeside({ ...paper, doc: measured(), latestBuildId });
+  const source = request.paper?.readerSource;
+  assert.ok(source);
+  assert.ok(source.tex.includes('Field measurements.'));
+  assert.deepEqual(source.figures, [{ path: 'figure-1', url: 'https://arxiv.org/html/1706.03762/x1.png' }]);
+  assert.deepEqual(source.assets, []);
+  assert.deepEqual(source.expectedBase, { original: latestBuildId });
+  assert.equal(request.paper?.sourceId, undefined);
+  assert.deepEqual(h.versions.prepared, [], 'there is no saved version to prepare');
+  // With no version saved yet, any that appears meanwhile is a change.
+  assert.deepEqual((await requestBeside({ ...paper, doc: measured() })).request.paper?.readerSource?.expectedBase, { original: null });
 });
 
-for (const retry of [false, true]) test(`${retry ? 'Try again' : 'A follow-up'} starts over after a save with identical Reader text`, async t => {
-  const h = harness();
-  t.after(() => { h.session.dispose(); clearReaderNativeBases(); });
-  h.session.start();
-  await settle();
-  const doc: FullText = {
-    source: 'editor', sourceUrl: `papertok-editor://${'1'.repeat(64)}`,
-    abstract: [], body: [{ t: 'p', children: [{ t: 'text', text: 'Measurements.' }] }],
-    references: [], notes: [], conversionErrors: 0,
-  };
-  h.session.showBeside(paper.key);
-  h.session.send('Translate this paper', { ...paper, doc });
-  await h.sent();
-  const first = h.turns[0];
-  const expectedRevision = await sha256Hex(serializeReaderNativeSnapshot(doc, paper.title).content);
-  first.emit({
-    type: 'tool_started', id: 'prep', server: 'papertok_reader', tool: 'prepare_reader_edit',
-    input: { path: READER_NATIVE_PATH, expectedRevision, oldText: 'Measurements.', newText: 'Mediciones.' },
-  });
-  first.emit({ type: 'tool_completed', id: 'prep', ok: true, result: { status: 'prepared', index: 1 } });
-  first.emit(retry ? { type: 'failed', code: 'usage_limit' } : { type: 'completed' });
-  await settle();
+test('a turn whose Reader text is not the whole Original carries none', async () => {
+  const doc = measured();
+  const partial = measured({ body: [...doc.body, { t: 'pdf-only', passages: 1 }] });
+  const unwritten = measured({ body: [...doc.body, { t: 'equation', tex: '\\mathscr{L}(x)' }] });
+  const cases: Array<[string, AgentTurnPaper, AgentSettings?]> = [
+    ['no document', paper],
+    ['the abstract alone', { ...paper, doc, file: { ...paper.file, fullText: false, scope: 'abstract' } }],
+    ['passages only in the PDF', { ...paper, doc: partial }],
+    ['a formula that has no LaTeX', { ...paper, doc: unwritten }],
+    ['My version', { ...paper, doc, displayedContent: 'edited-local', sourceId: 'd'.repeat(64) }],
+    ['My version as a PDF', { ...paper, doc, displayedContent: 'edited-pdf' }],
+    ['source editing turned off', { ...paper, doc }, settings({ permissions: { ...settings().permissions, editPaperSource: false } })],
+  ];
+  for (const [why, beside, current] of cases) assert.equal((await requestBeside(beside, current)).request.paper?.readerSource, undefined, why);
+});
 
-  if (!retry) {
-    h.session.send('continue', { ...paper, doc });
-    await h.sent();
-    assert.equal(h.turns[1].request.continuePlan, 1);
-    h.turns[1].emit({ type: 'completed' });
+test('the LaTeX of a document is generated once for all the turns beside it', async () => {
+  const doc = measured();
+  const first = (await requestBeside({ ...paper, doc })).request.paper?.readerSource;
+  const latestBuildId = 'e'.repeat(64);
+  const second = (await requestBeside({ ...paper, doc, latestBuildId })).request.paper?.readerSource;
+  assert.ok(first && second);
+  assert.equal(second.figures, first.figures, 'the same source, not another like it');
+  assert.deepEqual(second.expectedBase, { original: latestBuildId }, 'with the version it would replace now');
+  const renamed = (await requestBeside({ ...paper, title: 'A corrected title', doc })).request.paper?.readerSource;
+  assert.ok(renamed?.tex.includes('A corrected title'));
+  const another = (await requestBeside({ ...paper, doc: measured() })).request.paper?.readerSource;
+  assert.notEqual(another?.figures, first.figures);
+});
+
+test('a turn beside My version has its LaTeX prepared before the agent starts, and runs without it too', async () => {
+  const sourceId = 'd'.repeat(64);
+  const beside: AgentTurnPaper = { ...paper, sourceId, doc: measured({ source: 'editor', sourceUrl: `papertok-editor://${sourceId}` }), displayedContent: 'edited-local' };
+  for (const refused of [false, true]) {
+    const h = harness();
+    let finish = () => {};
+    h.versions.preparing = new Promise((resolve, reject) => { finish = () => { if (refused) reject(new Error('This version has no source.')); else resolve(); }; });
+    h.session.start();
     await settle();
+    h.session.showBeside(paper.key);
+    h.session.send('Edit my version', beside);
+    for (let waited = 0; waited < 400 && h.versions.prepared.length === 0; waited += 1) await settle();
+    assert.deepEqual(h.versions.prepared, [{ scope: { uid: 'ada', paperKey: paper.key }, sourceId, title: paper.title }]);
+    await settle();
+    assert.equal(h.turns.length, 0, 'the agent waits for the source');
+    finish();
+    await h.sent();
+    assert.equal(h.turns[0].request.paper?.sourceId, sourceId);
+    h.session.dispose();
   }
-
-  h.session.send(retry ? '' : 'continue', { ...paper, doc: { ...doc, sourceUrl: `papertok-editor://${'2'.repeat(64)}` } }, { retry });
-  await h.sent();
-  const next = h.turns.at(-1)?.request;
-  assert.ok(next);
-  assert.equal(next.continuePlan, undefined);
-  assert.equal(next.instructions.includes('## The version being prepared'), false);
-  assert.equal(next.prompt, retry ? 'Translate this paper' : 'continue');
 });
 
-test('a turn falls back to complete originalDoc when displayed My version has pdf-only holes or is edited-pdf', async () => {
+test('Stop pressed while the source of My version is prepared starts no agent', async () => {
   const h = harness();
+  let finish = () => {};
+  h.versions.preparing = new Promise((resolve) => { finish = resolve; });
   h.session.start();
   await settle();
-  const originalDoc: FullText = {
-    source: 'arxiv',
-    sourceUrl: 'https://arxiv.org/html/1706.03762v7',
-    abstract: [{ t: 'p', children: [{ t: 'text', text: 'Complete original abstract.' }] }],
-    body: [{ t: 'p', children: [{ t: 'text', text: 'Complete original body paragraph.' }] }],
-    references: [],
-    notes: [],
-    conversionErrors: 0,
-  };
-  const partialEditedDoc: FullText = {
-    ...originalDoc,
-    source: 'editor',
-    sourceUrl: `papertok-editor://${'3'.repeat(64)}`,
-    body: [{ t: 'pdf-only', passages: 1 }],
-  };
-  const expectedOriginalText = serializeReaderNativeSnapshot(originalDoc, paper.title).content;
-
-  // Case 1: legacy My version with pdf-only placeholder falls back to originalDoc for papertok-reader-text.
-  h.session.send('Translate the whole paper cleanly', {
-    ...paper,
-    displayedContent: 'edited-local',
-    doc: partialEditedDoc,
-    originalDoc,
-  });
-  await h.sent();
-  assert.equal(h.turns[0].request.paper?.readerText, expectedOriginalText);
-  assert.ok(h.turns[0].request.instructions.includes('Do not call editor_open for Reader-native versions'));
-  h.turns[0].emit({
-    type: 'tool_started', id: 'prep', server: 'papertok_reader', tool: 'prepare_reader_edit',
-    input: { path: READER_NATIVE_PATH, expectedRevision: await sha256Hex(expectedOriginalText), oldText: 'Complete original abstract.', newText: 'Resumen completo.' },
-  });
-  h.turns[0].emit({ type: 'tool_completed', id: 'prep', ok: true, result: { status: 'prepared', index: 1 } });
-  h.turns[0].emit({ type: 'completed' });
-  await settle();
-
-  // Case 2: legacy edited-pdf build still receives originalDoc as papertok-reader-text so the user can regenerate complete text.
-  h.session.send('Make a complete Reader version in Spanish', {
-    ...paper,
-    displayedContent: 'edited-pdf',
-    doc: originalDoc,
-    originalDoc,
-  });
-  await h.sent();
-  assert.equal(h.turns[1].request.paper?.readerText, expectedOriginalText);
-  assert.equal(h.turns[1].request.continuePlan, 1, 'both turns prepared passages on Original');
-  assert.ok(h.turns[1].request.instructions.includes('Do not call editor_open for Reader-native versions'));
-  h.session.dispose();
-});
-
-test('an abridged chat file can still edit the last passage in a long Reader document', async () => {
-  const h = harness();
-  h.session.start();
-  await settle();
-  const doc: FullText = {
-    source: 'europepmc', sourceUrl: 'https://europepmc.org/article/PMC/PMC42',
-    body: [
-      { t: 'p', children: [{ t: 'text', text: 'Measurements of the phase. '.repeat(40000) }] },
-      { t: 'p', children: [{ t: 'text', text: 'Final calibration.' }] },
-    ],
-    abstract: [], references: [], notes: [], conversionErrors: 0,
-  };
   h.session.showBeside(paper.key);
-  h.session.send('Explain the final calibration', { ...paper, file: { ...paper.file, scope: 'cut' }, doc });
-  await h.sent();
-  const supplied = h.turns[0].request.paper;
-  assert.ok(supplied);
-  assert.ok(supplied.readerText?.includes('Final calibration.'));
-  assert.equal(supplied.markdown, paper.file.markdown);
-  h.session.dispose();
+  h.session.send('Edit my version', { ...paper, sourceId: 'd'.repeat(64), displayedContent: 'edited-local' });
+  for (let waited = 0; waited < 400 && h.versions.prepared.length === 0; waited += 1) await settle();
+  h.session.stop();
+  finish();
+  await settle();
+  assert.equal(h.turns.length, 0);
+  assert.equal(h.reply().status, 'stopped');
 });
+
+test('a version left in the chat is dropped from this Mac, and a failure to drop it changes nothing', async () => {
+  const dropped = [{ scope: { uid: 'ada', paperKey: paper.key }, stagingId: STAGED }];
+  for (const refuse of [false, true]) {
+    const h = await offered();
+    h.versions.refuseDiscard = refuse;
+    h.session.answerReaderOffer(h.reply().id, 'chat');
+    await settle();
+    assert.deepEqual(h.versions.discarded, dropped);
+    assert.equal(savedOutcome(h, h.reply().id)?.state, 'kept');
+    assert.deepEqual(h.notices, []);
+  }
+  // Refused by the Mac app and then left, it is dropped as well.
+  const failed = await offered();
+  failed.session.answerReaderOffer(failed.reply().id, 'reader');
+  failed.versions.settle[0](new ReaderPublicationError({ code: 'build_failed', message: 'Refused.' }));
+  await settle();
+  assert.deepEqual(failed.versions.discarded, []);
+  failed.session.answerReaderOffer(failed.reply().id, 'chat');
+  assert.deepEqual(failed.versions.discarded, dropped);
+});
+
+test('a follow-up keeps the staged version for the agent to go on with, and one already in My version is not dropped', async () => {
+  const h = await offered();
+  h.session.send('Keep the section titles in English.', paper);
+  await h.sent();
+  assert.deepEqual(h.versions.discarded, []);
+
+  // Published, and dismissed before the Reader showed it.
+  const { h: added, offer, reader, publish } = await published();
+  reader.detach();
+  await publish();
+  assert.equal(added.session.getState().readerOffer?.failure?.code, 'not_shown');
+  added.session.answerReaderOffer(offer.replyId, 'chat');
+  await settle();
+  assert.deepEqual(added.versions.discarded, []);
+});
+
+test('an offer saved by an earlier PaperTok opens with its chat, asks nothing and is told to no one as waiting', async () => {
+  const h = await offered();
+  const { id: chatId } = h.session.getState().chat;
+  const saved = h.written.at(-1);
+  assert.ok(saved?.pendingReaderOffer);
+  // As the version before staging answered: the replacements were in the chat and the offer named none on disk.
+  const answer = { status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', expectedRootFile: 'main.tex', preparedEdits: 1 };
+  saved.messages = readStoredMessages(saved.messages).map(message => (message.role === 'agent'
+    ? { ...message, parts: message.parts.map(part => (part.type === 'tool' && part.id === 'offer-1' ? { ...part, result: answer } : part)) } : message));
+  h.session.newChat();
+  await h.session.openChat(chatId);
+  await settle();
+  assert.equal(h.session.getState().chat.id, chatId);
+  assert.equal(h.session.getState().readerOffer, null);
+  h.session.answerReaderOffer(h.reply().id, 'reader');
+  assert.deepEqual(h.versions.added, []);
+  h.session.chooseProject('thesis');
+  h.session.chooseProject('none');
+  await settle();
+  assert.equal(h.session.getState().threads.find(thread => thread.id === chatId)?.pendingReaderOffer, undefined);
+  // The Mac app holds nothing of it, so the agent is not told that it can go on with it.
+  await h.session.openChat(chatId);
+  h.session.send('Something else', paper);
+  await h.sent();
+  assert.equal(h.turns[1].request.instructions.includes('## Your last offered version'), false);
+});
+
+for (const action of ['Try again', 'Keep in chat'] as const) {
+  test(`a version an earlier PaperTok published without showing it still has its retry, and ${action} works`, async () => {
+    // The answer named no staged source then.
+    const { h: first, offer, reader } = await published('build-1');
+    reader.detach();
+    first.versions.settle[0]({ buildId: 'build-1' });
+    await settle();
+    const thread = first.written.findLast(item => item.id === offer.chatId);
+    assert.ok(thread);
+    first.session.dispose();
+    const answer = { status: 'offered', kind: 'translation', title: 'Spanish translation of section 3', expectedRootFile: 'main.tex', preparedEdits: 1 };
+    const messages = readStoredMessages(thread.messages).map(message => (message.role === 'agent'
+      ? { ...message, parts: message.parts.map(part => (part.type === 'tool' && part.id === 'offer-1' ? { ...part, result: answer } : part)) } : message));
+    const h = harness();
+    const s = h.session;
+    await h.bridge.writeThread({ projectId: 'none', thread: { ...thread, messages } });
+    h.versions.selected = { buildId: 'build-1' };
+    s.start();
+    await settle();
+    s.showBeside(paper.key);
+    s.newChat();
+    await s.openChat(offer.chatId);
+    await settle();
+    const retry = s.getState().readerOffer;
+    assert.deepEqual([retry?.title, retry?.status, retry?.failure?.code, retry?.stagingId], ['Spanish translation of section 3', 'failed', 'not_shown', undefined]);
+    s.answerReaderOffer(offer.replyId, action === 'Try again' ? 'reader' : 'chat');
+    await settle();
+    assert.deepEqual(h.versions.added, [], 'nothing is published twice');
+    assert.deepEqual(h.versions.discarded, []);
+    if (action === 'Try again') {
+      assert.deepEqual(h.versions.shown, [{ scope: { uid: 'ada', paperKey: paper.key }, buildId: 'build-1' }]);
+      readerOn(h);
+      s.reportReaderChange({ ...reportedVersion, pdfOnlyPassages: undefined });
+      await settle();
+    }
+    assert.equal(s.getState().readerOffer, null);
+    assert.deepEqual(savedOutcome(h, offer.replyId), { state: 'added', paperKey: paper.key, buildId: 'build-1' });
+    s.dispose();
+  });
+}
 
 test('Ask AI sends one read-only question about the exact selection and keeps the anchor with the chat', async t => {
   const h = harness();
@@ -6000,7 +5558,7 @@ test('a version taken back with Undo is added again under a request of its own, 
   const stored = h.written.findLast(thread => thread.id === offer.chatId);
   assert.ok(stored);
   const first = `${offer.chatId}:${offer.replyId}`;
-  const requests = (from: ReturnType<typeof harness>) => from.versions.added.map(added => (added.by as { requestId: string }).requestId);
+  const requests = (from: ReturnType<typeof harness>) => from.versions.added.map(added => added.requestId);
   assert.deepEqual(requests(h), [first]);
 
   h.session.answerReaderOffer(offer.replyId, 'reader');

@@ -467,15 +467,8 @@ export async function loadFullTextService() {
   const { modules: [service], close } = await loadModules<[{
     getFullText: (paper: Partial<Paper>, signal?: AbortSignal) => Promise<{ doc: FullText | null; failed: boolean }>;
     recentFullText: (paper: Partial<Paper>) => FullText | null | undefined;
-    getFullTextSource: (paper: Partial<Paper>, signal?: AbortSignal) => Promise<import('../../src/utils/reader-passages.ts').PassageBase | null>;
   }]>('/src/services/full-text-service.ts');
   return { ...service, close };
-}
-
-/** `reader-passages-plan.ts`, whose published text comes from the Worker the test answers. */
-export async function loadReaderPassagesPlan() {
-  const { modules: [plan], close } = await loadModules<[typeof import('../../src/services/reader-passages-plan.ts')]>('/src/services/reader-passages-plan.ts');
-  return { ...plan, close };
 }
 
 export async function loadFullTextArticle() {
@@ -721,7 +714,7 @@ export async function loadReaderVersionCard() {
     default: Component<{
       offer: import('../../src/services/agent-session.ts').ReaderOffer | null;
       change?: Pick<import('../../src/services/agent-session.ts').ReaderChange, 'changeId' | 'title' | 'kind' | 'author' | 'status' | 'canUndo' | 'reason' | 'includesEarlierEdits' | 'error' | 'pdfOnly' | 'unplacedHighlights' | 'inChat'>
-        & Partial<Pick<import('../../src/services/agent-session.ts').ReaderChange, 'replyId'>> | null;
+        & Partial<Pick<import('../../src/services/agent-session.ts').ReaderChange, 'replyId' | 'canReveal'>> | null;
       onAnswer: (replyId: string, choice: 'reader' | 'chat', withPointer?: boolean) => void;
       onCancel?: (replyId: string) => void;
       waiting?: boolean;
@@ -975,6 +968,17 @@ export async function loadAuthorPortraits() {
   return { ...service, ...hook, ...byline, close };
 }
 
+/** The print fallback with every PDF figure drawn as one blank page. */
+export async function loadReaderPrint() {
+  const stub = fileURLToPath(new URL('./print-pdf-stub.ts', import.meta.url));
+  const app = await startAppModules({ aliases: [{ find: /^pdfjs-dist\/legacy\/build\/pdf\.min\.mjs$/, replacement: stub }] });
+  const { modules: [print, pdf], close } = await loadModulesFrom<[
+    typeof import('../../src/services/reader-print.ts'),
+    typeof import('./print-pdf-stub.ts'),
+  ]>(app, '/src/services/reader-print.ts', stub);
+  return { ...print, opened: pdf.opened, close };
+}
+
 /** The figure preview with PDF.js loading and drawing controlled by the test. */
 export async function loadFigurePdfPage() {
   const stub = fileURLToPath(new URL('./figure-pdf-stub.ts', import.meta.url));
@@ -1079,11 +1083,12 @@ export async function loadHistoryDialog() {
 
 /** The reader's own version of a paper (`use-edited-version.ts`) and the service it calls, from one module runner. */
 export async function loadEditedVersion() {
-  const { modules: [hook, service], close } = await loadModules<[
+  const { modules: [hook, service, pdfs], close } = await loadModules<[
     { useEditedVersion: typeof import('../../src/components/editor/use-edited-version.ts').useEditedVersion },
-    { latexEditor: { setAccount: (uid: string | null) => Promise<void> } },
-  ]>('/src/components/editor/use-edited-version.ts', '/src/services/latex-editor.ts');
-  return { useEditedVersion: hook.useEditedVersion, latexEditor: service.latexEditor, close };
+    { latexEditor: typeof import('../../src/services/latex-editor.ts').latexEditor },
+    typeof import('../../src/services/reader-latex-sync.ts'),
+  ]>('/src/components/editor/use-edited-version.ts', '/src/services/latex-editor.ts', '/src/services/reader-latex-sync.ts');
+  return { useEditedVersion: hook.useEditedVersion, latexEditor: service.latexEditor, prepareReaderPdf: pdfs.prepareReaderPdf, close };
 }
 
 /** The Editor page and the sidebar's Editor group, over a library the test fills (editor-library-stub.ts). */

@@ -7,12 +7,25 @@ import {
   latexPassageToBlocks,
   mathMacrosFrom,
   usedPreambleMacros,
+  type LatexPassageContext,
   type PreambleMacro,
 } from './latex-passage-blocks.ts';
-import { temmlFormulaCheck } from './temml-loader.ts';
 import { versionBlock } from './reader-version-latex.ts';
 
-const temmlCheck = temmlFormulaCheck(temml);
+/** The conversion of `latex`, each formula of its blocks set by Temml as the Reader sets it, so a formula Temml refuses fails the test. */
+function renderedPassage(latex: string, context?: LatexPassageContext) {
+  const result = latexPassageToBlocks(latex, context);
+  const macros = mathMacrosFrom(context?.macros);
+  const render = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null) return;
+    if ('tex' in value && typeof value.tex === 'string') {
+      temml.renderToString(value.tex, { displayMode: 't' in value && value.t === 'equation', throwOnError: true, strict: false, trust: false, macros: { ...macros } });
+    }
+    Object.values(value).forEach(render);
+  };
+  if (result.ok) render(result.blocks);
+  return result;
+}
 
 test('converts prose, paragraphs, dashes, quotes including straight closing quote after double backtick, accents and special letters', () => {
   const input = [
@@ -164,9 +177,7 @@ test('converts section headings, run-in paragraph headings and nested itemize an
   assert.equal(listInInline.reason, 'list-in-inline');
 
   // List item containing a display equation succeeds; stray text before first \item is refused.
-  const eqInList = latexPassageToBlocks('\\begin{itemize}\n\\item Value:\n$$x = 1$$\n\\end{itemize}', {
-    checkMath: temmlCheck,
-  });
+  const eqInList = renderedPassage('\\begin{itemize}\n\\item Value:\n$$x = 1$$\n\\end{itemize}');
   assert.equal(eqInList.ok, true);
   assert.equal(eqInList.blocks[0].t, 'list');
   assert.equal(eqInList.blocks[0].itemBlocks?.[0][1].t, 'equation');
@@ -177,9 +188,8 @@ test('converts section headings, run-in paragraph headings and nested itemize an
 });
 
 test('converts inline and display math, normalizes mbox to text, and enforces the multi-row numbered equation rule', () => {
-  const inline = latexPassageToBlocks(
+  const inline = renderedPassage(
     'See $x$, \\(y\\), \\ensuremath{z}, and $\\mbox{for } x$.',
-    { checkMath: temmlCheck },
   );
   assert.equal(inline.ok, true);
   assert.equal(inline.blocks.length, 1);
@@ -193,9 +203,8 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   ]);
 
   // align* emits 1 unnumbered equation without id or label.
-  const alignStar = latexPassageToBlocks(
+  const alignStar = renderedPassage(
     '\\begin{align*}\na &= b \\\\\nc &= \\mbox{d}\n\\end{align*}',
-    { checkMath: temmlCheck },
   );
   assert.equal(alignStar.ok, true);
   assert.deepEqual(alignStar.blocks, [
@@ -207,11 +216,10 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   ]);
 
   // align with 2 rows and \nonumber on the first row -> 1 numbered equation inheriting Original label.
-  const alignOneNumbered = latexPassageToBlocks(
+  const alignOneNumbered = renderedPassage(
     '\\begin{align}\na &= b \\nonumber \\\\\nc &= d \\label{eq:c}\n\\end{align}',
     {
       equations: [{ id: 'S1.E1', label: '(1)' }],
-      checkMath: temmlCheck,
     },
   );
   assert.equal(alignOneNumbered.ok, true);
@@ -226,11 +234,10 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   ]);
 
   // align with nested cases environment counts only top-level rows (inner \\ does not split rows).
-  const alignWithCases = latexPassageToBlocks(
+  const alignWithCases = renderedPassage(
     '\\begin{align}\nf(x) &= \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}\n\\end{align}',
     {
       equations: [{ id: 'S1.E2', label: '(2)' }],
-      checkMath: temmlCheck,
     },
   );
   assert.equal(alignWithCases.ok, true);
@@ -238,22 +245,20 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(alignWithCases.blocks[0].t, 'equation');
   assert.equal(alignWithCases.blocks[0].label, '(2)');
 
-  const alignTwoNumbered = latexPassageToBlocks(
+  const alignTwoNumbered = renderedPassage(
     '\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}',
     {
       equations: [{ id: 'S1.E1', label: '(1)' }, { id: 'S1.E2', label: '(2)' }],
-      checkMath: temmlCheck,
     },
   );
   assert.equal(alignTwoNumbered.ok, false);
   assert.equal(alignTwoNumbered.reason, 'multi-numbered-equation');
   assert.equal(alignTwoNumbered.token, 'align');
 
-  const gatherTwoNumbered = latexPassageToBlocks(
+  const gatherTwoNumbered = renderedPassage(
     '\\begin{gather}\nx = 1 \\\\\ny = 2\n\\end{gather}',
     {
       equations: [{ id: 'S1.E1', label: '(1)' }, { id: 'S1.E2', label: '(2)' }],
-      checkMath: temmlCheck,
     },
   );
   assert.equal(gatherTwoNumbered.ok, false);
@@ -261,9 +266,8 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
   assert.equal(gatherTwoNumbered.token, 'gather');
 
   // gather* and multline with \notag (unnumbered) and $$...$$ / \[...\] work.
-  const unnumberedForms = latexPassageToBlocks(
+  const unnumberedForms = renderedPassage(
     '$$a + b$$\n\\[c + d\\]\n\\begin{gather*}e\\\\f\\end{gather*}\n\\begin{multline}g\\\\h\\notag\\end{multline}',
-    { checkMath: temmlCheck },
   );
   assert.equal(unnumberedForms.ok, true);
   assert.equal(unnumberedForms.blocks.length, 4);
@@ -272,34 +276,25 @@ test('converts inline and display math, normalizes mbox to text, and enforces th
     assert.equal(b.label, undefined);
   }
 
-  const addedEq = latexPassageToBlocks('\\begin{equation}x = 1\\end{equation}', {
+  const addedEq = renderedPassage('\\begin{equation}x = 1\\end{equation}', {
     equations: [],
-    checkMath: temmlCheck,
   });
   assert.equal(addedEq.ok, false);
   assert.equal(addedEq.reason, 'equation-count-mismatch');
 
-  const removedEq = latexPassageToBlocks('No equations left.', {
+  const removedEq = renderedPassage('No equations left.', {
     equations: [{ id: 'S1.E1', label: '(1)' }],
-    checkMath: temmlCheck,
   });
   assert.equal(removedEq.ok, false);
   assert.equal(removedEq.reason, 'equation-count-mismatch');
 
-  const taggedEq = latexPassageToBlocks('\\begin{equation*}x = 1 \\tag{A}\\end{equation*}', {
-    checkMath: temmlCheck,
-  });
+  const taggedEq = renderedPassage('\\begin{equation*}x = 1 \\tag{A}\\end{equation*}');
   assert.equal(taggedEq.ok, false);
   assert.equal(taggedEq.reason, 'math-render');
 
-  const displayInInline = latexPassageToBlocks('\\emph{$$x$$}', { checkMath: temmlCheck });
+  const displayInInline = renderedPassage('\\emph{$$x$$}');
   assert.equal(displayInInline.ok, false);
   assert.equal(displayInInline.reason, 'display-math-in-inline');
-
-  const badTeX = latexPassageToBlocks('$\\definitelyNotATemmlCmd{x}$', { checkMath: temmlCheck });
-  assert.equal(badTeX.ok, false);
-  assert.equal(badTeX.reason, 'math-render');
-  assert.equal(badTeX.token, '\\definitelyNotATemmlCmd');
 });
 
 test('resolves citations and cross-references from context and refuses unknown keys, unknown labels and author-style cites', () => {
@@ -491,7 +486,7 @@ test('converts url and href including a single line break between href arguments
   assert.equal(unsafeUrl.reason, 'unsafe-url');
 });
 
-test('expands L1 text macros, passes math macros to checkMath, and refuses macros after begin document or recursive macros', () => {
+test('expands L1 text macros and refuses macros after begin document or recursive macros', () => {
   const macros: Record<string, PreambleMacro> = {
     sys: { args: 0, body: 'PaperTok\\xspace' },
     hi: { args: 1, body: '\\textbf{#1}' },
@@ -505,22 +500,11 @@ test('expands L1 text macros, passes math macros to checkMath, and refuses macro
   };
 
   // 0-arg macro with \xspace (space before word, no space before punctuation) and 1-arg macro expanding to \textbf.
-  let seenMathMacros: Record<string, string> | undefined;
-  const res = latexPassageToBlocks(
-    '\\sys works, \\sys. Also \\hi\n{bold} over $\\R$.',
-    {
-      macros,
-      checkMath: (tex, display, mathMacros) => {
-        seenMathMacros = mathMacros;
-        return temmlCheck(tex, display, mathMacros);
-      },
-    },
-  );
+  const res = renderedPassage('\\sys works, \\sys. Also \\hi\n{bold} over $\\R$.', { macros });
   assert.equal(res.ok, true);
   assert.equal(res.blocks[0].t, 'p');
   assert.equal(plainText(res.blocks[0].children), 'PaperTok works, PaperTok. Also bold over .');
-  assert.ok(seenMathMacros);
-  assert.equal(seenMathMacros['\\R'], '\\mathbb{R}');
+  assert.equal(mathMacrosFrom(macros)['\\R'], '\\mathbb{R}');
 
   const badExpansion = latexPassageToBlocks('Use \\bad now.', { macros });
   assert.equal(badExpansion.ok, false);
@@ -698,7 +682,7 @@ test('strips comments respecting escaped percent and line breaks, and converts b
   assert.ok(text.includes('% & $ _ # { }'));
 });
 
-test('enforces macro expansion limits, propagates math-declined, and builds mathMacrosFrom safely', () => {
+test('enforces macro expansion limits and builds mathMacrosFrom safely', () => {
   // Macro expansion count limit (> 4096) -> macro-expansions.
   const many = latexPassageToBlocks('\\x '.repeat(4_097), {
     macros: { x: { args: 0, body: 'a' } },
@@ -720,13 +704,6 @@ test('enforces macro expansion limits, propagates math-declined, and builds math
   });
   assert.equal(blowup.ok, false);
   assert.equal(blowup.reason, 'macro-expansions');
-
-  // math-declined from checkMath propagates cleanly.
-  const declined = latexPassageToBlocks('$x$', {
-    checkMath: () => ({ ok: false, reason: 'math-declined', token: 'tml-ref/id' }),
-  });
-  assert.equal(declined.ok, false);
-  assert.equal(declined.reason, 'math-declined');
 
   // mathMacrosFrom drops @-containing bodies, strips \xspace, and unwraps only outer \ensuremath{...}.
   const mathMacros = mathMacrosFrom({
@@ -774,7 +751,7 @@ test('Critical 1: follows TeX comment line joining, strips comments in macro bod
   });
 
   // A control word before `%` stays separate from letters on the next line.
-  const separatedMathCmd = latexPassageToBlocks('$\\alpha%\nbeta$', { checkMath: temmlCheck });
+  const separatedMathCmd = renderedPassage('$\\alpha%\nbeta$');
   assert.deepEqual(separatedMathCmd, {
     ok: true,
     blocks: [{ t: 'p', children: [{ t: 'math', mathml: '', tex: '\\alpha beta' }] }],
@@ -864,9 +841,8 @@ test('Critical 2: preamble macros take precedence over built-ins and opaque comm
     notes: [],
   });
 
-  const shadowO = latexPassageToBlocks('Runs in \\O time', {
+  const shadowO = renderedPassage('Runs in \\O time', {
     macros: { O: { args: 0, body: '\\ensuremath{\\mathcal{O}}' } },
-    checkMath: temmlCheck,
   });
   assert.deepEqual(shadowO, {
     ok: true,
@@ -908,7 +884,7 @@ test('Critical 2: preamble macros take precedence over built-ins and opaque comm
     { ok: false, reason: 'unknown-cmd', token: '\\foo', detail: opaqueDetail },
   );
   assert.deepEqual(
-    latexPassageToBlocks('$\\P(x)$', { opaque: ['P'], checkMath: temmlCheck }),
+    renderedPassage('$\\P(x)$', { opaque: ['P'] }),
     { ok: false, reason: 'unknown-cmd', token: '\\P', detail: opaqueDetail },
   );
   assert.deepEqual(
@@ -927,7 +903,7 @@ test('Critical 2: preamble macros take precedence over built-ins and opaque comm
   );
 
   // Whole control-word matching (`\P` does not match `\Pr`), comments ignored, unused macros ignored.
-  const prOk = latexPassageToBlocks('$\\Pr(x)$', { opaque: ['P'], checkMath: temmlCheck });
+  const prOk = renderedPassage('$\\Pr(x)$', { opaque: ['P'] });
   assert.deepEqual(prOk, {
     ok: true,
     blocks: [{ t: 'p', children: [{ t: 'math', mathml: '', tex: '\\Pr(x)' }] }],
@@ -1223,12 +1199,12 @@ test('Important 7: refuses empty cite/ref slots, starred heading opts, non-dimen
   );
 
   assert.deepEqual(
-    latexPassageToBlocks('$$x=1\n\ny=2$$', { checkMath: temmlCheck }),
+    renderedPassage('$$x=1\n\ny=2$$'),
     { ok: false, reason: 'unclosed-math', token: '$$' },
   );
 
   assert.deepEqual(
-    latexPassageToBlocks('$x = 1 \\label{eq:1}$', { checkMath: temmlCheck }),
+    renderedPassage('$x = 1 \\label{eq:1}$'),
     { ok: false, reason: 'math-render', token: '\\label' },
   );
   assert.deepEqual(
@@ -1236,15 +1212,15 @@ test('Important 7: refuses empty cite/ref slots, starred heading opts, non-dimen
     { ok: false, reason: 'math-render', token: '\\label' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('$x = 1 \\tag{1}$', { checkMath: temmlCheck }),
+    renderedPassage('$x = 1 \\tag{1}$'),
     { ok: false, reason: 'math-render', token: '\\tag' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\(x = 1 \\label{e}\\)', { checkMath: temmlCheck }),
+    renderedPassage('\\(x = 1 \\label{e}\\)'),
     { ok: false, reason: 'math-render', token: '\\label' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\ensuremath{x \\tag*{a}}', { checkMath: temmlCheck }),
+    renderedPassage('\\ensuremath{x \\tag*{a}}'),
     { ok: false, reason: 'math-render', token: '\\tag*' },
   );
 });
@@ -1292,30 +1268,28 @@ test('Smaller findings: newline accents, non-precomposed dotless accents, headin
   );
 
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{align}\\end{align}', { checkMath: temmlCheck }),
+    renderedPassage('\\begin{align}\\end{align}'),
     { ok: false, reason: 'math-render', token: 'align' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{gather}\\end{gather}', { checkMath: temmlCheck }),
+    renderedPassage('\\begin{gather}\\end{gather}'),
     { ok: false, reason: 'math-render', token: 'gather' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{align}a &= b \\\\\n\\end{align}', {
+    renderedPassage('\\begin{align}a &= b \\\\\n\\end{align}', {
       equations: [{ id: 'E1', label: '(1)' }],
-      checkMath: temmlCheck,
     }),
     { ok: false, reason: 'multi-numbered-equation', token: 'align' },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{gather}x = 1 \\\\\n\\end{gather}', {
+    renderedPassage('\\begin{gather}x = 1 \\\\\n\\end{gather}', {
       equations: [{ id: 'E1', label: '(1)' }],
-      checkMath: temmlCheck,
     }),
     { ok: false, reason: 'multi-numbered-equation', token: 'gather' },
   );
 
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{align*}a &= b \\\\\n\\end{align*}', { checkMath: temmlCheck }),
+    renderedPassage('\\begin{align*}a &= b \\\\\n\\end{align*}'),
     {
       ok: true,
       blocks: [{ t: 'equation', mathml: '', tex: '\\begin{aligned}\na &= b\n\\end{aligned}' }],
@@ -1323,7 +1297,7 @@ test('Smaller findings: newline accents, non-precomposed dotless accents, headin
     },
   );
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{gather*}a = b \\\\[4pt]\n\\end{gather*}', { checkMath: temmlCheck }),
+    renderedPassage('\\begin{gather*}a = b \\\\[4pt]\n\\end{gather*}'),
     {
       ok: true,
       blocks: [{ t: 'equation', mathml: '', tex: '\\begin{gathered}\na = b\n\\end{gathered}' }],
@@ -1489,7 +1463,7 @@ test('Fix 2, item 6: refuses blank lines in display math and upright commands in
 test('Fix 2, item 7: reads the LaTeX the app writes for an explanation', () => {
   const author = 'Ada & Co';
   const convert = (markdown: string, title = 'Note') =>
-    latexPassageToBlocks(versionBlock({ title, markdown, author, level: 0 }), { checkMath: temmlCheck });
+    renderedPassage(versionBlock({ title, markdown, author, level: 0 }));
   const text = (value: string) => ({ t: 'text', text: value });
   const opening = (title: string) => [
     { t: 'heading', level: 2, children: [text(title)] },
@@ -1859,7 +1833,7 @@ test('Fix 4, item 3: in amsmath rows a bracket after a blank is a row, never an 
   assert.deepEqual(latexPassageToBlocks('$\\begin{pmatrix}a\\\\ [2pt] b\\end{pmatrix}$'), refused);
 
   assert.deepEqual(
-    latexPassageToBlocks('\\begin{align*}a\\\\\n[H, a] &= 0\\end{align*}', { checkMath: temmlCheck }),
+    renderedPassage('\\begin{align*}a\\\\\n[H, a] &= 0\\end{align*}'),
     equation('\\begin{aligned}\na\\\\\n[H, a] &= 0\n\\end{aligned}'),
   );
   // The last row is printed, so the trailing-row strip keeps it.
@@ -1965,20 +1939,6 @@ test('Follow-up R81: refuses a starred row break in math and a detached dimensio
 test('Final fix wave R91: a formula macro whose body does not use exactly its declared arguments is left out', () => {
   const pair: PreambleMacro = { args: 2, body: '(#1)' };
   const hide: PreambleMacro = { args: 1, body: '' };
-  // Temml marks the offending name by underlining each of its characters.
-  const underlined = (name: string) => [...name].map(ch => `${ch}\u0332`).join('');
-  assert.deepEqual(latexPassageToBlocks('Two $\\pair{a}{b}$.', { macros: { pair }, checkMath: temmlCheck }), {
-    ok: false,
-    reason: 'math-render',
-    token: '\\pair',
-    detail: ` Unsupported function name: \\pair at position 1: \n${underlined('\\pair')}{a}{b}`,
-  });
-  assert.deepEqual(latexPassageToBlocks('$x\\hide{y}$', { macros: { hide }, checkMath: temmlCheck }), {
-    ok: false,
-    reason: 'math-render',
-    token: '\\hide',
-    detail: ` Unsupported function name: \\hide at position 2: \nx${underlined('\\hide')}{y}`,
-  });
   assert.deepEqual(
     mathMacrosFrom({
       pair,
@@ -2075,9 +2035,9 @@ test('a bold run-in heading may repeat its bold switch at the start', () => {
 });
 
 test('\\texorpdfstring renders its TeX first argument and discards its PDF bookmark second argument', () => {
-  const heading = latexPassageToBlocks(
+  const heading = renderedPassage(
     String.raw`\section{Current at \texorpdfstring{$\kappa \neq 0$}{k != 0}}`,
-    { headings: [{ id: 'S1', label: '1', level: 2 }], checkMath: temmlCheck },
+    { headings: [{ id: 'S1', label: '1', level: 2 }] },
   );
   assert.equal(heading.ok, true);
   assert.equal(heading.blocks.length, 1);
@@ -2115,7 +2075,7 @@ test('mathMacrosFrom normalizes \\mbox to \\text unless the paper redefines \\mb
     sgn: { args: 0, body: '\\mbox{sgn}' },
   };
   assert.equal(mathMacrosFrom(macros)['\\sgn'], '\\text{sgn}');
-  const res = latexPassageToBlocks('$\\sgn(x)$', { macros, checkMath: temmlCheck });
+  const res = renderedPassage('$\\sgn(x)$', { macros });
   assert.equal(res.ok, true);
   assert.equal(mathMacrosFrom({ ...macros, mbox: { args: 1, body: '\\mathrm{#1}' } })['\\sgn'], '\\mbox{sgn}');
 });

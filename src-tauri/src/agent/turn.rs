@@ -8,7 +8,7 @@ use super::{
     path::{self, locate, Binary},
     process::Group,
     random_id,
-    translation_job::AgentWorker,
+    transform_job::{AgentWorker, Worker},
     validate,
 };
 use std::{
@@ -217,12 +217,12 @@ async fn perform(
         environment,
     };
     if let Some(reader) = &launch.reader {
-        enable_translation(reader, agent, &installed, title, launch.model.clone());
+        enable_transform(reader, agent, &installed, title, launch.model.clone());
     }
     adapter.run_turn(&installed, launch, sink).await
 }
 
-pub(super) fn enable_translation(
+pub(super) fn enable_transform(
     reader: &annotations::ReaderAccess,
     agent: AgentId,
     installed: &Installed,
@@ -234,15 +234,16 @@ pub(super) fn enable_translation(
     }
     let binary = installed.binary.clone();
     let environment = installed.environment.clone();
-    reader.enable_translation(title, move || {
-        AgentWorker::new(
+    reader.enable_transform(title, move || {
+        let worker = AgentWorker::new(
             agent,
             Installed {
                 binary: binary.clone(),
                 environment: environment.clone(),
             },
             model.clone(),
-        )
+        )?;
+        Ok(Box::new(worker) as Box<dyn Worker>)
     });
 }
 
@@ -267,9 +268,9 @@ pub(crate) async fn run(
         .map(|_| EDITING_TURN_LIMIT);
     let end = settle(work, ticket.stop, &sink, TURN_LIMIT, grace, editing_limit).await;
     ticket.group.kill();
-    // A version this answer left unfinished is kept before the webview hears the turn ended, so
-    // the chat's next answer finds it. The access itself goes after: revoking it waits for an
-    // editor call still running.
+    // Nothing works on the staged version any more when the webview hears the turn ended, so the
+    // chat's next answer can continue it. Dropping the access itself waits for an editor call
+    // still running.
     if let Some(reader) = &launch.reader {
         reader.end();
     }

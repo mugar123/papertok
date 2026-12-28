@@ -24,8 +24,8 @@ const GLYPHS: Record<string, typeof Wrench> = {
   search_papers: MagnifyingGlass, find_similar_papers: MagnifyingGlass, get_paper: FileText, get_citation_graph: GitBranch,
   find_open_access: LockSimpleOpen, list_my_lists: ListBullets, get_list: ListBullets, list_my_feeds: Stack, create_feed: Stack,
   create_list: FolderPlus, add_papers_to_list: FolderPlus, highlight_passage: Highlighter, add_note: NotePencil,
-  editor_open: FileText, editor_read_file: FileText, editor_write_file: PencilSimple, editor_replace_text: PencilSimple,
-  editor_build: Wrench, editor_show_in_reader: BookOpenText, prepare_reader_edit: PencilSimple, offer_reader_version: BookOpenText,
+  editor_open: FileText, editor_read_file: FileText, editor_write_file: PencilSimple, editor_replace_text: PencilSimple, editor_replace_lines: PencilSimple,
+  editor_build: Wrench, editor_show_in_reader: BookOpenText, offer_reader_version: BookOpenText,
 };
 const MAX_ARGS_CHARS = 4000;
 
@@ -85,10 +85,10 @@ export function AgentWork({ run, live, stopped }: { run: WorkRun; live: boolean;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [live]);
-  const { parts, translation } = run;
+  const { parts, transform } = run;
   const running = parts.findLast(part => part.state === 'running');
   const failed = parts.filter(part => part.state === 'failed').length;
-  const doing = translation?.state === 'running' && !running ? 'Translating the paper' : running ? stepWords(running).now : 'Thinking';
+  const doing = transform?.state === 'running' && !running ? transform.sentence : running ? stepWords(running).now : 'Thinking';
   const line = live ? doing : stopped ? 'Stopped' : workSummary(run);
   const elapsed = live ? now - began : watched ? Math.max(now - began, span(parts)) : span(parts);
   const steps = parts.length > 0;

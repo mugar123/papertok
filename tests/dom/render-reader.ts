@@ -12,7 +12,7 @@ import { paperLegacyAdapter } from '../../src/models/paper.ts';
 import type { AgentSessionValue } from '../../src/context/agent-session-context.ts';
 import type { Paper } from '../../src/models/paper.ts';
 import type { UserHighlight } from '../../src/services/user-highlight-service.ts';
-import type { EditorReaderAnnotations, EditorReaderChange } from '../../src/models/latex-editor.ts';
+import type { EditorReaderAnnotations, EditorReaderChange, EditorReaderPdfBuild } from '../../src/models/latex-editor.ts';
 
 export function readerAgentSession(chat: AgentSessionValue['chat'] = { id: 'c1', title: 'Paper discussion', messages: [] }): AgentSessionValue {
   return {
@@ -185,13 +185,11 @@ export async function renderMacReader(t: TestContext, onClose?: () => void, rele
 }
 
 export function setupNativeReader(t: TestContext, withEditor = false) {
-  const native = { buildId: 'b1', abstract: '', text: 'Un párrafo traducido para escuchar y leer.', ready: true, textAvailable: true, headings: ['Introduction'], pdfReads: [] as string[], pdfGate: null as Promise<void> | null, pdfError: null as Error | null, documentGate: null as Promise<void> | null, documentError: null as Error | null, sourceToken: null as string | null, publication: undefined as EditorReaderChange | undefined, annotations: [] as EditorReaderAnnotations['annotations'] };
-  let recovery: Promise<void> | undefined;
-  let passages: unknown;
+  const native = { buildId: 'b1', abstract: '', text: 'Un párrafo traducido para escuchar y leer.', ready: true, textAvailable: true, headings: ['Introduction'], pdfReads: [] as string[], pdfGate: null as Promise<void> | null, pdfError: null as Error | null, hasPdf: true, compile: null as ((requestId: string) => Promise<EditorReaderPdfBuild>) | null, cancelledRequests: [] as string[], documentGate: null as Promise<void> | null, documentError: null as Error | null, sourceToken: null as string | null, publication: undefined as EditorReaderChange | undefined, annotations: [] as EditorReaderAnnotations['annotations'] };
   const project = withEditor ? { id: 'p1', rootFile: 'main.tex', files: [{ path: 'main.tex', size: 37, kind: 'text' }], source: 'arxiv' } : null;
   const source: { revision?: string; compile?: () => Promise<void>; inspections: number } = { inspections: 0 };
   const revision = () => source.revision ?? `source:${native.buildId}`;
-  const build = () => ({ publication: native.publication, buildId: native.buildId, builtAt: '2026-12-02T10:00:00Z', sourceRevision: `source:${native.buildId}`, currentSourceRevision: revision(), stale: revision() !== `source:${native.buildId}`, rootFile: 'main.tex', source: 'arxiv', textAvailable: native.textAvailable, ...(native.textAvailable ? {} : { pdfOnly: true, readerError: 'This template has no Reader text.' }) });
+  const build = () => ({ publication: native.publication, buildId: native.buildId, builtAt: '2026-12-02T10:00:00Z', sourceRevision: `source:${native.buildId}`, currentSourceRevision: revision(), stale: revision() !== `source:${native.buildId}`, rootFile: 'main.tex', source: 'arxiv', hasPdf: native.hasPdf, textAvailable: native.textAvailable, ...(native.textAvailable ? {} : { pdfOnly: true, readerError: 'This template has no Reader text.' }) });
   const desktop = mockDesktop(async (command: string, args: Record<string, unknown>) => {
     switch (command) {
       case 'editor_set_account': case 'editor_reader_original': return undefined;
@@ -215,19 +213,7 @@ export function setupNativeReader(t: TestContext, withEditor = false) {
         await source.compile();
         return { success: true, buildId: native.buildId };
       }
-      case 'editor_reader_original_units':
-        if (!recovery) return null;
-        await recovery;
-        return { sourceRevision: revision(), complete: true, units: [{
-          path: 'main.tex', kind: 'prose', oldText: 'A passage for listening and reading.', newText: native.text,
-        }] };
-      case 'editor_reader_preamble_macros': return { complete: true, macros: {}, opaque: [] };
-      case 'editor_reader_attach_passages':
-        passages = args.passages;
-        native.textAvailable = true;
-        return build();
       case 'editor_reader_document': {
-        if (passages) return { ...build(), passages };
         // A build without Reader text has no document: only its PDF.
         if (!native.ready || !native.textAvailable) return null;
         if (native.documentError) throw native.documentError;
@@ -245,6 +231,11 @@ export function setupNativeReader(t: TestContext, withEditor = false) {
         if (native.pdfError) throw native.pdfError;
         return { ...build(), buildId: String(args.buildId), pdfBase64: btoa('%PDF-1.7 selected build') };
       }
+      case 'editor_build_reader_pdf': {
+        if (!native.compile) throw new Error('No PDF compilation expected');
+        return native.compile(String(args.requestId));
+      }
+      case 'editor_cancel_reader_publication': native.cancelledRequests.push(String(args.requestId)); return undefined;
       case 'editor_detect_languages': return (args.texts as string[]).map(() => null);
       default: throw `No stand-in for ${command}`;
     }
@@ -252,7 +243,6 @@ export function setupNativeReader(t: TestContext, withEditor = false) {
   t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
   return {
     native, source,
-    recoverAfter(gate: Promise<void>) { recovery = gate; },
     emit(event: string, payload: Record<string, unknown>) {
       const delivered = desktop.emit(event, { uid: 'reader', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', ...payload });
       assert.ok(delivered > 0, `the viewer must be listening for ${event}`);

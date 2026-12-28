@@ -1,5 +1,5 @@
 import type { AgentAnnotationStatus, AgentAnnotationTool } from '../models/agent-bridge.ts';
-import { AGENT_READER_OFFER_TOOL, AGENT_READER_PREPARE_TOOL, AGENT_READER_SERVER, AGENT_READER_TRANSLATE_TOOL, AGENT_READER_TRANSLATION_STATUS_TOOL } from '../models/agent-bridge.ts';
+import { AGENT_READER_OFFER_TOOL, AGENT_READER_SERVER, AGENT_READER_TRANSFORM_STATUS_TOOL, AGENT_READER_TRANSFORM_TOOL } from '../models/agent-bridge.ts';
 import type { AgentMessage, AgentPaperFacts, AgentPart, AgentReplyMessage, AgentTextPart, AgentToolPart } from '../models/agent-thread.ts';
 import { readPaperFacts } from '../models/agent-thread.ts';
 import { readAgentLink } from './agent-links.ts';
@@ -89,9 +89,17 @@ export function agentWrite(part: Pick<AgentToolPart, 'server' | 'tool' | 'state'
   return write;
 }
 
+const SOURCE_WRITE_TOOLS = ['editor_write_file', 'editor_replace_text', 'editor_replace_lines'];
+/** A call that edits one source file, whether or not it was saved. */
+export const isSourceEdit = (part: Pick<AgentToolPart, 'server' | 'tool'>) => part.server === AGENT_READER_SERVER && SOURCE_WRITE_TOOLS.includes(bareToolName(part.tool));
+
+/** A whole-paper rewrite finished and its files are in the agent's copy of the source. */
+export const finishedTransform = (part: Pick<AgentToolPart, 'server' | 'tool' | 'state' | 'result'>) => part.server === AGENT_READER_SERVER
+  && bareToolName(part.tool) === AGENT_READER_TRANSFORM_STATUS_TOOL && part.state === 'done' && toolAnswer(part.result)?.status === 'done';
+
 /** A source mutation attempted through the scoped editor tools, with a receipt only when saved. */
 export function editorSourceWrite(part: Pick<AgentToolPart, 'server' | 'tool' | 'state' | 'result'>): { saved: false } | { saved: true; path: string; revision: string } | null {
-  if (part.server !== AGENT_READER_SERVER || !['editor_write_file', 'editor_replace_text'].includes(bareToolName(part.tool))) return null;
+  if (!isSourceEdit(part)) return null;
   const answer = toolAnswer(part.result);
   if (part.state !== 'done' || answer?.status !== 'saved' || typeof answer.path !== 'string'
     || !answer.path || answer.path.length > 1024 || typeof answer.revision !== 'string' || !/^[a-f0-9]{64}$/.test(answer.revision)) return { saved: false };
@@ -101,17 +109,17 @@ export function editorSourceWrite(part: Pick<AgentToolPart, 'server' | 'tool' | 
 /**
  * What a stored chat keeps of a call's answer: for a write, the fields
  * `agentWrite` reads, so its card and its Undo work after a reload; for any
- * source edit, its saved-file receipt; for the Reader's prepare and offer
- * calls, the whole answer, which rebuilds the offered version when the chat
- * opens again (utils/reader-version.ts). Translation rows need only their status and counts.
+ * source edit, its saved-file receipt; for an offer to the Reader, the whole
+ * answer, which rebuilds the offered version when the chat opens again
+ * (utils/reader-version.ts). Whole-paper rows need only their status and counts.
  */
 export function storedToolResult(part: Pick<AgentToolPart, 'server' | 'tool' | 'state' | 'result'>): Record<string, unknown> | undefined {
   const tool = bareToolName(part.tool);
-  if (part.server === AGENT_READER_SERVER && (tool === AGENT_READER_PREPARE_TOOL || tool === AGENT_READER_OFFER_TOOL)) return toolAnswer(part.result) ?? undefined;
-  if (part.server === AGENT_READER_SERVER && (tool === AGENT_READER_TRANSLATE_TOOL || tool === AGENT_READER_TRANSLATION_STATUS_TOOL)) {
+  if (part.server === AGENT_READER_SERVER && tool === AGENT_READER_OFFER_TOOL) return toolAnswer(part.result) ?? undefined;
+  if (part.server === AGENT_READER_SERVER && (tool === AGENT_READER_TRANSFORM_TOOL || tool === AGENT_READER_TRANSFORM_STATUS_TOOL)) {
     const answer = toolAnswer(part.result);
     if (!answer) return undefined;
-    return Object.fromEntries(Object.entries(answer).filter(([key]) => ['status', 'units', 'unitsDone', 'translated', 'kept'].includes(key)));
+    return Object.fromEntries(Object.entries(answer).filter(([key]) => ['status', 'units', 'unitsDone', 'transformed', 'kept'].includes(key)));
   }
   const source = editorSourceWrite(part);
   if (source?.saved) return { status: 'saved', path: source.path, revision: source.revision };
@@ -138,6 +146,7 @@ const EDITOR_TOOLS: Record<string, string> = {
   editor_read_file: 'file read',
   editor_write_file: 'file saved',
   editor_replace_text: 'text replaced',
+  editor_replace_lines: 'lines replaced',
   editor_build: 'PDF built',
   editor_show_in_reader: 'PDF selected for Reader',
 };
@@ -235,40 +244,48 @@ export function toolGroupKind(part: Pick<AgentToolPart, 'server' | 'tool'>): Age
   return GROUPED_TOOLS[tool] ?? null;
 }
 
-type TranslationLine =
-  | { state: 'running'; sentence: string; percent: number }
-  | { state: 'done' | 'failed' | 'stopped'; sentence: string };
+type TransformLine = {
+  /** The language of a translation; null for any other rewrite of the whole paper. */
+  language: string | null;
+  sentence: string;
+} & ({ state: 'running'; percent: number; unitsDone: number; units?: number } | { state: 'done'; transformed: number; kept: number } | { state: 'failed' | 'stopped' });
 
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+/** What a poll can say of the job. Any other answer refused the poll itself, which changes nothing. */
+const JOB_STATUSES = ['running', 'done', 'failed', 'cancelled', 'turn_ended'];
+/** The answer ended, and its job with it (src-tauri/src/agent/editor-tools.rs). */
+const cutShort = (answer: Record<string, unknown> | null) => answer?.status === 'cancelled' || answer?.status === 'turn_ended';
+
 /** A pending poll leaves the last answer in place. The turn can also end between polls. */
-function translationLine(start: AgentToolPart, poll: AgentToolPart | undefined, status: AgentReplyMessage['status']): TranslationLine {
-  const failed = { state: 'failed' as const, sentence: 'Translation failed' };
-  const stopped = { state: 'stopped' as const, sentence: 'Translation stopped' };
-  const running = { state: 'running' as const, sentence: 'Translating the paper', percent: 0 };
+function transformLine(start: AgentToolPart, poll: AgentToolPart | undefined, status: AgentReplyMessage['status']): TransformLine {
+  const language = isRecord(start.input) && typeof start.input.language === 'string' && start.input.language.trim() ? start.input.language.trim() : null;
+  const failed = { state: 'failed' as const, language, sentence: language ? 'Translation failed' : 'Rewrite failed' };
+  const stopped = { state: 'stopped' as const, language, sentence: language ? 'Translation stopped' : 'Rewrite stopped' };
+  const running = { state: 'running' as const, language, sentence: language ? 'Translating the paper' : 'Rewriting the paper', percent: 0, unitsDone: 0 };
   if (start.state === 'running') return running;
-  if (start.state === 'stopped') return status === 'failed' ? failed : stopped;
   const job = toolAnswer(start.result);
   const latest = toolAnswer(poll?.result);
-  if (start.state === 'failed' || job?.status !== 'started' || !count(job.units) || !job.units) return failed;
-  if (poll && (poll.state === 'failed' || latest?.units !== job.units)) return failed;
+  if (start.state === 'stopped' || cutShort(job) || cutShort(latest)) return stopped;
+  if (job?.status !== 'started' || latest?.status === 'failed') return failed;
   if (latest?.status === 'done') {
-    const { translated, kept } = latest;
-    if (!count(translated) || !count(kept) || translated + kept !== job.units) return failed;
-    const done = `Translated ${translated} ${translated === 1 ? 'paragraph' : 'paragraphs'}.`;
-    return { state: 'done', sentence: kept ? `${done} ${kept} stayed in the original language.` : done };
+    const { units, transformed, kept } = latest;
+    if (!count(transformed) || !count(kept) || transformed + kept !== units) return failed;
+    const done = `${language ? 'Translated' : 'Rewrote'} ${transformed} ${transformed === 1 ? 'part' : 'parts'}.`;
+    return { state: 'done', language, transformed, kept, sentence: kept ? `${done} ${kept} stayed unchanged.` : done };
   }
-  if (status === 'failed' || latest?.status === 'failed') return failed;
   if (status !== 'running') return stopped;
-  if (!poll) return running;
-  if (latest?.status !== 'running' || !count(latest.unitsDone) || latest.unitsDone > job.units) return failed;
-  return { ...running, percent: Math.floor(100 * latest.unitsDone / job.units) };
+  // The parts are counted after the job has started.
+  const units = [latest?.units, job.units].find(count);
+  if (!poll || !units) return units ? { ...running, units } : running;
+  if (latest?.status !== 'running' || !count(latest.unitsDone) || latest.unitsDone > units) return failed;
+  return { ...running, units, unitsDone: latest.unitsDone, percent: Math.floor(100 * latest.unitsDone / units) };
 }
 
 type AgentReplyBlock =
   | { type: 'text'; index: number; part: AgentTextPart }
   | { type: 'tool'; part: AgentToolPart }
-  | ({ type: 'translation'; id: string } & TranslationLine)
+  | ({ type: 'transform'; id: string } & TransformLine)
   | { type: 'group'; kind: AgentToolKind; parts: [AgentToolPart, ...AgentToolPart[]] };
 
 /**
@@ -278,7 +295,7 @@ type AgentReplyBlock =
  */
 export function replyBlocks(parts: AgentPart[], status: AgentReplyMessage['status']): AgentReplyBlock[] {
   const blocks: AgentReplyBlock[] = [];
-  let translation: { index: number; start: AgentToolPart; poll?: AgentToolPart } | undefined;
+  let transform: { index: number; start: AgentToolPart; poll?: AgentToolPart } | undefined;
   parts.forEach((part, index) => {
     if (part.type === 'text') {
       blocks.push({ type: 'text', index, part });
@@ -286,16 +303,20 @@ export function replyBlocks(parts: AgentPart[], status: AgentReplyMessage['statu
     }
     if (part.server === AGENT_READER_SERVER) {
       const name = bareToolName(part.tool);
-      if (name === AGENT_READER_PREPARE_TOOL && /^translation-\d+$/.test(part.id)) return;
-      if (name === AGENT_READER_TRANSLATE_TOOL || name === AGENT_READER_TRANSLATION_STATUS_TOOL) {
-        // Even a refused poll before the first start belongs to the one row for this answer.
-        if (!translation) {
-          translation = { index: blocks.length, start: part };
+      // Earlier versions of PaperTok saved each paragraph of a whole translation as a call of its own.
+      if (name === 'prepare_reader_edit' && /^translation-\d+$/.test(part.id)) return;
+      if (name === AGENT_READER_TRANSFORM_TOOL || name === AGENT_READER_TRANSFORM_STATUS_TOOL) {
+        const status = toolAnswer(part.result)?.status;
+        if (name === AGENT_READER_TRANSFORM_STATUS_TOOL) {
+          // Before the first start there is no job to show.
+          if (transform && JOB_STATUSES.some(known => known === status)) transform.poll = part;
+        } else if (!transform) {
+          transform = { index: blocks.length, start: part };
           blocks.push({ type: 'tool', part });
-        } else if (name === AGENT_READER_TRANSLATE_TOOL) {
-          // A corrected start replaces a refusal. A busy refusal cannot replace a running job.
-          if (toolAnswer(translation.start.result)?.status !== 'started') translation = { index: translation.index, start: part };
-        } else if (part.state === 'done' || part.state === 'failed') translation.poll = part;
+        } else if (status === 'started' || toolAnswer(transform.start.result)?.status !== 'started') {
+          // An answer can start a second job once the first has ended. A refused start leaves the job before it.
+          transform = { index: transform.index, start: part };
+        }
         return;
       }
     }
@@ -305,9 +326,9 @@ export function replyBlocks(parts: AgentPart[], status: AgentReplyMessage['statu
     else if (last?.type === 'group' && last.kind === kind) last.parts.push(part);
     else blocks.push({ type: 'group', kind, parts: [part] });
   });
-  if (translation) {
-    const { index, start, poll } = translation;
-    blocks[index] = { type: 'translation', id: start.id, ...translationLine(start, poll, status) };
+  if (transform) {
+    const { index, start, poll } = transform;
+    blocks[index] = { type: 'transform', id: start.id, ...transformLine(start, poll, status) };
   }
   return blocks;
 }

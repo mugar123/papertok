@@ -1,10 +1,8 @@
 import { invoke, isDesktop, listen } from './desktop.ts';
-import type { EditorReaderOriginalUnits } from '../models/latex-editor.ts';
-import type { ReaderPassages } from '../utils/reader-passages.ts';
-import type { EditorPublicationCode, EditorPublicationFailure, EditorReaderNativePublication, EditorReaderPublication, EditorReaderPublicationEvent, EditorReaderPublicationProgress, EditorReaderUndo, StoredEditorPaper, StoredEditorProjectEntry } from '../models/latex-editor.ts';
+import type { EditorPublicationCode, EditorPublicationFailure, EditorReaderPdfBuild, EditorReaderPublicationEvent, EditorStagedPublication, EditorReaderPublicationProgress, EditorReaderSource, EditorReaderUndo, StoredEditorPaper, StoredEditorProjectEntry } from '../models/latex-editor.ts';
 import { isEditorPublicationCode } from '../models/latex-editor.ts';
-import type { EditorReaderAnnotationPlacement, EditorReaderAnnotations, EditorReaderAnnotationSnapshot, EditorReaderDocument, EditorDetectedLanguages, EditorReaderPreflight, EditorPreamble, EditorPlannedReplacement, EditorReaderVersionUnits, EditorSourceState } from '../models/latex-editor.ts';
-import type { EditorHistory, EditorReaderBuild, EditorReaderPdf, EditorReaderPublished, EditorReaderTemplate, EditorReconstruction, EditorReconstructionInput, EditorOverleafThread, EditorLiveStatus, EditorAnnotations, EditorAnnotation, EditorAsset, EditorBuild, EditorExport, EditorFile, EditorOverleafProject, EditorOverleafSession, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../models/latex-editor.ts';
+import type { EditorReaderAnnotationPlacement, EditorReaderAnnotations, EditorReaderAnnotationSnapshot, EditorReaderDocument, EditorDetectedLanguages, EditorSourceState } from '../models/latex-editor.ts';
+import type { EditorHistory, EditorReaderBuild, EditorReaderPdf, EditorReaderPublished, EditorReconstruction, EditorReconstructionInput, EditorOverleafThread, EditorLiveStatus, EditorAnnotations, EditorAnnotation, EditorAsset, EditorBuild, EditorExport, EditorFile, EditorOverleafProject, EditorOverleafSession, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../models/latex-editor.ts';
 
 let account: string | null = null;
 let accountReady: Promise<void> = Promise.resolve();
@@ -82,18 +80,17 @@ export const latexEditor = {
   write: (scope: EditorScope, file: EditorFile) => command<EditorFile>('editor_write', { ...scope, path: file.path, content: file.content, expectedRevision: file.revision }),
   asset: (scope: EditorScope, path: string) => command<EditorAsset>('editor_asset', { ...scope, path }),
   build: (scope: EditorScope, rootFile?: string) => command<EditorBuild>('editor_build', { ...scope, rootFile }),
-  publishReaderVersion: (scope: EditorScope, publication: EditorReaderPublication) => command<EditorReaderPublished>('editor_publish_reader_version', { ...scope, ...publication }),
-  publishReaderNative: (scope: EditorScope, publication: EditorReaderNativePublication) => command<EditorReaderPublished>('editor_publish_reader_native', { ...scope, ...publication }),
-  prepareReaderSource: (scope: EditorScope, buildId: string, source?: { tex: string; assets: { path: string; src: string }[] }) =>
+  publishReaderStaged: (scope: EditorScope, publication: EditorStagedPublication) => command<EditorReaderPublished>('editor_publish_reader_staged', { ...scope, ...publication }),
+  /** Drops a staged version the reader declined; one already published or discarded is not an error. */
+  discardReaderStaged: (scope: EditorScope, stagingId: string) => command<void>('editor_discard_reader_staged', { ...scope, stagingId }),
+  /** Compiles the PDF of a version that has Reader text and no PDF; cancelled with `cancelReaderPublication(scope, requestId)`. */
+  buildReaderPdf: (scope: EditorScope, buildId: string, requestId: string) =>
+    command<EditorReaderPdfBuild>('editor_build_reader_pdf', { ...scope, buildId, requestId }),
+  prepareReaderSource: (scope: EditorScope, buildId: string, source?: EditorReaderSource) =>
     command<EditorProject | null>('editor_prepare_reader_source', { ...scope, buildId, source }),
-  buildReaderSource: (scope: EditorScope, buildId: string, background: boolean) =>
-    command<EditorBuild | null>('editor_build_reader_source', { ...scope, buildId, background }),
-  /** The LaTeX arXiv has of the paper; null when it has none. Kept with the versions after the first download. */
-  readerTemplate: ({ uid, paperKey }: EditorScope, arxivId: string) =>
-    command<EditorReaderTemplate | null>('editor_reader_template', { uid, paperKey, arxivId }),
-  /** Builds the version with `files` in place of the paper's own. Saved only when it builds; null when the version changed or has its PDF. */
-  buildReaderTemplate: ({ uid, paperKey }: EditorScope, buildId: string, files: EditorReaderTemplate['files']) =>
-    command<EditorBuild | null>('editor_build_reader_template', { uid, paperKey, buildId, files }),
+  /** The Editor's own build of a version's source project; null while the project is as saved and the version has no PDF. */
+  buildReaderSource: (scope: EditorScope, buildId: string) =>
+    command<EditorBuild | null>('editor_build_reader_source', { ...scope, buildId }),
   storeReaderPdf: (scope: EditorScope, buildId: string, pdfBase64: string) =>
     command<boolean>('editor_store_reader_pdf', { ...scope, buildId, pdfBase64 }),
   /** Asks the publication of `requestId` to stop before it changes My version; it then rejects with `cancelled`, or completes if it was already saving. */
@@ -104,21 +101,7 @@ export const latexEditor = {
   readerLatest: (scope: EditorScope, compiled = false) => command<EditorReaderBuild | null>('editor_reader_latest', { ...scope, ...(compiled && { compiled }) }),
   readerSelected: (scope: EditorScope) => command<EditorReaderBuild | null>('editor_reader_selected', { ...scope }),
   /** Null while the paper's project is not on disk, or has no root file. */
-  readerVersionUnits: (scope: EditorScope, edits: EditorPlannedReplacement[], rootFile?: string) =>
-    command<EditorReaderVersionUnits | null>('editor_reader_version_units', { ...scope, rootFile, edits }),
-  readerOriginalUnits: (scope: EditorScope, rootFile?: string) =>
-    command<EditorReaderOriginalUnits | null>('editor_reader_original_units', { ...scope, rootFile }),
-  readerAttachPassages: (scope: EditorScope, buildId: string, sourceRevision: string, passages: ReaderPassages) =>
-    command<EditorReaderBuild>('editor_reader_attach_passages', { ...scope, buildId, sourceRevision, passages }),
-  readerPreambleMacros: (scope: EditorScope, rootFile?: string) =>
-    command<EditorPreamble | null>('editor_reader_preamble_macros', { ...scope, rootFile }),
   sourceState: (scope: EditorScope) => command<EditorSourceState | null>('editor_source_state', { ...scope }),
-  /**
-   * Converts the paper's source without changing it: up to about two minutes when nothing is cached;
-   * rejects when the check could not run. `cachedOnly` reads only a verdict already found for the
-   * current source, at once, and never starts a check: null when there is none.
-   */
-  readerPreflight: (scope: EditorScope, cachedOnly: boolean) => command<EditorReaderPreflight | null>('editor_reader_preflight', { ...scope, cachedOnly }),
   showInReader: (scope: EditorScope, buildId?: string, expectedSourceRevision?: string, latestOnly = false) => command<EditorReaderBuild>('editor_show_in_reader', { ...scope, buildId, expectedSourceRevision, ...(latestOnly && { latestOnly }) }),
   readerOriginal: (scope: EditorScope) => command<void>('editor_reader_original', { ...scope }),
   undoReaderChange: (scope: EditorScope, changeId: string, expectedSourceRevision: string) => command<EditorReaderUndo>('editor_reader_undo', { ...scope, changeId, expectedSourceRevision }),

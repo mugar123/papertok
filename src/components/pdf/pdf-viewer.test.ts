@@ -1,7 +1,6 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import temml from 'temml';
 import { registerHooks } from 'node:module';
 import { createElement } from 'react';
 import { toast, Toaster } from 'sonner';
@@ -15,6 +14,7 @@ import type { AgentSessionValue, AgentTurnPaper } from '../../context/agent-sess
 import { readerPlace } from './reader-place.ts';
 import { buildHighlightId } from '../../services/user-highlight-service.ts';
 import type { UserHighlight } from '../../services/user-highlight-service.ts';
+import type { EditorReaderPdfBuild } from '../../models/latex-editor.ts';
 import { readerAgentSession, renderMacReader, renderOriginalPaper, setupMacReader, setupNativeReader } from '../../../tests/dom/render-reader.ts';
 
 test('reopening a paper shows its cached text in the first commit without restoring history', async t => {
@@ -802,7 +802,7 @@ test('My version offers its exact PDF while retaining native text, reading posit
   assert.ok(text.closest('[data-under-pdf][aria-hidden="true"]'), 'it lies under the PDF, out of reach');
   assert.equal(screen.getByRole('button', { name: 'Listen' }).hasAttribute('disabled'), false);
   assert.equal(screen.getByRole('button', { name: 'Editor' }).getAttribute('aria-pressed'), 'false');
-  await screen.findByText('Loading your version’s PDF...');
+  await screen.findByText('Loading your version’s PDF…');
   await act(async () => { rejectPdf(); });
   const pdfError = await screen.findByText('The saved PDF could not be read.');
   assert.equal(screen.queryByRole('link', { name: /Open the full PDF/ }), null, 'failure never offers the original PDF as My version');
@@ -951,6 +951,87 @@ test('Text and PDF keep each other: the PDF stays loaded under the text, and the
   fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
   assert.equal(screen.getByRole('document', { name: 'PDF: A paper' }), pages, 'the same pages, not loaded again');
   assert.equal(pages.scrollTop, 640);
+});
+
+/** My version on screen with its text and no PDF; `compiles` are the compiler's answers, given when the test calls them. */
+async function versionWithoutPdf(t: TestContext) {
+  setupMacReader(t);
+  const { native, emit } = setupNativeReader(t);
+  native.hasPdf = false;
+  const compiles: ((answer: EditorReaderPdfBuild) => void)[] = [];
+  native.compile = () => new Promise(resolve => { compiles.push(resolve); });
+  await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', pdf: 'ready' });
+  await screen.findByText(native.text);
+  const answer = async (build: EditorReaderPdfBuild) => {
+    await waitFor(() => assert.ok(compiles.length));
+    await act(async () => { compiles.shift()!(build); });
+  };
+  const choosePdf = () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); };
+  return { native, emit, compiles, answer, choosePdf, panel: () => screen.getByRole('group', { name: 'PDF of My version' }) };
+}
+
+test('My version prepares its PDF when PDF is chosen, and Cancel goes back to the text with the focus in sight', async t => {
+  const { native, compiles, choosePdf, panel } = await versionWithoutPdf(t);
+  assert.equal(compiles.length, 0, 'nothing is prepared behind the text');
+  choosePdf();
+  const cancel = within(panel()).getByRole('button', { name: 'Cancel' });
+  assert.equal(within(panel()).getByRole('status').textContent, 'Preparing your version’s PDF…');
+  await waitFor(() => assert.equal(compiles.length, 1));
+  cancel.focus();
+  await act(async () => { cancel.click(); });
+  await waitFor(() => assert.equal(screen.getByRole('button', { name: 'Text' }).getAttribute('aria-pressed'), 'true'));
+  assert.equal(native.cancelledRequests.length, 1);
+  assert.equal(screen.queryByText('Preparing your version’s PDF…'), null);
+  assert.equal(document.querySelector('.pdf-view-layer [role="alert"]'), null, 'a cancelled PDF is no error');
+  assert.equal(document.activeElement, screen.getByRole('button', { name: 'My version' }));
+  choosePdf();
+  await waitFor(() => assert.equal(compiles.length, 2));
+});
+
+test('a PDF that cannot be prepared is announced with its reason and tried again, keeping the focus in the panel', async t => {
+  const { native, answer, compiles, choosePdf, panel } = await versionWithoutPdf(t);
+  // The saved text cannot be read again, so there is nothing to print instead.
+  native.documentError = new Error('The saved document is incomplete.');
+  choosePdf();
+  within(panel()).getByRole('button', { name: 'Cancel' }).focus();
+  await answer({ status: 'failed', reason: 'build_failed', detail: './my-version.tex:12: Undefined control sequence. l.12 \\foo' });
+  const alert = await within(panel()).findByRole('alert');
+  assert.match(alert.textContent ?? '', /could not be prepared.*LaTeX stopped at my-version\.tex, line 12: Undefined control sequence\. You can still read its text\./);
+  assert.equal(document.activeElement, panel(), 'Cancel left with the focus, which stays in the panel');
+  const again = within(alert).getByRole('button', { name: 'Try again' });
+  again.focus();
+  await act(async () => { again.click(); });
+  assert.equal(within(panel()).queryByRole('alert'), null);
+  assert.ok(within(panel()).getByRole('status'));
+  assert.equal(document.activeElement, panel());
+  await waitFor(() => assert.equal(compiles.length, 1));
+  native.hasPdf = true;
+  await answer({ status: 'attached' });
+  await screen.findByRole('document', { name: 'PDF: A paper: My version' });
+  assert.equal(document.activeElement, panel(), 'the pages arrive around the focus');
+  assert.deepEqual(native.pdfReads, ['b1']);
+});
+
+test('a PDF that arrives leaves the focus where the reader has it, and stays under the text when they went back to it', async t => {
+  const { native, emit, compiles, answer, choosePdf } = await versionWithoutPdf(t);
+  choosePdf();
+  await waitFor(() => assert.equal(compiles.length, 1));
+  const text = screen.getByRole('button', { name: 'Text' });
+  fireEvent.click(text);
+  text.focus();
+  native.hasPdf = true;
+  act(() => emit('editor-reader-pdf-attached', { buildId: 'b1' }));
+  await answer({ status: 'attached' });
+  assert.equal(text.getAttribute('aria-pressed'), 'true');
+  assert.equal(document.activeElement, text);
+  assert.deepEqual(native.cancelledRequests, []);
+  assert.deepEqual(native.pdfReads, []);
+  const pdf = screen.getByRole('button', { name: 'PDF' });
+  pdf.focus();
+  choosePdf();
+  await screen.findByRole('document', { name: 'PDF: A paper: My version' });
+  assert.equal(document.activeElement, pdf);
+  assert.equal(compiles.length, 0, 'the compiled PDF is the one shown');
 });
 
 test('Original PDF pages and fallback links are retained but unreachable under Listen and Editor', async t => {
@@ -1780,7 +1861,8 @@ test('Update Reader preserves the current passage during compilation and reveals
   });
 });
 
-const readerOfferHere = { kind: 'translation' as const, title: 'Translated passage', markdown: 'Un pasaje', expectedRootFile: 'main.tex', edits: [{ path: 'main.tex', expectedRevision: 'a'.repeat(64), oldText: 'A passage', newText: 'Un pasaje' }],
+/** What the session offered for the test paper, as the Reader's notice is given it. */
+const readerOfferHere = { kind: 'translation' as const, title: 'Translated passage', markdown: 'Un pasaje', stagingId: 'a'.repeat(64), readerText: 'available' as const,
   replyId: 'reply-1', chatId: 'c1', projectId: 'none', paperKey: 'YXJ4aXY6MjYxMS4wMDAwMQ', agent: 'claude' as const, status: 'asking' as const };
 
 test('keyboard Add to Reader waits for native text and commits it without a revision animation', async t => {
@@ -2570,25 +2652,17 @@ test('focus in the text survives the text going', async t => {
 
 test('when Reader text replaces a PDF-only view, focus leaves zoom for My version', async t => {
   setupMacReader(t);
-  const { native, recoverAfter } = setupNativeReader(t);
-  let release = () => {};
-  recoverAfter(new Promise<void>(resolve => { release = resolve; }));
-  window.temml = temml;
-  t.after(() => { delete window.temml; });
-  const append = document.head.append.bind(document.head);
-  t.mock.method(document.head, 'append', (...nodes: (Node | string)[]) => {
-    append(...nodes);
-    for (const node of nodes) {
-      if (node instanceof window.HTMLScriptElement && node.src.includes('temml')) node.dispatchEvent(new window.Event('load'));
-    }
-  });
+  const { native, emit } = setupNativeReader(t);
   native.textAvailable = false;
   await renderOriginalPaper(t, undefined, undefined, { editorAccount: 'reader', pdf: 'ready' });
   await screen.findByRole('document', { name: 'PDF: A paper: My version' });
   const zoom = within(await screen.findByRole('group', { name: 'PDF zoom' })).getByRole('button', { name: 'Zoom in' });
   zoom.focus();
   assert.ok(document.activeElement === zoom);
-  await act(async () => release());
+  // A later version has Reader text, so the PDF and its controls go.
+  native.buildId = 'b2';
+  native.textAvailable = true;
+  await act(async () => emit('editor-reader-opened', { buildId: 'b2' }));
   await screen.findByText(native.text);
   await waitFor(() => assert.ok(document.activeElement === screen.getByRole('button', { name: 'My version' })));
 });

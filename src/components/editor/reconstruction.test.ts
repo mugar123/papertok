@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FullText } from '../../utils/full-text.ts';
+import { buildAgentInstructions } from '../../utils/agent-instructions.ts';
 import { reconstructionFigures, reconstructionInput, reconstructionPrompt, reconstructionReadiness } from './reconstruction.ts';
 
 // Synthetic: a parsed full text with every kind of image the parser yields.
@@ -113,12 +114,26 @@ test('the agent is asked for a faithful conversion and told which images it does
   assert.match(prompt, /conversionErrors.*readingIssues/);
   assert.match(prompt, /figure-manifest\.json/);
   assert.match(prompt, /Do not add, summarise, reword or invent anything/);
-  assert.match(prompt, /into main\.tex, the one file of the project you can change/);
-  assert.match(prompt, /build the PDF with the editor’s build tool/);
-  assert.match(prompt, /show it in the reader with the editor’s show-in-reader tool/);
+  assert.match(prompt, /into main\.tex, the one file you can change/);
   assert.match(prompt, /- S1\.F2: The paper’s text has no image for this figure\./);
   assert.match(prompt, /- S1\.F1-2 \(figures\/S1\.F1-2\.svg\): SVG/);
   assert.doesNotMatch(prompt, /S1\.F1-1\b(?!-)/, 'a copied image needs no mention');
+});
+
+test('the agent is sent through its private copy to an offer, with tools a turn with the editor has', () => {
+  const prompt = reconstructionPrompt({
+    project: { id: 'p1', rootFile: 'main.tex', files: [], source: 'reconstruction' },
+    figures: [{ id: 'S1.F1', status: 'saved', path: 'figures/figure-001.png' }], notice: '',
+  });
+  const named = prompt.match(/\b(?:editor|offer|transform)_[a-z_]+/g) ?? [];
+  assert.deepEqual(named, ['editor_open', 'editor_build', 'offer_reader_version'], 'in the order they are used');
+  const instructions = buildAgentInstructions({
+    paper: { title: 'A paper', file: 'a.md', scope: 'full' }, account: { state: 'unavailable' }, recentThreads: [], editor: { author: 'Codex', transforms: true },
+  });
+  for (const tool of named) assert.ok(instructions.includes(tool), tool);
+  assert.match(prompt, /offer_reader_version with kind: "rewrite"/);
+  assert.match(prompt, /change only when I add the version you offer/);
+  assert.doesNotMatch(prompt, /show(?:-| it )in(?:-| the )reader|open in PaperTok’s Editor/i);
 });
 
 // Synthetic: a figure whose picture the parser rebuilt from the page, larger than one source line may be.

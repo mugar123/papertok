@@ -47,8 +47,13 @@ fn resolve_file(root: &Path, path: &str) -> std::io::Result<PathBuf> {
     }
     Ok(resolved)
 }
-/// Keep the spelling the filesystem resolves. A removed checkpoint file has
-/// only its recorded relative path.
+/// `path` as a file system that ignores case compares it: APFS also takes `ſ` for `s` and the
+/// Kelvin sign for `k`. For comparing with a name in lowercase ASCII.
+pub(super) fn folded(path: &str) -> String {
+    path.to_uppercase().to_lowercase()
+}
+/// Keep the spelling the filesystem resolves. Of a file that does not exist, such as a removed
+/// checkpoint file, only its folders can have one.
 pub(super) fn identity(root: &Path, path: &str) -> Option<String> {
     let name = match resolve_file(root, path) {
         Ok(file) => file
@@ -58,7 +63,15 @@ pub(super) fn identity(root: &Path, path: &str) -> Option<String> {
             .ok()?
             .to_owned(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            relative(path).ok()?.components().collect()
+            let path: PathBuf = relative(path).ok()?.components().collect();
+            let spelled = root.canonicalize().ok().and_then(|root| {
+                path.ancestors().skip(1).find_map(|folder| {
+                    let found = root.join(folder).canonicalize().ok()?;
+                    let rest = path.strip_prefix(folder).ok()?;
+                    Some(found.strip_prefix(&root).ok()?.join(rest))
+                })
+            });
+            spelled.unwrap_or(path)
         }
         Err(_) => return None,
     };
@@ -93,15 +106,31 @@ pub(super) fn validate_tree(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub(super) const TOO_LARGE: &str = "This file is too large to open in the editor.";
 pub(super) fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    read_open(fs::File::open(path).map_err(|e| e.to_string())?, limit)
+}
+/// Reads what a program nobody reviewed left at `path` inside the canonical folder `root`, or
+/// `None` when it left nothing. The sandbox lets such a program make links to any file, and
+/// PaperTok, which can open them all, must never follow one.
+pub(super) fn read_output(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    let file = match resolve_file(root, path).and_then(|file| platform::open_unlinked(&file)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("The selected source is not a file.".into());
+    }
+    read_open(file, limit).map(Some)
+}
+fn read_open(file: fs::File, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(limit + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err("This file is too large to open in the editor.".into());
+        return Err(TOO_LARGE.into());
     }
     Ok(bytes)
 }
@@ -310,6 +339,39 @@ mod tests {
         platform::symlink("missing", root.join("link")).unwrap();
         assert!(read_if_present(&root, "link/file.tex").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_real_file_inside_the_folder_is_read_as_output() {
+        let folder = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let root = platform::canonicalize(folder.path()).unwrap();
+        let secret = root.join("secret");
+        fs::write(&secret, "Private").unwrap();
+        let output = root.join("output");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("main.pdf"), "Written").unwrap();
+        platform::symlink(&secret, output.join("link.pdf")).unwrap();
+        platform::symlink(root.join("absent"), output.join("dangling.pdf")).unwrap();
+        platform::symlink(&root, output.join("folder")).unwrap();
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(output.join("pipe"))
+            .status();
+        assert!(pipe.unwrap().success());
+        let read = |path: &str| read_output(&output, path, 100);
+        assert_eq!(read("main.pdf").unwrap().unwrap(), b"Written");
+        assert_eq!(read("absent.pdf").unwrap(), None);
+        for path in [
+            "link.pdf",
+            "dangling.pdf",
+            "folder/secret",
+            "folder",
+            "pipe",
+            "../secret",
+        ] {
+            assert!(read(path).is_err(), "{path}");
+        }
+        assert!(read_output(&output, "main.pdf", 6).is_err());
     }
 
     #[test]

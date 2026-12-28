@@ -106,15 +106,6 @@ impl Document {
         })
     }
 
-    /// The live text, and the text a write of `content` drafted on `expected` saves in its
-    /// place.
-    fn live_draft(&self, content: &str, expected: &str) -> Result<(String, String)> {
-        Ok((
-            self.state.text().to_string(),
-            self.draft(content, expected)?,
-        ))
-    }
-
     fn edit(&mut self, content: &str) -> Result<Option<OtSend>> {
         let before = self.state.clone();
         let edit = self.state.local(content);
@@ -686,27 +677,6 @@ pub(super) fn preflight_writes(
     session.account.check()
 }
 
-/// The live text of `path` and the text `write_document` saves for this draft, when live
-/// editing owns the file. Called under OPERATIONS, which also holds back remote updates,
-/// so the write that follows saves exactly this text.
-pub(super) fn draft_document(
-    uid: &str,
-    paper_key: &str,
-    path: &str,
-    content: &str,
-    expected_revision: &str,
-) -> Result<Option<(String, String)>> {
-    let sessions = sessions()?;
-    let Some(document) = sessions
-        .as_ref()
-        .filter(|session| matches(session, uid, paper_key) && session.error.is_none())
-        .and_then(|session| session.documents.get(path))
-    else {
-        return Ok(None);
-    };
-    document.live_draft(content, expected_revision).map(Some)
-}
-
 /// Called under OPERATIONS by every editor/agent source write.
 pub(super) fn write_document(
     _app: &AppHandle,
@@ -767,64 +737,6 @@ mod tests {
     use super::*;
     fn document(text: &str) -> Document {
         Document::new("doc".into(), text.into(), 7, digest(text.as_bytes()))
-    }
-    #[test]
-    fn an_agent_write_is_checked_for_passage_marks_as_live_editing_saves_it() {
-        let staged = source::Staging::new(&std::env::temp_dir()).unwrap();
-        let root = staged.path();
-        let read = "\\documentclass{article}\n\\begin{document}\nA precise scientific observation.\n\nAnother paragraph.\n\nLast paragraph.\n\\end{document}\n";
-        fs::write(root.join("main.tex"), read).unwrap();
-        project::open(root).unwrap();
-        let mut live = document(read);
-
-        // Reconciliation places a highlight after the agent read the file.
-        reader_annotations::sync_for_tests(
-            root,
-            serde_json::json!([{
-                "id": "a", "quote": "precise scientific observation", "color": "yellow",
-                "kind": "user", "level": "full-text", "language": "en", "sectionId": "body",
-                "paragraphIndex": 0,
-            }]),
-        );
-        let placed = fs::read_to_string(root.join("main.tex")).unwrap();
-        let wrapper = annotation_tex::analyze(&placed, true)
-            .unwrap()
-            .wrappers
-            .remove(0);
-        let mark = placed[wrapper.start..wrapper.end].to_string();
-        live.edit(&placed).unwrap();
-        live.remember();
-
-        // The agent edits another paragraph of the text it read: the saved text keeps the
-        // mark, although the draft it sent never had it.
-        let edited = read.replace("Last paragraph.", "Last paragraph, edited.");
-        let (current, saved) = live.live_draft(&edited, &digest(read.as_bytes())).unwrap();
-        assert_eq!(current, placed);
-        assert_eq!(
-            saved,
-            placed.replace("Last paragraph.", "Last paragraph, edited.")
-        );
-        reader_annotations::require_kept_marks(root, "main.tex", &current, &saved).unwrap();
-        assert!(
-            reader_annotations::require_kept_marks(root, "main.tex", &current, &edited).is_err()
-        );
-
-        // Two writers move the same mark on the same base: the reader into the second
-        // paragraph, the agent into the last. Rebased, the saved text has it twice.
-        let unmarked = placed.replace(&mark, "precise scientific observation");
-        let by_reader = unmarked.replace("Another paragraph.", &format!("Another {mark}."));
-        let by_agent = unmarked.replace("Last paragraph.", &format!("Last {mark}."));
-        live.edit(&by_reader).unwrap();
-        live.remember();
-        let (current, saved) = live
-            .live_draft(&by_agent, &digest(placed.as_bytes()))
-            .unwrap();
-        assert_eq!(saved.matches(&mark).count(), 2, "{saved}");
-        // Compared with the draft as sent, nothing would look repeated.
-        reader_annotations::require_kept_marks(root, "main.tex", &current, &by_agent).unwrap();
-        let repeated =
-            reader_annotations::require_kept_marks(root, "main.tex", &current, &saved).unwrap_err();
-        assert!(repeated.contains("more than once"), "{repeated}");
     }
 
     #[test]

@@ -4,10 +4,7 @@ import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Translate } from '@phosphor-icons/react/dist/csr/Translate';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import type { AgentPart } from '../../models/agent-thread.ts';
-import { AGENT_READER_TRANSLATION_STATUS_TOOL } from '../../models/agent-bridge.ts';
-import { bareToolName, toolAnswer } from '../../utils/agent-tools.ts';
-import type { TranslationBlock } from './agent-runs.ts';
+import type { TransformBlock } from './agent-runs.ts';
 import { LatexProblem } from './latex-problem.tsx';
 import { Swap } from './swap.tsx';
 import './agent-outcomes.css';
@@ -24,10 +21,10 @@ type ShownChange = Pick<ReaderChange, 'changeId' | 'replyId' | 'title' | 'kind' 
 type Step = Exclude<NonNullable<ReaderOffer['stage']>, 'showing'>;
 
 /**
- * A passage record can go straight from compiling to saving.
+ * A version is compiled as it is added only when its source gives no Reader text.
  */
-const STEPS: readonly Step[] = ['compiling', 'converting', 'saving'];
-const PDF_STEPS: readonly Step[] = ['compiling', 'saving'];
+const STEPS: readonly Step[] = ['converting', 'saving'];
+const PDF_STEPS: readonly Step[] = ['converting', 'compiling', 'saving'];
 const stepsFor = (pdfOnly: boolean | undefined) => (pdfOnly ? PDF_STEPS : STEPS);
 
 /**
@@ -53,17 +50,13 @@ const Fold = ({ open, children }: { open: boolean; children: ReactNode }) => (
   <div className="ag-fold ag-item-fold" data-open={open ? '' : undefined} inert={!open}><div className="ag-fold-inner">{children}</div></div>
 );
 
-function translated(parts: readonly AgentPart[], line: TranslationBlock) {
-  const at = parts.findIndex(part => part.type === 'tool' && part.id === line.id);
-  const start = parts[at];
-  const total = start?.type === 'tool' ? toolAnswer(start.result)?.units : null;
-  const poll = parts.findLast((part, index) => index > at && part.type === 'tool' && bareToolName(part.tool) === AGENT_READER_TRANSLATION_STATUS_TOOL && part.state === 'done');
-  const answer = poll?.type === 'tool' ? toolAnswer(poll.result) : null;
-  const input = start?.type === 'tool' ? start.input as { language?: unknown } | undefined : undefined;
+function transformed(line: TransformBlock) {
+  const { state, language } = line;
+  const parts = (count: number) => `${count} ${count === 1 ? 'part' : 'parts'}`;
   return {
-    title: typeof input?.language === 'string' ? `${input.language} translation` : 'Paper translation',
-    count: typeof total === 'number' ? `${typeof answer?.unitsDone === 'number' ? answer.unitsDone : 0} of ${total} paragraphs` : 'Starting…',
-    result: typeof answer?.translated === 'number' ? `${answer.translated} paragraphs${answer.kept ? `, ${answer.kept as number} kept as published` : ''}` : '',
+    title: language ? `${language} translation` : 'Rewritten paper',
+    count: state === 'running' && line.units ? `${line.unitsDone} of ${parts(line.units)}` : 'Starting…',
+    result: state === 'done' ? `${parts(line.transformed)}${line.kept ? `, ${line.kept} kept unchanged` : ''}` : '',
   };
 }
 
@@ -119,8 +112,8 @@ type OfferProps =
  * Where a translation, explanation or rewrite the agent has just finished goes, asked in the chat
  * under the answer that wrote it, the way a list the agent made offers Open: into the Reader, as
  * part of My version, or nowhere else. Keep in chat leaves a version in the answer that shows its
- * text; Discard drops one the answer does not show, such as a translation, whose text is only its
- * prepared passages, and Dismiss leaves one that is in My version already. It arrives without
+ * text; Discard drops one the answer does not show, such as a translation, whose text is only in
+ * its source, and Dismiss leaves one that is in My version already. It arrives without
  * taking the focus, so whatever the reader is typing goes
  * on. The publication stage takes the place of the primary action, preserving focus.
  * Cancel is available only before My version changes. Once
@@ -141,9 +134,10 @@ type OfferProps =
  * Once the session lets both go the card folds away still showing the last, and focus left on
  * one of its buttons goes on through `onLeave`.
  */
-export default function ReaderVersionCard({ offer, change = null, onAnswer, onAskAgent, askUnavailable, onCancel, onLeave, onGoTo, onUndo, waiting = false, translation, parts = [], coming }: CardProps & OfferProps & {
-  translation?: TranslationBlock;
-  parts?: readonly AgentPart[];
+export default function ReaderVersionCard({ offer, change = null, onAnswer, onAskAgent, askUnavailable, onCancel, onLeave, onGoTo, onUndo, waiting = false, canAddAgain = false, transform, coming }: CardProps & OfferProps & {
+  /** The version this reply offered can be added once more after Undo. */
+  canAddAgain?: boolean;
+  transform?: TransformBlock;
   /** The answer is still being written; the question follows it. */
   coming?: { title: string; kind: string } | null;
 }) {
@@ -154,14 +148,12 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
   if (live && live !== shown) setShown(live);
   // How the reader pressed Add to Reader or Undo, the presses that take the card to its next step.
   const [steppedWithPointer, setSteppedWithPointer] = useState(false);
-  // A publication can skip conversion. Keep its actual sequence through the final fold.
-  const [counted, setCounted] = useState<{ replyId: string; steps: readonly Step[]; converted: boolean } | null>(null);
+  // Compiling is known only once it starts. Keep the actual sequence through the final fold.
+  const [counted, setCounted] = useState<{ replyId: string; steps: readonly Step[] } | null>(null);
   if (offer?.status === 'adding') {
     const previous = counted?.replyId === offer.replyId ? counted : null;
-    const converted = offer.stage === 'converting' || Boolean(previous?.converted);
-    const steps = converted ? STEPS : offer.stage === 'saving' || offer.pdfOnly ? PDF_STEPS
-      : previous?.steps ?? STEPS;
-    if (previous?.steps !== steps || previous.converted !== converted) setCounted({ replyId: offer.replyId, steps, converted });
+    const steps = offer.stage === 'compiling' ? PDF_STEPS : previous?.steps ?? stepsFor(offer.pdfOnly);
+    if (previous?.steps !== steps) setCounted({ replyId: offer.replyId, steps });
   }
   if (offer && offer.status !== 'adding' && counted) setCounted(null);
   const card = useRef<HTMLDivElement | null>(null);
@@ -210,7 +202,7 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
     onFocus: () => { focusInside.current = true; },
     onBlur: (event: FocusEvent<HTMLDivElement>) => { if (!event.currentTarget.contains(event.relatedTarget)) focusInside.current = false; },
   };
-  const work = translation ? translated(parts, translation) : null;
+  const work = transform ? transformed(transform) : null;
   if (!shown && !work && !coming) return null;
 
   const made = shown && 'changeId' in shown ? shown : null;
@@ -223,26 +215,26 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
   const words = failure ? refusalWords(failure.code, inChat) : null;
   const reason = failure ? words?.reason ?? offer?.error : undefined;
   const phase = made ? made.status : busy ? 'adding' : reason ? 'refused' : asked && open ? 'asking' : coming ? 'coming'
-    : translation?.state === 'running' ? 'translating' : translation?.state === 'done' ? 'translated' : 'ended';
+    : transform?.state === 'running' ? 'transforming' : transform?.state === 'done' ? 'transformed' : 'ended';
   const primary = failure ? offerActions(failure.code).primary : 'add';
   const steps = counted?.steps ?? stepsFor(asked?.pdfOnly ?? made?.pdfOnly);
   const askBlocked = primary === 'ask_agent' && Boolean(askUnavailable);
   const author = asked ? AGENT_NAMES[asked.agent] : 'The agent';
   const kind = asked?.kind ?? coming?.kind;
-  const effect = asked?.pdfOnly || asked?.pdfOnlyPassages ? 'Some paragraphs may appear only in the PDF of My version.'
+  const effect = asked?.pdfOnly ? 'It has no Reader text, so My version would show it as a PDF. Original stays as published.'
     : kind === 'explanation' ? `Adds a paragraph credited to ${author} in My version. Original stays as published.`
     : 'Replaces the text it covers in My version. Original stays as published.';
   const compact = made && made.status !== 'undone' && made.kind !== 'notes' && (made.canUndo || made.status === 'undoing')
     && !made.includesEarlierEdits && !made.pdfOnly && !made.pdfOnlyPassages && !made.unplacedHighlights;
-  const facts = phase === 'translating' ? work?.count
+  const facts = phase === 'transforming' ? work?.count
     : phase === 'adding' ? 'Adding to My version'
       : phase === 'refused' ? failure?.code === 'not_shown' ? 'Not shown' : 'Not added'
         : phase === 'undone' ? 'Removed from My version'
           : made ? made.kind === 'notes' ? 'Notes updated' : 'In My version'
-            : phase === 'ended' ? translation?.sentence
+            : phase === 'ended' ? transform?.sentence
               : work?.result || 'For My version';
   const title = shown?.title ?? coming?.title ?? work?.title;
-  const Glyph = phase === 'refused' ? WarningCircle : translation || kind === 'translation' ? Translate : BookOpenText;
+  const Glyph = phase === 'refused' ? WarningCircle : transform?.language || kind === 'translation' ? Translate : BookOpenText;
   const asking = phase === 'asking' || phase === 'coming';
   const label = progress ? 'Adding…' : primary === 'retry' ? 'Try again'
     : primary === 'ask_agent' ? `Ask ${author} to ${failure?.code === 'conflict' ? 'prepare it again' : 'fix it'}` : 'Add to Reader';
@@ -251,7 +243,7 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
   const undoing = made?.status === 'undoing';
   return (
     <div className="ag-item ag-version" data-new={arrives || undefined} ref={card} {...trackFocus} role="group" aria-label={title} data-state={phase}
-      data-tone={phase === 'refused' && primary !== null ? 'fix' : undefined} aria-busy={busy || undoing || phase === 'translating' || undefined}
+      data-tone={phase === 'refused' && primary !== null ? 'fix' : undefined} aria-busy={busy || undoing || phase === 'transforming' || undefined}
       data-instant={shown && !steppedWithPointer ? '' : undefined} tabIndex={-1}>
       <span className="visually-hidden" role="status">{progress?.label}</span>
       <Glyph size={16} className="ag-item-glyph" aria-hidden="true" />
@@ -259,14 +251,14 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
         <span className="ag-item-name">{title}</span>
         <span className="ag-item-facts">
           {made && made.status !== 'undone' && <Check size={12} weight="bold" className="ag-item-check" aria-hidden="true" />}
-          <Swap id={phase === 'translating' ? 'count' : facts ?? ''}>{facts}</Swap>
+          <Swap id={phase === 'transforming' ? 'count' : facts ?? ''}>{facts}</Swap>
         </span>
       </div>
-      {translation && (
-        <Fold open={phase === 'translating'}>
-          <div className="ag-bar" role={phase === 'translating' ? 'progressbar' : undefined} aria-label="Translating the paper" aria-valuemin={0} aria-valuemax={100}
-            aria-valuenow={translation.state === 'running' ? translation.percent : 100} aria-valuetext={work?.count}>
-            <span style={{ transform: `scaleX(${(translation.state === 'running' ? translation.percent : 100) / 100})` }} />
+      {transform && (
+        <Fold open={phase === 'transforming'}>
+          <div className="ag-bar" role={phase === 'transforming' ? 'progressbar' : undefined} aria-label={transform.language ? 'Translating the paper' : 'Rewriting the paper'} aria-valuemin={0} aria-valuemax={100}
+            aria-valuenow={transform.state === 'running' ? transform.percent : 100} aria-valuetext={work?.count}>
+            <span style={{ transform: `scaleX(${(transform.state === 'running' ? transform.percent : 100) / 100})` }} />
           </div>
         </Fold>
       )}
@@ -278,9 +270,9 @@ export default function ReaderVersionCard({ offer, change = null, onAnswer, onAs
       </Fold>
       {askBlocked && <p className="ag-item-text" id={askReason}>{askUnavailable}</p>}
       {made?.error && <p className="ag-item-text" role="alert"><strong>{made.error}</strong></p>}
-      <Fold open={phase === 'coming' || (open && (!again || Boolean(made.replyId)))}>
+      <Fold open={phase === 'coming' || (open && (!again || canAddAgain))}>
         <div className="ag-item-actions">
-          {made ? again ? made.replyId && (
+          {made ? again ? canAddAgain && (
             <Button key="primary" ref={goTo} size="sm" disabled={waiting} focusableWhenDisabled onClick={(event) => {
               if (!change?.replyId) return;
               setSteppedWithPointer(event.detail > 0);

@@ -13,7 +13,7 @@ import { paperLegacyAdapter } from '../../models/paper.ts';
 import { parseReaderBuild } from '../editor/editor-reader-document.ts';
 import { enrichEditorDocumentLanguages } from '../../utils/editor-document-language.ts';
 import { fullTextListen } from './read-aloud.ts';
-import { planPassageUnits } from '../../utils/reader-passages.ts';
+import type { PassageChange } from '../../utils/reader-passages.ts';
 import type { FullText } from '../../utils/full-text.ts';
 import { parseArxivHtml, parseEditorHtml } from '../../utils/full-text.ts';
 import { blockPassage, passageRange } from './passage-range.ts';
@@ -1100,15 +1100,17 @@ test('a composed Spanish heading and paragraph use their own language in an Engl
     document: '<html lang="en"><body><article class="ltx_document"><h1 class="ltx_title ltx_title_document" lang="en">A small paper</h1><section class="ltx_section"><p class="ltx_p">The first test passed without trouble.</p><p class="ltx_p">The second test failed.</p></section></article></body></html>' };
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, value: window.DOMParser });
   t.after(() => Reflect.deleteProperty(globalThis, 'DOMParser'));
-  const original = parseArxivHtml(base.document, base.url);
-  assert.ok(original);
-  const plan = planPassageUnits(original, [
-    { path: 'main.tex', kind: 'prose', oldText: '\\title{A small paper}', newText: '\\title{Un artículo}' },
-    { path: 'main.tex', kind: 'prose', oldText: 'The first test passed without trouble.', newText: 'La primera prueba pasó sin problemas.' },
-  ], { id: '0123456789abcdef', author: 'Codex' });
-  assert.ok(plan?.change.title);
+  const change: PassageChange = {
+    id: '0123456789abcdef',
+    title: { latex: 'Un artículo', was: { letters: 11, start: 'asmallpaper', end: 'asmallpaper' }, shown: { letters: 10, start: 'unartículo', end: 'unartículo' } },
+    operations: [{
+      from: 0, to: 0, head: 0, tail: 0, latex: 'La primera prueba pasó sin problemas.', citations: {}, labels: {},
+      was: { letters: 32, start: 'thefirsttestpassedwithou', end: 'testpassedwithouttrouble' },
+      shown: { letters: 31, start: 'laprimerapruebapasósinpr', end: 'rapruebapasósinproblemas' },
+    }],
+  };
   const doc = parseReaderBuild({ buildId: 'b1', builtAt: '', sourceRevision: 's1', currentSourceRevision: 's1', stale: false,
-    rootFile: 'main.tex', source: 'arxiv', textAvailable: true, passages: { base, changes: [plan.change] } }, []);
+    rootFile: 'main.tex', source: 'arxiv', textAvailable: true, passages: { base, changes: [change] } }, []);
   const unknown = structuredClone(doc);
   await enrichEditorDocumentLanguages(unknown, async texts => texts.map(() => 'und'));
   const { queue } = fullTextListen(unknown, { withAbstract: true });

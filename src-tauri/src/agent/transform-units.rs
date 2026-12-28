@@ -1,20 +1,16 @@
-//! Translation uses byte ranges in the original source. Even line endings between units
-//! belong to the paper and must survive assembly.
+//! The prose of a paper's LaTeX, as byte ranges a transformation replaces, and what each
+//! replacement must keep. Even line endings between units belong to the paper and must survive
+//! assembly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) followed_by: Option<&'static str>,
-}
-
-#[derive(Debug)]
-pub(crate) struct Passage {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) new_text: String,
+    /// It is the whole argument of a command, such as a caption or a title.
+    pub(crate) argument: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -231,12 +227,15 @@ fn environment(s: &str, at: usize) -> Option<(&str, usize)> {
     Some((name, end))
 }
 
+fn literal_environment(name: &str) -> bool {
+    frozen_environment(name) == Some(Block::Literal)
+        || matches!(name.trim_end_matches('*'), "comment" | "filecontents")
+}
+
 fn environment_end<'a>(s: &'a str, mut at: usize, name: &'a str) -> Option<usize> {
     let mut stack = vec![name];
     while let Some(&current) = stack.last() {
-        if frozen_environment(current) == Some(Block::Literal)
-            || matches!(current.trim_end_matches('*'), "comment" | "filecontents")
-        {
+        if literal_environment(current) {
             // A percent sign in literal code does not start a TeX comment.
             let close = format!("\\end{{{current}}}");
             let body = &s[at..];
@@ -612,47 +611,6 @@ fn command_end(s: &str, name: &str, after: usize) -> Option<usize> {
     Some(end)
 }
 
-/// Preserve the entire outer drawing or listing, including its options and delimiters.
-pub(crate) fn graphics(text: &str) -> Vec<&str> {
-    let mut result = Vec::new();
-    let mut at = 0;
-    while let Some(offset) = text[at..].find(['\\', '%']) {
-        let start = at + offset;
-        if text.as_bytes()[start] == b'%' {
-            at = line_end(text, start);
-            continue;
-        }
-        let (name, end) = command(text, start);
-        at = end;
-        match name {
-            "url" | "href" | "nolinkurl" => {
-                at = url_end(text, end).unwrap_or(end);
-                continue;
-            }
-            "includegraphics" => at = command_end(text, name, end).unwrap_or(text.len()),
-            "begin" => {
-                let Some((env, after)) = environment(text, end) else {
-                    continue;
-                };
-                if !matches!(
-                    frozen_environment(env),
-                    Some(Block::Drawing | Block::Literal)
-                ) {
-                    continue;
-                }
-                at = environment_end(text, after, env).unwrap_or(text.len());
-            }
-            "verb" => {
-                at = verb_end(text, end).unwrap_or(text.len());
-                continue;
-            }
-            _ => continue,
-        }
-        result.push(&text[start..at]);
-    }
-    result
-}
-
 fn citation(name: &str) -> bool {
     name.as_bytes()
         .windows(4)
@@ -745,6 +703,14 @@ fn prose_command(name: &str) -> bool {
     )
 }
 
+/// Commands whose argument is the prose under a figure, a table or an algorithm.
+fn caption(name: &str) -> bool {
+    matches!(
+        name,
+        "caption" | "captionof" | "subcaption" | "tablecaption" | "figcaption"
+    )
+}
+
 // A frozen block inside an otherwise invariant span still excludes the unit.
 fn contains_frozen(s: &str) -> bool {
     let mut at = 0;
@@ -787,6 +753,10 @@ struct Features<'a> {
     ends_in_comment: bool,
     commands: Vec<&'a str>,
     environments: Vec<&'a str>,
+    /// The passage of each `\PaperTokPassage`, without its braces. `None` when it has none.
+    passages: Vec<(&'a str, Option<&'a str>)>,
+    paragraphs: Placed,
+    headings: Placed,
     special: [usize; 6],
     balance: i32,
     minimum: i32,
@@ -794,8 +764,37 @@ struct Features<'a> {
     uncertain: bool,
 }
 
+/// How many of something a text has, and how many of them are inside an argument.
+#[derive(Clone, Copy, Default)]
+struct Placed {
+    all: usize,
+    nested: usize,
+}
+
+impl Placed {
+    fn add(&mut self, nested: bool) {
+        self.all += 1;
+        self.nested += usize::from(nested);
+    }
+}
+
+fn heading(name: &str) -> bool {
+    matches!(
+        name,
+        "part"
+            | "chapter"
+            | "section"
+            | "subsection"
+            | "subsubsection"
+            | "paragraph"
+            | "subparagraph"
+    )
+}
+
 fn features(s: &str) -> Option<Features<'_>> {
     let mut result = Features::default();
+    // Where the optional arguments of the last command that has them end.
+    let mut options_end = 0;
     let mut at = 0;
     let mut letter = false;
     let mut identifiers = Vec::<std::ops::Range<usize>>::new();
@@ -833,6 +832,12 @@ fn features(s: &str) -> Option<Features<'_>> {
                 }
                 result.commands.push(name);
                 result.uncertain |= freezes_candidate(name);
+                let nested = result.balance > 0 || start < options_end;
+                if name == "par" {
+                    result.paragraphs.add(nested);
+                } else if heading(name) {
+                    result.headings.add(nested);
+                }
                 if matches!(name, "begin" | "end") {
                     let (env, after) = environment(s, end)?;
                     at = if name == "begin" && frozen_environment(env).is_some() {
@@ -855,7 +860,23 @@ fn features(s: &str) -> Option<Features<'_>> {
                         result.uncertain |= contains_frozen(&s[end..at]);
                     }
                     result.invariants.push(&s[start..at]);
-                } else if !prose_command(name) {
+                    if name == "PaperTokPassage" {
+                        let passage = argument(s, at).map(|(open, end)| &s[open + 1..end - 1]);
+                        result.passages.push((&s[start..at], passage));
+                    }
+                    continue;
+                }
+                let optional = options(s, end);
+                options_end = options_end.max(optional);
+                let bracket = spaces(s, optional);
+                if s[bracket..].starts_with('[')
+                    && paragraph_breaks(&s[end..bracket]) == 0
+                    && group_end(s, bracket).is_none()
+                {
+                    // A blank line ends the search for the bracket that closes an option.
+                    result.paragraphs.add(true);
+                }
+                if !prose_command(name) {
                     // Look ahead without consuming the groups. Their prose can
                     // contain nested commands, comments or mathematics.
                     command_groups(s, name, end, |range| {
@@ -871,6 +892,10 @@ fn features(s: &str) -> Option<Features<'_>> {
                 at = line_end(s, start);
                 result.ends_in_comment = at == s.len();
                 result.comments.push(&s[start..at]);
+            }
+            '\n' if blank_line(s, at) => {
+                let nested = result.balance > 0 || start < options_end;
+                result.paragraphs.add(nested);
             }
             '&' => result.special[0] += 1,
             '#' => result.special[1] += 1,
@@ -917,34 +942,105 @@ fn minimum_length(bytes: usize) -> usize {
     }
 }
 
-pub(super) fn minimum_passage_bytes(original: &str) -> usize {
-    let normalized = original.len() - original.matches("\r\n").count();
-    original.len() + minimum_length(normalized)
+/// Letters of a script other than Latin. Its punctuation is not ASCII either.
+fn other_script(c: char) -> bool {
+    c.is_alphabetic()
+        && matches!(u32::from(c),
+            0x370..=0x1cff | 0x1f00..=0x1fff | 0x2d30..=0x2dff | 0x3040..=0xa71f
+                | 0xa800..=0xabff | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xfb1d..=0xfdff
+                | 0xfe70..=0xfefc | 0x20000..=0x3ffff)
 }
 
-pub(crate) fn check(original: &str, translated: &str) -> Result<(), &'static str> {
-    let original = original.replace("\r\n", "\n");
-    let translated = translated.replace("\r\n", "\n");
-    let (original, translated) = (original.as_str(), translated.as_str());
-    if character_escapes(original).ne(character_escapes(translated)) {
+/// Punctuation, digits, vowel signs and joiners that come with those scripts.
+fn script_symbol(c: char) -> bool {
+    matches!(c, '«' | '»' | '·')
+        || matches!(u32::from(c),
+            0x300..=0x1cff | 0x200c..=0x200f | 0x2010..=0x2027 | 0x2030..=0x205e
+                | 0x3000..=0x30ff | 0xa800..=0xabff | 0xfe10..=0xfe4f | 0xff00..=0xffef)
+}
+
+/// What no replacement may do, whatever was asked for.
+fn check_text(original: &str, replacement: &str) -> Result<(), &'static str> {
+    if character_escapes(original).ne(character_escapes(replacement)) {
         return Err("A TeX character escape changed.");
     }
-    if paragraph_breaks(original) != paragraph_breaks(translated) {
-        return Err("The number of paragraph breaks changed.");
-    }
-    if translated.trim().is_empty()
-        || translated
+    if replacement.trim().is_empty()
+        || replacement
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
     {
-        return Err("The translation is blank or contains a control character.");
+        return Err("The text is blank or contains a control character.");
     }
     // pdfLaTeX's default font encoding has no guillemets or low quotes, and a
-    // symbol the passage lacks can also be a marker copied from the request.
-    if translated.chars().any(|c| {
-        !c.is_ascii() && !c.is_alphabetic() && !matches!(c, '¿' | '¡') && !original.contains(c)
+    // symbol the passage lacks can also be a marker copied from the request. Text in another
+    // script needs another engine anyway, and its own punctuation.
+    let script = replacement
+        .chars()
+        .any(|c| other_script(c) && !original.contains(c));
+    if replacement.chars().any(|c| {
+        !c.is_ascii()
+            && !c.is_alphabetic()
+            && !matches!(c, '¿' | '¡')
+            && !(script && script_symbol(c))
+            && !original.contains(c)
     }) {
-        return Err("The translation adds a symbol the passage does not have.");
+        return Err("The text adds a symbol the passage does not have.");
+    }
+    Ok(())
+}
+
+/// Whether `text` has a letter or a digit outside the names of its commands.
+fn says(text: &str) -> bool {
+    let mut at = 0;
+    while let Some(ch) = text[at..].chars().next() {
+        match ch {
+            '\\' => at = command(text, at).1,
+            _ if ch.is_alphanumeric() => return true,
+            _ => at += ch.len_utf8(),
+        }
+    }
+    false
+}
+
+/// Whether each saved highlight of `old` still marks a passage in `new`. What it says cannot be
+/// checked, only that it was not left out or cut to a word or two: a fifth of the bytes is
+/// less than a translation or a shorter wording needs.
+fn check_passages(old: &Features, new: &Features) -> Result<(), &'static str> {
+    for (mark, passage) in &old.passages {
+        let Some(passage) = passage else { continue };
+        let rewritten = new.passages.iter().find(|(found, _)| found == mark);
+        let Some(rewritten) = rewritten.and_then(|(_, passage)| *passage) else {
+            return Err("A \\PaperTokPassage mark lost the braces with its text.");
+        };
+        if (says(passage) && !says(rewritten)) || rewritten.trim().len() * 5 < passage.trim().len()
+        {
+            return Err("A \\PaperTokPassage mark lost most of its text.");
+        }
+    }
+    Ok(())
+}
+
+/// Whether the new text of a whole argument, such as a caption or a title, has no paragraph
+/// break or heading that `original` lacks: LaTeX stops at them there.
+pub(crate) fn check_argument(original: &str, rewritten: &str) -> Result<(), &'static str> {
+    let original = original.replace("\r\n", "\n");
+    let rewritten = rewritten.replace("\r\n", "\n");
+    let old = features(&original).ok_or("Cannot parse the original LaTeX.")?;
+    let new = features(&rewritten).ok_or("Cannot parse the rewritten LaTeX.")?;
+    if new.paragraphs.all > old.paragraphs.all || new.headings.all > old.headings.all {
+        return Err("A caption, title or similar argument got a paragraph break or heading.");
+    }
+    Ok(())
+}
+
+/// Whether `translated` changes only the prose of `original`.
+pub(crate) fn check_translation(original: &str, translated: &str) -> Result<(), &'static str> {
+    let original = original.replace("\r\n", "\n");
+    let translated = translated.replace("\r\n", "\n");
+    let (original, translated) = (original.as_str(), translated.as_str());
+    check_text(original, translated)?;
+    if paragraph_breaks(original) != paragraph_breaks(translated) {
+        return Err("The number of paragraph breaks changed.");
     }
     if translated.len() < minimum_length(original.len())
         || (original.len() >= 200 && translated.len() > original.len() * 4)
@@ -977,7 +1073,111 @@ pub(crate) fn check(original: &str, translated: &str) -> Result<(), &'static str
     if old.balance != new.balance || (old.minimum == 0 && new.minimum < 0) {
         return Err("Brace balance changed.");
     }
-    Ok(())
+    check_passages(&old, &new)
+}
+
+/// Commands a rewrite may add or drop: the headings and formatting of prose.
+fn free_command(name: &str) -> bool {
+    prose_command(name)
+        && !matches!(
+            name,
+            "part" | "chapter" | "item" | "maketitle" | "appendix" | "newpage" | "clearpage"
+        )
+}
+
+/// References that may repeat. A label or a saved highlight exists exactly once.
+fn repeatable(invariant: &str) -> bool {
+    let name = command(invariant, 0).0;
+    citation(name)
+        || matches!(
+            name,
+            "ref"
+                | "eqref"
+                | "autoref"
+                | "cref"
+                | "Cref"
+                | "pageref"
+                | "url"
+                | "nolinkurl"
+                | "href"
+        )
+}
+
+/// Whether `rewritten` keeps what a rewrite of `original` cannot decide. Its prose, paragraphs,
+/// headings and formatting are free. Each formula, citation and reference stays, in any order
+/// and number, and no other appears; labels, files, highlights and structure stay as they are.
+pub(crate) fn check_rewrite(original: &str, rewritten: &str) -> Result<(), &'static str> {
+    let original = original.replace("\r\n", "\n");
+    let rewritten = rewritten.replace("\r\n", "\n");
+    let (original, rewritten) = (original.as_str(), rewritten.as_str());
+    check_text(original, rewritten)?;
+    // A paragraph can become much shorter, but one that all but disappears was cut off.
+    if (original.len() >= 200 && rewritten.len() < original.len() / 10)
+        || rewritten.len() > original.len().max(200) * 4
+    {
+        return Err("The text is too short or too long.");
+    }
+    let old = features(original).ok_or("Cannot parse the original LaTeX.")?;
+    let new = features(rewritten).ok_or("Cannot parse the rewritten LaTeX.")?;
+    let distinct = |items: &[&str]| {
+        items
+            .iter()
+            .map(|&item| item.to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    if distinct(&old.math) != distinct(&new.math) {
+        return Err("A formula was added, changed or dropped.");
+    }
+    let invariants = |items: &[&'_ str]| -> (BTreeSet<String>, Vec<String>) {
+        let (repeatable, unique): (Vec<&str>, Vec<&str>) =
+            items.iter().copied().partition(|item| repeatable(item));
+        (
+            distinct(&repeatable),
+            unique.into_iter().map(str::to_owned).collect(),
+        )
+    };
+    if invariants(&old.invariants) != invariants(&new.invariants) {
+        return Err(
+            "A citation, reference, label, link, file or annotation was added, changed or dropped.",
+        );
+    }
+    if old.identifiers.iter().collect::<BTreeSet<_>>()
+        != new.identifiers.iter().collect::<BTreeSet<_>>()
+    {
+        return Err("A LaTeX command identifier changed.");
+    }
+    if !distinct(&new.comments).is_subset(&distinct(&old.comments))
+        || (!old.ends_in_comment && new.ends_in_comment)
+    {
+        return Err("A LaTeX comment changed.");
+    }
+    let structure = |commands: &[&str]| {
+        commands
+            .iter()
+            .filter(|name| !free_command(name))
+            .map(|&name| name.to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    if structure(&old.commands) != structure(&new.commands) {
+        return Err("A LaTeX command other than headings and formatting changed.");
+    }
+    if old.environments != new.environments {
+        return Err("The environment sequence changed.");
+    }
+    if old.special[..4] != new.special[..4] {
+        return Err("The number of unescaped &, #, _ or ^ characters changed.");
+    }
+    // A new bracket can become the option of the command before it.
+    if new.special[4] > old.special[4] || new.special[5] > old.special[5] {
+        return Err("An unescaped [ or ] was added.");
+    }
+    if old.balance != new.balance || (old.minimum == 0 && new.minimum < 0) {
+        return Err("Brace balance changed.");
+    }
+    if new.paragraphs.nested > old.paragraphs.nested || new.headings.nested > old.headings.nested {
+        return Err("A paragraph break or heading was added inside an argument.");
+    }
+    check_passages(&old, &new)
 }
 
 fn add_unit(
@@ -996,11 +1196,19 @@ fn add_unit(
         return None;
     }
     if f.word && f.uncertain {
-        // The reader is told how many paragraphs stayed in the original.
+        // The agent is told which paragraphs stayed in the original.
+        let mut at = to - s[from..to].trim_start().len();
         let mut blank = true;
-        for line in text.lines() {
-            out.frozen += usize::from(blank && !line.trim().is_empty());
+        for line in text.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                let end = at + line.trim_end().len();
+                match out.frozen.last_mut().filter(|_| !blank) {
+                    Some(paragraph) => paragraph.end = end,
+                    None => out.frozen.push(at..end),
+                }
+            }
             blank = line.trim().is_empty();
+            at += line.len();
         }
     } else if f.word {
         let start = to - s[from..to].trim_start().len();
@@ -1008,30 +1216,34 @@ fn add_unit(
             start,
             end: start + text.len(),
             followed_by: followed_by.map(Block::context),
+            argument: false,
         });
     }
     Some(())
 }
 
+/// `add_unit` for the inside of a command's argument.
+fn add_argument(out: &mut Scan<'_>, s: &str, from: usize, to: usize) -> Option<()> {
+    let first = out.units.len();
+    add_unit(out, s, from, to, None)?;
+    out.units[first..]
+        .iter_mut()
+        .for_each(|unit| unit.argument = true);
+    Some(())
+}
+
 #[derive(Default)]
 pub(crate) struct Scan<'a> {
-    pub(super) frozen: usize,
+    /// The paragraphs with prose that cannot be replaced safely.
+    pub(super) frozen: Vec<std::ops::Range<usize>>,
+    /// Blocks outside every unit whose captions are prose.
+    floats: Vec<std::ops::Range<usize>>,
     pub(crate) units: Vec<Unit>,
     pub(crate) includes: Vec<Include<'a>>,
-    pub(crate) preamble_end: Option<usize>,
-    pub(crate) body_end: Option<usize>,
-    pub(crate) preamble_prose: Vec<std::ops::Range<usize>>,
-    pub(crate) preamble_inputs: Vec<Include<'a>>,
-    pub(crate) unresolved_preamble: bool,
-    pub(crate) include_only: Option<&'a str>,
-    pub(crate) conditional: Vec<std::ops::Range<usize>>,
-    pub(crate) names: ReaderNames,
-    environments: Vec<(&'a str, std::ops::Range<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Include<'a> {
-    pub(crate) filtered: bool,
     pub(crate) path: &'a str,
     pub(crate) subfile: bool,
 }
@@ -1057,7 +1269,6 @@ fn literal_input<'a>(s: &'a str, name: &str, after: usize, end: usize) -> Option
         return None;
     }
     Some(Include {
-        filtered: name == "include",
         path,
         subfile: matches!(name, "subfile" | "subfileinclude"),
     })
@@ -1113,532 +1324,207 @@ fn nested_inputs<'a>(s: &'a str, includes: &mut Vec<Include<'a>>) -> Option<()> 
     Some(())
 }
 
-fn reader_literal(env: &str) -> bool {
-    matches!(
-        env.trim_end_matches('*'),
-        "verbatim" | "Verbatim" | "lstlisting" | "minted" | "comment"
-    )
-}
-
-fn switch(name: &str, braced: bool) -> bool {
-    primitive_conditional(name)
-        || matches!(
-            name,
-            "ifincsname"
-                | "iffontchar"
-                | "ifprimitive"
-                | "ifpdfprimitive"
-                | "ifabsnum"
-                | "ifabsdim"
-        )
-        || (!braced && name.starts_with("if") && name != "iff")
-}
-
-#[derive(Default)]
-pub(crate) struct ReaderNames {
-    definitions: Vec<(String, Vec<String>)>,
-    declared: BTreeSet<String>,
-    used: BTreeSet<String>,
-    braced: BTreeSet<String>,
-    opened: BTreeSet<String>,
-    local: BTreeSet<String>,
-    configured: BTreeSet<String>,
-    affected: BTreeSet<String>,
-}
-
-impl ReaderNames {
-    fn define(&mut self, name: &str) {
-        if reader_literal(name) {
-            self.local.insert(name.trim_end_matches('*').into());
+fn literal_brace_end(s: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = open;
+    while at < s.len() {
+        match s.as_bytes()[at] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            b'\n' if blank_line(s, at + 1) => return None,
+            _ => {}
         }
-        self.definitions.push((name.into(), Vec::new()));
+        at += 1;
     }
+    None
+}
 
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.definitions.extend(other.definitions);
-        self.declared.extend(other.declared);
-        self.used.extend(other.used);
-        self.braced.extend(other.braced);
-        self.opened.extend(other.opened);
-        self.local.extend(other.local);
-        self.configured.extend(other.configured);
-        self.affected.extend(other.affected);
+fn inline_literal_end(s: &str, at: usize, allow_spaces_before_brace: bool) -> usize {
+    let brace = if allow_spaces_before_brace {
+        spaces(s, at)
+    } else {
+        at
+    };
+    let next = if s.as_bytes().get(brace) == Some(&b'{') {
+        literal_brace_end(s, brace)
+    } else {
+        verb_end(s, at)
+    };
+    next.unwrap_or_else(|| line_end(s, at))
+}
+
+fn document_definition_end(s: &str, name: &str, after: usize) -> Option<usize> {
+    let mut at = spaces(s, after);
+    let rest = if name.ends_with("DocumentCommand") {
+        at = if s.as_bytes().get(at) == Some(&b'\\') {
+            command(s, at).1
+        } else {
+            argument(s, at)?.1
+        };
+        2
+    } else {
+        at = argument(s, at)?.1;
+        3
+    };
+    for _ in 0..rest {
+        let open = spaces(s, at);
+        if s.as_bytes().get(open) != Some(&b'{') {
+            return None;
+        }
+        at = balanced_end(s, open, true)?;
     }
+    Some(at)
+}
 
-    pub(crate) fn safe(&self) -> bool {
-        if !self.configured.is_disjoint(&self.affected)
-            || !self.opened.is_disjoint(&self.local)
-            || !self.braced.is_disjoint(&self.declared)
-        {
-            return false;
-        }
-        // A wrapper may close a switch opened by another macro. Track both the
-        // unmatched closing tokens and the net depth, without expanding text.
-        let mut definitions = BTreeMap::<&str, Vec<&[String]>>::new();
-        for (name, body) in &self.definitions {
-            definitions.entry(name).or_default().push(body);
-        }
-        let mut pending: Vec<_> = self.used.iter().map(String::as_str).collect();
-        let mut reachable = Vec::new();
-        while let Some(name) = pending.pop() {
-            if let Some(bodies) = definitions.remove(name) {
-                for body in bodies {
-                    pending.extend(body.iter().map(String::as_str));
-                    reachable.push((name, body));
-                }
+/// Skip a literal environment, verbatim command, discarded conditional branch, URL or definition
+/// when scanning for captions or headings.
+fn skip_non_executed(s: &str, name: &str, end: usize) -> Option<usize> {
+    match name {
+        "begin" => {
+            let (env, after) = environment(s, end)?;
+            if literal_environment(env) {
+                Some(environment_end(s, after, env).unwrap_or(after))
+            } else {
+                Some(after)
             }
         }
-        let mut aliases = BTreeMap::new();
-        for _ in 0..32 {
-            let mut next = BTreeMap::new();
-            for &(name, body) in &reachable {
-                let (mut low, mut depth) = (0i32, 0i32);
-                for token in body {
-                    let (minimum, delta) = match token.as_str() {
-                        "if" => (0, 1),
-                        "fi" => (-1, -1),
-                        _ if self.declared.contains(token) => (0, 1),
-                        _ => aliases.get(token.as_str()).copied().unwrap_or_default(),
-                    };
-                    let (Some(prefix), Some(total)) =
-                        (depth.checked_add(minimum), depth.checked_add(delta))
-                    else {
-                        return false;
-                    };
-                    low = low.min(prefix);
-                    depth = total;
-                }
-                if (low, depth) != (0, 0)
-                    && next
-                        .insert(name, (low, depth))
-                        .is_some_and(|prior| prior != (low, depth))
-                {
-                    return false;
-                }
-            }
-            if next == aliases {
-                return !next.keys().any(|name| self.used.contains(*name));
-            }
-            aliases = next;
+        "iffalse" | "ExplSyntaxOn" => Some(command_end(s, name, end).unwrap_or(end)),
+        "verb" => Some(command_end(s, name, end).unwrap_or_else(|| line_end(s, end))),
+        "lstinline" | "Verb" => Some(inline_literal_end(s, options(s, end), false)),
+        "SaveVerb" => {
+            let Some((_, after_name)) = argument(s, options(s, end)) else {
+                return Some(end);
+            };
+            Some(inline_literal_end(s, after_name, false))
         }
-        false
+        "mintinline" => {
+            let Some((_, after_lang)) = argument(s, options(s, end)) else {
+                return Some(end);
+            };
+            Some(inline_literal_end(s, after_lang, true))
+        }
+        "url" | "href" | "nolinkurl" => Some(url_end(s, end).unwrap_or(end)),
+        "string" => {
+            let next = spaces(s, end);
+            (paragraph_breaks(&s[end..next]) == 0 && s[next..].starts_with('\\'))
+                .then(|| command(s, next).1)
+        }
+        "detokenize" => Some(argument(s, end).map_or(end, |(_, close)| close)),
+        "let"
+        | "futurelet"
+        | "def"
+        | "gdef"
+        | "edef"
+        | "xdef"
+        | "newcommand"
+        | "renewcommand"
+        | "providecommand"
+        | "DeclareRobustCommand"
+        | "newenvironment"
+        | "renewenvironment" => Some(command_end(s, name, end).unwrap_or(end)),
+        "NewDocumentCommand"
+        | "RenewDocumentCommand"
+        | "ProvideDocumentCommand"
+        | "DeclareDocumentCommand"
+        | "NewDocumentEnvironment"
+        | "RenewDocumentEnvironment"
+        | "ProvideDocumentEnvironment"
+        | "DeclareDocumentEnvironment" => {
+            Some(document_definition_end(s, name, end).unwrap_or(end))
+        }
+        _ => None,
     }
 }
 
 impl Scan<'_> {
-    pub(crate) fn mark_changes(&mut self, changes: &[std::ops::Range<usize>]) {
-        for (name, range) in &self.environments {
-            let first = changes.partition_point(|change| change.end <= range.start);
-            if changes
-                .get(first)
-                .is_some_and(|change| change.start < range.end)
-            {
-                self.names.affected.insert((*name).into());
-            }
-        }
-    }
-}
-
-fn read_command(name: &str) -> bool {
-    matches!(name, "@input" | "@@input" | "@input@")
-        || matches!(frozen_command(name), Some(Block::Input | Block::Import))
-}
-
-pub(crate) fn named_read(s: &str, at: usize) -> bool {
-    environment(s, at).is_some_and(|(name, _)| read_command(name))
-}
-
-// These tests take a fixed number of operands followed by two arms.
-fn test_operands(name: &str) -> Option<usize> {
-    match name {
-        "ifthenelse" | "IfFileExists" | "ifstrempty" | "ifblank" | "notblank" | "ifbool"
-        | "notbool" | "iftoggle" | "nottoggle" | "ifboolexpr" | "ifboolexpe" | "ifnumodd"
-        | "ifdef" | "ifundef" | "ifcsdef" | "ifcsundef" | "ifdefempty" | "ifcsempty"
-        | "ifdefvoid" | "ifcsvoid" | "ifdefmacro" | "ifcsmacro" => Some(1),
-        "ifstrequal" | "ifdefequal" | "ifcsequal" | "ifdefstrequal" | "ifcsstrequal"
-        | "ifdefstring" | "ifcsstring" | "ifnumequal" | "ifnumgreater" | "ifnumless"
-        | "ifdimequal" | "ifdimgreater" | "ifdimless" | "ifinlist" | "ifinlistcs" => Some(2),
-        "ifnumcomp" | "ifdimcomp" => Some(3),
-        _ => None,
-    }
-}
-
-fn tex_spaces(s: &str, mut at: usize) -> Option<usize> {
-    let mut after_line_end = false;
-    loop {
-        at = s.len() - s[at..].trim_start_matches([' ', '\t']).len();
-        match s.as_bytes().get(at) {
-            Some(b'%') => {
-                at = line_end(s, at);
-                after_line_end = false;
-            }
-            Some(b'\r' | b'\n') => {
-                // A blank line can supply a \par token in place of the next argument.
-                if after_line_end {
-                    return None;
-                }
-                after_line_end = true;
-                at += if s[at..].starts_with("\r\n") { 2 } else { 1 };
-            }
-            _ => return Some(at),
-        }
-    }
-}
-
-// Number of arguments before the uncertain ones, then the number of uncertain arguments.
-fn hidden_arguments(name: &str) -> Option<(usize, usize)> {
-    match name {
-        "phantom" | "hphantom" | "vphantom" => Some((0, 1)),
-        "settowidth" | "settoheight" | "settodepth" => Some((1, 1)),
-        "texorpdfstring" => Some((0, 2)),
-        _ => None,
-    }
-}
-
-fn operand_end(s: &str, at: usize, arm: bool) -> Option<usize> {
-    match s[at..].chars().next()? {
-        '{' => group_end(s, at),
-        '}' => None,
-        '\\' => {
-            let (name, end) = command(s, at);
-            let read = read_command(name);
-            // Unicode engines can include even a combining mark in a control word.
-            let first = *name.as_bytes().first()?;
-            let word = first.is_ascii_alphabetic() || first == b'@';
-            let continues = word && s.as_bytes().get(end).is_some_and(|b| !b.is_ascii());
-            if !first.is_ascii() || continues || (name.contains('@') && !read) {
-                return None;
-            }
-            if arm && (read || test_operands(name).is_some() || hidden_arguments(name).is_some()) {
-                return None;
-            }
-            Some(end)
-        }
-        // pdfLaTeX can consume the bytes of a bare UTF-8 character as separate tokens.
-        ch => ch.is_ascii().then_some(at + 1),
-    }
-}
-
-fn argument_range(
-    s: &str,
-    mut at: usize,
-    skip: usize,
-    count: usize,
-    test: bool,
-) -> Option<std::ops::Range<usize>> {
-    for _ in 0..skip {
-        at = tex_spaces(s, operand_end(s, at, false)?)?;
-    }
-    let first = at;
-    for _ in 0..count {
-        at = operand_end(s, tex_spaces(s, at)?, test)?;
-    }
-    Some(first..at)
-}
-
-fn uncertain_reads(
-    s: &str,
-    name: &str,
-    at: usize,
-    operands: Option<usize>,
-) -> Option<std::ops::Range<usize>> {
-    let (skip, count) = match operands {
-        Some(n) => (n, 2),
-        None => hidden_arguments(name.split_once('@').map_or(name, |(base, _)| base))?,
-    };
-    let rest = || at..group_tail(s, at, false, false).unwrap_or(s.len());
-    if name.contains('@') {
-        return Some(rest());
-    }
-    let Some(first) = tex_spaces(s, at) else {
-        return Some(rest());
-    };
-    if first == s.len() || s[first..].starts_with('}') {
-        return None;
-    }
-    Some(argument_range(s, first, skip, count, operands.is_some()).unwrap_or_else(rest))
-}
-
-// Translation also freezes executable material. Only skip known literal content here.
-fn reader_structure<'a>(s: &'a str, scanned: &mut Scan<'a>) -> Option<()> {
-    let start = scanned.preamble_end.unwrap_or(0);
-    let end = scanned.body_end.unwrap_or(s.len());
-    let s = &s[..end];
-    scanned.includes.clear();
-    let mut at = 0;
-    let mut depth = 0usize;
-    let mut open = 0;
-    let mut definition_end = 0;
-    let names = &mut scanned.names;
-    let mut loops = 0usize;
-    let mut unless = None;
-    let mut uncertain = Vec::<std::ops::Range<usize>>::new();
-    let mut open_envs = BTreeMap::<&str, Vec<(usize, usize)>>::new();
-    while let Some(offset) = s[at..].find(['\\', '%']) {
-        at += offset;
-        if s.as_bytes()[at] == b'%' {
-            at = line_end(s, at);
-            continue;
-        }
-        let pos = at;
-        let (name, next) = command(s, at);
-        at = next;
-        let braced = name.starts_with("if") && s[spaces(s, at)..].starts_with('{');
-        // An unless prefix qualifies the next test. It does not open a second range.
-        let operands = test_operands(name.split_once('@').map_or(name, |(base, _)| base));
-        let opener = (operands.is_none() && switch(name, braced && unless != Some(pos)))
-            || names.declared.contains(name);
-        unless = (name == "unless").then(|| spaces(s, at));
-        if pos < definition_end {
-            names
-                .definitions
-                .last_mut()?
-                .1
-                .push(if opener { "if" } else { name }.into());
-        } else {
-            names.used.insert(name.into());
-            if braced && !opener {
-                names.braced.insert(name.into());
-            }
-        }
-        let name = match name {
-            "@input" | "@@input" | "@input@" => "input",
-            other => other,
+    /// The prose of `content`, this scan's text, in its order: the units, with the captions of
+    /// the blocks outside them, and the paragraphs that stay as they are.
+    pub(super) fn prose(&self, content: &str) -> (Vec<Unit>, Vec<std::ops::Range<usize>>) {
+        let mut found = Scan {
+            units: self.units.clone(),
+            frozen: self.frozen.clone(),
+            ..Scan::default()
         };
-        // A test nested in an operand can finish before the outer arms start.
-        while uncertain.last().is_some_and(|range| pos >= range.end) {
-            uncertain.pop();
-        }
-        let uncertain_read = uncertain.last().is_some_and(|range| range.contains(&pos));
-        if !uncertain_read && pos >= start && pos >= definition_end {
-            if let Some(range) = uncertain_reads(s, name, at, operands) {
-                uncertain.push(range);
-            }
-        }
-        match name {
-            "@nameuse" if named_read(s, at) => return None,
-            "csname" => {
-                let from = spaces(s, at);
-                let len = s[from..]
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphabetic() || *b == b'@')
-                    .count();
-                let word = &s[from..from + len];
-                if read_command(word) && s[spaces(s, from + len)..].starts_with("\\endcsname") {
-                    return None;
-                }
-            }
-            "verb" | "lstinline" => at = command_end(s, name, at)?,
-            "includecomment" | "excludecomment" | "specialcomment" => {
-                let (env, after) = environment(s, at)?;
-                names.configured.insert(env.into());
-                at = after;
-            }
-            "begin" => {
-                if let Some((env, after)) = environment(s, at) {
-                    if reader_literal(env) {
-                        names.opened.insert(env.trim_end_matches('*').into());
-                        at = environment_end(s, after, env)?;
-                        let body = &s[after..at - "\\end{}".len() - env.len()];
-                        if body.contains('\\') {
-                            names.affected.insert(env.into());
-                        }
-                        scanned.environments.push((env, pos..at));
-                    } else {
-                        open_envs
-                            .entry(env)
-                            .or_default()
-                            .push((scanned.environments.len(), scanned.includes.len()));
-                        scanned.environments.push((env, pos..end));
-                    }
-                }
-            }
-            "end" => {
-                if let Some((env, after)) = environment(s, at) {
-                    if let Some((index, reads)) = open_envs.get_mut(env).and_then(Vec::pop) {
-                        scanned.environments[index].1.end = after;
-                        if reads != scanned.includes.len() {
-                            names.affected.insert(env.into());
-                        }
-                    }
-                }
-            }
-            "let" | "futurelet" => {
-                at = command_end(s, name, at)?;
-                let target = spaces(s, next);
-                if s[target..].starts_with('\\') {
-                    let (dest, end) = command(s, target);
-                    if let Some((_, source)) = s[end..at].rsplit_once('\\') {
-                        if matches!(source, "fi" | "else") || read_command(source) {
-                            return None;
-                        }
-                        if pos >= definition_end {
-                            names.define(dest);
-                            names
-                                .definitions
-                                .last_mut()?
-                                .1
-                                .push(if switch(source, false) { "if" } else { source }.into());
-                        }
-                    }
-                }
-            }
-            _ if pos >= start && frozen_command(name) == Some(Block::Input) => {
-                if uncertain_read || depth > 0 || loops > 0 || pos < definition_end {
-                    return None;
-                }
-                at = command_end(s, name, at)?;
-                scanned.includes.push(literal_input(s, name, next, at)?);
-            }
-            _ if pos >= start && frozen_command(name) == Some(Block::Import) => return None,
-            "includeonly" => {
-                if pos >= start
-                    || depth > 0
-                    || loops > 0
-                    || pos < definition_end
-                    || scanned.include_only.is_some()
-                {
-                    return None;
-                }
-                let (open, end) = argument(s, at)?;
-                let list = &s[open + 1..end - 1];
-                if !list.split(',').all(|entry| {
-                    entry
-                        .trim()
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || ".-_/".contains(c))
-                }) {
-                    return None;
-                }
-                scanned.include_only = Some(list);
-                at = end;
-            }
-            _ if pos < definition_end => {}
-            "loop" => {
-                if loops == 0 && depth == 0 {
-                    open = pos;
-                }
-                loops += 1;
-            }
-            "repeat" => {
-                loops = loops.checked_sub(1)?;
-                if loops == 0 && depth == 0 {
-                    scanned.conditional.push(open..at);
-                }
-            }
-            _ if loops > 0 => {}
-            "newenvironment"
-            | "renewenvironment"
-            | "NewDocumentEnvironment"
-            | "RenewDocumentEnvironment" => {
-                let (open, end) = argument(s, options(s, at))?;
-                names.define(s[open + 1..end - 1].trim());
-                definition_end = command_end(s, name, at)?;
-            }
-            "newif" => {
-                let name = spaces(s, at);
-                if s[name..].starts_with('\\') {
-                    let (declared, end) = command(s, name);
-                    names.declared.insert(declared.into());
-                    at = end;
-                }
-            }
-            "def"
-            | "gdef"
-            | "edef"
-            | "xdef"
-            | "newcommand"
-            | "providecommand"
-            | "renewcommand"
-            | "DeclareRobustCommand" => {
-                definition_end = command_end(s, name, at)?;
-                // A definer passed as an argument has no definition of its own.
-                if definition_end == at {
+        for float in &self.floats {
+            let block = &content[..float.end];
+            let mut at = float.start;
+            while let Some(offset) = block[at..].find(['\\', '%']) {
+                at += offset;
+                if block.as_bytes()[at] == b'%' {
+                    at = line_end(block, at);
                     continue;
                 }
-                let target =
-                    s[at..definition_end].trim_start_matches([' ', '\n', '\t', '\r', '{', '*']);
-                if !target.starts_with('\\') {
-                    return None;
+                let (name, mut end) = command(block, at);
+                at = end;
+                if let Some(next) = skip_non_executed(block, name, end) {
+                    at = next;
+                    continue;
                 }
-                let (dest, end) = command(target, 0);
-                names.define(dest);
-                at = definition_end - target.len() + end;
-            }
-            "else" if depth == 0 => return None,
-            "fi" => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    scanned.conditional.push(open..at);
+                if !caption(name) {
+                    continue;
                 }
-            }
-            _ if opener => {
-                let mut operand = at;
-                let tokens = match name {
-                    "if" | "ifx" | "ifcat" => 2,
-                    "ifdefined" | "ifmeaning" => 1,
-                    _ => 0,
+                if name == "captionof" {
+                    let Some((_, kind)) = argument(block, end) else {
+                        continue;
+                    };
+                    end = kind;
+                }
+                let Some((open, close)) = argument(block, options(block, end)) else {
+                    continue;
                 };
-                for _ in 0..tokens {
-                    operand = spaces(s, operand);
-                    if s[operand..].starts_with('%') {
-                        return None;
-                    }
-                    if s[operand..].starts_with('\\') {
-                        let (arg, next) = command(s, operand);
-                        if matches!(arg, "fi" | "else" | "repeat") {
-                            return None;
-                        }
-                        operand = next;
-                    } else {
-                        operand += s[operand..].chars().next()?.len_utf8();
-                    }
+                at = close;
+                // A caption whose LaTeX cannot be read stays as it is, like any other.
+                if add_argument(&mut found, content, open + 1, close - 1).is_none() {
+                    found.frozen.push(open + 1..close - 1);
                 }
-                if depth == 0 {
-                    open = pos;
-                }
-                depth += 1;
             }
-            _ => {}
+        }
+        found.units.sort_unstable_by_key(|unit| unit.start);
+        found
+            .frozen
+            .sort_unstable_by_key(|paragraph| paragraph.start);
+        (found.units, found.frozen)
+    }
+}
+
+/// The title and the section headings of `content`, in order.
+pub(super) fn headings(content: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = content[at..].find(['\\', '%']) {
+        at += offset;
+        if content.as_bytes()[at] == b'%' {
+            at = line_end(content, at);
+            continue;
+        }
+        let (name, end) = command(content, at);
+        at = end;
+        if name == "endinput"
+            || (name == "end"
+                && environment(content, end).is_some_and(|(env, _)| env == "document"))
+        {
+            break;
+        }
+        if let Some(next) = skip_non_executed(content, name, end) {
+            at = next;
+            continue;
+        }
+        if matches!(
+            name,
+            "title" | "part" | "chapter" | "section" | "subsection" | "subsubsection"
+        ) {
+            if let Some((open, end)) = argument(content, options(content, end)) {
+                found.push(content[open + 1..end - 1].trim());
+                at = end;
+            }
         }
     }
-    for (env, pending) in open_envs {
-        if !pending.is_empty() {
-            names.affected.insert(env.into());
-        }
-    }
-    if depth > 0 || loops > 0 {
-        scanned.conditional.push(open..end);
-    }
-    Some(())
-}
-
-pub(crate) fn reader_dependency(s: &str, names: &mut ReaderNames) -> bool {
-    let mut scanned = Scan {
-        preamble_end: Some(s.len()),
-        ..Scan::default()
-    };
-    if reader_structure(s, &mut scanned).is_none() || scanned.include_only.is_some() {
-        return false;
-    }
-    names.definitions.extend(scanned.names.definitions);
-    names.declared.extend(scanned.names.declared);
-    names.local.extend(scanned.names.local);
-    names.configured.extend(scanned.names.configured);
-    true
-}
-
-pub(crate) fn reader_inputs<'a>(s: &'a str, names: &mut ReaderNames) -> Option<Vec<Include<'a>>> {
-    let mut scanned = Scan::default();
-    reader_structure(s, &mut scanned)?;
-    names.merge(scanned.names);
-    Some(scanned.includes)
-}
-
-pub(crate) fn reader_scan(s: &str) -> Option<Scan<'_>> {
-    let mut scanned = scan(s)?;
-    reader_structure(s, &mut scanned)?;
-    Some(scanned)
+    found
 }
 
 // Discover inputs at the same boundaries as prose. A partial scan cannot
@@ -1647,10 +1533,6 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
     let mut unresolved = false;
     let mut out = Scan::default();
     let mut front_matter = Scan::default();
-    let mut saw_title = false;
-    let mut title_index = None;
-    let mut groups = 0usize;
-    let mut conditionals = 0usize;
     let mut environments = Vec::new();
     let mut document = false;
     let mut from = 0;
@@ -1691,15 +1573,6 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
             b'\\' => {
                 let (name, end) = command(content, at);
                 at = end;
-                if !document {
-                    match name {
-                        "begingroup" | "bgroup" => groups += 1,
-                        "endgroup" | "egroup" => groups = groups.saturating_sub(1),
-                        "fi" => conditionals = conditionals.saturating_sub(1),
-                        _ if name != "iffalse" && primitive_conditional(name) => conditionals += 1,
-                        _ => {}
-                    }
-                }
                 match name {
                     "url" | "href" | "nolinkurl" => {
                         at = url_end(content, end).unwrap_or(end);
@@ -1724,29 +1597,11 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
                         unresolved |= nested_inputs(&content[at..end], &mut out.includes).is_none();
                         add_unit(&mut out, content, from, start, None)?;
                         let before = out.units.len();
-                        let frozen = out.frozen;
-                        add_unit(&mut out, content, open + 1, end - 1, None)?;
+                        let frozen = out.frozen.len();
+                        add_argument(&mut out, content, open + 1, end - 1)?;
                         if !document {
-                            let title = name == "title";
-                            if title && saw_title {
-                                if let Some(index) = title_index.take() {
-                                    front_matter.preamble_prose.remove(index);
-                                }
-                            } else if groups == 0
-                                && conditionals == 0
-                                && environments.is_empty()
-                                && !content[at..open].contains('*')
-                            {
-                                if let Some(unit) = out.units.get(before) {
-                                    if title {
-                                        title_index = Some(front_matter.preamble_prose.len());
-                                    }
-                                    front_matter.preamble_prose.push(unit.start..unit.end);
-                                }
-                            }
-                            saw_title |= title;
                             front_matter.units.extend_from_slice(&out.units[before..]);
-                            front_matter.frozen += out.frozen - frozen;
+                            front_matter.frozen.extend_from_slice(&out.frozen[frozen..]);
                         }
                         from = end;
                         at = end;
@@ -1761,16 +1616,12 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
                             }
                             if name == "end" {
                                 add_unit(&mut out, content, from, start, None)?;
-                                out.body_end = Some(start);
                                 return (document && !unresolved).then_some(out);
                             }
                             if document {
                                 return None;
                             }
                             // A file without a document opener is a body fragment.
-                            front_matter.preamble_end = Some(start);
-                            front_matter.preamble_inputs = out.includes;
-                            front_matter.unresolved_preamble = unresolved;
                             out = std::mem::take(&mut front_matter);
                             unresolved = false;
                             document = true;
@@ -1783,6 +1634,9 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
                             }
                         } else if let Some(kind) = frozen_environment(env) {
                             at = environment_end(content, at, env)?;
+                            if matches!(kind, Block::Figure | Block::Table | Block::Code) {
+                                out.floats.push(start..at);
+                            }
                             block = Some(kind);
                         } else {
                             loop {
@@ -1838,6 +1692,8 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
                         } else if matches!(name, "makeatletter" | "ExplSyntaxOn") {
                             unresolved |=
                                 nested_inputs(&content[start..at], &mut out.includes).is_none();
+                        } else if caption(name) {
+                            out.floats.push(start..at);
                         }
                         block = Some(kind);
                     }
@@ -1858,123 +1714,6 @@ pub(crate) fn scan(content: &str) -> Option<Scan<'_>> {
     Some(out)
 }
 
-fn units(content: &str) -> Vec<Unit> {
-    scan(content).map_or_else(Vec::new, |file| file.units)
-}
-
-// If a rival occurrence matches all available left context, the only way to
-// exclude it is to extend right past their common prefix. This also handles
-// overlapping occurrences, which str::matches would miss.
-fn unique_range(
-    s: &str,
-    start: usize,
-    end: usize,
-    left: usize,
-    right: usize,
-    budget: usize,
-) -> Option<(usize, usize)> {
-    let mut hi = end;
-    loop {
-        let remaining = budget.checked_sub(hi - end)?;
-        let lo = s.ceil_char_boundary(left.max(start.saturating_sub(remaining)));
-        let text = &s[lo..hi];
-        let first = s.find(text)?;
-        let rival = if first != lo { first } else { s.rfind(text)? };
-        if rival == lo {
-            // We used the least possible right context. Trim surplus left context.
-            let mut low = lo;
-            let mut high = start;
-            while low < high {
-                let mid = s.ceil_char_boundary(low + (high - low).div_ceil(2));
-                let candidate = &s[mid..hi];
-                if s.find(candidate) == s.rfind(candidate) {
-                    low = mid;
-                } else {
-                    high = s.floor_char_boundary(mid - 1);
-                }
-            }
-            return Some((low, hi));
-        }
-        let same = s[hi..right]
-            .bytes()
-            .zip(s[rival + text.len()..].bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        if same == right - hi {
-            return None;
-        }
-        hi = s.ceil_char_boundary(hi + same + 1);
-    }
-}
-
-pub(crate) fn passages(
-    content: &str,
-    translated: &[(Unit, String)],
-    text_limit: usize,
-) -> (Vec<Passage>, usize) {
-    let mut result: Vec<Passage> = Vec::new();
-    let mut all_units = None;
-    let mut kept = 0;
-    let mut i = 0;
-    'group: while i < translated.len() {
-        let start = translated[i].0.start;
-        let mut end = start;
-        let mut new_text = String::new();
-        let mut next = i;
-        for (unit, replacement) in &translated[i..] {
-            let gap = &content[end..unit.start];
-            if unit.end - start + new_text.len() + gap.len() + replacement.len() > text_limit {
-                break;
-            }
-            new_text.push_str(gap);
-            new_text.push_str(replacement);
-            end = unit.end;
-            next += 1;
-        }
-        while next > i {
-            let old = &content[start..end];
-            let range = if content.find(old) == content.rfind(old) {
-                Some((start, end))
-            } else {
-                // A job can supply only one part of a file. Never borrow prose
-                // belonging to another part, even if it has no translation yet.
-                let all = all_units.get_or_insert_with(|| units(content));
-                let before = all.partition_point(|u| u.end <= start);
-                let after = all.partition_point(|u| u.start < end);
-                let left = all[..before]
-                    .last()
-                    .map_or(0, |u| u.end)
-                    .max(result.last().map_or(0, |p| p.end));
-                let right = all.get(after).map_or(content.len(), |u| u.start);
-                let budget = (text_limit - old.len() - new_text.len()) / 2;
-                unique_range(content, start, end, left, right, budget)
-            };
-            if let Some((lo, hi)) = range {
-                new_text.insert_str(0, &content[lo..start]);
-                new_text.push_str(&content[end..hi]);
-                result.push(Passage {
-                    start: lo,
-                    end: hi,
-                    new_text,
-                });
-                i = next;
-                continue 'group;
-            }
-            // A repeated group may fill the budget on its own. Make room for
-            // distinguishing context before counting any unit as unplaceable.
-            next -= 1;
-            if next > i {
-                end = translated[next - 1].0.end;
-                let (last, replacement) = &translated[next];
-                new_text.truncate(new_text.len() - replacement.len() - (last.start - end));
-            }
-        }
-        kept += 1;
-        i += 1;
-    }
-    (result, kept)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1988,19 +1727,8 @@ mod tests {
             .collect()
     }
 
-    fn translated(content: &str, replacement: &str) -> Vec<(Unit, String)> {
-        units(content)
-            .into_iter()
-            .map(|u| (u, replacement.to_owned()))
-            .collect()
-    }
-
-    fn apply(content: &str, edits: &[Passage]) -> String {
-        let mut result = content.to_owned();
-        for edit in edits.iter().rev() {
-            result.replace_range(edit.start..edit.end, &edit.new_text);
-        }
-        result
+    fn units(content: &str) -> Vec<Unit> {
+        scan(content).unwrap().units
     }
 
     #[test]
@@ -2134,14 +1862,14 @@ mod tests {
             \begin{thebibliography}{1}Book title\end{thebibliography}
             After.\end{document}";
         assert_eq!(texts(paper), ["After."]);
-        assert_eq!(scan(paper).unwrap().frozen, 2);
+        assert_eq!(scan(paper).unwrap().frozen.len(), 2);
     }
 
     #[test]
     fn grouped_assignments_do_not_parse_the_assigned_control_sequence() {
         let paper = "{\\let\\oldbegin=\\begin Some words.}\n\nAfter.";
         assert_eq!(texts(paper), ["After."]);
-        assert_eq!(scan(paper).unwrap().frozen, 1);
+        assert_eq!(scan(paper).unwrap().frozen.len(), 1);
     }
 
     #[test]
@@ -2164,7 +1892,7 @@ mod tests {
                 format!(r"{{\small See {link}.}}"),
             ] {
                 assert_eq!(texts(&paragraph), [paragraph.as_str()]);
-                assert!(check(&paragraph, &paragraph.replace("%20", "%21")).is_err());
+                assert!(check_translation(&paragraph, &paragraph.replace("%20", "%21")).is_err());
             }
         }
     }
@@ -2182,7 +1910,7 @@ mod tests {
     fn a_false_conditional_hides_only_what_comes_before_its_else() {
         let paper = "Before.\n\n\\iffalse Dead words. \\else Live words. \\fi\n\nAfter.";
         assert_eq!(texts(paper), ["Before.", r"Live words. \fi", "After."]);
-        assert_eq!(scan(paper).unwrap().frozen, 0);
+        assert_eq!(scan(paper).unwrap().frozen.len(), 0);
 
         // A nested conditional's \else belongs to that conditional.
         let nested = r"Before \iffalse \ifnum 1=2 a \else b \fi Dead \fi After";
@@ -2190,7 +1918,7 @@ mod tests {
         let grouped = "{\\small\\iffalse Dead }\\else Live words.\\fi}\n\nAfter.";
         // A discarded brace leaves the group unreadable: it is counted, not lost.
         assert_eq!(texts(grouped), ["After."]);
-        assert_eq!(scan(grouped).unwrap().frozen, 1);
+        assert_eq!(scan(grouped).unwrap().frozen.len(), 1);
     }
 
     #[test]
@@ -2212,14 +1940,14 @@ mod tests {
         let paper =
             "{\\let\\old=\\begin First words.\n\n\n\nSecond words.\n\nThird words.}\n\nAfter.";
         assert_eq!(texts(paper), ["After."]);
-        assert_eq!(scan(paper).unwrap().frozen, 3);
+        assert_eq!(scan(paper).unwrap().frozen.len(), 3);
     }
 
     #[test]
     fn a_frozen_title_before_the_body_is_counted_once() {
         let paper = "\\title{A study\\thanks{Funded by a grant.}}\n\\begin{document}\nBody words.\n\\end{document}";
         assert_eq!(texts(paper), ["Body words."]);
-        assert_eq!(scan(paper).unwrap().frozen, 1);
+        assert_eq!(scan(paper).unwrap().frozen.len(), 1);
     }
 
     #[test]
@@ -2240,7 +1968,7 @@ mod tests {
                 let paper =
                     format!(r"Before \begin{{{env}{star}}}Hidden words.\end{{{env}{star}}} After");
                 assert_eq!(texts(&paper), ["Before", "After"], "{env}");
-                assert_eq!(scan(&paper).unwrap().frozen, 0);
+                assert_eq!(scan(&paper).unwrap().frozen.len(), 0);
             }
         }
         for name in [
@@ -2260,18 +1988,18 @@ mod tests {
         ] {
             let paper = format!(r"Before \{name}{{Hidden words.}} After");
             assert_eq!(texts(&paper), ["Before", "After"], "{name}");
-            assert_eq!(scan(&paper).unwrap().frozen, 0);
+            assert_eq!(scan(&paper).unwrap().frozen.len(), 0);
         }
     }
 
     #[test]
     fn translations_preserve_blank_lines_even_inside_arguments() {
         for bad in ["Preface\n\nWords.", "Words.\r\n \t\r\nNote."] {
-            assert!(check("Words.", bad).is_err());
+            assert!(check_translation("Words.", bad).is_err());
         }
-        assert!(check(r"\emph{Two words}", "\\emph{Dos\n\npalabras}").is_err());
-        assert!(check("Two\n\nwords", "Dos\npalabras").is_err());
-        assert!(check("Two\n\nwords", "Dos\r\n\r\npalabras").is_ok());
+        assert!(check_translation(r"\emph{Two words}", "\\emph{Dos\n\npalabras}").is_err());
+        assert!(check_translation("Two\n\nwords", "Dos\npalabras").is_err());
+        assert!(check_translation("Two\n\nwords", "Dos\r\n\r\npalabras").is_ok());
     }
 
     #[test]
@@ -2384,7 +2112,7 @@ mod tests {
         ] {
             let paper = format!("\\begin{{document}}{paragraph}\n\nMore text.\\end{{document}}");
             assert_eq!(texts(&paper), [paragraph, "More text."]);
-            assert!(check(paragraph, paragraph).is_ok());
+            assert!(check_translation(paragraph, paragraph).is_ok());
         }
         let paper = r"\begin{theorem}[On $[0,1)$]A result.\end{theorem}More text.";
         assert_eq!(texts(paper), ["A result.", "More text."]);
@@ -2438,13 +2166,13 @@ mod tests {
         let paper = "\\begin{claim}\n[Main result] Some words.\\end{claim}";
         let paragraph = "[Main result] Some words.";
         assert_eq!(texts(paper), [paragraph]);
-        assert!(check(paragraph, "[Resultado principal] Unas palabras.").is_ok());
+        assert!(check_translation(paragraph, "[Resultado principal] Unas palabras.").is_ok());
         for bad in [
             "Resultado principal.",
             "[Resultado principal.",
             "Resultado principal]",
         ] {
-            assert!(check(paragraph, bad).is_err());
+            assert!(check_translation(paragraph, bad).is_err());
         }
     }
 
@@ -2457,21 +2185,21 @@ mod tests {
 
     #[test]
     fn rejects_new_scripts_and_tex_character_escapes() {
-        assert!(check(r"my\_var", "mi_var").is_err());
-        assert!(check(r"my\^var", "mi^var").is_err());
-        assert!(check("Text ^ a ^ b", "Texto ^^5cinput").is_err());
-        assert!(check("Text ^^41", "Texto ^^5cinput").is_err());
-        assert!(check("Text ^^41", "Texto ^^41").is_ok());
-        assert!(check(r"Text $x_i^2$ \_ \^", r"Texto $x_i^2$ \_ \^").is_ok());
+        assert!(check_translation(r"my\_var", "mi_var").is_err());
+        assert!(check_translation(r"my\^var", "mi^var").is_err());
+        assert!(check_translation("Text ^ a ^ b", "Texto ^^5cinput").is_err());
+        assert!(check_translation("Text ^^41", "Texto ^^5cinput").is_err());
+        assert!(check_translation("Text ^^41", "Texto ^^41").is_ok());
+        assert!(check_translation(r"Text $x_i^2$ \_ \^", r"Texto $x_i^2$ \_ \^").is_ok());
     }
 
     #[test]
     fn validation_accepts_both_line_endings_in_protected_text() {
         let lf = "Text $a\n+b$ \\cite[see\nhere]{key} % note\nmore.";
         let crlf = lf.replace('\n', "\r\n");
-        assert!(check(&crlf, lf).is_ok());
-        assert!(check(lf, &crlf).is_ok());
-        assert!(check(&crlf, &lf.replace("note", "other")).is_err());
+        assert!(check_translation(&crlf, lf).is_ok());
+        assert!(check_translation(lf, &crlf).is_ok());
+        assert!(check_translation(&crlf, &lf.replace("note", "other")).is_err());
     }
 
     #[test]
@@ -2503,48 +2231,7 @@ mod tests {
                 let block = format!(r"\begin{{{env}{star}}}Hidden words.\end{{{env}{star}}}");
                 let paper = format!("Before {block} After");
                 assert_eq!(texts(&paper), ["Before", "After"], "{env}{star}");
-                if code.contains(&env) {
-                    assert_eq!(graphics(&paper), [block.as_str()]);
-                }
             }
-        }
-    }
-
-    #[test]
-    fn identity_reassembles_the_source() {
-        for content in [
-            r"\documentclass{article}
-\title{A study of $x$}
-\begin{document}
-\section{Results}
-First \PaperTokPassage{abc}{important observation}. % note
-\begin{enumerate}
-\item More \(x\) here.
-\item Next \[ y = x \] result.
-\end{enumerate}
-\begin{figure}\begin{tikzpicture}\draw (0,0);\end{tikzpicture}\caption{A drawing}\end{figure}
-\begin{table}Data\end{table}
-\begin{verbatim}
-% \end{document} {
-\end{verbatim}
-Last paragraph.
-\begin{thebibliography}{99}An entry\end{thebibliography}
-\end{document}",
-            "Étude de données.\r\n\r\n  Δοκιμή \\\\% note\r\nMore text.",
-            r"One \% value. $$x+y$$ Another \footnote{An aside}.",
-        ] {
-            let originals: Vec<_> = units(content)
-                .into_iter()
-                .map(|u| {
-                    let text = content[u.start..u.end].to_owned();
-                    (u, text)
-                })
-                .collect();
-            assert!(originals.len() >= 2);
-            let (edits, kept) = passages(content, &originals, 10_000);
-            assert_eq!(kept, 0);
-            assert_eq!(edits.len(), 1);
-            assert_eq!(apply(content, &edits), content);
         }
     }
 
@@ -2711,17 +2398,17 @@ Some claim.
     fn checks_identifiers_per_command_and_allows_prose_arguments() {
         let original = r"\first*[opt][short note]{id}{long note}{key} \second{val} \emph{Hello}";
         let good = r"\second{val} \first*[opt][nota breve]{id}{nota larga}{key} \emph{Hola}";
-        assert_eq!(check(original, good), Ok(()));
+        assert_eq!(check_translation(original, good), Ok(()));
         for bad in [
             good.replace("opt", "otro"),
             good.replace("id", "new id"),
             good.replace("key", "id"),
             good.replace("[opt]", "{opt}"),
         ] {
-            assert!(check(original, &bad).is_err(), "{bad}");
+            assert!(check_translation(original, &bad).is_err(), "{bad}");
         }
-        assert!(check(r"\outer{see \inner{abc}}", r"\outer{ver \inner{xyz}}").is_err());
-        assert!(check(r"\first{id}\second{key}", r"\first{key}\second{id}").is_err());
+        assert!(check_translation(r"\outer{see \inner{abc}}", r"\outer{ver \inner{xyz}}").is_err());
+        assert!(check_translation(r"\first{id}\second{key}", r"\first{key}\second{id}").is_err());
     }
 
     #[test]
@@ -2729,20 +2416,20 @@ Some claim.
         let original = "Before \\% here.%\n% } $ \\caption{ & #\nAfter. % note";
         let good = "Antes \\% aquí.%\n% } $ \\caption{ & #\nDespués. % note";
         assert_eq!(texts(original), [original]);
-        assert_eq!(check(original, good), Ok(()));
-        assert!(check(original, &good.replace("note", "nota")).is_err());
-        assert!(check(original, &good.replace("%\n", "\n")).is_err());
-        assert!(check(original, &good.replace("% }", "% {")).is_err());
+        assert_eq!(check_translation(original, good), Ok(()));
+        assert!(check_translation(original, &good.replace("note", "nota")).is_err());
+        assert!(check_translation(original, &good.replace("%\n", "\n")).is_err());
+        assert!(check_translation(original, &good.replace("% }", "% {")).is_err());
         // A trailing comment could swallow the next frozen block on this line.
-        assert!(check("Text % note\nmore", "Texto más % note").is_err());
-        assert!(check("Text % one\nmore % two", "Texto % two\nmás % one").is_ok());
+        assert!(check_translation("Text % note\nmore", "Texto más % note").is_err());
+        assert!(check_translation("Text % one\nmore % two", "Texto % two\nmás % one").is_ok());
         assert!(scan("% only comments\n% } $ \\cite{a}\n\n$x$ % more words")
             .unwrap()
             .units
             .is_empty());
         let nested = "Text \\footnote{A % } \\caption{words}\nnote.} and $a % } $\n + b$.";
         assert_eq!(texts(nested), [nested]);
-        assert!(check(nested, &nested.replace("words", "texto")).is_err());
+        assert!(check_translation(nested, &nested.replace("words", "texto")).is_err());
     }
 
     #[test]
@@ -2752,10 +2439,10 @@ Some claim.
         let nested = r"\section{Title\label{sec:x}} Some prose.";
         assert_eq!(texts(nested), [nested]);
         assert_eq!(
-            check(nested, r"\section{Título\label{sec:x}} Algo más."),
+            check_translation(nested, r"\section{Título\label{sec:x}} Algo más."),
             Ok(())
         );
-        assert!(check(text, &text.replace("sec:x", "sec:y")).is_err());
+        assert!(check_translation(text, &text.replace("sec:x", "sec:y")).is_err());
         assert!(scan(r"See \cite[with \caption{bad}]{key}.")
             .unwrap()
             .units
@@ -2849,7 +2536,6 @@ This is still code.
 \end{lstlisting}"#;
         let content = format!("Before {code} After");
         assert_eq!(texts(&content), ["Before", "After"]);
-        assert_eq!(graphics(&content), [code]);
     }
 
     #[test]
@@ -2857,21 +2543,12 @@ This is still code.
         let link = r"\href{https://example.org/a%20b}{the link}";
         let image = r"\includegraphics{photo}";
         let content = format!("Follow {link}. {image} More text.");
-        assert_eq!(graphics(&content), [image]);
         assert_eq!(
             texts(&content),
             [format!("Follow {link}."), "More text.".into()]
         );
-        assert!(check(link, &link.replace("the link", "el enlace")).is_ok());
-        assert!(check(link, &link.replace("%20", "%21")).is_err());
-    }
-
-    #[test]
-    fn growing_a_repeated_unit_does_not_take_the_next_units_only_context() {
-        let content = "α\n\nHead\n\nβ\n\nHead\n\n";
-        let (edits, kept) = passages(content, &translated(content, "Word"), 16);
-        assert_eq!(kept, 0);
-        assert_eq!(apply(content, &edits), "α\n\nWord\n\nβ\n\nWord\n\n");
+        assert!(check_translation(link, &link.replace("the link", "el enlace")).is_ok());
+        assert!(check_translation(link, &link.replace("%20", "%21")).is_err());
     }
 
     #[test]
@@ -2901,7 +2578,7 @@ First\textemdash second\textellipsis\ and $42\%$.
     fn balanced_environments_in_inline_math_are_already_protected() {
         let text = r"Given $x=\begin{pmatrix}a \\ b\end{pmatrix}$ we obtain the result.";
         assert_eq!(texts(text), [text]);
-        assert!(check(text, &text.replace("a \\", "c \\")).is_err());
+        assert!(check_translation(text, &text.replace("a \\", "c \\")).is_err());
         for unsafe_math in [
             r"\begin{outer}x\end{inner}",
             r"\begin{outer}x",
@@ -2918,23 +2595,12 @@ First\textemdash second\textellipsis\ and $42\%$.
 
     #[test]
     fn multiple_citation_arguments_stay_intact() {
-        assert!(check(
+        assert!(check_translation(
             r"See \cites{one}[p. 2]{two}",
             r"Ver \cites{one}[p. 2]{three}"
         )
         .is_err());
-        assert!(check(r"See \cites{one}{two}", r"Ver \cites{one}{two}").is_ok());
-    }
-
-    #[test]
-    fn a_repeated_group_can_use_a_smaller_passage_to_fit_the_context() {
-        let content = "α\n\nHead\n\nBody\n\nβ\n\nγ\n\nHead\n\nBody\n\nδ";
-        let (edits, kept) = passages(content, &translated(content, "Word"), 20);
-        assert_eq!(kept, 0);
-        assert_eq!(
-            apply(content, &edits),
-            "α\n\nWord\n\nWord\n\nβ\n\nγ\n\nWord\n\nWord\n\nδ"
-        );
+        assert!(check_translation(r"See \cites{one}{two}", r"Ver \cites{one}{two}").is_ok());
     }
 
     #[test]
@@ -2950,13 +2616,13 @@ First\textemdash second\textellipsis\ and $42\%$.
     #[test]
     fn check_accepts_a_faithful_translation() {
         assert_eq!(
-            check(
+            check_translation(
                 r"See $x$ and \(y\), \citep[see][p. 5]{a,b}, \href{url}{here} and \PaperTokPassage{abc}{this} \%.",
                 r"Ver \(y\) y $x$, \PaperTokPassage{abc}{esto} y \href{url}{aquí}, \citep[see][p. 5]{a,b} \,.",
             ),
             Ok(())
         );
-        assert!(check("Text\nwith\ttabs", "Más\ncon\ttab").is_ok());
+        assert!(check_translation("Text\nwith\ttabs", "Más\ncon\ttab").is_ok());
     }
 
     #[test]
@@ -2967,22 +2633,22 @@ First\textemdash second\textellipsis\ and $42\%$.
             r"$x$ \(y",
             r"$x$ \(y\) $$z$$",
         ] {
-            assert!(check(r"$x$ \(y\)", altered).is_err());
+            assert!(check_translation(r"$x$ \(y\)", altered).is_err());
         }
     }
 
     #[test]
     fn rejects_symbols_the_passage_does_not_have() {
         for added in ["«Hola»", "„Hallo“", "Hola\n⟨equation⟩", "5 €"] {
-            assert!(check("Hello", added).is_err(), "{added}");
+            assert!(check_translation("Hello", added).is_err(), "{added}");
         }
-        assert!(check("«Hello» costs 5 €", "«Hola» cuesta 5 €").is_ok());
-        assert!(check("Is it 1st? Yes!", "¿Es el 1.º? ¡Sí!").is_ok());
+        assert!(check_translation("«Hello» costs 5 €", "«Hola» cuesta 5 €").is_ok());
+        assert!(check_translation("Is it 1st? Yes!", "¿Es el 1.º? ¡Sí!").is_ok());
     }
 
     #[test]
     fn rejects_changed_citations_and_references() {
-        assert!(check(r"See \cite{abc}", "Ver").is_err());
+        assert!(check_translation(r"See \cite{abc}", "Ver").is_err());
         for cmd in [
             "cite",
             "Citet",
@@ -3003,33 +2669,35 @@ First\textemdash second\textellipsis\ and $42\%$.
         ] {
             let before = format!(r"\{cmd}[one]{{key}}");
             assert!(
-                check(&before, &before.replace("one", "two")).is_err(),
+                check_translation(&before, &before.replace("one", "two")).is_err(),
                 "{cmd}"
             );
             if cmd != "footnotemark" {
                 assert!(
-                    check(&before, &before.replace("key", "changed")).is_err(),
+                    check_translation(&before, &before.replace("key", "changed")).is_err(),
                     "{cmd}"
                 );
             }
         }
-        assert!(check(r"\cite{a}\cite{b}", r"\cite{a}\cite{a}").is_err());
+        assert!(check_translation(r"\cite{a}\cite{b}", r"\cite{a}\cite{a}").is_err());
     }
 
     #[test]
     fn rejects_changed_mark_token() {
-        assert!(check(r"\PaperTokPassage{a}{text}", r"\PaperTokPassage{b}{texto}").is_err());
+        assert!(
+            check_translation(r"\PaperTokPassage{a}{text}", r"\PaperTokPassage{b}{texto}").is_err()
+        );
     }
 
     #[test]
     fn rejects_renamed_or_repeated_commands() {
-        assert!(check(r"\emph{Some}", r"\textit{Algo}").is_err());
-        assert!(check(r"\emph{Some}", r"\emph{\emph{Algo}}").is_err());
+        assert!(check_translation(r"\emph{Some}", r"\textit{Algo}").is_err());
+        assert!(check_translation(r"\emph{Some}", r"\emph{\emph{Algo}}").is_err());
     }
 
     #[test]
     fn rejects_changed_environment_sequence() {
-        assert!(check(
+        assert!(check_translation(
             r"\begin{a}\begin{b}\end{b}\end{a}",
             r"\begin{b}\begin{a}\end{a}\end{b}"
         )
@@ -3039,22 +2707,24 @@ First\textemdash second\textellipsis\ and $42\%$.
     #[test]
     fn rejects_bare_special_characters() {
         for symbol in ["%", "&", "#"] {
-            assert!(check(&format!(r"One \{symbol}"), &format!("Uno {symbol}")).is_err());
-            assert!(check("One", &format!(r"Uno \\{symbol}")).is_err());
+            assert!(
+                check_translation(&format!(r"One \{symbol}"), &format!("Uno {symbol}")).is_err()
+            );
+            assert!(check_translation("One", &format!(r"Uno \\{symbol}")).is_err());
         }
     }
 
     #[test]
     fn rejects_broken_braces() {
-        assert!(check("Text {here}", "Texto {aquí").is_err());
-        assert!(check("Text {here}", "Texto }aquí{").is_err());
-        assert!(check(r"Text \{", r"Texto \{").is_ok());
+        assert!(check_translation("Text {here}", "Texto {aquí").is_err());
+        assert!(check_translation("Text {here}", "Texto }aquí{").is_err());
+        assert!(check_translation(r"Text \{", r"Texto \{").is_ok());
     }
 
     #[test]
     fn rejects_blank_or_control_characters() {
         for text in ["  \t\n", "a\0b", "a\rb", "a\u{85}b"] {
-            assert!(check("Some text", text).is_err());
+            assert!(check_translation("Some text", text).is_err());
         }
     }
 
@@ -3062,70 +2732,342 @@ First\textemdash second\textellipsis\ and $42\%$.
     fn rejects_extreme_lengths_only_for_long_sources() {
         let original = "é".repeat(100);
         for size in [59, 801] {
-            assert!(check(&original, &"a".repeat(size)).is_err());
+            assert!(check_translation(&original, &"a".repeat(size)).is_err());
         }
         for size in [60, 800] {
-            assert!(check(&original, &"a".repeat(size)).is_ok());
+            assert!(check_translation(&original, &"a".repeat(size)).is_ok());
         }
-        assert!(check(&"a".repeat(199), "Short").is_ok());
+        assert!(check_translation(&"a".repeat(199), "Short").is_ok());
     }
 
     #[test]
-    fn passages_have_unique_old_text() {
-        let content =
-            "α\n\nHeading\n\nRepeated sentence.\n\nβ\n\nHeading\n\nRepeated sentence.\n\nγ";
-        let (edits, kept) = passages(content, &translated(content, "Texto"), 47);
-        assert_eq!(kept, 0);
-        assert!(edits.len() > 1);
-        for edit in &edits {
-            let old = &content[edit.start..edit.end];
-            assert_eq!(content.find(old), content.rfind(old));
-            assert!(old.len() + edit.new_text.len() <= 47);
+    fn a_translation_into_another_script_brings_its_punctuation() {
+        for translated in [
+            "これは「重要」です。",
+            "这很重要，而且（通常）很快。",
+            "هل هذا مهم؟ نعم، جدًا.",
+            "यह हिन्दी में है।",
+            "Это «важно» — очень…",
+        ] {
+            assert_eq!(
+                check_translation("This matters (a lot).", translated),
+                Ok(())
+            );
+        }
+        // A marker of the request is no punctuation of any script.
+        for marked in ["これは⟨equation⟩です。", "Это ⟪M0⟫ важно"] {
+            assert!(check_translation("This matters.", marked).is_err());
+        }
+        // An original with a Greek letter is still a Latin text.
+        assert!(check_translation("The α level.", "El nivel «α».").is_err());
+    }
+
+    #[test]
+    fn a_rewrite_may_change_prose_paragraphs_headings_and_formatting() {
+        let original = "\\section{Main results}\\label{sec:main}\nWe \\emph{clearly} find $x$ [here] and again $x$ \\citep[see][]{a}, as \\ref{b} shows. % note\n\nSecond.";
+        for rewritten in [
+            "\\subsection{Results}\\label{sec:main}\nAs \\ref{b} shows \\citep[see][]{a}, we find $x$.",
+            "\\label{sec:main} We find $x$ \\citep[see][]{a}.\n\n\\paragraph{Note} See \\ref{b}.\n\nAgain, \\ref{b} and \\textbf{Second}.",
+        ] {
+            assert_eq!(check_rewrite(original, rewritten), Ok(()), "{rewritten}");
+            assert!(check_translation(original, rewritten).is_err());
+        }
+    }
+
+    #[test]
+    fn a_rewrite_keeps_formulas_references_marks_and_structure() {
+        let original = "The value $x$ \\cite{a} \\ref{b}\\label{c} \\PaperTokPassage{t}{is marked}, \\textcolor{red}{here} \\foo.";
+        assert_eq!(check_rewrite(original, original), Ok(()));
+        for (from, to) in [
+            ("$x$", "$y$"),
+            ("$x$", ""),
+            ("$x$", "$x$ and $z$"),
+            ("\\cite{a}", ""),
+            ("\\cite{a}", "\\cite{a,b}"),
+            ("\\ref{b}", "\\ref{z}"),
+            ("\\label{c}", ""),
+            ("\\label{c}", "\\label{c}\\label{c}"),
+            ("\\PaperTokPassage{t}{is marked}", "is marked"),
+            ("{red}", "{blue}"),
+            ("\\foo", "\\bar"),
+            ("\\foo", "\\foo \\item More"),
+            ("The value", "The value % hidden"),
+            ("The value", "The value {"),
+            ("The value", "The value & more"),
+            ("The value", "The value [more]"),
+            ("The value", "\\begin{quote}The\\end{quote} value"),
+            ("The value", "$$x$$ The value"),
+            ("The value", "⟨the⟩ value"),
+        ] {
+            let rewritten = original.replacen(from, to, 1);
+            assert!(check_rewrite(original, &rewritten).is_err(), "{rewritten}");
+        }
+    }
+
+    #[test]
+    fn a_marked_passage_can_be_reworded_but_not_emptied() {
+        let original = "We see \\PaperTokPassage{t}{a rather long observation about \\emph{all} the layers} here.";
+        let with = |passage: &str| format!("We see \\PaperTokPassage{{t}}{passage} here.");
+        for passage in [
+            "{that \\emph{all} layers agree}",
+            "{\\emph{every} layer}",
+            "{在\\emph{所有}层上的观察}",
+        ] {
+            assert_eq!(check_rewrite(original, &with(passage)), Ok(()), "{passage}");
+        }
+        for passage in [
+            "{}",
+            "{ }",
+            "{\\emph{}}",
+            "{\\emph{.}, --- !!! ... ???}",
+            "{\\emph{a}}",
+            " a rather long observation about \\emph{all} the layers",
+        ] {
+            for check in [check_rewrite, check_translation] {
+                assert!(check(original, &with(passage)).is_err(), "{passage}");
+            }
+        }
+        // A short passage can become shorter, and one without words stays as it was.
+        let short = "It is \\PaperTokPassage{t}{very good} and \\PaperTokPassage{u}{$x$}.";
+        assert_eq!(
+            check_rewrite(short, &short.replace("very good", "ok")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_rewrite_adds_no_paragraph_or_heading_inside_an_argument() {
+        let original = "Some \\emph{words here} and \\citep[see][]{a} {a group} of more words.";
+        for (from, to) in [
+            ("words here", "words\n\nhere"),
+            ("words here", "words\n \t\nhere"),
+            ("words here", "words % a comment\n\nhere"),
+            ("words here", "words\\par here"),
+            ("words here", "\\section{Words} here"),
+            ("a group", "a\n\ngroup"),
+        ] {
+            let rewritten = original.replace(from, to);
+            assert!(check_rewrite(original, &rewritten).is_err(), "{rewritten}");
+        }
+        let free = original.replace("Some ", "\\section{Title}\n\nSome\\par\n\n");
+        assert_eq!(check_rewrite(original, &free), Ok(()));
+        // What the paper already has inside braces stays allowed.
+        let nested = "{Some words.\n\nMore words.}";
+        assert_eq!(check_rewrite(nested, "{Words.\n\nMore.}"), Ok(()));
+        assert!(check_rewrite(nested, "{Words.\n\nMore.\n\nAnd more.}").is_err());
+
+        // An optional argument, with and without the bracket that closes it in reach.
+        let option = "\\section[Short title]{Long title} Text.";
+        for bad in [
+            "\\section[Short\n\ntitle]{Long title} Text.",
+            "\\section[Short\\par title]{Long title} Text.",
+        ] {
+            assert!(check_rewrite(option, bad).is_err(), "{bad}");
         }
         assert_eq!(
-            apply(content, &edits),
-            "α\n\nTexto\n\nTexto\n\nβ\n\nTexto\n\nTexto\n\nγ"
+            check_rewrite(option, "\\section[Title]{Title} Text."),
+            Ok(())
         );
     }
 
     #[test]
-    fn passages_respect_the_limit() {
-        let content = "First\n\nNext\n\nLast";
-        let (edits, kept) = passages(content, &translated(content, "Hola"), 21);
-        assert_eq!(kept, 0);
-        assert_eq!(edits.len(), 2);
-        assert_eq!(edits[0].new_text, "Hola\n\nHola");
-        assert_eq!(apply(content, &edits), "Hola\n\nHola\n\nHola");
+    fn a_whole_argument_gets_no_paragraph_or_heading() {
+        for bad in ["One.\n\nTwo.", "One.\\par Two.", "\\section{One} Two."] {
+            assert!(check_argument("One and two.", bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_argument("One and two.", "One,\ntwo."), Ok(()));
+        assert_eq!(check_argument("One.\n\nTwo.", "One.\r\n\r\n2."), Ok(()));
+        let content = "\\title{A title}\n\\begin{document}\nText.\n\\begin{figure}\\caption{A caption}\\end{figure}\n\\end{document}";
+        let (units, _) = scan(content).unwrap().prose(content);
+        let whole: Vec<_> = units.iter().map(|unit| unit.argument).collect();
+        assert_eq!(whole, [true, false, true]);
     }
 
     #[test]
-    fn units_that_cannot_be_placed_are_counted() {
-        let content = "Repeat\n\nRepeat\n\nUnique";
-        let (edits, kept) = passages(content, &translated(content, "Nuevo"), 11);
-        assert_eq!(kept, 2);
-        assert_eq!(apply(content, &edits), "Repeat\n\nRepeat\n\nNuevo");
-        assert_eq!(passages(content, &translated(content, "Nuevo"), 1).1, 3);
-        let unit = Unit {
-            start: 0,
-            end: 3,
-            followed_by: None,
-        };
-        assert_eq!(passages("aaaa", &[(unit, "xyz".into())], 6).1, 1);
+    fn a_rewrite_that_was_cut_off_is_refused() {
+        let original = "Some words of a paragraph. ".repeat(20);
+        assert!(check_rewrite(&original, "Some words.").is_err());
+        assert!(check_rewrite(&original, &"Some words. ".repeat(5)).is_ok());
+        assert!(check_rewrite(&original, &original.repeat(5)).is_err());
+        assert!(check_rewrite("Short.", &"Longer. ".repeat(50)).is_ok());
     }
 
     #[test]
-    fn graphics_lists_drawings_images_and_code() {
-        let image = r"\includegraphics*[width={0.8\linewidth}]{a{b}.pdf}";
-        let drawing = r"\begin{tikzpicture}\begin{axis}Plot\end{axis}\end{tikzpicture}";
-        let code = "\\begin{verbatim*}\n% a { \n\\end{verbatim*}";
-        let content = format!("Text {drawing} with {image}\n% {image}\n{code}");
-        assert_eq!(graphics(&content), [drawing, image, code]);
-        let changed = content.replace("Text", "Texto");
-        assert_eq!(graphics(&content), graphics(&changed));
-        assert_ne!(
-            graphics(&content),
-            graphics(&content.replace("Plot", "Graph"))
+    fn captions_join_the_prose_and_the_rest_of_their_block_stays() {
+        let content = "Before.\n\\begin{figure}\\includegraphics{a}\n% \\caption{Not this one}\n\\caption[Short one]{A long caption with $x$.\\label{f}}\\end{figure}\n{\\tiny\\verb|a| frozen words}\n\\begin{table}\\captionof{table}{Table caption}\\begin{tabular}{l}Cell words\\end{tabular}\\end{table}\nAfter.";
+        let scanned = scan(content).unwrap();
+        assert_eq!(texts(content), ["Before.", "After."]);
+        let (units, frozen) = scanned.prose(content);
+        let prose: Vec<_> = units.iter().map(|u| &content[u.start..u.end]).collect();
+        assert_eq!(
+            prose,
+            [
+                "Before.",
+                "A long caption with $x$.\\label{f}",
+                "Table caption",
+                "After."
+            ]
         );
-        assert_ne!(graphics(&content), graphics(&content.replace("pdf", "png")));
+        let frozen: Vec<_> = frozen.into_iter().map(|range| &content[range]).collect();
+        assert_eq!(frozen, ["{\\tiny\\verb|a| frozen words}"]);
+    }
+
+    #[test]
+    fn headings_are_listed_in_order_without_commented_ones() {
+        let content = "\\title[Short]{The title}\n% \\section{Old}\n\\section*{First}\\label{a} Text.\n\\subsection{Inner \\emph{one}}";
+        assert_eq!(
+            headings(content),
+            ["The title", "First", "Inner \\emph{one}"]
+        );
+    }
+
+    #[test]
+    fn captions_ignore_literal_environments_and_non_executed_regions() {
+        for env in [
+            "verbatim",
+            "verbatim*",
+            "Verbatim",
+            "lstlisting",
+            "minted",
+            "alltt",
+            "comment",
+            "filecontents*",
+        ] {
+            let content = format!(
+                "Before.\n\\begin{{figure}}\n\\begin{{{env}}}\n\\caption{{Literal example}}\n\\end{{{env}}}\n\\caption{{Real figure caption.}}\n\\end{{figure}}\nAfter."
+            );
+            let (units, frozen) = scan(&content).expect(env).prose(&content);
+            let prose: Vec<_> = units.iter().map(|u| &content[u.start..u.end]).collect();
+            assert_eq!(
+                prose,
+                ["Before.", "Real figure caption.", "After."],
+                "{env}"
+            );
+            assert!(frozen.is_empty(), "{env}");
+        }
+
+        let multiline_listing = concat!(
+            "\\begin{algorithm}\n",
+            "\\begin{lstlisting}[language=TeX]\n",
+            "print(\"\\end{lstlisting}\")\n",
+            "\\caption{Quoted listing caption}\n",
+            "\\end{lstlisting}\n",
+            "\\caption{Real algorithm caption.}\n",
+            "\\end{algorithm}"
+        );
+        let (units, _) = scan(multiline_listing).unwrap().prose(multiline_listing);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &multiline_listing[u.start..u.end])
+            .collect();
+        assert_eq!(prose, ["Real algorithm caption."]);
+
+        let inline_and_conditionals = concat!(
+            "\\begin{table}\n",
+            "\\verb|\\caption{Verb fake}| ",
+            "\\lstinline|\\caption{Inline fake}| ",
+            "\\lstinline{\\caption{Braced fake}} ",
+            "\\Verb[fontsize=\\small]|\\caption{FancyVerb fake}| ",
+            "\\Verb{\\caption{Braced Verb fake}} ",
+            "\\Verb{50%} \\caption{After braced Verb.}\n",
+            "\\SaveVerb{saved}|\\caption{Saved bar fake}| ",
+            "\\SaveVerb{braced}{\\caption{Saved braced fake}} ",
+            "\\SaveVerb{ok}{code} \\caption{After braced SaveVerb.}\n",
+            "\\mintinline{latex}{\\caption{Minted fake}} ",
+            "\\mintinline[breaklines]{latex}|\\caption{Minted bar fake}|\n",
+            "\\parbox{5cm}{\\mintinline{c}{\"%d\"}\n",
+            "\\caption{After percent mintinline.}}\n",
+            "\\parbox{5cm}{\\lstinline[language=C]{\"%d\"}\n",
+            "\\caption{After percent lstinline.}}\n",
+            "\\parbox{5cm}{\\url{https://a.b/a\\_b%20c}\n",
+            "\\caption{After escaped URL.}}\n",
+            "\\verb|50% \\begin{verbatim}| ",
+            "\\url{https://example.org/a%20b} \\caption{After URL.}\n",
+            "\\href{https://example.org/a%20b}{link} \\caption{After href.}\n",
+            "\\nolinkurl{https://example.org/a%20b} \\caption{After nolinkurl.}\n",
+            "\\iffalse \\caption{Dead branch} \\else \\caption{Live branch.} \\fi\n",
+            "\\iffalse \\caption{Discarded branch} \\fi\n",
+            "\\ExplSyntaxOn \\caption{Expl fake} \\ExplSyntaxOff\n",
+            "\\def\\template{\\caption{Macro body}}\n",
+            "\\newcommand{\\other}[1]{\\caption{#1}}\n",
+            "\\newenvironment{wrapped}{\\begin{center}}{\\caption{Env fake}\\end{center}}\n",
+            "\\let\\oldcaption\\caption \\futurelet\\next\\inspect\\caption\n",
+            "\\texttt{\\string\\caption{Stringified} \\string \\caption{Spaced} \\detokenize{\\caption{Detokenized}}}\n",
+            "\\caption{Final table caption.}\n",
+            "\\end{table}"
+        );
+        let (units, _) = scan(inline_and_conditionals)
+            .unwrap()
+            .prose(inline_and_conditionals);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &inline_and_conditionals[u.start..u.end])
+            .collect();
+        assert_eq!(
+            prose,
+            [
+                "After braced Verb.",
+                "After braced SaveVerb.",
+                "After percent mintinline.",
+                "After percent lstinline.",
+                "After escaped URL.",
+                "After URL.",
+                "After href.",
+                "After nolinkurl.",
+                "Live branch.",
+                "Final table caption.",
+            ]
+        );
+
+        let subfigure_content = concat!(
+            "\\begin{figure}\n",
+            "\\begin{subfigure}{0.5\\textwidth}\n",
+            "\\begin{verbatim}\\caption{Subfigure code}\\end{verbatim}\n",
+            "\\caption{Subfigure caption.}\n",
+            "\\end{subfigure}\n",
+            "\\caption{Main caption.}\n",
+            "\\end{figure}"
+        );
+        let (units, _) = scan(subfigure_content).unwrap().prose(subfigure_content);
+        let prose: Vec<_> = units
+            .iter()
+            .map(|u| &subfigure_content[u.start..u.end])
+            .collect();
+        assert_eq!(prose, ["Subfigure caption.", "Main caption."]);
+    }
+
+    #[test]
+    fn headings_skip_literal_environments_conditionals_and_definitions() {
+        let content = concat!(
+            "\\makeatletter\n",
+            "\\NewDocumentEnvironment{code}{m}\n",
+            "{\\VerbatimEnvironment\\begin{minted}{#1}}\n",
+            "{\\end{minted}}\n",
+            "\\NewDocumentCommand{\\myheading}{m}{\\section{#1}}\n",
+            "\\makeatother\n",
+            "\\newcommand{\\mysec}[1]{\\section{#1}}\n",
+            "\\title{Real title}\n",
+            "\\begin{document}\n",
+            "\\section{Introduction}\n",
+            "\\begin{minted}{c}\n",
+            "\\section{Minted code}\n",
+            "\\end{minted}\n",
+            "\\begin{verbatim}\n",
+            "\\section{Example in code}\n",
+            "\\end{verbatim}\n",
+            "\\iffalse\n",
+            "\\section{Cut section}\n",
+            "\\else\n",
+            "\\section{Active section}\n",
+            "\\fi\n",
+            "\\verb|\\section{Inline code}|\n",
+            "\\section{Conclusion}\n",
+            "\\end{document}\n",
+            "\\section{Trailer section}"
+        );
+        assert_eq!(
+            headings(content),
+            ["Real title", "Introduction", "Active section", "Conclusion"]
+        );
     }
 }
