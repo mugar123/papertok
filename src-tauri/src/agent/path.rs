@@ -1,17 +1,20 @@
 //! Where the reader's agents live. An app opened from the desktop gets a minimal
-//! `PATH`, so the reader's own is asked of their login shell once per run. Windows
-//! gives an app the reader's own `PATH`.
+//! `PATH`, so the reader's own is asked of their login shell on Unix, or read from
+//! the registry and process environment on Windows, and cached until refreshed.
 
 use std::{
     env,
     ffi::{OsStr, OsString},
+    future::Future,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLock as StdRwLock},
 };
-use tokio::{process::Command, sync::OnceCell};
+use tokio::{process::Command, sync::Mutex};
 
 #[cfg(unix)]
 use login::resolve;
+#[cfg(windows)]
+use windows_env::resolve;
 
 const OVERRIDE_CHARS: usize = 1_024;
 
@@ -58,6 +61,29 @@ impl Environment {
     }
 }
 
+/// Compares two directory paths by their components, ignoring case on Windows.
+fn same_directory(one: &Path, other: &Path) -> bool {
+    if cfg!(windows) {
+        let mut left = one.components();
+        let mut right = other.components();
+        loop {
+            match (left.next(), right.next()) {
+                (Some(a), Some(b)) => {
+                    if std::mem::discriminant(&a) != std::mem::discriminant(&b)
+                        || !same_name(a.as_os_str(), b.as_os_str())
+                    {
+                        return false;
+                    }
+                }
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    } else {
+        one == other
+    }
+}
+
 /// Adds a directory of a `PATH` once. Relative entries are dropped: they would
 /// resolve against an agent's working folder.
 fn push_unique(entries: &mut Vec<PathBuf>, entry: PathBuf) {
@@ -65,7 +91,11 @@ fn push_unique(entries: &mut Vec<PathBuf>, entry: PathBuf) {
         && entry
             .to_str()
             .is_some_and(|entry| !entry.chars().any(char::is_control));
-    if usable && !entries.contains(&entry) {
+    if usable
+        && !entries
+            .iter()
+            .any(|existing| same_directory(existing, &entry))
+    {
         entries.push(entry);
     }
 }
@@ -251,52 +281,221 @@ mod login {
     }
 }
 
-/// The reader's own `PATH`, and where the agents' installers put them.
+/// The reader's `PATH` from the Windows registry and the app's own environment,
+/// plus where the agents' installers put them.
 #[cfg(windows)]
-async fn resolve() -> Environment {
-    let variable = |name: &str| env::var(name).unwrap_or_default();
-    let home = variable("USERPROFILE");
-    let mut entries = Vec::new();
-    for entry in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-        push_unique(&mut entries, entry);
+mod windows_env {
+    use super::{env, joined, push_unique, Environment, OsStr, OsString, Path, PathBuf};
+    use std::{os::windows::ffi::OsStringExt, ptr};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR},
+        System::Registry::{
+            RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        },
+    };
+
+    const SYSTEM_ENVIRONMENT_KEY: &str =
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    const USER_ENVIRONMENT_KEY: &str = "Environment";
+
+    fn wide_nul(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
     }
-    for (root, directories) in [
-        (
-            home.as_str(),
-            &[
-                r".local\bin",
-                r".bun\bin",
-                r".volta\bin",
-                r".cargo\bin",
-                r".antigravity\antigravity\bin",
-            ][..],
-        ),
-        (&variable("APPDATA"), &["npm"]),
-        (
-            &variable("LOCALAPPDATA"),
-            &[r"Programs\Antigravity\bin", r"Volta\bin"],
-        ),
-        (&variable("ProgramFiles"), &["nodejs"]),
-        (&variable("SystemRoot"), &["System32", ""]),
-    ] {
-        for directory in directories {
-            push_unique(&mut entries, Path::new(root).join(directory));
+
+    pub(super) fn read_wide_value(
+        mut query: impl FnMut(Option<&mut [u16]>, &mut u32) -> WIN32_ERROR,
+    ) -> Option<OsString> {
+        let mut bytes = 0u32;
+        let status = query(None, &mut bytes);
+        if status != ERROR_SUCCESS || bytes == 0 {
+            return None;
         }
+        for _ in 0..4 {
+            let mut buffer = vec![0u16; (bytes as usize).div_ceil(2)];
+            let mut size = u32::try_from(buffer.len().checked_mul(2)?).ok()?;
+            let status = query(Some(&mut buffer), &mut size);
+            if status == ERROR_MORE_DATA {
+                bytes = size;
+                continue;
+            }
+            if status != ERROR_SUCCESS {
+                return None;
+            }
+            let units = (size as usize / 2).min(buffer.len());
+            let end = buffer[..units]
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(units);
+            return Some(OsString::from_wide(&buffer[..end]));
+        }
+        None
     }
-    Environment {
-        user: variable("USERNAME"),
-        path: joined(entries),
-        home,
+
+    /// Reads a `REG_SZ` or `REG_EXPAND_SZ` value, expanding `%VAR%` references
+    /// against this process's environment; variables added after launch are not
+    /// expanded until restart.
+    pub(super) fn registry_string(root: HKEY, subkey: &str, name: &str) -> Option<OsString> {
+        let subkey = wide_nul(subkey);
+        let name = wide_nul(name);
+        read_wide_value(|buffer, size| {
+            let data = buffer.map_or(ptr::null_mut(), |slice| slice.as_mut_ptr().cast());
+            // SAFETY: `subkey` and `name` are NUL-terminated UTF-16 strings that outlive
+            // the call; `data` is null for size queries or points to `buffer` of `*size` bytes.
+            unsafe {
+                RegGetValueW(
+                    root,
+                    subkey.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    ptr::null_mut(),
+                    data,
+                    size,
+                )
+            }
+        })
+    }
+
+    fn well_known(
+        home: &str,
+        appdata: &str,
+        local_appdata: &str,
+        program_files: &str,
+        system_root: &str,
+    ) -> Vec<PathBuf> {
+        let mut directories = Vec::new();
+        for (root, suffixes) in [
+            (
+                home,
+                &[
+                    r".local\bin",
+                    r".bun\bin",
+                    r".volta\bin",
+                    r".cargo\bin",
+                    r".antigravity\antigravity\bin",
+                ][..],
+            ),
+            (appdata, &["npm"]),
+            (local_appdata, &[r"Programs\Antigravity\bin", r"Volta\bin"]),
+            (program_files, &["nodejs"]),
+            (system_root, &["System32", ""]),
+        ] {
+            for suffix in suffixes {
+                directories.push(Path::new(root).join(suffix));
+            }
+        }
+        directories
+    }
+
+    /// Combines the running process's `PATH`, the current registry `PATH` (machine
+    /// then user), and well-known installer folders.
+    pub(super) fn search_path(
+        process_path: Option<&OsStr>,
+        machine_path: Option<&OsStr>,
+        user_path: Option<&OsStr>,
+        well_known: Vec<PathBuf>,
+    ) -> String {
+        let mut entries = Vec::new();
+        for source in [process_path, machine_path, user_path]
+            .into_iter()
+            .flatten()
+        {
+            for entry in env::split_paths(source) {
+                push_unique(&mut entries, entry);
+            }
+        }
+        for entry in well_known {
+            push_unique(&mut entries, entry);
+        }
+        joined(entries)
+    }
+
+    pub(super) async fn resolve() -> Environment {
+        let variable = |name: &str| env::var(name).unwrap_or_default();
+        let home = variable("USERPROFILE");
+        let (machine_path, user_path) = tokio::task::spawn_blocking(|| {
+            (
+                registry_string(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT_KEY, "Path"),
+                registry_string(HKEY_CURRENT_USER, USER_ENVIRONMENT_KEY, "Path"),
+            )
+        })
+        .await
+        .unwrap_or((None, None));
+        let process_path = env::var_os("PATH");
+        let fallback = well_known(
+            &home,
+            &variable("APPDATA"),
+            &variable("LOCALAPPDATA"),
+            &variable("ProgramFiles"),
+            &variable("SystemRoot"),
+        );
+        Environment {
+            user: variable("USERNAME"),
+            path: search_path(
+                process_path.as_deref(),
+                machine_path.as_deref(),
+                user_path.as_deref(),
+                fallback,
+            ),
+            home,
+        }
     }
 }
 
-/// Resolved on first use, off the main thread, and kept for the app's run.
+pub(super) struct EnvironmentCache {
+    cached: StdRwLock<Option<Arc<Environment>>>,
+    resolving: Mutex<()>,
+}
+
+impl EnvironmentCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            cached: StdRwLock::new(None),
+            resolving: Mutex::const_new(()),
+        }
+    }
+
+    fn current(&self) -> Option<Arc<Environment>> {
+        self.cached
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) async fn get_or_resolve<F, Fut>(
+        &self,
+        refresh: bool,
+        resolver: F,
+    ) -> Arc<Environment>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Environment>,
+    {
+        if !refresh {
+            if let Some(cached) = self.current() {
+                return cached;
+            }
+        }
+        let _guard = self.resolving.lock().await;
+        if !refresh {
+            if let Some(cached) = self.current() {
+                return cached;
+            }
+        }
+        let resolved = Arc::new(resolver().await);
+        *self.cached.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&resolved));
+        resolved
+    }
+}
+
+pub(super) static ENVIRONMENT: EnvironmentCache = EnvironmentCache::new();
+
+pub(super) async fn resolve_environment() -> Environment {
+    resolve().await
+}
+
+/// Resolved on first use, off the main thread, and kept until refreshed.
 pub(crate) async fn environment() -> Arc<Environment> {
-    static ENVIRONMENT: OnceCell<Arc<Environment>> = OnceCell::const_new();
-    ENVIRONMENT
-        .get_or_init(|| async { Arc::new(resolve().await) })
-        .await
-        .clone()
+    ENVIRONMENT.get_or_resolve(false, resolve_environment).await
 }
 
 #[cfg(unix)]
@@ -418,11 +617,154 @@ pub(crate) fn locate(name: &str, override_path: Option<&str>, search: &str) -> B
 mod tests {
     #[cfg(unix)]
     use super::login::{account, marked_path, search_path, END, START};
+    #[cfg(windows)]
+    use super::windows_env::{read_wide_value, registry_string, search_path};
     use super::*;
     use crate::agent::testing::Scratch;
-    use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn push_unique_deduplicates_equivalent_directories_and_rejects_unusable_entries() {
+        let mut entries = Vec::new();
+        #[cfg(unix)]
+        {
+            for entry in [
+                "/tools/bin",
+                "/tools/bin/",
+                "/tools//./bin/",
+                "/tools/Bin",
+                "relative/bin",
+                ".",
+                "",
+                "/tools/bad\nbin",
+            ] {
+                push_unique(&mut entries, PathBuf::from(entry));
+            }
+            assert_eq!(
+                entries,
+                vec![PathBuf::from("/tools/bin"), PathBuf::from("/tools/Bin")]
+            );
+        }
+        #[cfg(windows)]
+        {
+            for entry in [
+                r"C:\Tools\bin",
+                r"C:\Tools\bin\",
+                r"C:/Tools/./bin/",
+                r"c:\TOOLS\BIN\",
+                r"C:\Other\bin",
+                r"relative\bin",
+                ".",
+                "",
+                "C:\\Tools\\bad\nbin",
+            ] {
+                push_unique(&mut entries, PathBuf::from(entry));
+            }
+            assert_eq!(
+                entries,
+                vec![
+                    PathBuf::from(r"C:\Tools\bin"),
+                    PathBuf::from(r"C:\Other\bin"),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn environment_cache_reuses_cached_value_and_updates_it_on_refresh() {
+        let cache = EnvironmentCache::new();
+        let runs = AtomicUsize::new(0);
+        let next = |path: &'static str| {
+            let count = &runs;
+            move || async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                Environment {
+                    home: "/home/reader".to_owned(),
+                    user: "reader".to_owned(),
+                    path: path.to_owned(),
+                }
+            }
+        };
+
+        let first = cache.get_or_resolve(false, next("/first")).await;
+        assert_eq!(first.path, "/first");
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+
+        let cached = cache.get_or_resolve(false, next("/ignored")).await;
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(cached.path, "/first");
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+
+        let refreshed = cache.get_or_resolve(true, next("/second")).await;
+        assert!(!Arc::ptr_eq(&first, &refreshed));
+        assert_eq!(refreshed.path, "/second");
+        assert_eq!(runs.load(Ordering::Relaxed), 2);
+
+        let after_refresh = cache.get_or_resolve(false, next("/ignored-again")).await;
+        assert!(Arc::ptr_eq(&refreshed, &after_refresh));
+        assert_eq!(after_refresh.path, "/second");
+        assert_eq!(runs.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn cached_environment_readers_do_not_block_on_an_in_flight_refresh() {
+        let cache = Arc::new(EnvironmentCache::new());
+        let initial = cache
+            .get_or_resolve(false, || async {
+                Environment {
+                    home: "/home/reader".to_owned(),
+                    user: "reader".to_owned(),
+                    path: "/initial".to_owned(),
+                }
+            })
+            .await;
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let refresh_task = {
+            let cache = Arc::clone(&cache);
+            tokio::spawn(async move {
+                cache
+                    .get_or_resolve(true, || async move {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.await;
+                        Environment {
+                            home: "/home/reader".to_owned(),
+                            user: "reader".to_owned(),
+                            path: "/refreshed".to_owned(),
+                        }
+                    })
+                    .await
+            })
+        };
+
+        entered_rx.await.unwrap();
+        let concurrent_read = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            cache.get_or_resolve(false, || async {
+                panic!("cached reader must not re-resolve")
+            }),
+        )
+        .await
+        .expect("cached reader returned without waiting for refresh");
+        assert!(Arc::ptr_eq(&initial, &concurrent_read));
+
+        let _ = release_tx.send(());
+        let refreshed = refresh_task.await.unwrap();
+        assert_eq!(refreshed.path, "/refreshed");
+
+        let after = cache
+            .get_or_resolve(false, || async {
+                panic!("post-refresh reader must use updated cache")
+            })
+            .await;
+        assert!(Arc::ptr_eq(&refreshed, &after));
+    }
 
     #[cfg(unix)]
     #[test]
@@ -628,6 +970,113 @@ mod tests {
         assert_eq!(
             locate("codex", Some(cmd), search),
             Binary::BadOverride(cmd.to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_search_path_keeps_process_first_adds_registry_entries_and_deduplicates_case_insensitively(
+    ) {
+        let path = search_path(
+            Some(OsStr::new(r"C:\DevShell\bin;C:\WINDOWS\system32")),
+            Some(OsStr::new(r"C:\Windows\System32\;C:\Program Files\Shared")),
+            Some(OsStr::new(
+                r"C:\Users\Reader\new-cli;relative\dir;c:\devshell\bin\",
+            )),
+            vec![
+                PathBuf::from(r"C:\Users\Reader\.antigravity\antigravity\bin"),
+                PathBuf::from(r"C:\WINDOWS\System32"),
+            ],
+        );
+        let entries: Vec<PathBuf> = env::split_paths(&path).collect();
+        assert_eq!(
+            entries,
+            vec![
+                PathBuf::from(r"C:\DevShell\bin"),
+                PathBuf::from(r"C:\WINDOWS\system32"),
+                PathBuf::from(r"C:\Program Files\Shared"),
+                PathBuf::from(r"C:\Users\Reader\new-cli"),
+                PathBuf::from(r"C:\Users\Reader\.antigravity\antigravity\bin"),
+            ]
+        );
+
+        let fallback_only = search_path(
+            Some(OsStr::new(r"C:\ProcessOnly\bin")),
+            None,
+            None,
+            vec![PathBuf::from(r"C:\Users\Reader\.local\bin")],
+        );
+        let fallback_entries: Vec<PathBuf> = env::split_paths(&fallback_only).collect();
+        assert_eq!(
+            fallback_entries,
+            vec![
+                PathBuf::from(r"C:\ProcessOnly\bin"),
+                PathBuf::from(r"C:\Users\Reader\.local\bin"),
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registry_reader_handles_sizing_retries_truncation_and_missing_values() {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS},
+            System::Registry::HKEY_CURRENT_USER,
+        };
+
+        let write_wide = |units: &[u16], buffer: Option<&mut [u16]>, size: &mut u32| {
+            let needed = (units.len() * 2) as u32;
+            let Some(buffer) = buffer else {
+                *size = needed;
+                return ERROR_SUCCESS;
+            };
+            if (*size as usize) < units.len() * 2 {
+                *size = needed;
+                return ERROR_MORE_DATA;
+            }
+            buffer[..units.len()].copy_from_slice(units);
+            *size = needed;
+            ERROR_SUCCESS
+        };
+
+        let mut with_trailing: Vec<u16> = r"C:\Tools\bin".encode_utf16().collect();
+        with_trailing.extend([0, b'X' as u16, 0]);
+        assert_eq!(
+            read_wide_value(|buffer, size| write_wide(&with_trailing, buffer, size)),
+            Some(OsString::from(r"C:\Tools\bin"))
+        );
+
+        let short: Vec<u16> = r"C:\a".encode_utf16().chain([0]).collect();
+        let grown: Vec<u16> = r"C:\Users\Reader\new-cli;C:\Tools\bin"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut calls = 0usize;
+        assert_eq!(
+            read_wide_value(|buffer, size| {
+                calls += 1;
+                let current = if calls == 1 { &short } else { &grown };
+                write_wide(current, buffer, size)
+            }),
+            Some(OsString::from(r"C:\Users\Reader\new-cli;C:\Tools\bin"))
+        );
+        assert_eq!(calls, 3);
+
+        assert_eq!(read_wide_value(|_, _| ERROR_FILE_NOT_FOUND), None);
+        assert_eq!(
+            read_wide_value(|_, size| {
+                *size = 0;
+                ERROR_SUCCESS
+            }),
+            None
+        );
+        assert_eq!(
+            registry_string(
+                HKEY_CURRENT_USER,
+                r"Software\PaperTok\NonexistentPathTestKey",
+                "Path",
+            ),
+            None
         );
     }
 }

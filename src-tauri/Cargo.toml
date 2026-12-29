@@ -54,6 +54,6 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
 # The version lattice-core uses. Win32_Security, Win32_UI_WindowsAndMessaging,
-# Win32_System_IO and Win32_System_Ioctl hold types for job objects, ShellExecuteW,
-# and Win32 directory junctions.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Win32_System_IO, Win32_System_Ioctl and Win32_System_Registry hold types for job
+# objects, ShellExecuteW, Win32 directory junctions, and registry PATH lookups.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

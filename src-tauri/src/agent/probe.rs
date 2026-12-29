@@ -8,6 +8,7 @@ use super::{
     process::capture,
 };
 use std::{
+    future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,16 +66,27 @@ pub(crate) async fn status(
     status
 }
 
-pub(crate) async fn snapshot(overrides: BinaryOverrides, refresh: bool) -> AgentsSnapshot {
-    static CACHE: Mutex<Option<Cached>> = Mutex::const_new(None);
+async fn snapshot_with<F, Fut>(
+    cache: &Mutex<Option<Cached>>,
+    environments: &path::EnvironmentCache,
+    overrides: BinaryOverrides,
+    refresh: bool,
+    resolve_environment: F,
+) -> AgentsSnapshot
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Environment>,
+{
     // Held while probing: a second caller waits for this answer instead of probing again.
-    let mut cache = CACHE.lock().await;
+    let mut cache = cache.lock().await;
     if let Some(cached) = cache.as_ref() {
         if !refresh && cached.overrides == overrides && cached.at.elapsed() < FRESH_FOR {
             return cached.snapshot.clone();
         }
     }
-    let environment = path::environment().await;
+    let environment = environments
+        .get_or_resolve(refresh, resolve_environment)
+        .await;
     let chosen = |id: AgentId| overrides.get(&id).map(String::as_str);
     let (claude, codex, antigravity) = tokio::join!(
         status(AgentId::Claude, chosen(AgentId::Claude), &environment),
@@ -94,6 +106,18 @@ pub(crate) async fn snapshot(overrides: BinaryOverrides, refresh: bool) -> Agent
         snapshot: snapshot.clone(),
     });
     snapshot
+}
+
+pub(crate) async fn snapshot(overrides: BinaryOverrides, refresh: bool) -> AgentsSnapshot {
+    static CACHE: Mutex<Option<Cached>> = Mutex::const_new(None);
+    snapshot_with(
+        &CACHE,
+        &path::ENVIRONMENT,
+        overrides,
+        refresh,
+        path::resolve_environment,
+    )
+    .await
 }
 
 // The stand-in agents are shell scripts.
@@ -214,5 +238,127 @@ done
         assert_eq!(status.state, AgentState::Error);
         assert_eq!(status.error_code, Some("probe_failed"));
         assert_eq!((status.version, status.usage), (None, UsageReport::Unknown));
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    use crate::agent::testing::Scratch;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn isolated_environment(scratch: &Scratch) -> Environment {
+        let dir = scratch.path().to_str().unwrap().to_owned();
+        Environment {
+            home: dir.clone(),
+            user: "reader".to_owned(),
+            path: dir,
+        }
+    }
+
+    fn install_fake_agy(scratch: &Scratch) -> std::path::PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = scratch.path().join("agy");
+            std::fs::write(&path, "#!/bin/sh\necho 'agy 1.4.0'\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+        #[cfg(windows)]
+        {
+            let path = scratch.path().join("agy.cmd");
+            std::fs::write(&path, "@echo off\r\necho agy 1.4.0\r\n").unwrap();
+            path
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_refresh_re_resolves_path_and_detects_newly_installed_agent() {
+        let cache = Mutex::new(None);
+        let environments = path::EnvironmentCache::new();
+        let before = Scratch::new();
+        let after = Scratch::new();
+        let installed_agy = install_fake_agy(&after);
+        let resolves = AtomicUsize::new(0);
+
+        let resolver = || {
+            let count = &resolves;
+            let next = if count.load(Ordering::Relaxed) == 0 {
+                isolated_environment(&before)
+            } else {
+                isolated_environment(&after)
+            };
+            move || async move {
+                count.fetch_add(1, Ordering::Relaxed);
+                next
+            }
+        };
+
+        let first = snapshot_with(
+            &cache,
+            &environments,
+            BinaryOverrides::new(),
+            false,
+            resolver(),
+        )
+        .await;
+        let agy = first
+            .agents
+            .iter()
+            .find(|agent| agent.id == AgentId::Antigravity)
+            .unwrap();
+        assert_eq!(agy.state, AgentState::NotInstalled);
+        assert_eq!(resolves.load(Ordering::Relaxed), 1);
+
+        let cached = snapshot_with(
+            &cache,
+            &environments,
+            BinaryOverrides::new(),
+            false,
+            resolver(),
+        )
+        .await;
+        assert_eq!(cached, first);
+        assert_eq!(resolves.load(Ordering::Relaxed), 1);
+
+        let refreshed = snapshot_with(
+            &cache,
+            &environments,
+            BinaryOverrides::new(),
+            true,
+            resolver(),
+        )
+        .await;
+        let agy = refreshed
+            .agents
+            .iter()
+            .find(|agent| agent.id == AgentId::Antigravity)
+            .unwrap();
+        assert_eq!(agy.state, AgentState::Ready);
+        assert_eq!(agy.version.as_deref(), Some("1.4.0"));
+        assert_eq!(
+            agy.binary_path.as_deref(),
+            Some(installed_agy.to_string_lossy().as_ref())
+        );
+        assert_eq!(resolves.load(Ordering::Relaxed), 2);
+
+        let after_refresh = snapshot_with(
+            &cache,
+            &environments,
+            BinaryOverrides::new(),
+            false,
+            resolver(),
+        )
+        .await;
+        assert_eq!(after_refresh, refreshed);
+        assert_eq!(resolves.load(Ordering::Relaxed), 2);
+
+        let shared_env = environments
+            .get_or_resolve(false, || async {
+                panic!("cached environment should be reused after refresh")
+            })
+            .await;
+        assert_eq!(shared_env.path, after.path().to_str().unwrap());
     }
 }
