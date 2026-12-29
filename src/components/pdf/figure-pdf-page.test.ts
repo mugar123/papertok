@@ -1,6 +1,6 @@
 import '../../../tests/dom/dom-environment.ts';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { loadFigurePdfPage } from '../../../tests/dom/component-modules.ts';
@@ -579,3 +579,108 @@ test('figures in one open article share their download and page search but have 
   assert.equal(timedOut(), 2, 'the second figure can also time out once it starts');
   assert.equal(requests, 2);
 });
+
+/** Local PDF figures `0` to `count` in one reader, none of them near the view yet, with timers the test moves. */
+async function localFigures(t: TestContext, count: number) {
+  const { pdf, Page, close } = await loadFigurePdfPage();
+  const layout = pdfLayout(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(async () => { cleanup(); await close(); });
+  pdf.documentOptions.numPages = 1;
+  const requested: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string) => { requested.push(input.slice(localSourceUrl.length + 1)); return response(); });
+  const reader = (figures: number[]) => createElement('div', { className: 'ft-scroll' }, figures.map(index =>
+    createElement(Page, { key: index, sourceUrl: `${localSourceUrl}-${index}`, caption: 'Measured curve', label: `Figure ${index}`, localAsset: true })));
+  const all = Array.from({ length: count }, (_, index) => index);
+  const view = render(reader(all));
+  const frames = [...view.container.querySelectorAll('.ft-pdf-figure')];
+  return {
+    pdf, requested, view,
+    keep: (figures: number[]) => view.rerender(reader(figures)),
+    near: (figures: number[]) => act(async () => figures.forEach(index => layout.near(frames[index]))),
+    started: (total: number) => t.waitFor(() => assert.equal(pdf.state.started, total)),
+    tick: (ms: number) => act(async () => t.mock.timers.tick(ms)),
+    async draw() {
+      const drawn = pdf.state.rendering;
+      await act(async () => pdf.openDocument());
+      await t.waitFor(() => assert.equal(pdf.state.rendering, drawn + 1));
+      await act(async () => pdf.finishDrawing());
+    },
+    shown: (index: number) => screen.queryByRole('img', { name: `Figure ${index}: Measured curve` }) !== null,
+  };
+}
+
+test('local figures that come near together render one at a time on one worker, which ends once idle', async t => {
+  const { pdf, requested, near, started, tick, draw, shown } = await localFigures(t, 4);
+  await near([0, 1, 2]);
+  for (const index of [0, 1, 2]) {
+    await started(index + 1);
+    assert.equal(pdf.state.destroyed, index, 'the figure before it closed its document first');
+    assert.deepEqual(requested, ['0', '1', '2'].slice(0, index + 1), 'a waiting figure holds no file');
+    await draw();
+    assert.ok(shown(index));
+  }
+  await tick(2_000);
+  await near([3]);
+  await started(4);
+  await tick(3_000);
+  await draw();
+  assert.equal(pdf.state.workers.length, 1);
+  const [worker] = pdf.state.workers;
+  assert.ok(pdf.state.openedWith.every(used => used === worker));
+  await tick(2_999);
+  assert.equal(worker.destroyed, false);
+  await tick(1);
+  assert.equal(worker.destroyed, true);
+});
+
+test('a figure closed while it waits leaves the queue without a download, and the others keep their turns', async t => {
+  const { pdf, requested, keep, near, started, draw, shown } = await localFigures(t, 4);
+  await near([0, 1, 2, 3]);
+  await started(1);
+  await act(async () => keep([0, 2, 3]));
+  assert.equal(pdf.state.started, 1, 'the figure being drawn keeps its turn');
+  await draw();
+  await started(2);
+  assert.deepEqual(requested, ['0', '2']);
+  // Closing the one being drawn passes its turn on.
+  await act(async () => keep([0, 3]));
+  await started(3);
+  assert.deepEqual(requested, ['0', '2', '3']);
+  assert.equal(pdf.state.destroyed, 2);
+  await draw();
+  assert.ok(shown(3));
+  assert.equal(pdf.state.workers.length, 1);
+});
+
+for (const failure of ['timeout', 'stuck worker', 'invalid document', 'failed drawing'] as const) {
+  test(`after a ${failure} the next figure gets a new worker and the old one ends`, async t => {
+    const { pdf, near, started, tick, draw, shown } = await localFigures(t, 2);
+    await near([0, 1]);
+    await started(1);
+    if (failure === 'invalid document') await act(async () => pdf.failLoading());
+    else if (failure === 'failed drawing') {
+      await act(async () => pdf.openDocument());
+      await t.waitFor(() => assert.equal(pdf.state.rendering, 1));
+      await act(async () => pdf.failDrawing());
+    } else {
+      pdf.documentOptions.stuck = failure === 'stuck worker';
+      await tick(20_000);
+      pdf.documentOptions.stuck = false;
+    }
+    await started(2);
+    const [first, second] = pdf.state.workers;
+    assert.equal(pdf.state.workers.length, 2);
+    assert.deepEqual(pdf.state.openedWith, [first, second]);
+    // A stuck worker never confirms it closed the document, so it ends after a limit.
+    if (failure === 'stuck worker') {
+      assert.ok(screen.getByText('The PDF preview took too long to load.'), 'the timed-out figure reports its error even while the worker hangs');
+      assert.equal(first.destroyed, false);
+      await tick(3_000);
+    }
+    assert.equal(first.destroyed, true);
+    assert.equal(second.destroyed, false);
+    await draw();
+    assert.ok(shown(1));
+  });
+}

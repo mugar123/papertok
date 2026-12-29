@@ -297,3 +297,172 @@ test('keyboard jumps focus the changed title or the marker button without removi
   assert.equal(document.activeElement, root.querySelector('button'));
   assert.equal(root.querySelector('button')?.tabIndex, 0);
 });
+
+/**
+ * A paper of forty groups of eight blocks in a 600px view. A group counts as 200px tall until it is
+ * laid out, by a jump or because a scroll crosses it, and as 800px from then on.
+ */
+function groupedReader(t: TestContext, estimated = 200, actual = 800) {
+  t.mock.method(window, 'matchMedia', (media: string) => ({ matches: false, media, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false }));
+  const root = document.createElement('div');
+  root.innerHTML = `<article class="ft-article"><div lang="en">${Array.from({ length: 40 }, (_, group) =>
+    `<div class="ft-group">${Array.from({ length: 8 }, (_, block) => `<p data-passage="b${group * 8 + block}">Text</p>`).join('')}</div>`).join('')}</div></article>`;
+  document.body.append(root);
+  t.after(() => root.remove());
+  const groups = [...root.querySelectorAll<HTMLElement>('.ft-group')];
+  const real = new Set([groups[0]]);
+  const height = (group: HTMLElement) => {
+    if ('near' in group.dataset) real.add(group);
+    return real.has(group) ? actual : estimated;
+  };
+  const top = (index: number) => groups.slice(0, index).reduce((sum, group) => sum + height(group), -root.scrollTop);
+  Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { get: () => top(40) + root.scrollTop } });
+  t.mock.method(root, 'getBoundingClientRect', () => new window.DOMRect(0, 0, 600, 600));
+  /** Whether each block's group was marked for layout when the block was measured. */
+  const measured: { passage?: string; near: boolean }[] = [];
+  groups.forEach((group, index) => {
+    group.getBoundingClientRect = () => new window.DOMRect(0, top(index), 600, height(group));
+    ([...group.children] as HTMLElement[]).forEach((block, place) => {
+      block.getBoundingClientRect = () => {
+        measured.push({ passage: block.dataset.passage, near: 'near' in group.dataset });
+        return new window.DOMRect(0, top(index) + place * height(group) / 8, 600, height(group) / 8);
+      };
+    });
+  });
+  const scrolls: ScrollToOptions[] = [];
+  t.mock.method(root, 'scrollTo', (options: ScrollToOptions) => {
+    scrolls.push(options);
+    if (options.behavior === 'instant') root.scrollTop = options.top!;
+  });
+  return {
+    root, scrolls, measured,
+    passage: (id: string) => root.querySelector<HTMLElement>(`[data-passage="${id}"]`)!,
+    /** The smooth scroll under way reaches its goal (clamped to the scroll limit), laying out each group it crosses. */
+    travel(step?: (ms: number) => void) {
+      const target = scrolls.at(-1)!.top!;
+      if (step) {
+        const start = root.scrollTop;
+        for (const share of [0.25, 0.5, 0.75]) {
+          step(400);
+          root.scrollTop = Math.min(Math.max(0, root.scrollHeight - root.clientHeight), start + (target - start) * share);
+          root.dispatchEvent(new window.Event('scroll'));
+        }
+        step(350);
+      }
+      groups.forEach((group, index) => { if (top(index) + root.scrollTop < target + 600) real.add(group); });
+      root.scrollTop = Math.min(Math.max(0, root.scrollHeight - root.clientHeight), target);
+      root.dispatchEvent(new window.Event('scroll'));
+      root.dispatchEvent(new window.Event('scrollend'));
+    },
+  };
+}
+
+test('an instant jump lays out the groups around a passage out of view before measuring it, and leaves one in view alone', async t => {
+  for (const jump of ['scroll', 'keyboard'] as const) {
+    const { root, passage, measured } = groupedReader(t);
+    const go = async (id: string) => {
+      measured.length = 0;
+      if (jump === 'scroll') scrollReaderPassage(root, passage(id), null, 'instant');
+      else await goToReaderChange(root, { passage: id }, false);
+    };
+    await go('b2');
+    assert.equal(root.querySelector('[data-near]'), null, `${jump}: b2 was already in view`);
+    await go('b240');
+    assert.ok(measured.length > 0 && measured.every(({ passage: id, near }) => id === 'b240' && near), `${jump}: measured only once laid out`);
+    const box = passage('b240').getBoundingClientRect();
+    assert.deepEqual([box.top, box.bottom], [250, 350], `${jump}: centred in the view`);
+    root.remove();
+  }
+});
+
+test('an instant jump to a standalone block out of view also lays out its neighbouring groups', t => {
+  const { root, passage } = groupedReader(t);
+  const targetGroup = passage('b240').parentElement!;
+  const standalone = document.createElement('figure');
+  standalone.className = 'ft-table';
+  standalone.dataset.passage = 'table-after-240';
+  standalone.textContent = 'Table';
+  targetGroup.after(standalone);
+  standalone.getBoundingClientRect = () => new window.DOMRect(0, targetGroup.getBoundingClientRect().bottom, 600, 120);
+  scrollReaderPassage(root, standalone, null, 'instant');
+  assert.equal('near' in targetGroup.dataset, true, 'neighbouring skipped group is marked for layout');
+  assert.equal('near' in standalone.dataset, true);
+});
+
+test('a smooth jump aims again when the text it crosses grows, even when each leg takes longer than 1500 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root, scrolls, passage, travel } = groupedReader(t);
+  const target = passage('b240');
+  const going = goToReaderChange(root, { passage: 'b240' }, true);
+  // Each leg takes 1550 ms while emitting scroll events, matching Chrome's smooth scroll on long papers.
+  travel(ms => t.mock.timers.tick(ms));
+  assert.ok(target.getBoundingClientRect().top >= 600, 'the first scroll ends short of the passage');
+  let legs = 1;
+  while (scrolls.length > legs) {
+    legs += 1;
+    assert.equal(scrolls.at(-1)?.behavior, 'smooth');
+    root.dispatchEvent(new window.Event('scrollend'));
+    assert.equal(scrolls.length, legs, 'a stale scrollend does not aim again');
+    assert.equal(target.hasAttribute('data-landed'), false);
+    assert.notEqual(document.activeElement, target);
+    travel(ms => t.mock.timers.tick(ms));
+  }
+  assert.ok(legs > 2, 'text that grows again is corrected again');
+  await going;
+  const box = target.getBoundingClientRect();
+  assert.deepEqual([box.top, box.bottom], [250, 350]);
+  assert.equal(target.hasAttribute('data-landed'), true);
+  assert.equal(document.activeElement, target);
+});
+
+test('a smooth jump whose overestimated text shrinks clamps at the end and corrects back to the passage', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root, scrolls, passage, travel } = groupedReader(t, 1200, 600);
+  const target = passage('b240');
+  const going = goToReaderChange(root, { passage: 'b240' }, true);
+  const firstGoal = scrolls[0].top!;
+  travel(ms => t.mock.timers.tick(ms));
+  assert.ok(root.scrollTop < firstGoal - 2, 'shrinking groups clamped the scroll short of the initial goal');
+  assert.equal(scrolls.length, 2, 'clamped scrollend aims again instead of waiting as stale');
+  travel(ms => t.mock.timers.tick(ms));
+  await going;
+  const box = target.getBoundingClientRect();
+  assert.ok(box.top >= 0 && box.bottom <= 600, 'the passage is inside the view after correcting');
+  assert.equal(target.hasAttribute('data-landed'), true);
+  assert.equal(document.activeElement, target);
+});
+
+test('a jump whose destination keeps moving away stops correcting and ends without landing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root, scrolls, passage } = groupedReader(t);
+  const target = passage('b240');
+  target.getBoundingClientRect = () => new window.DOMRect(0, 1000, 600, 100);
+  const going = goToReaderChange(root, { passage: 'b240' }, true);
+  for (let arrival = 0; arrival < 10; arrival++) {
+    root.scrollTop = scrolls.at(-1)!.top!;
+    root.dispatchEvent(new window.Event('scrollend'));
+  }
+  assert.equal(scrolls.length, 4, 'one jump and three corrections');
+  t.mock.timers.tick(1500);
+  await going;
+  assert.equal(target.hasAttribute('data-landed'), false);
+});
+
+for (const interruption of ['wheel', 'pointerdown', 'keydown', 'abort'] as const) {
+  test(`${interruption} interrupts a corrective scroll where it is, without landing`, async t => {
+    const { root, scrolls, passage, travel } = groupedReader(t);
+    const controller = new AbortController();
+    const going = goToReaderChange(root, { passage: 'b240' }, true, controller.signal);
+    travel();
+    assert.deepEqual(scrolls.map(({ behavior }) => behavior), ['smooth', 'smooth']);
+    root.scrollTop += 100;
+    const stopped = root.scrollTop;
+    if (interruption === 'abort') controller.abort();
+    else root.dispatchEvent(new window.Event(interruption, { bubbles: true }));
+    await going;
+    assert.deepEqual(scrolls.slice(2), [{ top: stopped, behavior: 'instant' }]);
+    root.dispatchEvent(new window.Event('scrollend'));
+    assert.equal(scrolls.length, 3);
+    assert.equal(passage('b240').hasAttribute('data-landed'), false);
+  });
+}

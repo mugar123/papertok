@@ -1,6 +1,6 @@
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { PDFDocumentLoadingTask, RenderTask } from 'pdfjs-dist';
-import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist/legacy/build/pdf.min.mjs';
+import { GlobalWorkerOptions, PDFWorker, getDocument } from 'pdfjs-dist/legacy/build/pdf.min.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { FigurePdfError, findFigurePage, readFigurePdf } from '../../utils/figure-pdf-page.ts';
 import { figureCrop } from '../../utils/figure-crop.ts';
@@ -14,10 +14,65 @@ import './figure-pdf-page.css';
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-// Nearby figures share the download immediately. Open one PDF.js worker at
-// a time per article so later figures can reuse the first scan's page text.
-const rendering = new WeakMap<object, Promise<void>>();
 const PREVIEW_MS = 20_000;
+const WORKER_IDLE_MS = 3_000;
+
+// Figures of one article render one at a time, so a later one can reuse the first
+// scan's page text and only one local file is in memory. The first in a queue is the one rendering.
+const queues = new WeakMap<object, { start: () => void }[]>();
+const standaloneQueue = {};
+
+function joinQueue(owner: object) {
+  const queue = queues.get(owner) ?? [];
+  queues.set(owner, queue);
+  const turn = { start: () => {} };
+  queue.push(turn);
+  return {
+    /** Null when it is this figure's turn already, so it can start without waiting a task. */
+    ready: queue[0] === turn ? null : new Promise<void>(resolve => { turn.start = resolve; }),
+    leave() {
+      const index = queue.indexOf(turn);
+      if (index < 0) return;
+      queue.splice(index, 1);
+      turn.start();
+      if (index === 0) queue[0]?.start();
+    },
+  };
+}
+
+type FigureWorker = { worker: PDFWorker; borrows: number; idle?: number };
+let shared: FigureWorker | undefined;
+
+/** The PDF.js worker all figures share. Without one, PDF.js starts and ends a worker per document. */
+function borrowFigureWorker() {
+  const entry: FigureWorker = shared ?? { worker: new PDFWorker(), borrows: 0 };
+  // Later figures get another worker. This one ends when its last borrower returns it.
+  const retire = () => { if (shared === entry) shared = undefined; };
+  if (!shared) {
+    shared = entry;
+    void entry.worker.promise.catch(retire);
+  }
+  window.clearTimeout(entry.idle);
+  entry.borrows += 1;
+  return {
+    worker: entry.worker,
+    /** Closes `task` and returns the worker, which is not lent again if `tainted`. */
+    async release(task: PDFDocumentLoadingTask | null, tainted: boolean) {
+      if (tainted) retire();
+      // PDF.js closes a document once its worker answers, and a stuck worker never does.
+      let limit: number | undefined;
+      const stuck = new Promise<void>(resolve => {
+        limit = window.setTimeout(() => { retire(); resolve(); }, WORKER_IDLE_MS);
+      });
+      await Promise.race([task?.destroy().catch(() => undefined), stuck]);
+      window.clearTimeout(limit);
+      entry.borrows -= 1;
+      if (entry.borrows > 0) return;
+      if (shared !== entry) entry.worker.destroy();
+      else entry.idle = window.setTimeout(() => { retire(); entry.worker.destroy(); }, WORKER_IDLE_MS);
+    },
+  };
+}
 
 type Props = {
   sourceUrl: string; caption: string; label: string; width?: number; height?: number; localAsset?: boolean; automatic?: boolean; onRecovered?: (page: number, url: string) => void;
@@ -44,42 +99,54 @@ function Page({ sourceUrl, caption, searchCaption = caption, label, width, heigh
     let loading: PDFDocumentLoadingTask | null = null;
     let drawing: RenderTask | null = null;
     let aside: HTMLCanvasElement | null = null;
+    let borrowed: ReturnType<typeof borrowFigureWorker> | null = null;
+    let turn: ReturnType<typeof joinQueue> | null = null;
     const controller = new AbortController();
-    const destroy = () => {
+    const destroy = (tainted = false) => {
       const render = drawing;
       const task = loading;
+      const lent = borrowed;
       drawing = null;
       loading = null;
+      borrowed = null;
       render?.cancel();
-      if (task) void task.destroy().catch(() => undefined);
+      void lent?.release(task, tainted);
       if (aside) { aside.width = 0; aside.height = 0; aside = null; }
+      turn?.leave();
     };
     const expire = () => {
       controller.abort(new DOMException('PDF preview timed out.', 'TimeoutError'));
-      destroy();
+      destroy(true);
+      if (active) {
+        active = false;
+        setResult({ error: 'The PDF preview took too long to load.' });
+      }
     };
     const start = performance.now();
     let timeout = window.setTimeout(expire, PREVIEW_MS);
-    const previous = !localAsset && article ? rendering.get(article) : undefined;
     const load = async () => {
+      let failed = false;
       try {
         const { signal } = controller;
         if (localAsset && !isBuildAsset(sourceUrl)) throw new FigurePdfError('The local figure file is unavailable.');
         const source = localAsset ? null : await figurePdfSource(article, sourceUrl, signal);
-        if (previous) {
+        signal.throwIfAborted();
+        turn = joinQueue(article ?? standaloneQueue);
+        if (turn.ready) {
           // Count the shared download and this figure's own work, but not another figure's render.
           window.clearTimeout(timeout);
           const remaining = PREVIEW_MS - (performance.now() - start);
-          await previous;
-          if (!signal.aborted) timeout = window.setTimeout(expire, Math.max(0, remaining));
+          await turn.ready;
+          signal.throwIfAborted();
+          timeout = window.setTimeout(expire, Math.max(0, remaining));
         }
-        signal.throwIfAborted();
         const data = source?.copyBytes() ?? await readFigurePdf(await fetch(sourceUrl, {
           signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
         }), signal);
         controller.signal.throwIfAborted();
         const fonts = drawingDocument();
-        loading = getDocument({ data, isEvalSupported: false, enableXfa: false, ownerDocument: fonts } as Parameters<typeof getDocument>[0] & { isEvalSupported: boolean });
+        borrowed = borrowFigureWorker();
+        loading = getDocument({ data, worker: borrowed.worker, isEvalSupported: false, enableXfa: false, ownerDocument: fonts } as Parameters<typeof getDocument>[0] & { isEvalSupported: boolean });
         const doc = await loading.promise;
         const number = localAsset ? (doc.numPages === 1 ? 1 : null) : await findFigurePage(doc, searchCaption, label, controller.signal, source?.pages);
         controller.signal.throwIfAborted();
@@ -112,16 +179,15 @@ function Page({ sourceUrl, caption, searchCaption = caption, label, width, heigh
         }
         if (active) { setResult({ page: number, cropped: !!crop }); recovered(number, source?.url ?? sourceUrl); }
       } catch (error) {
-        if (active) setResult({ error: controller.signal.aborted
-          ? 'The PDF preview took too long to load.'
-          : error instanceof FigurePdfError ? error.message : 'The PDF page could not be displayed.' });
+        // A PDF that was read but cannot be used is no fault of the worker.
+        failed = active && !(error instanceof FigurePdfError);
+        if (active) setResult({ error: error instanceof FigurePdfError ? error.message : 'The PDF page could not be displayed.' });
       } finally {
         window.clearTimeout(timeout);
-        destroy();
+        destroy(failed);
       }
     };
-    const pending = load();
-    if (article && !localAsset) rendering.set(article, pending);
+    void load();
     const node = canvas.current;
     return () => {
       active = false;

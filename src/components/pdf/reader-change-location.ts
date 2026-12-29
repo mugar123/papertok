@@ -2,6 +2,7 @@ import { afterFirstPaint } from '../../utils/start-on-first-frame.ts';
 import { readerContent } from './reader-content.ts';
 import { abstractPassage, blockInlines, bodyPassage, type Block, type FullText, type Inline } from '../../utils/full-text.ts';
 import { changedRuns } from '../editor/changed-runs.ts';
+import { boxNear, layOutAround } from './article-groups.ts';
 import { landOn } from './article-places.ts';
 import { passageRange } from './passage-range.ts';
 
@@ -103,15 +104,20 @@ function revealInTable(range: Range, box: DOMRect) {
 
 /** Reveal the quote inside its table before measuring its position in the paper. */
 export function scrollReaderPassage(root: HTMLElement, block: HTMLElement, range: Range | null, behavior: ScrollBehavior, keepVisible = false) {
+  const viewport = root.getBoundingClientRect();
+  const near = boxNear(block, viewport.top, viewport.bottom);
+  if (near.bottom <= viewport.top || near.top >= viewport.bottom) layOutAround(block, root.clientHeight);
   let target = passageBox(root, block, range);
   if (range && revealInTable(range, target)) target = passageBox(root, block, range);
-  const viewport = root.getBoundingClientRect();
   if (keepVisible && target.top >= viewport.top + 12 && target.bottom <= viewport.bottom - 72) return root.scrollTop;
   const center = root.scrollTop + (target.top + target.bottom - viewport.top - viewport.bottom) / 2;
   const top = Math.max(0, Math.min(root.scrollHeight - root.clientHeight, center));
   root.scrollTo({ top, behavior });
   return top;
 }
+
+/** How many times a smooth jump may aim again after the text it crossed moved its destination. */
+const MAX_CORRECTIONS = 3;
 
 /** Reuse the figure-reference landing once native scrolling reaches the changed passage. */
 export function goToReaderChange(root: HTMLElement, location: ReaderChangeLocation, withPointer: boolean, signal?: AbortSignal, afterVersionSwitch = false): Promise<void> {
@@ -167,10 +173,34 @@ export function goToReaderChange(root: HTMLElement, location: ReaderChangeLocati
     let cancelStart: (() => void) | undefined;
     let done = false;
     let goal: number;
+    let lastTop = root.scrollTop;
+    let corrections = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Older WebKit can finish without a scrollend event; reset while scrolling still moves so a long smooth travel is not cut short.
+    function awaitArrival() {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(inView()), 1500);
+    }
+    function moved() {
+      if (root.scrollTop === lastTop) return;
+      lastTop = root.scrollTop;
+      awaitArrival();
+    }
     function arrived(event?: Event) {
       if (event && event.target !== root) return;
-      if (Math.abs(root.scrollTop - goal) < 2 && inView()) finish(true);
+      // Overestimated groups shrink as they lay out, clamping the scroll at the new bottom before `goal`.
+      const clampedEnd = goal > root.scrollTop && root.scrollTop >= Math.max(0, root.scrollHeight - root.clientHeight) - 2;
+      if (Math.abs(root.scrollTop - goal) >= 2 && !clampedEnd) return;
+      if (inView()) { finish(true); return; }
+      // Groups laid out on the way take their real heights, which moves the passage from where it was measured.
+      if (corrections >= MAX_CORRECTIONS || !element.isConnected || !readerContent(root).contains(element)) return;
+      const next = scrollReaderPassage(root, element, range, 'smooth');
+      if (Math.abs(next - root.scrollTop) >= 2) {
+        corrections += 1;
+        goal = next;
+        lastTop = root.scrollTop;
+        awaitArrival();
+      } else if (inView()) finish(true);
     }
     function interrupted() { finish(false); }
     function finish(highlight: boolean) {
@@ -179,6 +209,7 @@ export function goToReaderChange(root: HTMLElement, location: ReaderChangeLocati
       clearTimeout(timer);
       cancelStart?.();
       cancelAnimationFrame(frame);
+      root.removeEventListener('scroll', moved);
       root.removeEventListener('scrollend', arrived);
       root.removeEventListener('wheel', interrupted);
       ownerDocument.removeEventListener('pointerdown', interrupted, true);
@@ -193,9 +224,10 @@ export function goToReaderChange(root: HTMLElement, location: ReaderChangeLocati
     ownerDocument.addEventListener('pointerdown', interrupted, { once: true, capture: true });
     ownerDocument.addEventListener('keydown', interrupted, { once: true, capture: true });
     const start = () => {
+      root.addEventListener('scroll', moved, { passive: true });
       root.addEventListener('scrollend', arrived);
-      // Older WebKit can finish without a scrollend event.
-      timer = setTimeout(() => finish(inView()), 1500);
+      lastTop = root.scrollTop;
+      awaitArrival();
       const before = root.scrollTop;
       goal = scrollReaderPassage(root, element, range, 'smooth');
       if (Math.abs(before - goal) < 1) frame = requestAnimationFrame(() => arrived());

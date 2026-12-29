@@ -1016,6 +1016,163 @@ test('a macro body holding control characters cannot borrow another document’s
   assert.equal(split.mathHtml, null);
 });
 
+test('a paper with a large macro dictionary typesets its formulas once, and equal dictionaries share them', async t => {
+  const { Article, LanguageContext, loadKatex, close } = await loadFullTextArticle();
+  t.after(async () => { cleanup(); await close(); });
+  await loadKatex();
+  const typeset = t.mock.method(katex, 'renderToString');
+  const paper = paperLegacyAdapter({ id: 'large-dictionary', title: 'Many macros', authors: [] });
+  // Real preambles define macros of about this length.
+  const dictionary = (last: string) => Object.fromEntries(Array.from({ length: 150 }, (_, index) => {
+    const name = `\\m${String.fromCharCode(97 + Math.floor(index / 26), 97 + index % 26)}`;
+    return [name, index === 149 ? last : `\\operatorname{operator}_{${index}}\\left(\\mathbf{x}\\right)`];
+  }));
+  const lastMacro = '\\mft';
+  const formulas = Array.from({ length: 300 }, (_, index) => `x_{${index}}`);
+  const show = (id: string, mathMacros: Record<string, string>) => {
+    const doc: FullText = {
+      source: 'editor', sourceUrl: `papertok-editor://${id}`, abstract: [], notes: [], references: [], conversionErrors: 0, mathMacros,
+      body: [{ t: 'p', children: [lastMacro, ...formulas].map(tex => ({ t: 'math', mathml: '', tex })) }],
+    };
+    const before = typeset.mock.callCount();
+    const view = render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } }, createElement(Article, { doc, paper })));
+    const drawn = view.container.querySelectorAll('p[data-passage] .ft-math');
+    assert.equal(drawn.length, 301);
+    const result = { typeset: typeset.mock.callCount() - before, last: drawn[0].innerHTML };
+    cleanup();
+    return result;
+  };
+  const first = show('first', dictionary('\\mathbb{F}'));
+  assert.equal(first.typeset, 301);
+  const again = show('again', dictionary('\\mathbb{F}'));
+  assert.equal(again.typeset, 0, 'none was dropped to make room for the others');
+  assert.equal(again.last, first.last);
+  const other = show('other', dictionary('\\mathcal{G}'));
+  assert.equal(other.typeset, 301, 'a dictionary that differs in one macro shares nothing');
+  assert.notEqual(other.last, first.last);
+  assert.equal(show('first-again', dictionary('\\mathbb{F}')).last, first.last);
+});
+
+test('in the Mac app formulas revealed together are all read before any is marked, and a skipped group is not searched', async t => {
+  type Resized = (entries: { contentRect: { width: number } }[]) => void;
+  const watching = new Map<Element, Resized>();
+  const observer = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')!;
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    notify: Resized;
+    constructor(notify: Resized) { this.notify = notify; }
+    observe(target: Element) { watching.set(target, this.notify); }
+    unobserve() {}
+    disconnect() {}
+  } });
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  const steps: { kind: 'read' | 'write'; formula: Element }[] = [];
+  let wide = false;
+  const skipped = new Set<Element>();
+  const prototype = HTMLElement.prototype;
+  Object.defineProperty(prototype, 'scrollWidth', { configurable: true, get(this: HTMLElement) { steps.push({ kind: 'read', formula: this }); return wide ? 900 : 40; } });
+  Object.defineProperty(prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { steps.push({ kind: 'read', formula: this }); return 40; } });
+  // As in Chromium, a group whose contents are skipped is itself visible, and what it holds is not.
+  Object.defineProperty(prototype, 'checkVisibility', { configurable: true, value(this: HTMLElement, options?: CheckVisibilityOptions) {
+    const group = this.parentElement?.closest('.ft-group');
+    return !(options?.contentVisibilityAuto && group && skipped.has(group));
+  } });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'ResizeObserver', observer);
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    for (const name of ['scrollWidth', 'clientWidth', 'checkVisibility']) Reflect.deleteProperty(prototype, name);
+  });
+  const toggle = prototype.toggleAttribute;
+  t.mock.method(prototype, 'toggleAttribute', function (this: HTMLElement, name: string, force?: boolean) {
+    if (name === 'data-wide') steps.push({ kind: 'write', formula: this });
+    return toggle.call(this, name, force);
+  });
+  const { Article, LanguageContext, close } = await loadFullTextArticle();
+  t.after(async () => { cleanup(); await close(); });
+  const doc: FullText = {
+    source: 'arxiv', sourceUrl: 'https://arxiv.org/html/2610.21625', abstract: [], notes: [], references: [], conversionErrors: 0,
+    body: Array.from({ length: 25 }, (_, index) => ({ t: 'p', children: [
+      { t: 'text', text: `Paragraph ${index} has ` }, { t: 'math', mathml: '<math><mi>x</mi></math>' },
+    ] })),
+  };
+  const paper = paperLegacyAdapter({ id: '2610.21625', title: 'Groups of formulas', abstract: '' });
+  const view = render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } }, createElement(Article, { doc, paper })));
+  await act(async () => { await Promise.resolve(); });
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const groups = [...view.container.querySelectorAll('.ft-group')];
+  assert.equal(groups.length, 3);
+  const single = [...view.container.querySelectorAll('.ft-math')].find(formula => !formula.closest('.ft-group'))!;
+  assert.ok(single, 'the last paragraph stands alone');
+  const writesBeforeReads = () => steps.filter((step, index) => step.kind === 'read' && steps[index - 1]?.kind === 'write').length;
+  const written = () => new Set(steps.filter(step => step.kind === 'write').map(step => step.formula));
+
+  steps.length = 0;
+  wide = true;
+  for (const group of groups) {
+    group.dispatchEvent(Object.assign(new window.Event('contentvisibilityautostatechange'), { skipped: false }));
+    // The browser runs the microtasks of one event before it sends the next.
+    await Promise.resolve();
+  }
+  await frame();
+  assert.deepEqual(written(), new Set(groups.flatMap(group => [...group.querySelectorAll('.ft-math')])));
+  assert.equal(writesBeforeReads(), 0);
+
+  const [far] = groups;
+  skipped.add(far);
+  const farFormulas = new Set<Element>(far.querySelectorAll('.ft-math'));
+  let searched = 0;
+  const query = window.Element.prototype.querySelectorAll;
+  t.mock.method(window.Element.prototype, 'querySelectorAll', function (this: Element, selector: string) {
+    const found = query.call(this, selector);
+    searched += [...found].filter(element => farFormulas.has(element)).length;
+    return found;
+  });
+  steps.length = 0;
+  wide = false;
+  const resized = watching.get(view.container.querySelector('.ft-article')!)!;
+  resized([{ contentRect: { width: 400 } }]);
+  resized([{ contentRect: { width: 300 } }]);
+  await frame();
+  assert.equal(searched, 0, 'the formulas of a skipped group are not looked for');
+  assert.equal(steps.some(step => farFormulas.has(step.formula)), false);
+  assert.ok(written().has(single), 'a paragraph outside the groups is measured');
+  assert.ok([...groups[1].querySelectorAll('.ft-math')].every(formula => written().has(formula)));
+  assert.equal(writesBeforeReads(), 0);
+});
+
+test('a link within the article lays out what stands around its target before measuring where to land', async t => {
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
+  const { Article, LanguageContext, close } = await loadFullTextArticle();
+  t.after(async () => { cleanup(); await close(); });
+  // jsdom has no CSS object; the ids here need no escaping.
+  Object.defineProperty(globalThis, 'CSS', { configurable: true, value: { escape: (id: string) => id } });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'CSS'); });
+  const words = (text: string) => ({ t: 'p' as const, children: [{ t: 'text' as const, text }] });
+  const doc: FullText = {
+    source: 'arxiv', sourceUrl: 'https://arxiv.org/html/2610.21626', abstract: [], notes: [], references: [], conversionErrors: 0,
+    body: [
+      { t: 'p', children: [{ t: 'ref', target: 'E1', children: [{ t: 'text', text: 'Equation 1' }] }] },
+      ...Array.from({ length: 8 }, (_, index) => words(`Before ${index}.`)),
+      { t: 'equation', id: 'E1', tex: 'x^2', mathml: '<math><mi>x</mi></math>' },
+      ...Array.from({ length: 8 }, (_, index) => words(`After ${index}.`)),
+    ],
+  };
+  const paper = paperLegacyAdapter({ id: '2610.21626', title: 'Jumps', abstract: '' });
+  const view = render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
+    createElement('div', { className: 'ft-scroll' }, createElement(Article, { doc, paper }))));
+  const target = view.container.querySelector('#ft-E1')!;
+  const group = target.closest('.ft-group')!;
+  assert.ok(group.previousElementSibling, 'the target is not in the first group');
+  const steps: string[] = [];
+  const near = () => [group.previousElementSibling, group].every(block => block?.hasAttribute('data-near'));
+  Object.defineProperty(target, 'offsetHeight', { configurable: true, get: () => { steps.push(`measured, near ${near()}`); return 40; } });
+  t.mock.method(HTMLElement.prototype, 'scrollIntoView', function (this: HTMLElement) {
+    steps.push(`landed on ${this.id}, near ${near()}`);
+  });
+  fireEvent.click(screen.getByRole('link', { name: 'Equation 1' }));
+  assert.deepEqual(steps, ['measured, near true', 'landed on ft-E1, near true']);
+});
+
 test('temmlMarkup clones macros so Temml prototype mutation does not break KaTeX', () => {
   const macros = { '\\Fp': '\\mathbb{F}_p' };
   const temmlHtml = temmlMarkup(temml, '\\Fp', false, macros);

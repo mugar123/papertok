@@ -41,7 +41,7 @@ import { isPlaceholderAuthorName } from '../../services/paper-builder.ts';
 import { isPlaceholderPaperTitle } from '../../utils/paper-display-title.ts';
 import { hasUsableAIAbstract } from '../../utils/ai-explanation-access.ts';
 import { PaperByline } from './paper-byline.tsx';
-import { blockRuns, type BlockRun } from './article-groups.ts';
+import { blockRuns, layOutAround, type BlockRun } from './article-groups.ts';
 import { anchor, ArticleSourceContext, landOn } from './article-places.ts';
 import { useScrollFrame } from './use-scroll-frame.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
@@ -59,7 +59,9 @@ function jumpTo(event: MouseEvent<HTMLAnchorElement>) {
   event.preventDefault();
   const id = event.currentTarget.getAttribute('href')!.slice(1);
   const element = event.currentTarget.closest('.ft-article')?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
-  if (element) landOn(element, element.offsetHeight > window.innerHeight * 0.8 ? 'start' : 'center');
+  if (!element) return;
+  layOutAround(element, element.closest('.ft-scroll')?.clientHeight || window.innerHeight);
+  landOn(element, element.offsetHeight > window.innerHeight * 0.8 ? 'start' : 'center');
 }
 
 // The Electron reader and the editor use the same MathML for annotation anchors.
@@ -67,27 +69,39 @@ const drawsMathml = isDesktop() || (typeof CSS !== 'undefined' && CSS.supports('
 const mathReady = () => (drawsMathml ? getTemml() : getKatex()) !== null;
 const loadMath = () => (drawsMathml ? loadTemml() : loadKatex());
 
+// Keyed by the number of the paper's macro dictionary (`macroId`), not by its text: a dictionary of
+// 150 macros in every key left room for about 145 formulas, and a long paper typeset them again and again.
 const renderedFormulas = createSessionCache<string | null>({
   maxEntries: 2000,
-  // A paper can carry its whole macro dictionary in every key.
   budget: { limit: 2 * 1024 * 1024, measure: (html, key) => key.length + (html?.length ?? 0) },
 });
-const macroCacheKeys = new WeakMap<Record<string, string>, string>();
+const macroIds = createSessionCache<number>({ maxEntries: 256 });
+const knownMacroIds = new WeakMap<Record<string, string>, number>();
+let lastMacroId = 0;
 
-function macroCacheKey(macros?: Record<string, string>): string {
-  if (!macros) return '';
-  const cached = macroCacheKeys.get(macros);
-  if (cached !== undefined) return cached;
+/**
+ * A number for what `macros` defines, the same for equal dictionaries; 0 for none. Numbers are never
+ * used again, so a dictionary forgotten by `macroIds` can only miss its formulas, not find another's.
+ */
+function macroId(macros?: Record<string, string>): number {
+  if (!macros) return 0;
+  const known = knownMacroIds.get(macros);
+  if (known !== undefined) return known;
   const names = Object.keys(macros).sort();
-  // JSON keeps two different maps apart whatever characters a macro body holds.
-  const key = names.length ? JSON.stringify(names.map(name => [name, macros[name]])) : '';
-  macroCacheKeys.set(macros, key);
-  return key;
+  let id = 0;
+  if (names.length) {
+    // JSON keeps two different maps apart whatever characters a macro body holds.
+    const text = JSON.stringify(names.map(name => [name, macros[name]]));
+    id = macroIds.get(text) ?? ++lastMacroId;
+    macroIds.set(text, id);
+  }
+  knownMacroIds.set(macros, id);
+  return id;
 }
 
 function formulaHtml(tex: string | undefined, display: boolean, macros?: Record<string, string>) {
   if (!tex || !mathReady()) return null;
-  const key = JSON.stringify([display, macroCacheKey(macros), tex]);
+  const key = JSON.stringify([display, macroId(macros), tex]);
   const cached = renderedFormulas.get(key);
   if (cached !== undefined) return cached;
   let html: string | null;
@@ -182,8 +196,23 @@ function measureWhenMounted(formula: HTMLElement) {
   return () => { unmeasured.delete(formula); };
 }
 
-const inlineFormulas = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('.ft-math')]
-  .filter(formula => !formula.parentElement?.classList.contains('ft-equation-body') && [...formula.children].some(child => child.localName === 'math'));
+function isInlineMath(formula: HTMLElement) {
+  if (formula.parentElement?.classList.contains('ft-equation-body')) return false;
+  let child = formula.firstElementChild;
+  while (child && child.localName !== 'math') child = child.nextElementSibling;
+  return child !== null;
+}
+
+/** The native inline formulas in `root`, without looking inside the groups the browser is skipping. */
+function inlineFormulas(root: ParentNode) {
+  const groups = [...root.querySelectorAll('.ft-group')];
+  // A skipped group is itself visible to `checkVisibility`; what it holds is not.
+  const shown = groups.filter(group => group.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true }) !== false);
+  const found = groups.length
+    ? [root.querySelectorAll<HTMLElement>('.ft-math:not(.ft-group *)'), ...shown.map(group => group.querySelectorAll<HTMLElement>('.ft-math'))]
+    : [root.querySelectorAll<HTMLElement>('.ft-math')];
+  return found.flatMap(formulas => [...formulas].filter(isInlineMath));
+}
 
 const remeasured = new Set<ParentNode>();
 let remeasureFrame = 0;
@@ -988,7 +1017,8 @@ export default memo(function FullTextArticle({ doc, paper, showAbstract = true, 
     // the same outer width even though its formula changed while it was skipped.
     const revealed = (event: Event) => {
       if ('skipped' in event && event.skipped === false && event.target instanceof HTMLElement) {
-        markWide(inlineFormulas(event.target));
+        // Chromium sends each of these events in a task of its own: a microtask would run between them.
+        remeasureNextFrame(event.target);
       }
     };
     root.addEventListener('contentvisibilityautostatechange', revealed, true);

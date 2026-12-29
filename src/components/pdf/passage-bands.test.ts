@@ -293,3 +293,187 @@ test('a mark whose fade never runs is still taken away, and disposing takes the 
   painter.dispose();
   assert.equal(root.querySelectorAll('.vn-band').length, 0);
 });
+
+/** The painter's ResizeObserver, whose reports the test sends itself. */
+function resizes(t: TestContext) {
+  type Report = { target: Element; contentRect: { width: number; height: number } }[];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')!;
+  let notify: (report: Report) => void = () => {};
+  Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
+    constructor(callback: typeof notify) { notify = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } });
+  t.after(() => Object.defineProperty(globalThis, 'ResizeObserver', original));
+  return (target: Element, width: number, height: number) => notify([{ target, contentRect: { width, height } }]);
+}
+
+/** Paints a highlight in sight and one far down the paper, and gives the first size of each. */
+async function paintedNearAndFar(t: TestContext) {
+  const resized = resizes(t);
+  const { root, painter, band, measured, frame, tops } = article(t);
+  tops.b4 = 12000;
+  painter.show(() => [band('h1', 1), band('h2', 2), band('h4', 4)]);
+  await frame();
+  await frame();
+  const block = (n: number) => root.querySelector(`[data-passage="b${n}"]`)!;
+  assert.equal(root.querySelectorAll('.vn-band').length, 3);
+  resized(root, 600, 800);
+  for (const n of [1, 2, 4]) resized(block(n), 600, 40);
+  measured.clear();
+  return { root, painter, band, measured, frame, resized, block };
+}
+
+test('a view that only changes height measures no highlight', async (t) => {
+  const { root, measured, frame, resized } = await paintedNearAndFar(t);
+  resized(root, 600, 500);
+  await frame();
+  await frame();
+  assert.deepEqual([...measured.keys()], []);
+});
+
+test('a paragraph that changes size has its highlight measured at once, and no other paragraph does', async (t) => {
+  const { measured, frame, resized, block } = await paintedNearAndFar(t);
+  resized(block(2), 600, 80);
+  assert.deepEqual([...measured.keys()], ['b2']);
+  await frame();
+  await frame();
+  assert.deepEqual([...measured.keys()], ['b2']);
+});
+
+test('a paragraph out of sight that changes size has its highlight measured on a later frame', async (t) => {
+  const { measured, frame, resized, block } = await paintedNearAndFar(t);
+  resized(block(4), 600, 80);
+  assert.equal(measured.get('b4'), 1, 'only where it stands is read');
+  await frame();
+  assert.ok(measured.get('b4')! > 1);
+  assert.deepEqual([...measured.keys()], ['b4']);
+});
+
+test('a paragraph that changes size leaves a new list waiting for its frame', async (t) => {
+  const { root, painter, band, frame, resized, block } = await paintedNearAndFar(t);
+  painter.show(() => [band('h1', 1), band('h2', 2), band('h3', 3), band('h4', 4)]);
+  resized(block(1), 600, 80);
+  assert.equal(root.querySelector('[data-passage="b3"] .vn-band'), null);
+  await frame();
+  assert.ok(root.querySelector('[data-passage="b3"] .vn-band'));
+});
+
+test('a figure that changes size has the highlight of its caption measured too', async (t) => {
+  const resized = resizes(t);
+  const { root, painter, band, measured, frame } = article(t);
+  const figure = document.createElement('figure');
+  figure.dataset.passage = 'figure';
+  const [first] = root.querySelectorAll('p');
+  first.before(figure);
+  figure.append('Words of the figure itself.', first);
+  const range = document.createRange();
+  range.selectNodeContents(figure.firstChild!);
+  painter.show(() => [{ id: 'outer', range, color: 'yellow' }, band('h1', 1), band('h2', 2)]);
+  await frame();
+  assert.equal(root.querySelectorAll('.vn-band').length, 3);
+  resized(figure, 600, 80);
+  measured.clear();
+  resized(figure, 600, 120);
+  assert.deepEqual([...measured.keys()], ['b1']);
+});
+
+test('a view that changes width has the highlights in sight measured at once, and the far ones after', async (t) => {
+  const { root, measured, frame, resized } = await paintedNearAndFar(t);
+  resized(root, 500, 800);
+  assert.ok(measured.get('b1')! > 1);
+  assert.ok(measured.get('b2')! > 1);
+  assert.equal(measured.get('b4'), 1, 'only where it stands is read');
+  await frame();
+  assert.ok(measured.get('b4')! > 1);
+});
+
+/** Records what is searched for in the whole text from now on. */
+function wholeTextSearches(t: TestContext, root: HTMLElement) {
+  const searches: string[] = [];
+  const query = root.querySelectorAll.bind(root);
+  t.mock.method(root, 'querySelectorAll', (selector: string) => {
+    searches.push(selector);
+    return query(selector);
+  });
+  return searches;
+}
+
+function selectBetween(from: Node, start: number, to: Node, end: number) {
+  window.getSelection()!.setBaseAndExtent(from, start, to, end);
+  document.dispatchEvent(new window.Event('selectionchange'));
+}
+
+test('a selection dragged within a paragraph never searches the whole text', async (t) => {
+  const { root, painter, band, frame } = article(t, false, [2]);
+  t.after(() => window.getSelection()!.removeAllRanges());
+  painter.show(() => [band('h1', 1), band('h3', 3)]);
+  await frame();
+  const searches = wholeTextSearches(t, root);
+  const [prose, withFormula] = root.querySelectorAll('p');
+  searches.length = 0;
+  for (const end of [5, 9, 14]) {
+    selectBetween(prose.firstChild!, 2, prose.firstChild!, end);
+    await frame();
+  }
+  assert.equal(root.querySelector('[data-selected]'), null);
+  for (const end of [5, 9, 14]) {
+    selectBetween(withFormula.firstChild!, 2, withFormula.firstChild!, end);
+    await frame();
+  }
+  assert.ok(withFormula.querySelector('.vn-band[data-color="selection"]'));
+  assert.equal(root.querySelector('[data-selected]'), null);
+  selectBetween(withFormula.firstChild!, 2, withFormula.querySelector('.ft-math')!.firstChild!, 1);
+  await frame();
+  assert.ok(withFormula.querySelector('.ft-math[data-selected]'));
+  assert.deepEqual(searches, []);
+});
+
+test('the blocks of a text are listed once for highlights across paragraphs, and again when the text changes', async (t) => {
+  const { root, painter, frame, band } = article(t);
+  painter.show(() => []);
+  await frame();
+  const searches = wholeTextSearches(t, root);
+  const blockSearches = () => searches.filter(selector => selector.includes('[data-passage]')).length;
+  const across = (id: string, from: number, to: number): Band => {
+    const { range } = band(id, from);
+    range.setEnd(band(id, to).range.endContainer, 5);
+    return { id, range, color: 'yellow' };
+  };
+  painter.show(() => [across('h1', 1, 3)]);
+  await frame();
+  painter.show(() => [across('h1', 1, 3), across('h2', 2, 4)]);
+  await frame();
+  assert.equal(blockSearches(), 0, 'the list found with the text still stands');
+  const added = Object.assign(document.createElement('p'), { textContent: 'A paragraph between the others.' });
+  added.dataset.passage = 'added';
+  root.children[1].after(added);
+  await frame();
+  await frame();
+  assert.equal(blockSearches(), 1);
+  assert.ok(added.querySelector('.vn-band'), 'a highlight that reaches over the new paragraph covers it');
+});
+
+test('a selection marks the formulas it reaches, from inside one or across several', async (t) => {
+  const { root, painter, frame } = article(t);
+  t.after(() => window.getSelection()!.removeAllRanges());
+  const paragraph = root.querySelector('p')!;
+  paragraph.innerHTML = 'Let <span class="ft-math" id="f1"><math><mi>abc</mi><mi>d</mi></math></span> and <span class="ft-math" id="f2">y</span> be.';
+  root.querySelectorAll('p')[1].insertAdjacentHTML('beforeend', '<span class="ft-math" id="f3">z</span>');
+  painter.show(() => []);
+  await frame();
+  const marked = async (from: Node, start: number, to: Node, end: number) => {
+    selectBetween(from, start, to, end);
+    await frame();
+    return [...root.querySelectorAll('[data-selected]')].map(formula => formula.id);
+  };
+  const [first, second] = paragraph.querySelectorAll('mi');
+  const [before, , between, , after] = paragraph.childNodes;
+  assert.deepEqual(await marked(first.firstChild!, 0, first.firstChild!, 2), ['f1'], 'within one letter run of a formula');
+  assert.deepEqual(await marked(first.firstChild!, 1, second.firstChild!, 1), ['f1'], 'within a formula');
+  assert.deepEqual(await marked(before, 1, between, 2), ['f1'], 'over a formula');
+  assert.deepEqual(await marked(before, 1, after, 2), ['f1', 'f2'], 'over several');
+  assert.deepEqual(await marked(between, 1, root.querySelector('#f3')!.firstChild!, 1), ['f2', 'f3'], 'across paragraphs');
+  assert.deepEqual(await marked(between, 1, between, 3), []);
+});

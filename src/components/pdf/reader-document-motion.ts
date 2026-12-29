@@ -1,4 +1,4 @@
-import { ANCHOR_INSET, besideBlock, blocksIn, firstBelow } from './article-groups.ts';
+import { ANCHOR_INSET, besideBlock, blocksIn, firstBelow, layOutAround } from './article-groups.ts';
 import { readerContent } from './reader-content.ts';
 import { EASE_OUT, MOTION_BASE_S, MOTION_FAST_S } from '../../utils/motion-curves.ts';
 import { afterFirstPaint } from '../../utils/start-on-first-frame.ts';
@@ -156,6 +156,7 @@ function restoreAnchor(root: HTMLElement, all: HTMLElement[], before: ReaderDocu
   anchor ??= all.find(element => element.dataset.passage === before.passage);
   anchor ??= before.index >= 0 ? all[Math.min(before.index, all.length - 1)] : undefined;
   if (!anchor) return;
+  layOutAround(anchor, root.clientHeight);
   const box = anchor.getBoundingClientRect();
   // When the paragraph straddling the top edge changes length, keep the same fraction
   // read. Reserve the same inset in both versions so the reverse switch finds it too.
@@ -170,10 +171,14 @@ type Seam = { host: HTMLElement; top: number };
 /** A passage that clips what overflows it (an equation) cannot draw a seam outside its own box. */
 const clips = (element: HTMLElement) => !['', 'visible'].includes(getComputedStyle(element).overflowY);
 
-/** The outermost box of a passage that does not hold `other`: a caption's figure, an item's list. */
+/**
+ * The outermost box of a passage that does not hold `other`: a caption's figure, an item's list. In
+ * the same part of the article that is a block, not its group; from another part, the whole part.
+ */
 function outerBox(passage: HTMLElement, other: HTMLElement) {
   let box = passage;
-  while (box.parentElement && !box.parentElement.contains(other) && !box.parentElement.matches('.ft-group')) box = box.parentElement;
+  while (box.parentElement && !box.parentElement.contains(other)
+    && !(box.parentElement.matches('.ft-group') && box.parentElement.parentElement?.contains(other))) box = box.parentElement;
   return box;
 }
 
