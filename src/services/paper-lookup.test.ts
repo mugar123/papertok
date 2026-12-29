@@ -132,8 +132,9 @@ const arxivWork = (arxivId: string) => ({
   concepts: [],
 });
 
-const arxivAfter = (ms: number, answer: () => Paper[]) => () => new Promise<Paper[]>((resolve, reject) => {
-  setTimeout(() => { try { resolve(answer()); } catch (error) { reject(error); } }, ms);
+const arxivAfter = (t: TestContext, ms: number, answer: () => Paper[]) => () => new Promise<Paper[]>((resolve, reject) => {
+  const timer = setTimeout(() => { try { resolve(answer()); } catch (error) { reject(error); } }, ms);
+  t.after(() => clearTimeout(timer));
 });
 
 // The requests OpenAlex receives through the shared client.
@@ -159,7 +160,7 @@ const pageWaitMs = 150;
 test('a slow arXiv no longer holds a shared page: OpenAlex, asked beside it, supplies the paper', async t => {
   const asked = openAlexAnswering(t, arxivWork('1706.03762'));
   const started = Date.now();
-  const paper = await loadArxivPaper('1706.03762', { pageWaitMs, fetchArxiv: arxivAfter(2_000, () => [arxivRecord('1706.03762')]) });
+  const paper = await loadArxivPaper('1706.03762', { pageWaitMs, fetchArxiv: arxivAfter(t, 2_000, () => [arxivRecord('1706.03762')]) });
   assert.ok(Date.now() - started < 1_000, 'shown before arXiv answered');
   assert.equal(asked.length, 1, 'one OpenAlex request');
   assert.equal(paper?.title, 'Attention Is All You Need');
@@ -168,7 +169,7 @@ test('a slow arXiv no longer holds a shared page: OpenAlex, asked beside it, sup
 
 test('an arXiv answer that arrives while the page still waits keeps its categories, enriched by the same OpenAlex request', async t => {
   const asked = openAlexAnswering(t, arxivWork('1810.04805'));
-  const paper = await loadArxivPaper('1810.04805', { pageWaitMs, fetchArxiv: arxivAfter(60, () => [arxivRecord('1810.04805')]) });
+  const paper = await loadArxivPaper('1810.04805', { pageWaitMs, fetchArxiv: arxivAfter(t, 60, () => [arxivRecord('1810.04805')]) });
   assert.equal(asked.length, 1, 'one OpenAlex request');
   assert.equal(paper?.primaryCategory, 'cs.CL');
   assert.deepEqual(paper?.categories, ['cs.CL', 'cs.LG']);
@@ -204,7 +205,7 @@ test('a failed arXiv shows OpenAlex\'s paper from the one request already made',
 
 test('when OpenAlex does not know the paper, a slow arXiv is waited for and nothing else is asked', async t => {
   const asked = openAlexAnswering(t, null);
-  const paper = await loadArxivPaper('1409.0473', { pageWaitMs, fetchArxiv: arxivAfter(300, () => [arxivRecord('1409.0473')]) });
+  const paper = await loadArxivPaper('1409.0473', { pageWaitMs, fetchArxiv: arxivAfter(t, 300, () => [arxivRecord('1409.0473')]) });
   assert.equal(asked.length, 1);
   assert.equal(paper?.primaryCategory, 'cs.CL');
 });

@@ -67,8 +67,9 @@ export default function RecentImpactStat({ impact, isLoading, error }: ImpactPro
   return (
     <div
       className={`ehc-stat-box ehc-stat-box--impact${impact?.stale ? ' ehc-stat-box--stale' : ''}`}
-      title={title}
-      aria-label={impact?.available
+      title={isLoading ? 'Calculating recent impact' : title}
+      aria-busy={isLoading || undefined}
+      aria-label={isLoading ? 'Calculating recent impact' : impact?.available
         ? (`Recent impact ${impact.score} out of 10, ${localizedLevel}`)
         : ('Recent impact unavailable')}
     >

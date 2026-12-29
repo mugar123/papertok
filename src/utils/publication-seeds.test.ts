@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Paper } from '../models/paper.ts';
 import { formatOpenAlexWorkAsPaper } from './open-alex-work.ts';
 import {
-  feedSeedsFrom, feedSeedsNeedReading, feedSeedsStale, isOwnWork, OWN_WORK_KEYS_MAX, paperMatchKeys, PUBLICATION_SEEDS_MAX,
+  feedSeedsFrom, feedSeedsStale, isOwnWork, OWN_WORK_KEYS_MAX, paperMatchKeys, PUBLICATION_SEEDS_MAX,
   PUBLICATION_SEEDS_STALE_MS, publicationCategory, publicationSeedAllowance, sameFeedSeeds, workerCanLookUp,
 } from './publication-seeds.ts';
 
@@ -54,18 +54,6 @@ test('the newest publications with an id the Worker can look up are kept, with t
   assert.equal(feedSeedsFrom(lots).keys.length, OWN_WORK_KEYS_MAX);
 });
 
-test('a publication My profile reads from OpenAlex ranks under its OpenAlex id', () => {
-  // formatOpenAlexWorkAsPaper ids the paper `W…`; the Worker and the likes of
-  // the feed spell the same work `openalex:W…`.
-  const own = work(2741809807, { doi: 'https://doi.org/10.1000/xyz', primary_topic: topic('T10036', 17) });
-  assert.equal(own.id, 'W2741809807');
-  assert.deepEqual(feedSeedsFrom([own]).seeds, [{ id: 'openalex:W2741809807', category: 'cs.CV' }]);
-  // A work without a DOI or an arXiv id ranks too.
-  assert.deepEqual(feedSeedsFrom([work(5)]).seeds.map(seed => seed.id), ['openalex:W5']);
-  // The same work spelled both ways is one publication.
-  assert.equal(feedSeedsFrom([work(5), { id: 'openalex:W5' }]).seeds.length, 1);
-});
-
 test('publications rank fewer as the reader shows the app more, and none once their examples fill the room', () => {
   assert.equal(publicationSeedAllowance(0), 10);
   assert.equal(publicationSeedAllowance(6), 8);
@@ -80,22 +68,6 @@ test('kept publications are read again when missing, a month old or dated in the
   assert.equal(feedSeedsStale(now - 1000, now), false);
   assert.equal(feedSeedsStale(now - PUBLICATION_SEEDS_STALE_MS - 1, now), true);
   assert.equal(feedSeedsStale(now + 3_600_000, now), true);
-});
-
-test('publications kept a day ago with none ranking though OpenAlex has a paper are read again', () => {
-  const now = Date.UTC(2026, 11, 13);
-  const dayAgo = now - 25 * 60 * 60 * 1000;
-  const hourAgo = now - 60 * 60 * 1000;
-  // What every account kept while OpenAlex's W ids could not rank.
-  const empty = { seeds: [], keys: ['doi:10.1000/xyz', 'openalex:W2741809807'] };
-  assert.equal(feedSeedsNeedReading({ ...empty, keptAt: dayAgo }, now), true);
-  // Read within the day: an OpenAlex id OpenAlex no longer has waits until tomorrow.
-  assert.equal(feedSeedsNeedReading({ ...empty, keptAt: hourAgo }, now), false);
-  assert.equal(feedSeedsNeedReading({ seeds: [{ id: 'openalex:W1', category: '' }], keys: ['openalex:W1'], keptAt: dayAgo }, now), false);
-  // Works OpenAlex has no paper for, or no works at all, rank nothing and wait the month.
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: ['doi:10.1000/orcid-only'], keptAt: dayAgo }, now), false);
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: dayAgo }, now), false);
-  assert.equal(feedSeedsNeedReading({ seeds: [], keys: [], keptAt: null }, now), true);
 });
 
 test('the same publications and names need no write', () => {

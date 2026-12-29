@@ -4,12 +4,14 @@ import type { CollectionReference } from 'firebase/firestore';
 import type { FollowEntity, FollowInput } from '../utils/following.ts';
 export interface FollowingContextValue {
   followedEntities: FollowEntity[];
+  /** Only account follows, stable when the reader changes journals on this Mac. */
+  accountFollows: FollowEntity[];
   followedByType: Record<string, FollowEntity[]>;
   loading: boolean;
   /** Why the follow list could not be read; a refused follow or unfollow is thrown by `toggleFollow` instead. */
   error: unknown;
   takeFailureReport: (() => boolean) | undefined;
-  /** The follows are the server's own answer: not from cache, not failed, no follow write in flight. */
+  /** The account follows are the server's own answer, with no pending writes. */
   confirmed: boolean;
   /** Starts reading the follow list again when it failed or has not arrived. */
   retry: () => void;
@@ -21,7 +23,9 @@ export interface FollowingContextValue {
 /* eslint-disable react-refresh/only-export-components -- the context module exports its provider together with its hook */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { FollowingContext } from './contexts.ts';
+import { useDesktopJournalFollows } from './desktop-journal-follows.ts';
 import { collection, deleteDoc, doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { isDesktop } from '../services/desktop.ts';
 import { db } from '../services/firebase.ts';
 import { getRorInstitution, normalizeRorId } from '../services/ror-service.ts';
 import { useAuth } from './auth-context.tsx';
@@ -31,6 +35,7 @@ import {
   type FollowListState,
   createFollowEntity,
   createFollowKey,
+  followActionKeys,
   followChangeEvent,
   followSnapshotAction,
   followsEntity,
@@ -39,6 +44,7 @@ import {
   splitRetiredFollows,
 } from '../utils/following.ts';
 import { finishLegacyAuthorsMigration } from '../utils/following-migration.ts';
+import { forgetFollowAttempts } from '../components/following/follow-refused-toast.ts';
 
 const EMPTY_LOCALIZED_INSTITUTION_NAMES = Object.freeze<Record<string, Record<string, string>>>({});
 
@@ -51,6 +57,7 @@ export const FIRST_SNAPSHOT_GRACE_MS = 6500;
 
 export function FollowingProvider({ children }: PropsWithChildren) {
   const { user, followedAuthors } = useAuth();
+  useEffect(() => forgetFollowAttempts, [user?.uid]);
   const { trackEvent, markActivation } = useAnalyticsConsent();
   const [followedEntities, setFollowedEntities] = useState<FollowEntity[]>([]);
   const [loading, setLoading] = useState(Boolean(user));
@@ -101,6 +108,7 @@ export function FollowingProvider({ children }: PropsWithChildren) {
   // other piece of state here is already right for an empty account, so
   // `loading` is the only one that has to be re-read.
   const accountId = user?.uid || null;
+  const { journals, toggleJournal } = useDesktopJournalFollows(accountId);
   const [loadingAccount, setLoadingAccount] = useState(accountId);
   if (loadingAccount !== accountId) {
     setLoadingAccount(accountId);
@@ -141,9 +149,8 @@ export function FollowingProvider({ children }: PropsWithChildren) {
     // With metadata changes, so the server confirming the same documents the
     // cache gave (none, for an account that follows nothing) still reaches
     // the callback (`followSnapshotAction`), and `confirmed` can turn true.
-    // Journal follows were retired: the ones stored never reach the app and
-    // are deleted once, by their own document id (`createFollowKey` no
-    // longer names a journal's).
+    // Both editions ignore legacy journal documents. The web keeps its
+    // existing cleanup. Desktop only acts on choices made on this Mac.
     const retiring = new Set<string>();
     const unsubscribe = onSnapshot(followsCollection, { includeMetadataChanges: true }, (snapshot) => {
       const action = followSnapshotAction(snapshot, followList.current);
@@ -156,11 +163,13 @@ export function FollowingProvider({ children }: PropsWithChildren) {
           snapshot.docs.map(item => ({ id: item.id, follow: { ...item.data(), followKey: item.id } })),
           retiring,
         );
-        for (const id of toDelete) {
-          deleteDoc(doc(followsCollection, id)).catch((deleteError: unknown) => {
-            retiring.delete(id);
-            console.warn('Could not delete a retired journal follow', deleteError);
-          });
+        if (!isDesktop()) {
+          for (const id of toDelete) {
+            deleteDoc(doc(followsCollection, id)).catch((deleteError: unknown) => {
+              retiring.delete(id);
+              console.warn('Could not delete a retired journal follow', deleteError);
+            });
+          }
         }
         setFollowedEntities(kept);
       }
@@ -289,23 +298,25 @@ export function FollowingProvider({ children }: PropsWithChildren) {
     };
   }, [followedEntities, localizedInstitutionNames, user?.uid]);
 
-  const isFollowing = useCallback((entity: FollowInput) => followsEntity(followedEntities, entity), [followedEntities]);
+  const isFollowing = useCallback((entity: FollowInput) => (
+    followsEntity(entity.type === 'journal' ? journals : followedEntities, entity)
+  ), [followedEntities, journals]);
   const isFollowPending = useCallback((input: FollowInput) => {
     const entity = createFollowEntity(input);
-    return entity ? pendingFollowKeys.has(createFollowKey(entity.type, entity.canonicalId)) : false;
+    return entity ? followActionKeys(entity).some(key => pendingFollowKeys.has(key)) : false;
   }, [pendingFollowKeys]);
 
   const toggleFollow = useCallback(async (input: FollowInput) => {
     const entity = createFollowEntity(input);
     if (!entity || !user?.uid) return false;
-    const pendingKey = createFollowKey(entity.type, entity.canonicalId);
-    if (pendingFollowKeys.has(pendingKey)) return followsEntity(followedEntities, entity);
+    if (entity.type === 'journal') return toggleJournal(entity);
+    const pendingKeys = followActionKeys(entity);
+    if (pendingKeys.some(key => pendingFollowKeys.has(key))) return followsEntity(followedEntities, entity);
 
     const { existing: existingFollow, next } = planFollowToggle(followedEntities, entity);
     const wasFollowing = Boolean(existingFollow);
-    const previous = followedEntities;
-    setFollowedEntities(next);
-    setPendingFollowKeys(current => new Set(current).add(pendingKey));
+    setFollowedEntities(current => current === followedEntities ? next : planFollowToggle(current, entity, !wasFollowing).next);
+    setPendingFollowKeys(current => new Set([...current, ...pendingKeys]));
 
     try {
       const followRef = doc(db, 'users', user.uid, 'following', createFollowKey(entity.type, entity.canonicalId));
@@ -321,16 +332,16 @@ export function FollowingProvider({ children }: PropsWithChildren) {
       // A refused write is the caller's to report (follow-refused-toast.ts),
       // never `error`: that is the follow list failing to load, and a first
       // follow refused would read as a list of none that could not be read.
-      setFollowedEntities(previous);
+      setFollowedEntities(current => planFollowToggle(current, existingFollow ?? entity, wasFollowing).next);
       throw toggleError;
     } finally {
       setPendingFollowKeys(current => {
         const updated = new Set(current);
-        updated.delete(pendingKey);
+        for (const key of pendingKeys) updated.delete(key);
         return updated;
       });
     }
-  }, [followedEntities, markActivation, pendingFollowKeys, trackEvent, user]);
+  }, [followedEntities, markActivation, pendingFollowKeys, toggleJournal, trackEvent, user]);
 
   const localizedFollowedEntities = useMemo(() => followedEntities.map((entity) => {
     if (entity.type !== 'institution' || entity.metadata?.localizedNames?.en) return entity;
@@ -347,13 +358,17 @@ export function FollowingProvider({ children }: PropsWithChildren) {
       : entity;
   }), [followedEntities, localizedInstitutionNames]);
 
-  const followedByType = useMemo(() => localizedFollowedEntities.reduce<Record<string, FollowEntity[]>>((groups, entity) => {
+  const visibleFollows = useMemo(() => (
+    journals.length ? [...localizedFollowedEntities, ...journals] : localizedFollowedEntities
+  ), [journals, localizedFollowedEntities]);
+  const followedByType = useMemo(() => visibleFollows.reduce<Record<string, FollowEntity[]>>((groups, entity) => {
     groups[entity.type] = [...(groups[entity.type] || []), entity];
     return groups;
-  }, {}), [localizedFollowedEntities]);
+  }, {}), [visibleFollows]);
 
   const value = useMemo(() => ({
-    followedEntities: localizedFollowedEntities,
+    followedEntities: visibleFollows,
+    accountFollows: localizedFollowedEntities,
     followedByType,
     loading,
     error,
@@ -363,13 +378,17 @@ export function FollowingProvider({ children }: PropsWithChildren) {
     isFollowing,
     isFollowPending,
     toggleFollow,
-  }), [error, failure, followedByType, isFollowPending, isFollowing, loading, localizedFollowedEntities, pendingFollowKeys.size, retry, snapshotFromServer, toggleFollow]);
+  }), [error, failure, followedByType, isFollowPending, isFollowing, loading, localizedFollowedEntities, pendingFollowKeys.size, retry, snapshotFromServer, toggleFollow, visibleFollows]);
 
   return <FollowingContext.Provider value={value}>{children}</FollowingContext.Provider>;
 }
 
+const followStateUnknown = (entity: FollowInput) => entity.type !== 'journal' || !isDesktop();
+
 export function useFollowing() {
   const context = useContext(FollowingContext);
   if (!context) throw new Error('useFollowing must be used within a FollowingProvider');
-  return context;
+  // Keep account follow controls pending until their snapshot arrives.
+  // Journal choices on this Mac are already available.
+  return context.loading ? { ...context, isFollowPending: followStateUnknown } : context;
 }

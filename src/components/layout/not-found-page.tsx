@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { House } from '@phosphor-icons/react';
+import { House } from '@phosphor-icons/react/dist/csr/House';
 import { useAuth } from '../../context/auth-context.tsx';
 import { usePublicPageMetadata } from '../../hooks/use-public-page-metadata.ts';
 import Petri from '../onboarding/petri.tsx';
@@ -12,22 +12,14 @@ import './not-found-page.css';
 // issue 12). The server answers a page load of one with public/404.html (the
 // service worker sends navigations to the network, with no fallback); this is
 // the same answer for a navigation the app makes itself.
-const COPY = {
-  en: {
-    title: 'We could not find this page',
-    body: 'The link may no longer exist, or it may be mistyped.',
-    action: 'Go to the feed',
-    documentTitle: 'Page not found | PaperTok',
-  },
-};
+const description = 'The link may no longer exist, or it may be mistyped.';
 
 export default function NotFoundPage() {
   const location = useLocation();
   const { user, loading } = useAuth();
-  const copy = COPY.en;
   const metadata = useMemo(() => ({
-    title: { en: COPY.en.documentTitle },
-    description: { en: COPY.en.body },
+    title: 'Page not found | PaperTok',
+    description,
     route: location.pathname,
     noIndex: true,
   }), [location.pathname]);
@@ -45,11 +37,11 @@ export default function NotFoundPage() {
       </div>
       <div className="not-found-card">
         <Petri pose="lost" code="404" className="not-found-petri" />
-        <h1>{copy.title}</h1>
-        <p>{copy.body}</p>
+        <h1>We could not find this page</h1>
+        <p>{description}</p>
         <Link to="/feed" className="not-found-action">
           <House size={17} aria-hidden="true" />
-          {copy.action}
+          Go to the feed
         </Link>
       </div>
     </main>

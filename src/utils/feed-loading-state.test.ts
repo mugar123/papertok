@@ -12,6 +12,13 @@ const baseState = {
   hasSourceEmptyState: false,
 };
 
+test('a cached first card waits for the desktop session to establish the reading width', () => {
+  const warm = { ...baseState, hasPapers: true };
+  assert.equal(getFeedDisplayState({ ...warm, sessionPending: true }), FEED_DISPLAY_STATES.INITIAL_DISCOVERY);
+  assert.equal(getFeedDisplayState({ ...warm, sessionPending: false }), FEED_DISPLAY_STATES.FEED);
+  assert.equal(getFeedDisplayState({ ...baseState, sessionPending: false, error: 'failed' }), FEED_DISPLAY_STATES.ERROR);
+});
+
 test('keeps the discovery screen through the initial pre-fetch gap and request', () => {
   assert.equal(
     getFeedDisplayState({ ...baseState, initialLoadPending: true }),

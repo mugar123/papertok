@@ -17,7 +17,7 @@ const INVENTED = new Set([
 ]);
 
 export function isPlaceholderPaperTitle(title: unknown, paperId?: unknown) {
-  const text = typeof title === 'string' ? title.trim() : '';
+  const text = typeof title === 'string' ? title.trim().normalize() : '';
   if (!text) return true;
   if (paperId && text === paperId) return true;
   if (INVENTED.has(text.toLowerCase())) return true;

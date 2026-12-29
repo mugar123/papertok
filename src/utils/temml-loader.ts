@@ -32,7 +32,14 @@ export function loadTemml() {
 }
 
 /** A formula's MathML, or null when it links to or names an equation, which the source's own MathML resolves. */
-export function temmlMarkup(temml: Temml, tex: string, display: boolean) {
-  const html = temml.renderToString(tex, { displayMode: display, throwOnError: true, strict: false, trust: false });
+export function temmlMarkup(temml: Temml, tex: string, display: boolean, macros?: Record<string, string>): string | null {
+  // Clone macros per call: Temml clears the object's prototype, which breaks KaTeX if shared.
+  const html = temml.renderToString(tex, {
+    displayMode: display,
+    throwOnError: true,
+    strict: false,
+    trust: false,
+    ...(macros ? { macros: { ...macros } } : {}),
+  });
   return /class="tml-ref| id="/.test(html) ? null : html;
 }

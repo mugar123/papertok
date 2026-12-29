@@ -82,9 +82,7 @@ export function publicationCategory(paper: Pick<Partial<Paper>, 'primaryTopic' |
  * out, from the reader's papers newest first (readerPapers in
  * orcid-service.ts) and the names of their works OpenAlex has no paper for
  * (`unmatchedKeys`), which ORCID still lists. A publication needs an id the
- * Worker can look up. The papers come from OpenAlex as `W123`
- * (formatOpenAlexWorkAsPaper), and rank as `openalex:W123`, the id a paper
- * liked from the feed has, so a liked publication counts once.
+ * Worker can look up.
  */
 export function feedSeedsFrom(papers: ReadonlyArray<Partial<Paper>>, unmatchedKeys: ReadonlyArray<string> = []) {
   const seeds: PositiveExample[] = [];
@@ -94,7 +92,7 @@ export function feedSeedsFrom(papers: ReadonlyArray<Partial<Paper>>, unmatchedKe
     if (keys.size + fresh.length <= OWN_WORK_KEYS_MAX) fresh.forEach(key => keys.add(key));
   };
   for (const paper of papers) {
-    const id = openAlexWorkKey(paper.id) ?? (typeof paper.id === 'string' ? paper.id.trim() : '');
+    const id = typeof paper.id === 'string' ? paper.id.trim() : '';
     addKeys(paperMatchKeys(paper));
     if (seeds.length < PUBLICATION_SEEDS_MAX && workerCanLookUp(id) && !seeds.some(seed => seed.id === id)) {
       seeds.push({ id, category: publicationCategory(paper) });
@@ -127,21 +125,4 @@ export function sameFeedSeeds(
 /** Whether publications kept at `keptAt` (ms, null when never) should be read again. */
 export function feedSeedsStale(keptAt: number | null, now = Date.now()) {
   return keptAt === null || !Number.isFinite(keptAt) || now - keptAt > PUBLICATION_SEEDS_STALE_MS || keptAt > now + 60_000;
-}
-
-/** How old a list that keeps no publication but names an OpenAlex work must be before the feed reads it again. */
-const EMPTY_SEEDS_RECHECK_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Whether the feed should read the kept publications again: when they are
- * stale, or when, kept over a day ago, they hold no publication although a
- * name they keep is an OpenAlex work. A work OpenAlex has a paper for always
- * ranks, so that is a list kept before feedSeedsFrom read OpenAlex's `W123`
- * ids, when every account kept none. A work ORCID or the reader names by an
- * OpenAlex id OpenAlex no longer has matches too; each reading keeps a new
- * date, so such a list is read again at most once a day.
- */
-export function feedSeedsNeedReading(kept: { seeds: readonly unknown[]; keys: readonly string[]; keptAt: number | null }, now = Date.now()) {
-  if (feedSeedsStale(kept.keptAt, now)) return true;
-  return now - kept.keptAt! > EMPTY_SEEDS_RECHECK_MS && kept.seeds.length === 0 && kept.keys.some(key => key.startsWith('openalex:'));
 }

@@ -1,9 +1,38 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderApp } from '../../../tests/dom/render-app.ts';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 // After render-app, which makes the jsdom browser these queries read.
 import { screen, within } from '@testing-library/react';
 import { HELP_SECTIONS } from './help-guide.ts';
+
+test('desktop Help describes the controls in the feed, reader, explorer and sidebar', async t => {
+  mockDesktop(() => null);
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  const app = await startAppModules();
+  t.after(app.close);
+  const { HELP_SECTIONS: sections } = await app.load<typeof import('./help-guide.ts')>('/src/components/help/help-guide');
+  const entries = sections.flatMap(section => section.entries);
+  const what = (id: string) => entries.find(entry => entry.id === id)?.what ?? '';
+  assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length);
+  assert.match(what('figures'), /Pause stops them on every card/);
+  assert.match(what('authors'), /name under the title.*lists them all/);
+  assert.match(what('venue'), /link when PaperTok has a page for that journal/);
+  assert.match(what('follow'), /Following to see Unfollow/);
+  assert.match(what('following'), /journals/);
+  assert.match(what('edit-follows'), /Journals.*this device.*weekly email/);
+  assert.match(sections.find(section => section.id === 'explorer')?.intro ?? '', /journal.*linked name on a card or in the Reader/);
+  const webFollows = HELP_SECTIONS.flatMap(section => section.entries).find(entry => entry.id === 'edit-follows');
+  assert.ok(webFollows);
+  assert.doesNotMatch(webFollows.what, /Journals|this device/);
+  assert.match(what('filters'), /Clear all/);
+  assert.doesNotMatch(what('filters'), /Reset|Show … papers/);
+  assert.match(what('about'), /Open access.*University access.*Closed access/);
+  assert.match(what('viewer-notes'), /Notes.*Undo/);
+  assert.match(sections.find(section => section.id === 'viewer')?.intro ?? '', /My version/);
+  assert.match(sections.find(section => section.id === 'settings')?.intro ?? '', /bottom of the sidebar/);
+});
 
 // A visitor with no session opens /help: the route is public, so the app does
 // not send them to the welcome, and every sign-in requirement is on the page.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Auth, User, UserCredential } from 'firebase/auth';
+import { dribblingFetch } from '../test-support/deadline-harness.ts';
 import { institutionDomainOf } from '../utils/institution-domain.ts';
 import {
   institutionLabel, normalizeInstitution, needsUniversityProof,
@@ -42,8 +43,9 @@ function scenario() {
         sent.push({ email: body.email, url: `https://papertok.test/institution/verify?state=${body.nonce}` });
         return Response.json({ sent: true });
       }
-      calls.push({ path: new URL(url).pathname, body: JSON.parse(init!.body as string) });
-      return Response.json({ institution: INSTITUTION });
+      const path = new URL(url).pathname;
+      calls.push({ path, body: JSON.parse(init!.body as string) });
+      return Response.json({ institution: path === '/institution/unlink' ? null : INSTITUTION });
     },
   };
   return { options, calls, sent, cleanup, holder, switchAccount: (next: typeof account) => { account = next; },
@@ -165,11 +167,38 @@ test('unsupported institutions and Worker outages remain errors and release temp
   }
 });
 
+test('a verification link interrupted after the headers does not report a linked university', async () => {
+  const s = scenario();
+  await sendInstitutionVerification('alice@usal.es', s.options);
+  s.options.request = async url => {
+    const controller = new AbortController();
+    const response = await dribblingFetch()(url, { signal: controller.signal });
+    queueMicrotask(() => controller.abort(new DOMException('Body timed out', 'TimeoutError')));
+    return response;
+  };
+  await assert.rejects(completeInstitutionVerification(s.link(), s.options), { code: 'INSTITUTION_LINK_UNREACHABLE', status: 0 });
+  assert.deepEqual(s.cleanup, ['delete', 'signOut']);
+});
+
+test('a direct link and an unlink both require the account state the Worker promised', async () => {
+  const s = scenario();
+  s.switchAccount({ uid: 'primary', email: 'alice@usal.es', emailVerified: true });
+  s.options.request = async () => Response.json({ institution: null });
+  await assert.rejects(linkInstitution('alice@usal.es', s.options), { code: 'INSTITUTION_LINK_FAILED' });
+  s.options.request = async () => Response.json({ institution: INSTITUTION });
+  await assert.rejects(unlinkInstitution(s.options), { code: 'INSTITUTION_LINK_FAILED' });
+  s.options.request = async () => new Response('<html>Sign in</html>', { status: 401 });
+  await assert.rejects(linkInstitution('alice@usal.es', s.options), { code: 'AUTH_REQUIRED', status: 401 });
+});
+
 test('email failures and invalid inputs do not leave an active request', async () => {
   const s = scenario();
   await assert.rejects(sendInstitutionVerification('alice', s.options), { code: 'INSTITUTION_EMAIL_INVALID' });
   s.options.request = async () => Response.json({ code: 'INSTITUTION_VERIFICATION_LIMIT' }, { status: 429 });
   await assert.rejects(sendInstitutionVerification('alice@usal.es', s.options), { code: 'INSTITUTION_VERIFICATION_LIMIT' });
+  assert.equal(pendingInstitutionVerification(s.options), null);
+  s.options.request = async () => Response.json({ code: 'INSTITUTION_VERIFICATION_UNAVAILABLE' }, { status: 503 });
+  await assert.rejects(sendInstitutionVerification('alice@usal.es', s.options), { code: 'INSTITUTION_VERIFICATION_UNAVAILABLE' });
   assert.equal(pendingInstitutionVerification(s.options), null);
   assert.equal(s.calls.length, 0);
 });
@@ -246,12 +275,15 @@ test('the callback credential is removed before routing and analytics can see it
 });
 
 test('uncertain delivery keeps the request usable if its email arrives', async () => {
-  for (const failure of ['network', 'provider']) {
+  for (const failure of ['network', 'provider', 'truncated body', 'truncated error', 'missing confirmation']) {
     const s = scenario();
     const request = s.options.request!;
     s.options.request = async (url, init) => {
       await request(url, init);
       if (failure === 'network') throw new TypeError('Network unavailable');
+      if (failure === 'truncated body') return new Response('{"sent":');
+      if (failure === 'truncated error') return new Response('{"code":', { status: 503 });
+      if (failure === 'missing confirmation') return Response.json({});
       return Response.json({ code: 'INSTITUTION_VERIFICATION_UNCERTAIN' }, { status: 503 });
     };
     await assert.rejects(sendInstitutionVerification('alice@usal.es', s.options), { code: 'INSTITUTION_VERIFICATION_UNCERTAIN' });

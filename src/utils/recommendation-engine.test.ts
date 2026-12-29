@@ -570,6 +570,63 @@ test('stable followed entities boost papers and cap the combined signal', () => 
   assert.deepEqual(score.followedEntityMatches, { author: true, topic: true, institution: true, project: true });
 });
 
+const journal = { type: 'journal' as const, canonicalId: 'S23254222', displayName: 'American Economic Review' };
+
+test('a journal follow boosts one source once and shares the cap with other follows', () => {
+  const paper = {
+    venueId: 'https://openalex.org/S23254222',
+    _followedEntityMatches: [journal],
+    authors: [{ id: 'A1', name: 'Ada' }],
+  };
+  const score = scorePaperForRecommendation(paper, { now: NOW, followedEntities: [journal] });
+  assert.equal(score.followBoost, 35);
+  assert.deepEqual(score.followedEntityMatches, { author: false, topic: false, institution: false, project: false, journal: true });
+  const mixed = scorePaperForRecommendation(paper, {
+    now: NOW, followedEntities: [journal, { type: 'author', canonicalId: 'A1', displayName: 'Ada' }],
+  });
+  assert.equal(mixed.followBoost, 70);
+  assert.equal(mixed.authorBoost, 50);
+  assert.equal(scorePaperForRecommendation(paper, { now: NOW }).followBoost, 0);
+});
+
+test('a journal needs the same verified source id, with a typed corpus match when the paper lacks one', () => {
+  const boost = (paper: Partial<Paper>, follow = journal) =>
+    scorePaperForRecommendation(paper, { now: NOW, followedEntities: [follow] }).followBoost;
+  assert.equal(boost({ venueId: journal.canonicalId, sourceName: 'Renamed' }), 35);
+  assert.equal(boost({ _followedEntityMatches: [journal] }), 35);
+  assert.equal(boost({ journal: journal.displayName, sourceName: journal.displayName }), 0);
+  assert.equal(boost({ venueId: 'S99', _followedEntityMatches: [journal] }), 0);
+  assert.equal(boost({ _followedEntityMatches: [journal.canonicalId, { ...journal, type: 'project' }] }), 0);
+  for (const id of ['S4210171147', '0002-8282', journal.displayName]) {
+    const invalid = { ...journal, canonicalId: id };
+    assert.equal(boost({ venueId: id, _followedEntityMatches: [invalid] }, invalid), 0);
+  }
+});
+
+test('a custom feed journal cannot stand in for a topic or project of the same name', () => {
+  const match = { ...journal, displayName: 'Nature' };
+  const score = scorePaperForRecommendation({ _followedEntityMatches: [match] }, {
+    now: NOW,
+    followedEntities: [
+      { type: 'topic', canonicalId: 'T1', displayName: 'Nature' },
+      { type: 'project', canonicalId: 'grant-2', displayName: 'Nature' },
+    ],
+  });
+  assert.equal(score.followBoost, 0);
+});
+
+test('following and unfollowing a journal change the For You draw for otherwise identical papers', () => {
+  const abstract = 'We estimate how changes to trade policy affect employment using a panel of domestic firms.';
+  const papers = [{ id: 'other', venueId: 'S99', abstract }, { id: 'journal', venueId: journal.canonicalId, abstract }];
+  const draw = (followedEntities: RecommendationContext['followedEntities']) => diversifiedWeightedShuffle(papers, {
+    random: () => 0.4,
+    scorePaper: (paper, recentPropsCount) => applyRecommendationScore(paper, { now: NOW, followedEntities, recentPropsCount }),
+  }).map(paper => paper.id);
+  assert.deepEqual(draw([]), ['other', 'journal']);
+  assert.deepEqual(draw([journal]), ['journal', 'other']);
+  assert.deepEqual(draw([]), ['other', 'journal']);
+});
+
 test('matches followed topics directly across categories, concepts, topics, and keywords', () => {
   const queryFollow = {
     type: 'topic' as const,

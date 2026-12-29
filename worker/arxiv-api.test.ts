@@ -34,17 +34,29 @@ function ledgerBinding(answerMs: number | number[] = ROUND_TRIP_MS / 2, skewMs: 
           const delay = typeof answerMs === 'number' ? answerMs : answerMs[calls] ?? ROUND_TRIP_MS / 2;
           calls += 1;
           await new Promise(resolve => setTimeout(resolve, ROUND_TRIP_MS / 2));
-          const body = JSON.parse(String(init?.body)) as { pace?: { from: number; by: number } };
-          if (body.pace) body.pace = { ...body.pace, from: body.pace.from - skew, by: body.pace.by - skew };
-          const answer = queue.then(() => binding.get(id).fetch(url, { ...init, body: JSON.stringify(body) }));
+          // The caller and ledger normally share a clock. Only the skew cases
+          // need to translate the request and response timestamps.
+          if (skew) {
+            const body = JSON.parse(String(init?.body)) as { pace?: { from: number; by: number } };
+            if (body.pace) {
+              body.pace.from -= skew;
+              body.pace.by -= skew;
+              init = { ...init, body: JSON.stringify(body) };
+            }
+          }
+          const answer = queue.then(() => binding.get(id).fetch(url, init));
           queue = answer.catch(() => undefined);
-          const reading = await (await answer).json<Record<string, unknown>>();
-          for (const key of ['sendAt', 'sendBy', 'present']) {
-            const time = reading[key];
-            if (typeof time === 'number') reading[key] = time + skew;
+          let response = await answer;
+          if (skew) {
+            const reading = await response.json<Record<string, unknown>>();
+            for (const key of ['sendAt', 'sendBy', 'present']) {
+              const time = reading[key];
+              if (typeof time === 'number') reading[key] = time + skew;
+            }
+            response = new Response(JSON.stringify(reading));
           }
           await new Promise(resolve => setTimeout(resolve, delay));
-          return new Response(JSON.stringify(reading));
+          return response;
         },
       }),
     } as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'];
@@ -76,8 +88,8 @@ function simulatedClock(t: TestContext) {
   const schedule = (run: () => void, ms: number, arrival = false) => {
     timers.push({ due: now + Math.max(0, ms), sequence: sequence += 1, run, arrival });
   };
-  t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'setTimeout', ((run: () => void, ms = 0) => {
+  const dateNow = t.mock.method(Date, 'now', () => now);
+  const timeout = t.mock.method(globalThis, 'setTimeout', ((run: () => void, ms = 0) => {
     schedule(run, ms);
     return 0;
   }) as unknown as typeof setTimeout);
@@ -89,7 +101,13 @@ function simulatedClock(t: TestContext) {
         work().finally(() => { busy -= 1; }).then(resolve, reject);
       }, at, true));
     },
-    restart() { now = START; },
+    restart() {
+      // Each traffic simulation is independent. Release the timer callbacks
+      // from the last run before scheduling the next set of arrivals.
+      dateNow.mock.resetCalls();
+      timeout.mock.resetCalls();
+      now = START;
+    },
     async run() {
       for (;;) {
         while (timers.filter(timer => !timer.arrival).length < busy) {

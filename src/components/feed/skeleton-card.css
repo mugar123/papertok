@@ -147,6 +147,25 @@
   }
 }
 
+/* The desktop card: its boxes are the card's own (desktop-paper-card.css). */
+.sk .dpc {
+  animation: none;
+  .dpc-mark { background: var(--border-subtle); }
+  .dpc-id .sk-block { height: 1.25rem; }
+  .dpc-id .sk-block:last-child { max-width: 70%; height: .875rem; margin-top: var(--space-1); }
+  :is(.sk-read, .sk-cite, .sk-tools) { height: 2rem; border-radius: var(--radius-md); }
+  .sk-read { width: var(--dpc-read); }
+  .sk-cite { width: 4.5625rem; }
+  .sk-tools { width: 10.5rem; }
+  .dpc-facts .sk-block { width: 9rem; height: 1rem; margin-block: .25rem; }
+  .dpc-box > .sk-block { height: .75rem; margin-block: .25rem; }
+  .sk-side > .sk-block + .sk-block { margin-top: 1rem; }
+  @container paper-card (width < 36rem) {
+    .dpc-mark { display: none; }
+    .sk-cite { width: 2rem; }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sk-block::after {
     animation: none;

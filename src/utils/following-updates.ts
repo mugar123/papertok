@@ -4,6 +4,7 @@ import { mergedPaperEvidence } from '../models/paper-evidence.ts';
 import { isPlaceholderAuthorName } from '../services/paper-builder.ts';
 
 const MAX_SEEN_IDS = 500;
+export const MAX_FOLLOWS_PER_REFRESH = 40;
 
 function normalizeDoi(value: unknown) {
   return String(value || '')
@@ -151,6 +152,34 @@ export function isFollowingCacheFresh(
 
 function getFollowKey(follow: Pick<PaperFollowMatch, 'type' | 'canonicalId'>) {
   return `${follow.type}:${follow.canonicalId}`;
+}
+
+/**
+ * Journal picks are local and follow the account list in memory. Keep the
+ * existing request budget, but start with new picks and take turns on each
+ * successful refresh. Only the account's own local cache records the order.
+ */
+export function followingRefreshPlan<T extends PaperFollowMatch>(follows: T[], readOrder?: () => string[] | undefined) {
+  if (follows.length <= MAX_FOLLOWS_PER_REFRESH || !follows.some(follow => follow.type === 'journal')) {
+    return { ordered: follows, nextOrder: undefined };
+  }
+  const pending = new Map(follows.map(follow => [getFollowKey(follow), follow]));
+  const nextOrder = readOrder?.();
+  const queued: T[] = [];
+  for (const key of Array.isArray(nextOrder) ? nextOrder : []) {
+    const follow = pending.get(key);
+    if (follow && pending.delete(key)) queued.push(follow);
+  }
+  const added = [...pending.values()];
+  const ordered = [
+    ...added.filter(follow => follow.type === 'journal').reverse(),
+    ...added.filter(follow => follow.type !== 'journal'),
+    ...queued,
+  ];
+  return {
+    ordered,
+    nextOrder: [...ordered.slice(MAX_FOLLOWS_PER_REFRESH), ...ordered.slice(0, MAX_FOLLOWS_PER_REFRESH)].map(getFollowKey),
+  };
 }
 
 export function getFollowingSignature(follows: PaperFollowMatch[] = []) {

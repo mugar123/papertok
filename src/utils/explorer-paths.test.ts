@@ -67,6 +67,26 @@ test('an author without an id keeps the name door, with the arXiv id the explore
   assert.equal(authorExplorerPath({ name: '' }, 'x'), '', 'nothing to open');
 });
 
+test('a name-only author keeps the source paper\'s OpenAlex identity', () => {
+  for (const paper of [
+    { id: 'openalex:W9000000001' },
+    { id: 'https://openalex.org/W9000000001' },
+    { id: 'W9000000001' },
+  ]) {
+    assert.equal(authorExplorerPath({ name: 'Quanzhou Li' }, paper),
+      '/explorer/author/Quanzhou%20Li?paper=openalex%3AW9000000001');
+  }
+});
+
+test('an OpenAlex source reference also keeps the arXiv paper for the first result', () => {
+  const paper = { id: '2611.35690', arxivId: '2611.35690', openAlexId: 'W9000000001' };
+  for (const publicMode of [false, true]) {
+    const url = new URL(authorExplorerPath({ name: 'Quanzhou Li' }, paper, { publicMode }), 'https://papertok.app');
+    assert.equal(url.searchParams.get('paper'), 'openalex:W9000000001');
+    assert.equal(url.searchParams.get('arxivId'), '2611.35690');
+  }
+});
+
 test('signed out, the public entity page gets the id when there is one, and the name beside it', () => {
   assert.equal(
     authorExplorerPath({ name: 'Ada Lovelace', id: 'https://openalex.org/A1' }, 'x', { publicMode: true }),

@@ -1,6 +1,6 @@
 import type { Paper } from '../../models/paper.ts';
 import { useRef } from 'react';
-import { X } from '@phosphor-icons/react';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import ScientificText from '../scientific-text.ts';
 import { usePopupOpenOnMount } from '../../hooks/use-popup-open-on-mount.ts';
 import { areaAccentForPaper, areaLabelForPaper } from '../../utils/area-accent.ts';

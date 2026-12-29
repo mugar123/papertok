@@ -1,5 +1,5 @@
 import type { FeedIngredient } from '../../utils/custom-feeds.ts';
-import type { FollowInput } from '../../utils/following.ts';
+import { journalFollowId, type FollowInput } from '../../utils/following.ts';
 import { parseFeedIngredient } from '../../utils/custom-feeds.ts';
 import { authorIdentityVerified } from '../../utils/entity-explorer.ts';
 import { isListedWorkingPaperSeries } from '../../utils/publication-status.ts';
@@ -35,15 +35,23 @@ export function explorerJournalIngredient({ entity, displayName }: { entity: Fol
 
 /** What the Explorer's Follow follows, or null when the page offers no Follow. */
 export function explorerFollowEntity({
-  type, routeId, entity, authorIdentityUnverified, officialName, displayName: shownName,
+  type, routeId, entity, authorIdentityUnverified, officialName, displayName: shownName, desktop = false,
 }: {
   type: string;
+  desktop?: boolean;
   routeId: string;
   entity: FollowableEntity | null;
   authorIdentityUnverified: boolean;
   officialName: string;
   displayName: string;
 }): FollowInput | null {
+  // A journal's Follow changes the feeds on this computer. The separate
+  // "Make it a feed" action still creates a named feed on the account.
+  if (desktop && type === 'source' && entity?.type === 'journal') {
+    const id = journalFollowId(entity.id);
+    const displayName = shownName.trim();
+    return id && displayName ? { type: 'journal', id, displayName, source: 'openalex' } : null;
+  }
   // A name-only author may be several people; following "them" would follow
   // whichever one the search returned.
   if (!entity || authorIdentityUnverified || !['author', 'institution', 'project', 'concept', 'topic'].includes(type)) return null;

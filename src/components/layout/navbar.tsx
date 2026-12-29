@@ -1,5 +1,5 @@
 import type { AnimationEvent, MouseEvent, PointerEvent, RefObject } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Menu } from '@base-ui/react/menu';
 import { useReducedMotion } from 'framer-motion';
@@ -11,35 +11,42 @@ import { useFeed } from '../../context/feed-context.tsx';
 import { useFollowingUpdates } from '../../context/following-updates-context.tsx';
 import { useCustomFeeds } from '../../hooks/use-custom-feeds.ts';
 import { useFeedTabs } from '../../hooks/use-feed-tabs.ts';
-import type { Icon } from '@phosphor-icons/react';
+import type { Icon } from '@phosphor-icons/react/lib';
 import type { FeedTabEntry, FeedTabKey } from '../../utils/feed-tabs.ts';
-import { CaretDown, Check, ClockCounterClockwise, MagnifyingGlass, Plus, Stack, UserCheck } from '@phosphor-icons/react';
-import { customFeedIdFromPath } from '../../utils/feed-tabs.ts';
+import { ArrowUUpLeft } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
+import { Intersect } from '@phosphor-icons/react/dist/csr/Intersect';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
+import { UserCheck } from '@phosphor-icons/react/dist/csr/UserCheck';
+import { customFeedIdFromPath, FEED_TABS } from '../../utils/feed-tabs.ts';
+import DesktopTitlebar from './desktop-titlebar.tsx';
+import { PRIVATE_LIST_IDS } from '../lists/mac-library-model.ts';
 import AccountMenu from './account-menu.tsx';
 import RailMenu from '../feed/rail-menu.tsx';
 import FeedTabMenu from '../custom-feeds/feed-tab-menu.tsx';
 import { holdOutcome } from '../../utils/feed-tab-menu.ts';
 import { DrawerClose } from '../ui/drawer.tsx';
-import { shouldOpenSearchOnSlash } from './search-shortcut.ts';
+import { IS_MAC, searchShortcutTarget } from './search-shortcut.ts';
+import { DesktopNavigationContext } from '../../context/desktop-navigation-context.ts';
+import { SettingsToolbarTabs } from '../settings/settings-pages-nav.tsx';
+import { SETTINGS_PAGES, settingsPageAt } from '../settings/settings-pages.ts';
+import { Button } from '../ui/button.tsx';
+import { useSimilarFeedState } from '../../hooks/use-similar-feed.ts';
+import { useReaderReturn } from '../../hooks/use-reader-return.ts';
 
-// The palette's chord is shown the way this keyboard spells it (search-shortcut.ts takes both).
-const IS_MAC = typeof navigator !== 'undefined'
-  && /mac|iphone|ipad/i.test((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || '');
 import './navbar.css';
 
 /**
  * The yellow rule under the tab you are on.
  *
- * It was a `::after` on the active link, which could only blink from one
- * link to the next; then a framer `layoutId` element, which travelled — but
- * in JavaScript, on the main thread, which is exactly the thread a tab switch
- * keeps busy mounting the next feed. Measured: the rule slid, froze short of
- * the word for ~200 ms while the cards mounted, and slid the rest.
- *
- * Now it is one element positioned with a transform the CSS transition
- * animates on the compositor, so it keeps moving whatever the main thread is
- * doing. This hook measures the active link — when the active tab or the
- * list of tabs changes, and again when the row or any link resizes (the
+ * The compositor animates the transform so the rule keeps moving
+ * while the main thread mounts the next feed. The hook measures the
+ * active link when the active tab or the list of tabs changes,
+ * and again when the row or any link resizes (the
  * active link is semibold, so activating one changes its width and shifts its
  * neighbours) — and returns the transform. The first
  * measurement is applied without a transition, so the rule does not slide in
@@ -55,7 +62,7 @@ import './navbar.css';
  * (feed-tab-menu.tsx), so the line holds links alone and each is measured by
  * its own box.
  */
-function useActiveTabRule(rowRef: RefObject<HTMLDivElement | null>, tab: string, tabs: readonly FeedTabEntry[]) {
+function useActiveTabRule(rowRef: RefObject<HTMLElement | null>, tab: string, tabs: readonly unknown[]) {
   const [rule, setRule] = useState({ transform: '', measured: false });
 
   useLayoutEffect(() => {
@@ -94,7 +101,7 @@ function tabLink(row: HTMLElement, tab: string) {
  * those ends, and only those: an end with nothing past it stays sharp.
  * Re-read on scroll and whenever the row or a tab changes size.
  */
-function useScrollLineEdges(rowRef: RefObject<HTMLDivElement | null>, tabs: readonly FeedTabEntry[]) {
+function useScrollLineEdges(rowRef: RefObject<HTMLElement | null>, tabs: readonly FeedTabEntry[]) {
   const [edges, setEdges] = useState({ start: false, end: false });
 
   useLayoutEffect(() => {
@@ -128,7 +135,7 @@ function useScrollLineEdges(rowRef: RefObject<HTMLDivElement | null>, tabs: read
  * (`lineScrollEvent`) or stops (`scrollend`). A finger that touches the line
  * meanwhile takes it over, so from that press on every event counts again.
  */
-function useLineScrollClock(rowRef: RefObject<HTMLDivElement | null>) {
+function useLineScrollClock(rowRef: RefObject<HTMLElement | null>) {
   const lastScrollAtRef = useRef(-Infinity);
   const revealToRef = useRef<number | null>(null);
 
@@ -169,7 +176,7 @@ function useLineScrollClock(rowRef: RefObject<HTMLDivElement | null>) {
  * Where it heads goes in `revealToRef`, so the scroll clock knows the events
  * that follow are the line's own.
  */
-function useRevealActiveTab(rowRef: RefObject<HTMLDivElement | null>, tab: string, tabs: readonly FeedTabEntry[], revealToRef: RefObject<number | null>) {
+function useRevealActiveTab(rowRef: RefObject<HTMLElement | null>, tab: string, tabs: readonly FeedTabEntry[], revealToRef: RefObject<number | null>) {
   const reduceMotion = useReducedMotion();
   const revealedRef = useRef<{ tab: string; left: number; width: number } | null>(null);
 
@@ -326,8 +333,15 @@ function useSearchFieldResize(fieldRef: RefObject<HTMLElement | null>, onSearchP
   }, [fieldRef, onSearchPage]);
 }
 
-export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void }) {
-  const { user } = useAuth();
+/**
+ * `shell`: the Mac app, where desktop-sidebar.tsx holds the mark, search and
+ * account, and this bar is the toolbar over the page. It keeps the feed tabs
+ * on a feed and the search page's field on /search, and is empty elsewhere.
+ * All of it is the window's drag region, which moves the window and zooms it
+ * on a double click; its tabs and buttons stay clickable.
+ */
+export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, onSearchSlot, onTitlebarSlot, onToolbarSlot, onReaderToolbar, shell = false }: { onOpenSearch?: () => void; searchOpen?: boolean; onSearchSlot?: (node: HTMLDivElement | null) => void; onTitlebarSlot?: (node: HTMLSpanElement | null) => void; onToolbarSlot?: (node: HTMLDivElement | null) => void; onReaderToolbar?: (node: HTMLDivElement | null) => void; shell?: boolean }) {
+  const { user, loading } = useAuth();
   const [arriving, setArriving] = useState(() => !navbarHasArrived);
   const handleArrived = (event: AnimationEvent<HTMLElement>) => {
     // Children animate too (the preferences sheet, the search state); only
@@ -345,8 +359,12 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   const tabs = useFeedTabs();
   const navigate = useNavigate();
   const location = useLocation();
+  const backToPaper = useReaderReturn();
   const pathname = location.pathname === '/' ? '/' : location.pathname.replace(/\/+$/, '');
   const onSearchPage = pathname === '/search';
+  const listToolbar = pathname === '/lists'
+    || (pathname.startsWith('/lists/') && !backToPaper && !location.state?.fromAgent
+      && !PRIVATE_LIST_IDS.has(pathname.slice('/lists/'.length)));
   const searchFieldRef = useRef<HTMLElement | null>(null);
   const attachSearchField = useCallback((node: HTMLElement | null) => {
     searchFieldRef.current = node;
@@ -357,52 +375,29 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   }, [onSearchSlot]);
   useSearchFieldResize(searchFieldRef, onSearchPage);
 
+  const desktopNavigation = useContext(DesktopNavigationContext);
   useEffect(() => {
+    if (loading) return;
     const handleShortcut = (event: KeyboardEvent) => {
-      // Bound on `window`, so a modal dialog's inertness does not filter it:
-      // the guard has to be asked explicitly (search-shortcut.ts).
-      if (onSearchPage || !shouldOpenSearchOnSlash(event, document)) return;
+      if (searchShortcutTarget(event, document, shell, onSearchPage) !== 'palette') return;
       event.preventDefault();
+      desktopNavigation?.confirmCard();
       onOpenSearch();
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [onOpenSearch, onSearchPage]);
+  }, [desktopNavigation, loading, onOpenSearch, onSearchPage, shell]);
 
-  // Which tab is current is the pathname, and nothing else. This used to also
-  // require `feedMode === 'top'`, from a time when this feed had more than one
-  // mode; `feedMode` has had exactly one reachable value since — FeedContext
-  // initialises it to 'top', and `handleSetFeedMode`, whose only caller in the
-  // app is the For you tab below (always with 'top'), returns early when the
-  // mode is unchanged. The gate started to matter the moment that tab became a
-  // NavLink (2026-09-05): React Router appends its own `active` class and sets
-  // `aria-current="page"` from `isActive`, which is the pathname alone, so a
-  // narrower hand-written condition could not have won — the tab would have
-  // been marked current while this file claimed it was not. If a second feed
-  // mode is ever added, this line and that `aria-current` have to be revisited
-  // together: a `className` callback suppresses the appended class, but nothing
-  // in NavLink's plain API gates `aria-current`. The reader's own feeds are
-  // tabs in the same list, and the same holds for them: a feed's tab is
-  // current when the pathname is its `/feeds/<id>`.
+  // Keep the visual marker in sync with NavLink. It sets aria-current
+  // from the pathname even when the feed mode changes.
   const activeTab = tabs.find(tab => tab.path === pathname)?.key ?? '';
-  const linksRef = useRef<HTMLDivElement | null>(null);
-  /**
-   * The press is remembered only to decide, on `pointerup`, whether the finger
-   * lifted on the tab it pressed.
-   *
-   * It used to ALSO carry the mark to the pressed tab a frame after touchdown,
-   * because the mark otherwise waited ~200ms for the click handler to mount
-   * the next page (measured 2026-09-18 at CPU ×6). Navigating on `pointerup`
-   * removed that wait — the route commits within milliseconds of the finger
-   * lifting — and the optimistic move then cost more than it bought: it aimed
-   * the mark at the tab as it was, in normal weight, and the router re-aimed
-   * it a moment later at the semibold word, which is wider. Measured the same
-   * day: two targets per tap (`scaleX(0.6709)` then `scaleX(0.6789)`), the
-   * second arriving 108ms in, with the mark already travelling. A CSS
-   * transition re-aimed mid-flight restarts its 240ms clock from wherever it
-   * is, so the mark slowed, sped up and eased again — the glitch the reader
-   * saw. One measurement, one curve.
-   */
+  const linksRef = useRef<HTMLElement | null>(null);
+  const attachLinks = useCallback((node: HTMLElement | null) => { linksRef.current = node; }, []);
+  const pagesRef = useRef<HTMLElement | null>(null);
+  const attachPages = useCallback((node: HTMLElement | null) => { pagesRef.current = node; }, []);
+  // Use the press to check where the finger lifts. Moving the marker on
+  // press would aim it at the narrower, inactive label and restart the
+  // transition when the selected label turns semibold.
   const touchRef = useRef<{ tab: string; x: number; y: number; at: number; scrollLeft: number } | null>(null);
   const handledRef = useRef<{ tab: string; at: number } | null>(null);
   const { lastScrollAtRef: lastLineScrollAtRef, revealToRef } = useLineScrollClock(linksRef);
@@ -411,12 +406,23 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
     const scrollLeft = linksRef.current?.scrollLeft ?? 0;
     touchRef.current = { tab: tab.key, x: event.clientX, y: event.clientY, at: Date.now(), scrollLeft };
   };
+  // In the Mac app the Similar feed is a tab of its own while it is open: the
+  // yellow rule leaves For you for it, and comes back as it folds away.
+  const similarState = useSimilarFeedState();
+  const similar = shell ? similarState?.similar ?? null : null;
+  const similarShown = Boolean(similar && !similar.closing);
   /**
    * For you starts from its top mode; pressing the tab you are already on
    * reloads its feed. Most recent and the reader's feeds are asked through
-   * `requestRefresh`, by their tab key.
+   * `requestRefresh`, by their tab key. Over the Similar feed, the tab of the
+   * feed under it is the way back to that feed, as Return to feed is; any
+   * other tab leaves both (the layer goes with the page it was opened on).
    */
   const chooseTab = (tab: FeedTabEntry) => {
+    if (similarShown && pathname === tab.path) {
+      similarState?.closeSimilar();
+      return;
+    }
     if (tab.key === 'home') setFeedMode('top');
     if (pathname !== tab.path) return;
     if (tab.key === 'home') {
@@ -509,16 +515,40 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
   const announceMove = useCallback((text: string) => {
     setMoved(current => ({ text, n: current.n + 1 }));
   }, []);
-  const rule = useActiveTabRule(linksRef, activeTab, tabs);
+  const rule = useActiveTabRule(linksRef, similarShown ? '' : activeTab, tabs);
   const edges = useScrollLineEdges(linksRef, tabs);
   useRevealActiveTab(linksRef, activeTab, tabs, revealToRef);
+  // A custom feed's tab arrives after its page, so the route decides, not the tabs.
+  const onFeedRoute = FEED_TABS.some(tab => tab.path === pathname) || customFeedIdFromPath(pathname) !== null;
+  const onSettingsRoute = pathname.startsWith('/settings') || pathname === '/help';
+  const pagesRule = useActiveTabRule(pagesRef, shell && onSettingsRoute ? settingsPageAt(pathname)?.slug ?? '' : '', SETTINGS_PAGES);
+  // One element whatever the route, so the tab line keeps its listeners;
+  // in the Mac app the line itself is the Feeds navigation.
+  const Bar = shell ? 'header' : 'nav';
+  const Line = shell ? 'nav' : 'div';
+  const similarBadge = similar && (
+    <span
+      className="navbar-similar"
+      data-closing={similar.closing || undefined}
+      title={`Similar to ${similar.anchor.title}`}
+    >
+      <Intersect size={15} weight="fill" aria-hidden="true" />
+      {'Similar papers'}
+      {similar.status && <span className="navbar-similar-count">{similar.status}</span>}
+    </span>
+  );
+  const barClass = `navbar${shell ? ' navbar--toolbar' : ''}${arriving ? ' navbar--arriving' : ''}`;
 
   return (
-    <nav
-      className={arriving ? 'navbar navbar--arriving' : 'navbar'}
+    <Bar
+      inert={loading}
+      className={barClass}
+      data-strip={shell && (Boolean(similar) || onFeedRoute || onSettingsRoute || listToolbar) || undefined}
       onAnimationEnd={handleArrived}
-      aria-label={'Main navigation'}
+      aria-label={shell ? undefined : 'Main navigation'}
     >
+      {shell && <DesktopTitlebar layerSlot={onTitlebarSlot} apple={IS_MAC} backToPaper={backToPaper} openSearch={onOpenSearch} searchOpen={searchOpen} searchSlot={onSearchPage && !similarShown ? attachSearchSlot : undefined} />}
+      {shell && <div className="navbar-reader-slot" ref={onReaderToolbar} />}
       <div className={onSearchPage ? 'navbar-inner navbar-inner--search' : 'navbar-inner'}>
         {/* Sin `aria-label`. El botón ya se llama a sí mismo: el nombre sale de
             `.navbar-brand-word`, que dice «PaperTok» en texto. Con el
@@ -527,6 +557,7 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
             sea `aria-hidden`, porque quien maneja la interfaz por voz la ve
             igual. Que el rótulo siga en el árbol por debajo de 768 px lo
             sostiene navbar.css: ahí se recorta, no se borra. */}
+        {!shell && (
         <button
           type="button"
           className="navbar-brand"
@@ -539,17 +570,18 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           </span>
           <span className="navbar-brand-word">Paper<span>Tok</span></span>
         </button>
+        )}
 
-        {onSearchPage && <PagePicker search={location.search} tabs={tabs} />}
+        {onSearchPage && !shell && <PagePicker search={location.search} tabs={tabs} />}
 
         {/* Open, the bar holds the state it put the reader in. Without it you
             clicked a bar and a sheet appeared somewhere else, with nothing
             connecting the two — and closing left nothing behind either. The
             transition is already on the element, so the state fades in and out
             rather than snapping. */}
-        {onSearchPage ? (
-          <div className="navbar-search-slot" ref={attachSearchSlot} />
-        ) : (
+        {onSearchPage && !shell ? (
+          <div className="navbar-search-slot" ref={attachSearchSlot} data-window-control={shell ? '' : undefined} />
+        ) : !shell && (
           <button
             type="button"
             ref={attachSearchField}
@@ -563,9 +595,12 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           </button>
         )}
 
-        <div
+        <Line
           className="navbar-links"
-          ref={linksRef}
+          ref={attachLinks}
+          aria-label={shell ? 'Feeds' : undefined}
+          hidden={shell && !onFeedRoute}
+          data-similar={similarShown || undefined}
           data-fade-start={edges.start || undefined}
           data-fade-end={edges.end || undefined}
         >
@@ -574,23 +609,7 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
             aria-hidden="true"
             style={{ transform: rule.transform || undefined, opacity: rule.transform ? 1 : 0 }}
           />
-          {/* A NavLink like Following, not a <button> that calls
-              navigate('/feed'). On the phone (2026-09-05) the tap from Following
-              to here needed several tries while the other way took one, and
-              the element was the only asymmetry in the bar: an anchor still
-              navigates when React's click never runs — the browser follows the
-              href — and a button does nothing at all. What that fallback COSTS
-              changed with the router: under the old HashRouter it was a
-              same-document hop that fired `popstate` (the one event
-              react-router's history listens to), and now `/feed` is a real
-              path, so the browser leaves the document and the app boots cold.
-              The reader still lands on the feed, which is the whole point of
-              the fallback, and it is still strictly better than a button that
-              swallows the tap — but it is a reload, so the primary path stays
-              the pointerup below and this is only the belt to it. `end` so
-              nothing nested under /feed could ever mark this tab. React Router
-              runs this onClick before its own and navigates unless it was
-              defaultPrevented, so the mode reset rides along unchanged. */}
+          {/* Keep real links so a tap can still navigate if React misses the click. */}
           {tabs.map(tab => (
             <FeedTabLink
               key={tab.key}
@@ -615,9 +634,30 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
           >
             <Plus size={15} aria-hidden="true" />
           </button>
-        </div>
+          {onFeedRoute && similarBadge}
+        </Line>
 
-        <div className="navbar-right">
+        {!onFeedRoute && similarBadge}
+        {similar && similarState && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="navbar-return navbar-toolbar-btn"
+            data-closing={similar.closing || undefined}
+            onClick={similarState.closeSimilar}
+            aria-label={'Return to feed'}
+            title={'Return to feed'}
+          >
+            <ArrowUUpLeft size={17} aria-hidden="true" />
+          </Button>
+        )}
+
+        {shell && onSettingsRoute && <SettingsToolbarTabs ref={attachPages} rule={pagesRule} />}
+
+        {/* A page's own toolbar items (My lists' New list) are portalled here. */}
+        {shell && <div className="navbar-toolbar-slot" ref={onToolbarSlot} />}
+
+        {!shell && <div className="navbar-right">
           {!onSearchPage && (
             <button
               className={`navbar-icon-btn navbar-icon-btn--search-compact ${searchOpen ? 'is-open' : ''}`}
@@ -635,11 +675,11 @@ export default function Navbar({ onOpenSearch = () => {}, searchOpen = false, on
               <AccountMenu />
             </div>
           )}
-        </div>
+        </div>}
       </div>
       {/* Present before the first move: a live region speaks only when its
           text changes. Every other announcement ends in a no-break space. */}
       <p className="visually-hidden" role="status">{moved.n % 2 ? `${moved.text}\u00A0` : moved.text}</p>
-    </nav>
+    </Bar>
   );
 }

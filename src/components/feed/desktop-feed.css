@@ -1,0 +1,143 @@
+/* What surrounds the paper in the desktop feed, and what opens from it. The
+   card is in desktop-paper-card.css. */
+:root[data-platform] {
+  .feed-empty--veil[data-launch] {
+    overflow: auto;
+    padding: var(--space-3);
+    .atom-loader { flex-shrink: 0; }
+  }
+  .feed-empty--veil[data-launch] .onboarding-petri-body {
+    animation: fadeIn 320ms var(--ease-out) backwards;
+    @media (prefers-reduced-motion: no-preference) {
+      animation-name: flask-rise;
+    }
+  }
+
+  /* AnimatePresence keeps the veil alongside the card until its fade ends.
+     Keep the card still meanwhile. */
+  .feed-wrapper:has(> .feed-empty--veil[data-launch]) {
+    background: var(--panel);
+    .feed-empty--veil[data-launch] { background: transparent; }
+    .feed-snap-item--tail { visibility: hidden; }
+    .feed-tail-atom :is(.onboarding-petri-body, .petri-bubble) { animation: none; }
+    .pc { animation: fadeIn 300ms linear backwards; }
+    .dpc { animation-delay: calc(-1 * var(--motion-base)); }
+  }
+
+  .feed-snap-item:focus-visible { outline-offset: -3px; }
+  .feed-snap-item--tail[data-offscreen] .petri-bubble { animation: none; }
+  .pc { container: paper-card / size; display: block; padding: 0; background: var(--panel); }
+
+  /* The citation graph and a paper opened from it lie over the page. */
+  :is(.related-sheet--window, .related-card-overlay)[data-shell] {
+    inset: calc(var(--title-height) + 4px) var(--space-2) var(--space-2);
+    border-radius: var(--radius-xl);
+    /* Over the feed's tabs, which stay above the page. */
+    z-index: var(--z-nav);
+  }
+  &[data-sidebar='open'] :is(.related-sheet--window, .related-card-overlay)[data-shell] { left: var(--sidebar-width); }
+  /* The reader has their level, and slides over them. */
+  :is(.related-sheet--window, .related-card-overlay)[data-shell][data-under-reader] { z-index: calc(var(--z-nav) - 1); }
+  /* Neither has a scrim: this one would take the title bar's presses. */
+  [data-slot='dialog-portal']:has(> :is(.related-sheet--window, .related-card-overlay)[data-shell]) > .related-card-scrim { display: none; }
+  &:has(.related-sheet--window[data-shell][data-open]) {
+    overflow: hidden;
+    /* The tabs under the graph leave the tab order once it covers them. */
+    .navbar--toolbar .navbar-inner { visibility: hidden; }
+    &:has(.related-sheet--window[data-page-layer='enter']) .navbar--toolbar .navbar-inner { transition: visibility 0s var(--page-enter-ms); }
+  }
+  /* A page opened from the reader covers it in place. The suspended graph
+     can update a frame later, so it goes with the live reader. */
+  &:has(.pdf-overlay[data-shell]:is([data-exit='hold'], [data-parked]))
+    [data-slot='dialog-portal']:has(> .related-sheet--window[data-under-reader]) { display: none; }
+
+  .related-card-overlay {
+    display: grid;
+    grid-template-rows: var(--title-height) minmax(0, 1fr);
+    width: auto;
+    max-width: none;
+    translate: none;
+    background: var(--panel);
+    will-change: auto;
+    &[data-shell] { grid-template-rows: minmax(0, 1fr); }
+    &:not([data-page-layer]) { animation: none; }
+    &[data-instant] .sk-block::after { animation: none; }
+  }
+  .related-paper-bar.dt-bar {
+    position: relative;
+    inset: auto;
+    display: flex;
+    padding-inline: var(--shell-controls, 92px) var(--caption-right);
+  }
+  .related-card-overlay .related-card-content {
+    grid-area: -2 / 1 / -1;
+    min-height: 0;
+    min-width: 0;
+    animation: none;
+  }
+  .related-card-overlay[data-instant] .related-card-content[role='status'] { animation: fadeIn 1ms linear 320ms backwards; }
+  /* The record can arrive while the page still travels. The wait only fades. */
+  .related-card-overlay .related-card-content[data-leaving] {
+    z-index: 1;
+    pointer-events: none;
+    animation: vanish 180ms linear forwards;
+  }
+  .related-card-overlay[data-instant] .related-card-content[data-leaving] { display: none; }
+
+  .pc-gallery-scrim { z-index: 12114; }
+  .pc-gallery[data-slot='dialog-content'] {
+    z-index: 12115;
+    width: min(92vw, 62rem);
+    max-width: none;
+    max-height: 90dvh;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-4);
+  }
+  .pc-gallery [data-slot='dialog-title'] { font: var(--title); margin: 0 2rem 1rem 0; }
+  .pc-gallery-image {
+    min-height: 0;
+    height: min(60dvh, 40rem);
+    display: flex;
+    align-items: stretch;
+    background: var(--bg-figure-plate);
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+  }
+  .pc-gallery-image img { width: 100%; min-width: 0; height: 100%; object-fit: contain; }
+  .pc-gallery-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); }
+  .pc-gallery-foot > div:first-child {
+    min-width: 0;
+    max-height: 15dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    border-radius: var(--radius-sm);
+  }
+  .pc-gallery-foot p { margin: 0; font: var(--body); }
+  .pc-gallery-foot p:last-child { color: var(--text-secondary); font: var(--caption); }
+  .pc-gallery-foot > div + div { display: flex; flex: none; gap: var(--space-1); }
+  @media (max-height: 480px) {
+    .pc-gallery[data-slot='dialog-content'] { max-height: calc(100dvh - var(--space-5)); padding: var(--space-3); }
+    .pc-gallery-foot { margin-top: var(--space-2); }
+    .pc-gallery [data-slot='dialog-title'] { margin-bottom: var(--space-2); }
+    .pc-gallery-image { padding: var(--space-2); }
+  }
+}
+@keyframes flask-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+@keyframes feed-lines-pulse {
+  from { opacity: .56; }
+  to { opacity: 1; }
+}
+
+:root[data-platform] :is(.feed-empty, .feed-error) {
+  background: var(--panel);
+  .feed-empty-copy { font: var(--body); }
+  h2:not(.empty-state-title) { font: var(--title); letter-spacing: -.02em; }
+  p:not(.empty-state-body) { font: var(--body); }
+  .empty-state-actions [data-slot='button'] { min-height: 32px; border-radius: var(--radius-md); font: var(--control); }
+}

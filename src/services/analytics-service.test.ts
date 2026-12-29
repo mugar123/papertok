@@ -1,8 +1,10 @@
 import { markAppForcedReload, PRELOAD_RELOAD_KEY } from '../utils/app-reload.ts';
 import { getPublicPaperPath } from '../utils/public-navigation.ts';
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import type { PostHogConfig } from 'posthog-js';
+import { restorePropertiesAfterTest } from '../../tests/dom/restore-properties.ts';
 import {
   ANALYTICS_CONSENT,
   ANALYTICS_CONSENT_COOKIE_KEY,
@@ -27,15 +29,6 @@ import {
   trackProductEvent,
 } from './analytics-service.ts';
 
-function memoryStorage(initial: Record<string, string> = {}) {
-  const values = new Map(Object.entries(initial));
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, value),
-    removeItem: (key: string) => values.delete(key),
-  };
-}
-
 test('enables persistent analytics by default without storing a preference', () => {
   const storage = memoryStorage();
   assert.equal(readAnalyticsConsent(storage), ANALYTICS_CONSENT.ENABLED);
@@ -47,8 +40,7 @@ test('enables persistent analytics by default without storing a preference', () 
 });
 
 test('enables analytics by default when neither storage nor cookies are available', t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage', 'document']);
 
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -57,13 +49,6 @@ test('enables analytics by default when neither storage nor cookies are availabl
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: { cookie: '' },
-  });
-
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else delete (globalThis as Partial<typeof globalThis>).document;
   });
 
   assert.equal(readAnalyticsConsent(), ANALYTICS_CONSENT.ENABLED);
@@ -76,9 +61,7 @@ test('remembers a denied analytics choice as an explicit decision', () => {
 });
 
 test('falls back to a consent cookie when browser storage is unavailable', t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage', 'document', 'location']);
   let consentCookie = '';
 
   Object.defineProperty(globalThis, 'localStorage', {
@@ -97,15 +80,6 @@ test('falls back to a consent cookie when browser storage is unavailable', t => 
     value: { protocol: 'https:' },
   });
 
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else delete (globalThis as Partial<typeof globalThis>).document;
-    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
-    else delete (globalThis as Partial<typeof globalThis>).location;
-  });
-
   assert.equal(persistAnalyticsConsent(ANALYTICS_CONSENT.ENABLED), true);
   assert.equal(readAnalyticsConsent(), ANALYTICS_CONSENT.ENABLED);
   assert.equal(consentCookie, `${ANALYTICS_CONSENT_COOKIE_KEY}=${ANALYTICS_CONSENT.ENABLED}`);
@@ -115,8 +89,7 @@ test('falls back to a consent cookie when browser storage is unavailable', t => 
 // that keeps neither the storage entry nor the cookie must not be told the
 // choice took, and nothing about the stored choice may change.
 test('a choice neither browser storage nor a cookie will keep is reported as not saved', async t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage', 'document']);
 
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -130,20 +103,12 @@ test('a choice neither browser storage nor a cookie will keep is reported as not
     },
   });
 
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else delete (globalThis as Partial<typeof globalThis>).document;
-  });
-
   assert.equal(await setAnalyticsConsent(ANALYTICS_CONSENT.DENIED), false);
   assert.equal(readAnalyticsConsent(), ANALYTICS_CONSENT.ENABLED);
 });
 
 test('restores a previous consent decision from its cookie after a reload', t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage', 'document']);
 
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -152,13 +117,6 @@ test('restores a previous consent decision from its cookie after a reload', t =>
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
     value: { cookie: `${ANALYTICS_CONSENT_COOKIE_KEY}=${ANALYTICS_CONSENT.DENIED}` },
-  });
-
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else delete (globalThis as Partial<typeof globalThis>).document;
   });
 
   assert.equal(readAnalyticsConsent(), ANALYTICS_CONSENT.DENIED);
@@ -336,15 +294,11 @@ test('files a referrer by its whole host, not by a fragment of its name', () => 
 });
 
 test('tracks acquisition once per browser session after consent', async t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage']);
   const consentStorage = memoryStorage({ [ANALYTICS_CONSENT_KEY]: ANALYTICS_CONSENT.ENABLED });
   const sessionStorage = memoryStorage();
   const events: unknown[] = [];
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: consentStorage });
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-  });
 
   const options = {
     language: 'en',
@@ -366,14 +320,10 @@ test('tracks acquisition once per browser session after consent', async t => {
 });
 
 test('a session after activation says how long ago, in weeks rather than days', async t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage']);
   const day = 24 * 60 * 60 * 1000;
   const localStorage = memoryStorage({ [ANALYTICS_CONSENT_KEY]: ANALYTICS_CONSENT.ENABLED });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: localStorage });
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-  });
   const sessionAt = async (now: number) => {
     let sent: Record<string, unknown> | undefined;
     await trackAcquisition({
@@ -398,13 +348,9 @@ test('a session after activation says how long ago, in weeks rather than days', 
 });
 
 test('the survey events say how long ago this browser activated, and nothing when it has not', async t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage']);
   const day = 24 * 60 * 60 * 1000;
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: memoryStorage({ [ANALYTICS_CONSENT_KEY]: ANALYTICS_CONSENT.ENABLED }) });
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-  });
   const events: unknown[] = [];
   const track = async (eventName: string, params?: Record<string, unknown>) => {
     events.push([eventName, params]);
@@ -747,16 +693,12 @@ test('a Vercel event leaves with the normalized address while analytics is on', 
 });
 
 test('a Vercel event is dropped once another tab has turned analytics off', t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage']);
   // This tab rendered while analytics was on; the other tab then stored the
   // reader's refusal. The send reads that, not this tab's state.
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: memoryStorage({ [ANALYTICS_CONSENT_KEY]: ANALYTICS_CONSENT.DENIED }),
-  });
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
   });
 
   assert.equal(sanitizeVercelEvent({ type: 'pageview', url: 'https://papertok.app/feed' }), null);
@@ -904,22 +846,13 @@ test('preserves previous refusals of persistent tracking and restores previous d
 
 test('identifies accounts by UID only, resets between accounts, and ignores stale or opted-out identity changes', async t => {
   const { posthog } = await import('posthog-js');
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  restorePropertiesAfterTest(t, globalThis, ['window', 'location', 'localStorage', 'navigator']);
   let online = false;
   const storage = memoryStorage();
   Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
   Object.defineProperty(globalThis, 'location', { configurable: true, value: { hostname: 'papertok.app' } });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { get onLine() { return online; } } });
-  t.after(() => {
-    for (const [name, previous] of [['window', previousWindow], ['location', previousLocation], ['localStorage', previousStorage], ['navigator', previousNavigator]] as const) {
-      if (previous) Object.defineProperty(globalThis, name, previous);
-      else Reflect.deleteProperty(globalThis, name);
-    }
-  });
 
   const changes: unknown[] = [];
   let identifiedAs: string | null = null;
@@ -1265,9 +1198,7 @@ test('a mark whose send has not finished is not stored as sent', async () => {
 });
 
 test('clears consent-scoped activation state when consent is denied', async t => {
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  restorePropertiesAfterTest(t, globalThis, ['localStorage', 'document', 'location']);
   const storage = memoryStorage({
     [ANALYTICS_CONSENT_KEY]: ANALYTICS_CONSENT.ENABLED,
     papertok_analytics_activation_at: '1000',
@@ -1288,15 +1219,6 @@ test('clears consent-scoped activation state when consent is denied', async t =>
   Object.defineProperty(globalThis, 'location', {
     configurable: true,
     value: { protocol: 'https:' },
-  });
-
-  t.after(() => {
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else delete (globalThis as Partial<typeof globalThis>).localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
-    else delete (globalThis as Partial<typeof globalThis>).document;
-    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
-    else delete (globalThis as Partial<typeof globalThis>).location;
   });
 
   assert.equal(await setAnalyticsConsent(ANALYTICS_CONSENT.DENIED), true);

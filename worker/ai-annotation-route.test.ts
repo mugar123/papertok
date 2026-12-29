@@ -1,9 +1,9 @@
 import type { TestNamespace } from './test-types.ts';
 import type { WorkerEnv } from './env.ts';
-import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import reportApi from './index.ts';
+import { withCachedIdentity } from './test-support/cached-identity.ts';
 
 /**
  * `POST /ai/annotate` — one passage, explained where the reader is standing.
@@ -69,25 +69,6 @@ function annotationRequest({
     },
     ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
   });
-}
-
-/** A signed-in caller without an Identity Toolkit round trip. */
-async function withCachedIdentity<Result>(callback: () => Promise<Result>) {
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (String((request as Request).url).includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'user-1' }), { headers: { 'content-type': 'application/json' } })
-        : null),
-      put: async (): Promise<unknown> => undefined,
-    },
-  };
-  try {
-    return await callback();
-  } finally {
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
 }
 
 /** Stands in for Gemini, and records what it was actually asked. */

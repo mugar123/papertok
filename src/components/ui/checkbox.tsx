@@ -1,7 +1,8 @@
 import type { StyledProps } from './props.ts';
 
 import { Checkbox as CheckboxPrimitive } from '@base-ui/react/checkbox';
-import { Check, Minus } from '@phosphor-icons/react';
+import { Check } from '@phosphor-icons/react/dist/csr/Check';
+import { Minus } from '@phosphor-icons/react/dist/csr/Minus';
 import { cn } from '../../lib/utils.ts';
 
 /**

@@ -1,5 +1,7 @@
+import { isDesktop } from '../services/desktop.ts';
 import type { OwnList } from './own-lists.ts';
 import type { Paper } from '../models/paper.ts';
+import type { EditorOverleafAccount, EditorOverleafProject } from '../models/latex-editor.ts';
 import type { ZoteroStatus } from '../services/zotero-service.ts';
 
 import { mergeListPaperCopies } from './list-paper-copies.ts';
@@ -17,6 +19,8 @@ import { createSessionCache } from './session-cache.ts';
  * Keys carry the uid so no account can ever be served another account's entry.
  * Paper metadata also survives reloads in bounded, account-scoped device storage.
  */
+// The sidebar stays mounted across account warm-up, reorders and Undo.
+export const libraryChanges = new EventTarget();
 export const ownListsCache = createSessionCache<OwnList[]>({ maxEntries: 4 });
 /**
  * Paper metadata the lists screen has already paid for, keyed by uid.
@@ -55,6 +59,7 @@ const ownListsReadAt = new Map<string, number>();
 export function rememberOwnLists(uid: string | undefined, lists: OwnList[]) {
   if (!uid || !Array.isArray(lists)) return;
   ownListsCache.set(uid, lists);
+  if (isDesktop()) libraryChanges.dispatchEvent(new Event(uid));
   ownListsReadAt.set(uid, Date.now());
 }
 
@@ -62,6 +67,7 @@ export function rememberOwnLists(uid: string | undefined, lists: OwnList[]) {
 export function reviseOwnLists(uid: string | undefined, lists: OwnList[]) {
   if (!uid || !Array.isArray(lists)) return;
   ownListsCache.set(uid, lists);
+  if (isDesktop()) libraryChanges.dispatchEvent(new Event(uid));
 }
 
 /**
@@ -77,6 +83,7 @@ export function ownListsAreFresh(uid: string, now = Date.now(), ttlMs = OWN_LIST
 export function forgetOwnLists(uid: string | undefined) {
   if (!uid) return;
   ownListsCache.delete(uid);
+  if (isDesktop()) libraryChanges.dispatchEvent(new Event(uid));
   ownListsReadAt.delete(uid);
 }
 
@@ -180,52 +187,103 @@ export function forgetListPapers(uid: string | undefined) {
 const settingsSessions = new Map<string, number>();
 
 /**
- * What one settings section last knew for each account. Each settings page is
- * its own route, so switching pages unmounts the section; the next visit shows
- * this answer at once while the same read runs again behind it.
- *
- * Answers are ordered across visits, not only within one: a change made in
- * this tab (a disconnect, a saved switch) makes every read begun before it
- * stale, and a sign-out makes everything begun before it stale.
+ * `flag` and `restore` keep one boolean of the answer in the Mac app's storage, so the next window
+ * opens with it. Without them the answer lives in this window's memory only.
  */
-function settingsAnswer<T>() {
-  const cache = createSessionCache<T>({ maxEntries: 2 });
-  const changes = new Map<string, number>();
+function settingsAnswer<T>(name: string, flag?: (value: T) => boolean, restore?: (flag: boolean) => T) {
+  const cache = createSessionCache<{ value: T; checkedAt: number }>({ maxEntries: 2 });
+  const pending = new Map<string, Promise<void>>();
+  const listeners = new Set<() => void>();
+  const key = (uid: string) => `papertok_desktop_${name}_v1:${encodeURIComponent(uid)}`;
   const session = (uid: string) => settingsSessions.get(uid) ?? 0;
-  const changed = (uid: string) => changes.get(uid) ?? 0;
+
+  function entry(uid: string) {
+    const known = cache.get(uid);
+    if (known || !restore || !isDesktop()) return known;
+    try {
+      const raw = window.localStorage.getItem(key(uid));
+      if (!raw) return;
+      const stored: unknown = JSON.parse(raw);
+      if (!Array.isArray(stored) || typeof stored[0] !== 'boolean' || !Number.isSafeInteger(stored[1])) return;
+      const found = { value: restore(stored[0]), checkedAt: Number(stored[1]) };
+      cache.set(uid, found);
+      return found;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function remember(uid: string, value: T) {
+    const checkedAt = Date.now();
+    cache.set(uid, { value, checkedAt });
+    if (flag && isDesktop()) {
+      try {
+        window.localStorage.setItem(key(uid), JSON.stringify([flag(value), checkedAt]));
+      } catch { /* The current window still has the answer. */ }
+    }
+    listeners.forEach(notify => notify());
+  }
+
   return {
-    get: (uid: string) => cache.get(uid),
-    /** Call as a read starts; the returned function keeps its answer, unless it is stale, and says whether it did. */
-    startRead(uid: string) {
-      const begun = { session: session(uid), changes: changed(uid) };
-      return (value: T) => {
-        if (session(uid) !== begun.session || changed(uid) !== begun.changes) return false;
-        cache.set(uid, value);
-        return true;
-      };
+    get: (uid: string) => entry(uid)?.value,
+    /** When the answer was last read, in epoch milliseconds. */
+    checkedAt: (uid: string) => entry(uid)?.checkedAt,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
     },
-    /** Call as a change starts; the returned function records its result unless the account signed out meanwhile. */
+    refresh(uid: string, read: () => Promise<T>) {
+      const running = pending.get(uid);
+      if (running) return running;
+      const known = entry(uid);
+      const age = known && Date.now() - known.checkedAt;
+      if (isDesktop() && age !== undefined && age >= 0 && age < 60_000) return Promise.resolve();
+      const request = read().then(value => {
+        if (pending.get(uid) === request) remember(uid, value);
+      }).finally(() => {
+        if (pending.get(uid) === request) pending.delete(uid);
+      });
+      pending.set(uid, request);
+      return request;
+    },
     startChange(uid: string) {
       const begun = session(uid);
       return (value: T) => {
         if (session(uid) !== begun) return false;
-        changes.set(uid, changed(uid) + 1);
-        cache.set(uid, value);
+        pending.delete(uid);
+        remember(uid, value);
         return true;
       };
     },
     forget(uid: string) {
+      pending.delete(uid);
       cache.delete(uid);
+      if (flag && isDesktop()) {
+        try { window.localStorage.removeItem(key(uid)); } catch { /* Storage is unavailable. */ }
+      }
+      listeners.forEach(notify => notify());
     },
   };
 }
 
-export const zoteroAnswer = settingsAnswer<ZoteroStatus>();
-export const authorMetricsAnswer = settingsAnswer<boolean>();
+export const zoteroAnswer = settingsAnswer<ZoteroStatus>('zotero', status => status.connected,
+  connected => ({ connected, username: null, sentAt: null }));
+export const authorMetricsAnswer = settingsAnswer<boolean>('author_metrics', enabled => enabled, enabled => enabled);
+/** Who is signed in to Overleaf in the Mac app (services/overleaf-account.ts). Like Zotero's, only the flag outlives the window. */
+export const overleafAnswer = settingsAnswer<EditorOverleafAccount>('overleaf', account => account.connected,
+  connected => ({ connected, name: null, email: null }));
+
+/**
+ * The account's Overleaf projects as last listed in this window (services/overleaf-account.ts), so
+ * the editor's dialog lists them as it opens. Never stored: their names are the reader's own.
+ */
+export const overleafProjectsAnswer = settingsAnswer<EditorOverleafProject[]>('overleaf_projects');
 
 export function forgetSettingsAnswers(uid: string | undefined) {
   if (!uid) return;
   settingsSessions.set(uid, (settingsSessions.get(uid) ?? 0) + 1);
   zoteroAnswer.forget(uid);
   authorMetricsAnswer.forget(uid);
+  overleafAnswer.forget(uid);
+  overleafProjectsAnswer.forget(uid);
 }

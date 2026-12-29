@@ -26,6 +26,13 @@ const works = JSON.parse(readFileSync(new URL('./open-alex-works.fixture.json', 
 };
 const namedWork = (id: string) => works.named.find(work => work.id?.endsWith(id))!;
 
+test('a library copy retains work institutions after serialization and legacy hydration', () => {
+  const institutions = [{ id: 'https://openalex.org/I97018004', displayName: 'Stanford University' }];
+  const stored = JSON.parse(JSON.stringify(serializeLibraryPaper({ id: '2611.30516', title: 'A paper', institutions })));
+  assert.deepEqual(stored.institutions, institutions);
+  assert.deepEqual(paperLegacyAdapter(stored).institutions, institutions);
+});
+
 // The card the feed builds from an OpenAlex work.
 const feedPaper = (work: OpenAlexWork) => PaperBuilder.deduplicate([new OpenAlexAdapter().mapToStandard(work)])[0];
 const throughFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));

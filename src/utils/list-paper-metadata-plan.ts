@@ -1,34 +1,8 @@
-export interface MetadataRequest { source: 'saved' | 'interaction'; paperIds: string[] }
-interface MetadataOptions { missingIds?: string[]; batchSize?: number }
 import { encodeFirestoreDocId } from './firestore-doc-id.ts';
-
-/**
- * How a list's papers are asked of Firestore.
- *
- * The lists screen has no render test in this repo — there is no jsdom, no
- * testing-library, nothing that mounts a component — so every decision that
- * lives inside `openList` is a decision nothing checks. The batching is exactly
- * the kind that is wrong in silence: a batch one value too long is not caught by
- * the client SDK, it is rejected by the backend and arrives as the same generic
- * banner as a flaky network.
- *
- * So the arithmetic lives here, pure and tested, and `openList` keeps only the
- * I/O.
- */
-
 import { FIRESTORE_IN_FILTER_MAX } from './firestore-limits.ts';
 
-// Re-exported so callers and tests reach the batching rules and the platform
-// limit they respect from one place.
-export { FIRESTORE_IN_FILTER_MAX };
-
-/**
- * One batch is one round trip, so this wants to be the ceiling and not a round
- * number. It was 10 — the cap as it stood when this code was written, before
- * Firestore raised it — which cost three times the round trips for the same
- * documents. A 47-paper list goes from five batches to two.
- */
-export const PAPER_METADATA_BATCH_SIZE = FIRESTORE_IN_FILTER_MAX;
+export interface MetadataRequest { source: 'saved' | 'interaction'; paperIds: string[] }
+interface MetadataOptions { missingIds?: string[] }
 
 /**
  * Whether an id can be a Firestore document id at all.
@@ -67,13 +41,8 @@ export function isFetchableDocumentId(id: string|string[]|undefined) {
  * can stop those rows waiting instead of leaving them on a request that is not
  * coming.
  */
-export function planMetadataRequests({ missingIds, batchSize = PAPER_METADATA_BATCH_SIZE }: MetadataOptions = {}) {
+export function planMetadataRequests({ missingIds }: MetadataOptions = {}) {
   const ids = Array.isArray(missingIds) ? missingIds : [];
-  const size = Math.min(
-    Math.max(1, Math.floor(batchSize) || 1),
-    FIRESTORE_IN_FILTER_MAX,
-  );
-
   const fetchable: string[] = [];
   const unfetchable: string[] = [];
   // Judged on the ENCODED name (utils/firestore-doc-id.ts), which is what the
@@ -84,8 +53,8 @@ export function planMetadataRequests({ missingIds, batchSize = PAPER_METADATA_BA
   }
 
   const requests: MetadataRequest[] = [];
-  for (let index = 0; index < fetchable.length; index += size) {
-    const paperIds = fetchable.slice(index, index + size);
+  for (let index = 0; index < fetchable.length; index += FIRESTORE_IN_FILTER_MAX) {
+    const paperIds = fetchable.slice(index, index + FIRESTORE_IN_FILTER_MAX);
     requests.push({ source: 'saved', paperIds });
     requests.push({ source: 'interaction', paperIds });
   }
@@ -108,7 +77,7 @@ export function planMetadataRequests({ missingIds, batchSize = PAPER_METADATA_BA
  * actually still missing, and it is empty only when there is nothing left to
  * ask for.
  */
-export function planRetryRequests({ failedRequests, missingIds, batchSize }: MetadataOptions & { failedRequests?: MetadataRequest[] } = {}) {
+export function planRetryRequests({ failedRequests, missingIds }: MetadataOptions & { failedRequests?: MetadataRequest[] } = {}) {
   const stillMissing = new Set(Array.isArray(missingIds) ? missingIds : []);
   const sources = new Set<string>();
   const retryIds = [];
@@ -124,7 +93,7 @@ export function planRetryRequests({ failedRequests, missingIds, batchSize }: Met
     }
   }
 
-  const { requests, unfetchable } = planMetadataRequests({ missingIds: retryIds, batchSize });
+  const { requests, unfetchable } = planMetadataRequests({ missingIds: retryIds });
   // Only the sources that actually failed: retrying the one that already
   // answered would re-read documents the screen is holding.
   return {
@@ -150,6 +119,35 @@ export function planLibraryBatches(ids: string[], size: number) {
     batches.push(fetchable.slice(index, index + size));
   }
   return { batches, unfetchable };
+}
+
+/**
+ * Execution order of library batch indices: batches containing any visible
+ * preview id run first (in first-appearance order), followed by the remaining
+ * batches. Pair with `restoreBatchOrder` so DOI aliases keep their original
+ * precedence after concurrent reads settle.
+ */
+export function orderLibraryBatchIndices(batches: readonly (readonly string[])[], previewIds: readonly string[]) {
+  const order = batches.map((_, index) => index);
+  if (batches.length <= 1 || previewIds.length === 0) return order;
+  const priority: number[] = [];
+  for (const id of previewIds) {
+    if (!id) continue;
+    const index = batches.findIndex(batch => batch.includes(id));
+    if (index >= 0 && !priority.includes(index)) priority.push(index);
+  }
+  if (!priority.length) return order;
+  const prioritySet = new Set(priority);
+  return [...priority, ...order.filter(index => !prioritySet.has(index))];
+}
+
+/** Maps results collected in prioritized `order` back to original batch positions. */
+export function restoreBatchOrder<T>(order: readonly number[], results: readonly T[]): T[] {
+  const restored = new Array<T>(results.length);
+  results.forEach((result, runIndex) => {
+    restored[order[runIndex]] = result;
+  });
+  return restored;
 }
 
 /**

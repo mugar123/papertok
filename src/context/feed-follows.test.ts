@@ -4,6 +4,7 @@ import type { FollowEntity } from '../utils/following.ts';
 import type { FeedPlan } from './feed-corpus-requests.ts';
 import { FOLLOWED_PER_PAGE, followedCorpusRequest } from './feed-corpus-requests.ts';
 import { fetchFollowedEntityCandidates } from './feed-follows.ts';
+import { scorePaperForRecommendation } from '../utils/recommendation-engine.ts';
 import { hasSeenPaper, readFeedSeenFilter } from '../utils/seen-paper-filter.ts';
 
 const WORKER = 'https://papertok-report-api.example';
@@ -24,6 +25,23 @@ function corpus(papers: unknown[]) {
   };
   return { asked, options };
 }
+
+test('a journal joins the For You follows request and its returned match stops scoring on unfollow', async () => {
+  const journal: FollowEntity = { type: 'journal', canonicalId: 'S23254222', displayName: 'American Economic Review' };
+  const { asked, options } = corpus([
+    { id: 'W1', title: 'From the journal', _followedEntityMatches: [journal] },
+    { id: 'W2', title: 'By the author', _followedEntityMatches: [author] },
+  ]);
+  const followedEntities = [author, journal];
+  const [paper, other] = await fetchFollowedEntityCandidates(followedCorpusRequest(
+    plan, followedEntities, () => [], { page: 0, order: 'recent' },
+  ), options);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].follows, [{ ...author, metadata: {} }, { ...journal, metadata: {} }]);
+  assert.equal(scorePaperForRecommendation(paper, { followedEntities }).followBoost, 35);
+  assert.equal(scorePaperForRecommendation(other, { followedEntities: [journal] }).followBoost, 0);
+  assert.equal(scorePaperForRecommendation(paper, { followedEntities: [author] }).followBoost, 0);
+});
 
 test('followed authors and category topics come back as followed papers, each with the follows it matched, and the request says what the reader has seen', async () => {
   const { asked, options } = corpus([

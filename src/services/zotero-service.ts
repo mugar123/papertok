@@ -74,8 +74,11 @@ function post<T>(path: string, body: unknown = {}) {
   return request<T>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 }
 
-export function zoteroStatus(paperId?: string) {
-  return request<ZoteroStatus>('/zotero/status', {}, { paperId });
+export async function zoteroStatus(paperId?: string) {
+  const status = await request<ZoteroStatus>('/zotero/status', {}, { paperId });
+  if (typeof status?.connected !== 'boolean' || (status.username !== null && typeof status.username !== 'string')
+    || (status.sentAt !== null && typeof status.sentAt !== 'string')) throw new ZoteroRequestError('ZOTERO_FAILED');
+  return status;
 }
 
 export function sendToZotero(citation: ZoteroCitation) {

@@ -1,0 +1,692 @@
+{
+  "abstract": [
+    {
+      "children": [
+        {
+          "t": "text",
+          "text": "The abstract has a formula, "
+        },
+        {
+          "mathml": "",
+          "t": "math",
+          "tex": "a+b"
+        },
+        {
+          "t": "text",
+          "text": ", and "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "strong"
+            }
+          ],
+          "t": "strong"
+        },
+        {
+          "t": "text",
+          "text": " text."
+        }
+      ],
+      "t": "p"
+    }
+  ],
+  "affiliations": [
+    "Institute of Samples, Sampleton"
+  ],
+  "body": [
+    {
+      "children": [
+        {
+          "t": "text",
+          "text": "Introduction"
+        }
+      ],
+      "id": "sec-1",
+      "label": "1",
+      "level": 2,
+      "t": "heading"
+    },
+    {
+      "children": [
+        {
+          "t": "text",
+          "text": "Growth follows "
+        },
+        {
+          "mathml": "",
+          "t": "math",
+          "tex": "x^{2}"
+        },
+        {
+          "t": "text",
+          "text": " and "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "(1)"
+            }
+          ],
+          "t": "ref",
+          "target": "eq-1"
+        },
+        {
+          "t": "text",
+          "text": ", as ["
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "1"
+            }
+          ],
+          "cites": true,
+          "t": "ref",
+          "target": "ref-first"
+        },
+        {
+          "t": "text",
+          "text": ", "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "2"
+            }
+          ],
+          "cites": true,
+          "t": "ref",
+          "target": "ref-second"
+        },
+        {
+          "t": "text",
+          "text": "] show and "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "every "
+            },
+            {
+              "children": [
+                {
+                  "t": "text",
+                  "text": "marked"
+                }
+              ],
+              "t": "em"
+            },
+            {
+              "t": "text",
+              "text": " sample"
+            }
+          ],
+          "color": "sky",
+          "t": "highlight",
+          "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "t": "text",
+          "text": " repeats."
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "t": "text",
+                  "text": "1"
+                }
+              ],
+              "t": "sup"
+            }
+          ],
+          "t": "ref",
+          "target": "fn-1"
+        },
+        {
+          "t": "text",
+          "text": " See Section "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "1.1"
+            }
+          ],
+          "t": "ref",
+          "target": "sec-2"
+        },
+        {
+          "t": "text",
+          "text": "."
+        }
+      ],
+      "t": "p"
+    },
+    {
+      "id": "eq-1",
+      "label": "(1)",
+      "t": "equation",
+      "tex": "E = mc^2"
+    },
+    {
+      "itemBlocks": [
+        [
+          {
+            "children": [
+              {
+                "t": "text",
+                "text": "One item."
+              }
+            ],
+            "t": "p"
+          }
+        ],
+        [
+          {
+            "children": [
+              {
+                "t": "text",
+                "text": "Another item:"
+              }
+            ],
+            "t": "p"
+          },
+          {
+            "itemBlocks": [
+              [
+                {
+                  "children": [
+                    {
+                      "t": "text",
+                      "text": "inside it."
+                    }
+                  ],
+                  "t": "p"
+                }
+              ]
+            ],
+            "items": [
+              [
+                {
+                  "t": "text",
+                  "text": "inside it."
+                }
+              ]
+            ],
+            "ordered": true,
+            "t": "list"
+          }
+        ]
+      ],
+      "items": [
+        [
+          {
+            "t": "text",
+            "text": "One item."
+          }
+        ],
+        [
+          {
+            "t": "text",
+            "text": "Another item:"
+          },
+          {
+            "t": "text",
+            "text": "\n"
+          },
+          {
+            "t": "text",
+            "text": "inside it."
+          }
+        ]
+      ],
+      "ordered": false,
+      "t": "list"
+    },
+    {
+      "children": [
+        {
+          "t": "text",
+          "text": "Method"
+        }
+      ],
+      "id": "sec-2",
+      "label": "1.1",
+      "level": 3,
+      "t": "heading"
+    },
+    {
+      "children": [
+        {
+          "t": "text",
+          "text": "Text with "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "code"
+            }
+          ],
+          "t": "code"
+        },
+        {
+          "t": "text",
+          "text": ", H"
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "2"
+            }
+          ],
+          "t": "sub"
+        },
+        {
+          "t": "text",
+          "text": "O, the 2"
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "nd"
+            }
+          ],
+          "t": "sup"
+        },
+        {
+          "t": "text",
+          "text": " and "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "ein Wort"
+            }
+          ],
+          "lang": "de",
+          "t": "language"
+        },
+        {
+          "t": "text",
+          "text": "."
+        }
+      ],
+      "t": "p"
+    },
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "Theorem 1."
+            }
+          ],
+          "t": "strong"
+        },
+        {
+          "t": "text",
+          "text": " Every shape has a test."
+        }
+      ],
+      "t": "p"
+    },
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "let shape = 1;"
+            },
+            {
+              "t": "break"
+            },
+            {
+              "t": "text",
+              "text": "  shape + 1"
+            }
+          ],
+          "t": "code"
+        }
+      ],
+      "t": "p"
+    },
+    {
+      "caption": [
+        {
+          "t": "text",
+          "text": "One picture."
+        }
+      ],
+      "id": "fig-1",
+      "images": [
+        {
+          "alt": "A plain plot",
+          "height": 5,
+          "mimeType": "image/png",
+          "src": "papertok-asset:c780f34118e686c660d6a0b6061718f988891c491364916b3498a6a3f8399b11.png",
+          "width": 8
+        }
+      ],
+      "label": "Figure 1",
+      "t": "figure"
+    },
+    {
+      "caption": [
+        {
+          "t": "text",
+          "text": "Two panels, beside Figure "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "1"
+            }
+          ],
+          "t": "ref",
+          "target": "fig-1"
+        },
+        {
+          "t": "text",
+          "text": "."
+        }
+      ],
+      "id": "fig-4",
+      "images": [
+        {
+          "caption": [
+            {
+              "t": "text",
+              "text": "The first panel."
+            }
+          ],
+          "height": 4,
+          "id": "fig-2",
+          "label": "(a)",
+          "mimeType": "image/png",
+          "src": "papertok-asset:53062160d8bade99bedebf93fbc07e21374432743344d2e307e8b2e6a4502878.png",
+          "width": 6
+        },
+        {
+          "caption": [
+            {
+              "t": "text",
+              "text": "The second panel."
+            }
+          ],
+          "id": "fig-3",
+          "label": "(b)",
+          "mimeType": "application/pdf",
+          "src": "papertok-asset:82285a8f6ebe74ec978fd7dacb2bf52d7d5c20a9cc8945766072c12e1656111f.pdf"
+        }
+      ],
+      "label": "Figure 2",
+      "t": "figure"
+    },
+    {
+      "caption": [
+        {
+          "t": "text",
+          "text": "A picture that is not there."
+        }
+      ],
+      "id": "fig-5",
+      "images": [],
+      "label": "Figure 3",
+      "t": "figure"
+    },
+    {
+      "caption": [
+        {
+          "t": "text",
+          "text": "Half a figure."
+        }
+      ],
+      "id": "fig-8",
+      "images": [
+        {
+          "caption": [
+            {
+              "t": "text",
+              "text": "A panel that is not there."
+            }
+          ],
+          "id": "fig-6",
+          "label": "(a)",
+          "panelIndex": 0,
+          "src": ""
+        },
+        {
+          "caption": [
+            {
+              "t": "text",
+              "text": "A panel that is."
+            }
+          ],
+          "height": 4,
+          "id": "fig-7",
+          "label": "(b)",
+          "mimeType": "image/png",
+          "src": "papertok-asset:53062160d8bade99bedebf93fbc07e21374432743344d2e307e8b2e6a4502878.png",
+          "width": 6
+        }
+      ],
+      "label": "Figure 4",
+      "t": "figure"
+    },
+    {
+      "caption": [
+        {
+          "t": "text",
+          "text": "Values of Theorem "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "1"
+            }
+          ],
+          "t": "ref",
+          "target": "sec-2"
+        },
+        {
+          "t": "text",
+          "text": "."
+        }
+      ],
+      "id": "tab-1",
+      "label": "Table 1",
+      "rows": [
+        [
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "t": "text",
+                "text": "Name"
+              }
+            ],
+            "header": true,
+            "rowSpan": 1
+          },
+          {
+            "colSpan": 2,
+            "content": [
+              {
+                "t": "text",
+                "text": "Values"
+              }
+            ],
+            "header": true,
+            "rowSpan": 1
+          }
+        ],
+        [
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "t": "text",
+                "text": "Toy"
+              }
+            ],
+            "header": false,
+            "rowSpan": 2
+          },
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "t": "text",
+                "text": "1"
+              }
+            ],
+            "header": false,
+            "rowSpan": 1
+          },
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "mathml": "",
+                "t": "math",
+                "tex": "2"
+              }
+            ],
+            "header": false,
+            "rowSpan": 1
+          }
+        ],
+        [
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "t": "text",
+                "text": "3"
+              }
+            ],
+            "header": false,
+            "rowSpan": 1
+          },
+          {
+            "colSpan": 1,
+            "content": [
+              {
+                "t": "text",
+                "text": "4"
+              }
+            ],
+            "header": false,
+            "rowSpan": 1
+          }
+        ]
+      ],
+      "t": "table"
+    }
+  ],
+  "conversionErrors": 1,
+  "lang": "en",
+  "notes": [
+    {
+      "content": [
+        {
+          "t": "text",
+          "text": "A note with a "
+        },
+        {
+          "children": [
+            {
+              "t": "text",
+              "text": "link"
+            }
+          ],
+          "href": "https://example.org/note",
+          "t": "link"
+        },
+        {
+          "t": "text",
+          "text": "."
+        }
+      ],
+      "id": "fn-1",
+      "label": "1"
+    }
+  ],
+  "readingIssues": [
+    {
+      "kind": "figure",
+      "label": "Figure 3",
+      "target": "fig-5"
+    },
+    {
+      "kind": "figure",
+      "label": "Figure 4",
+      "target": "fig-8"
+    },
+    {
+      "kind": "conversion"
+    }
+  ],
+  "references": [
+    {
+      "authors": [
+        "A. Example",
+        "B. Sample"
+      ],
+      "doi": "10.1000/182",
+      "id": "ref-first",
+      "label": "1",
+      "text": "A. Example and B. Sample. A first title. Journal of Samples, 2020. doi:10.1000/182.",
+      "title": "A first title",
+      "venue": "Journal of Samples",
+      "year": "2020"
+    },
+    {
+      "arxiv": "2001.00001",
+      "authors": [],
+      "id": "ref-second",
+      "label": "2",
+      "text": "C. Example. A second title. arXiv:2001.00001, 2021. https://example.org/second",
+      "url": "https://example.org/second",
+      "year": "2021"
+    }
+  ],
+  "source": "editor",
+  "sourceUrl": "",
+  "title": {
+    "children": [
+      {
+        "t": "text",
+        "text": "A Small Paper about "
+      },
+      {
+        "children": [
+          {
+            "t": "text",
+            "text": "Shapes"
+          }
+        ],
+        "t": "em"
+      }
+    ],
+    "level": 1,
+    "t": "heading"
+  }
+}

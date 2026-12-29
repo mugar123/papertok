@@ -50,3 +50,29 @@ export async function confirmOnboardingWrite(write: Promise<unknown>, timeoutMs:
     throw settled.reason;
   }
 }
+
+/**
+ * Start the cache and server together so a slow local read cannot delay the
+ * feed. A successful server answer wins immediately; after a server failure,
+ * the bounded cache read can still supply the account's saved profile.
+ */
+export async function readAccountProfile<T>({ readCached, readRemote, applyCached, cacheTimeoutMs, remoteTimeoutMs }: {
+  readCached: () => Promise<T>;
+  readRemote: () => Promise<T>;
+  applyCached: (snapshot: T) => boolean;
+  cacheTimeoutMs: number;
+  remoteTimeoutMs: number;
+}) {
+  const cached = settleWithin(readCached(), cacheTimeoutMs);
+  const remote = settleWithin(readRemote(), remoteTimeoutMs);
+  const first = await Promise.race([
+    cached.then(result => ({ source: 'cache' as const, result })),
+    remote.then(result => ({ source: 'server' as const, result })),
+  ]);
+  if (first.source === 'server' && first.result.status === 'fulfilled') {
+    return { remote: first.result, hydratedFromCache: false };
+  }
+  const cache = first.source === 'cache' ? first.result : await cached;
+  const hydratedFromCache = cache.status === 'fulfilled' && applyCached(cache.value);
+  return { remote: await remote, hydratedFromCache };
+}

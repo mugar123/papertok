@@ -3,15 +3,14 @@ import assert from 'node:assert/strict';
 import type { FollowEntity } from '../utils/following.ts';
 import type { CategoryExposure, PositiveExample } from '../utils/interaction-profile.ts';
 import type { InterestMemoryInput } from '../utils/interest-memory.ts';
-import { awaitScreenSources, feedPlanFor, followedCorpusRequest, mainCorpusRequest, waitsAsFirstScreen } from './feed-corpus-requests.ts';
+import { awaitScreenSources, feedPlanFor, followedCorpusRequest, mainCorpusRequest, waitsAsFirstScreen, waitsForMainPage } from './feed-corpus-requests.ts';
 import { automaticRetry } from './feed-load-failure.ts';
 import { fetchCorpusPage } from '../services/paper-store-service.ts';
+import { servedFollows } from '../utils/follow-lanes.ts';
 import { getFollowedTopicCategoryIds } from '../services/topic-retrieval-service.ts';
 import { createEmptyInteractionProfile, readProfileSignals, recordInteractionEvent } from '../utils/interaction-profile.ts';
 import { feedReason } from '../utils/feed-reason.ts';
 import { scorePaperForRecommendation } from '../utils/recommendation-engine.ts';
-import { feedSeedsFrom } from '../utils/publication-seeds.ts';
-import { formatOpenAlexWorkAsPaper } from '../utils/open-alex-work.ts';
 
 const memory = (input: Partial<InterestMemoryInput>): InterestMemoryInput => ({
   selected: [], deselected: [], added: [], examples: [], exposure: {}, affinities: {}, ...input,
@@ -39,6 +38,26 @@ async function bodiesOf(...requests: Parameters<typeof fetchCorpusPage>[0][]) {
 }
 
 const shared = { page: 0, order: 'recent', negativeIds: [], excludedIds: [] };
+
+test('a large set of journal choices takes turns on For you pages without displacing other follows', () => {
+  const plan = feedPlanFor(null, 0, memory({ selected: ['cs.LG'] }));
+  const journals = Array.from({ length: 24 }, (_, i): FollowEntity => ({
+    type: 'journal', canonicalId: 'S' + i, displayName: 'Journal ' + i,
+  }));
+  const author: FollowEntity = { type: 'author', canonicalId: 'A56', displayName: 'Ada' };
+  const follows = [author, ...journals];
+  const checked = new Set<string>();
+  for (const page of [0, 1, 2]) {
+    const { request } = followedCorpusRequest(plan, follows, () => [], { ...shared, page });
+    const lanes = servedFollows(request.follows ?? []).map(item => item.lane);
+    assert.equal(lanes[0], 'author:A56');
+    if (page === 0) assert.equal(lanes[1], 'source:S23');
+    assert.equal(lanes.length, 11);
+    lanes.forEach(lane => checked.add(lane));
+  }
+  assert.equal(checked.size, 25);
+  assert.equal(follows[1].canonicalId, 'S0', 'the account list keeps its order');
+});
 
 test('a followed topic fills only the follows request, ranked by the examples of the chosen areas', async () => {
   const physics = { type: 'topic', canonicalId: 'physics', displayName: 'Physics', followKey: 'topic:physics', metadata: {} } as FollowEntity;
@@ -221,10 +240,10 @@ function screen(load: Parameters<typeof waitsAsFirstScreen>[0], store: ReturnTyp
   const plan = feedPlanFor(null, 0, memory({ selected: ['cs.LG'], examples: examples('cs.LG', 2) }));
   const author = { type: 'author', canonicalId: 'A5023888391', displayName: 'Ana Pérez' } as FollowEntity;
   const firstScreen = waitsAsFirstScreen(load);
-  const loadShared = { ...shared, firstScreen };
+  const mainWaitsLonger = waitsForMainPage(load);
   const ids = (answer: Promise<{ papers: Array<{ id: string }> }>) => answer.then(({ papers }) => papers.map(paper => paper.id));
-  return awaitScreenSources(ids(fetchCorpusPage(mainCorpusRequest(plan, loadShared), store)), [
-    { answer: ids(fetchCorpusPage(followedCorpusRequest(plan, [author], () => [], loadShared).request, store)), budgetMs: 3_500 },
+  return awaitScreenSources(ids(fetchCorpusPage(mainCorpusRequest(plan, { ...shared, firstScreen: mainWaitsLonger }), store)), [
+    { answer: ids(fetchCorpusPage(followedCorpusRequest(plan, [author], () => [], { ...shared, firstScreen: mainWaitsLonger }).request, store)), budgetMs: 3_500, waitWithMain: mainWaitsLonger },
     { answer: ids(fetchCorpusPage({ categories: ['cs.AI'], page: 0, pageSize: 2, firstScreen }, store)), budgetMs: 4_000 },
   ], firstScreen);
 }
@@ -290,13 +309,15 @@ test('a first screen keeps the follows and exploration that answered past their 
   assert.ok(at >= 4_400 && at < 4_500, `shown at ${at} ms`);
 });
 
-test('a refresh over shown cards and a next page leave out the follows and exploration that answered past their budgets', async (t) => {
-  for (const [load, name] of [[overShownCards, 'a refresh or a follow change over shown cards'], [{ reset: false, hasPapers: true }, 'More']] as const) {
-    const { value, at } = await onTheClock(t, () => screen(load, lateSources()));
-    assert.deepEqual(value, { main: { value: ['main'] }, optional: [[], []] }, name);
-    assert.ok(at >= 4_400 && at < 4_500, `${name}: shown at ${at} ms`);
-    t.mock.timers.reset();
-  }
+test('a refresh over shown cards leaves out late follows and exploration, while a next page keeps follows that answered with main', async (t) => {
+  const refresh = await onTheClock(t, () => screen(overShownCards, lateSources()));
+  assert.deepEqual(refresh.value, { main: { value: ['main'] }, optional: [[], []] });
+  assert.ok(refresh.at >= 4_400 && refresh.at < 4_500, `refresh: shown at ${refresh.at} ms`);
+  t.mock.timers.reset();
+
+  const next = await onTheClock(t, () => screen({ reset: false, hasPapers: true }, lateSources()));
+  assert.deepEqual(next.value, { main: { value: ['main'] }, optional: [['follows'], []] });
+  assert.ok(next.at >= 4_400 && next.at < 4_500, `More: shown at ${next.at} ms`);
 });
 
 // Pablo, 2026-10-30: a refresh over shown cards keeps main's 3.5 s.
@@ -304,10 +325,24 @@ test('only a load over no shown cards waits the first screen deadline', async (t
   assert.equal(waitsAsFirstScreen(coldEntry), true, 'a cold entry, Try again, or a list emptied for an interests edit or a mode switch');
   assert.equal(waitsAsFirstScreen({ reset: false, hasPapers: true }), false, 'More');
   assert.equal(waitsAsFirstScreen(overShownCards), false, 'a refresh or a follow change over shown cards');
+  assert.equal(waitsForMainPage(coldEntry), true, 'first screen');
+  assert.equal(waitsForMainPage({ reset: false, hasPapers: true }), true, 'blocking next page');
+  assert.equal(waitsForMainPage(overShownCards), false, 'refresh over shown cards');
   const { value, at } = await onTheClock(t, () => screen(overShownCards, slowStore({ main: 5_000, follows: 5_000 })));
   assert.ok('error' in value.main);
   assert.equal((value.main.error as Error).name, 'TimeoutError');
   assert.ok(at >= 3_500 && at < 3_600, `gave up at ${at} ms`);
+});
+
+test('a slow next page waits up to 10 s for main and keeps follows that arrive in time without holding past main', async (t) => {
+  const withFollows = await onTheClock(t, () => screen({ reset: false, hasPapers: true }, slowStore({ main: 5_000, follows: 4_500, exploration: 1_000 })));
+  assert.deepEqual(withFollows.value, { main: { value: ['main'] }, optional: [['follows'], ['exploration']] });
+  assert.ok(withFollows.at >= 5_000 && withFollows.at < 5_100, `main and follows answered by ${withFollows.at} ms`);
+  t.mock.timers.reset();
+
+  const lateFollows = await onTheClock(t, () => screen({ reset: false, hasPapers: true }, slowStore({ main: 5_000, follows: 6_000, exploration: 1_000 })));
+  assert.deepEqual(lateFollows.value, { main: { value: ['main'] }, optional: [[], ['exploration']] });
+  assert.ok(lateFollows.at >= 5_000 && lateFollows.at < 5_100, `follows past main dropped at ${lateFollows.at} ms`);
 });
 
 test('a follow change over a feed with no cards waits as the first screen it is', async (t) => {
@@ -475,6 +510,51 @@ test('every page of one list ranks by the same likes and rejections when the req
   }
 });
 
+test('a progressive first screen shows usable main papers while optional sources keep their budgets', async t => {
+  const after = (ms: number, papers: string[]) => new Promise<string[]>(resolve => { setTimeout(() => resolve(papers), ms); });
+  let firstAt = -1;
+  const { value, at } = await onTheClock(t, async () => {
+    let remaining: Promise<string[][]> | undefined;
+    const first = await awaitScreenSources(after(250, ['main']), [
+      { answer: after(100, ['ready-follow']), budgetMs: 3500 },
+      { answer: after(3000, ['exploration']), budgetMs: 4000 },
+      { answer: after(6000, ['too-late']), budgetMs: 3500 },
+      { answer: Promise.reject(new Error('source unavailable')), budgetMs: 4000 },
+    ], true, { canShow: papers => papers.length > 0, defer: pending => { remaining = pending; } });
+    firstAt = Date.now();
+    assert.deepEqual(first, { main: { value: ['main'] }, optional: [['ready-follow'], [], [], []] });
+    assert.ok(remaining);
+    return remaining;
+  });
+  assert.ok(firstAt >= 250 && firstAt < 350, `first papers at ${firstAt} ms`);
+  assert.deepEqual(value, [[], ['exploration'], [], []]);
+  assert.ok(at >= 3500 && at < 3600, `remaining sources at ${at} ms`);
+});
+
+for (const main of [[], ['excluded']]) {
+  test(`a progressive screen still waits for optional papers when main is unusable (${main.length})`, async t => {
+    let deferred = false;
+    const { value, at } = await onTheClock(t, () => awaitScreenSources(Promise.resolve(main), [
+      { answer: new Promise<string[]>(resolve => { setTimeout(() => resolve(['follow']), 1000); }), budgetMs: 3500 },
+    ], true, { canShow: papers => papers.includes('usable'), defer: () => { deferred = true; } }));
+    assert.deepEqual(value, { main: { value: main }, optional: [['follow']] });
+    assert.equal(deferred, false);
+    assert.ok(at >= 1000);
+  });
+}
+
+test('a progressive screen preserves optional fallback on main failure and ordinary refresh timing', async t => {
+  const { value, at } = await onTheClock(t, () => Promise.all([true, false].map(firstScreen => awaitScreenSources(
+    firstScreen ? Promise.reject(new Error('main unavailable')) : Promise.resolve(['main']),
+    [{ answer: new Promise<string[]>(resolve => { setTimeout(() => resolve(['follow']), 1000); }), budgetMs: 3500 }],
+    firstScreen,
+    { canShow: () => true, defer: () => { assert.fail('failure and refresh must not defer'); } },
+  ))));
+  assert.ok('error' in value[0].main);
+  assert.deepEqual(value.map(result => result.optional), [[['follow']], [['follow']]]);
+  assert.ok(at >= 1000);
+});
+
 test('a page ranked by the reader’s publications alone names no reason on its cards (ENG-251)', async () => {
   const profile = createEmptyInteractionProfile();
   const plan = feedPlanFor(null, 0, { ...memory({ selected: ['cs.LG'] }), publications: [{ id: 'openalex:W1', category: 'cs.LG' }] }, profile);
@@ -518,23 +598,6 @@ test('a page ranked by the reader’s publications alone names no reason on its 
   assert.deepEqual(seeds, ['openalex:W1']);
   const reasonOf = (card: (typeof marked)[number]) => feedReason({ ...card, _debugScore: scorePaperForRecommendation(card) }, null, 'feed', 'Research Paper')?.text ?? null;
   assert.deepEqual(marked.map(reasonOf), ['Similar to papers you liked', null]);
-});
-
-test('a reader with no likes, only the areas of sign-up, sends their ORCID publications as seeds (ENG-251)', async () => {
-  // A publication as My profile and the feed's refresh read it from OpenAlex (synthetic work).
-  const publication = formatOpenAlexWorkAsPaper({ id: 'https://openalex.org/W7', doi: 'https://doi.org/10.1000/own' }, true);
-  const { seeds } = feedSeedsFrom([publication]);
-  const plan = feedPlanFor(null, 0, { ...memory({ selected: ['cs.LG'] }), publications: seeds }, createEmptyInteractionProfile());
-  let body: { positiveIds?: string[]; seedIds?: string[] } = {};
-  await fetchCorpusPage(mainCorpusRequest(plan, shared), {
-    apiBase: 'https://store.example',
-    fetchWorker: async (_url, init) => {
-      body = JSON.parse(String(init.body)) as typeof body;
-      return Response.json({ papers: [] });
-    },
-  });
-  assert.deepEqual(body.positiveIds, ['openalex:W7']);
-  assert.deepEqual(body.seedIds, ['openalex:W7']);
 });
 
 test('the reader’s examples come before their publications in the request, across groups and when it is trimmed (ENG-251)', async () => {

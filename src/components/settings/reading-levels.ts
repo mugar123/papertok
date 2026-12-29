@@ -1,4 +1,6 @@
-import { BookOpen, Flask, GraduationCap } from '@phosphor-icons/react';
+import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
+import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
+import { GraduationCap } from '@phosphor-icons/react/dist/csr/GraduationCap';
 
 export const LEVEL_DETAILS = {
   beginner: {

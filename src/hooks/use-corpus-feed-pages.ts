@@ -74,8 +74,8 @@ export function useCorpusFeedPages<Run>(options: {
    * replaces, null when it holds none.
    */
   runFor: (current: Run | null, page: number, replaced: CustomFeedPages | null) => Run;
-  /** Asks the corpus for the page. `run`, when returned, replaces the run kept with the pages. */
-  ask: (run: Run, page: number) => Promise<{ papers: Paper[]; receivedPapers?: Paper[]; hasMore: boolean; loading?: LoadingFollow[]; run?: Run }>;
+  /** Asks the corpus for the page. `blocking` is true on first screens and next-page loads, false on refreshes over shown cards. */
+  ask: (run: Run, page: number, options: { blocking: boolean }) => Promise<{ papers: Paper[]; receivedPapers?: Paper[]; hasMore: boolean; loading?: LoadingFollow[]; run?: Run }>;
   /** The papers of the merged list to show now. */
   shown: (papers: Paper[]) => Paper[];
   caches: Caches<Run>;
@@ -113,7 +113,8 @@ export function useCorpusFeedPages<Run>(options: {
     tokenRef.current += 1;
     const token = tokenRef.current;
     inFlightRef.current = { token, purpose };
-    void ask(run, page).then((answer) => {
+    const blocking = page > 0 || !view.pages || shown(view.pages.papers).length === 0;
+    void ask(run, page, { blocking }).then((answer) => {
       if (tokenRef.current !== token) return;
       inFlightRef.current = null;
       const incoming = { ...answer, loading: answer.loading ?? [] };
@@ -128,7 +129,7 @@ export function useCorpusFeedPages<Run>(options: {
       setState(current => (current.key === key ? { ...current, ...settled, failure, pending: null } : current));
     });
     return true;
-  }, [ask, asksNothing, key, runFor, view.pages, view.run]);
+  }, [ask, asksNothing, key, runFor, shown, view.pages, view.run]);
 
   const error = view.failure?.error ?? null;
   const pages = asksNothing ? NOTHING : view.pages;
@@ -175,7 +176,7 @@ export function useCorpusFeedPages<Run>(options: {
     if (inFlightRef.current !== null || !view.pages?.hasMore) return false;
     const page = view.pages.page + 1;
     if (!fetchPage('more', page, { emptyAdvances: 0 })) return false;
-    setState(current => (current.key === key ? { ...current, pending: 'more' } : current));
+    setState(current => (current.key === key ? { ...current, failure: null, pending: 'more' } : current));
     return true;
   }, [fetchPage, key, view.pages]);
 

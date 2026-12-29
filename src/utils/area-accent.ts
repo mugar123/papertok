@@ -74,7 +74,7 @@ export function areaKeyForOpenAlexField(field: string | number | { id?: string }
   return (area && CATEGORIES[area]) ? area : null;
 }
 
-export function areaKeyForOpenAlexTopic(topic: Partial<Paper>['primaryTopic']) {
+export function areaKeyForOpenAlexTopic(topic: { subfield?: Parameters<typeof openAlexId>[0]; field?: Parameters<typeof openAlexId>[0] } | null | undefined) {
   const id = openAlexId(topic?.subfield);
   const area = id === null ? null : OPENALEX_SUBFIELD_AREAS[id];
   if (area && CATEGORIES[area]) return area;

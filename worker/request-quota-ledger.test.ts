@@ -1,5 +1,5 @@
 import type { LedgerTransaction } from './ledger-storage.ts';
-import type { QuotaReading } from './request-quota-ledger.ts';
+import type { QuotaPace, QuotaReading } from './request-quota-ledger.ts';
 import type { TestNamespace } from './test-types.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -25,6 +25,28 @@ function storageHarness() {
   };
 }
 
+function post(ledger: RequestQuotaLedger, body: Record<string, unknown>) {
+  return ledger.fetch(new Request('https://internal', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }));
+}
+
+function recordingLedger(reply: () => Response) {
+  const bodies: Array<Record<string, unknown> & { action: string; subjectKey: string }> = [];
+  const periods: string[] = [];
+  const namespace: TestNamespace = {
+    idFromName: name => { periods.push(name); return name; },
+    get: () => ({
+      fetch: async (_url, options) => {
+        bodies.push(JSON.parse(options!.body as string));
+        return reply();
+      },
+    }),
+  };
+  return { namespace: namespace as Env['REQUEST_QUOTA_LEDGER'], bodies, periods };
+}
+
 // A counter is never stored in an object with no scheduled deletion.
 test('a reservation whose deletion cannot be scheduled fails and stores nothing, and the next one stores its counters with an alarm', async () => {
   const harness = storageHarness();
@@ -35,13 +57,10 @@ test('a reservation whose deletion cannot be scheduled fails and stores nothing,
     await setAlarm(value);
   };
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const reserve = () => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({
-      action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
-      partKey: 'b'.repeat(64), partLimit: 300,
-    }),
-  }));
+  const reserve = () => post(ledger, {
+    action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
+    partKey: 'b'.repeat(64), partLimit: 300,
+  });
 
   await assert.rejects(reserve(), /alarm not scheduled/);
   assert.equal(harness.values.size, 0, 'no counter without an alarm');
@@ -54,13 +73,10 @@ test('a reservation whose deletion cannot be scheduled fails and stores nothing,
   const callerKeys = [`subject:${'a'.repeat(64)}`, `subject:${'b'.repeat(64)}`];
   assert.deepEqual([...harness.values.keys()].sort(), callerKeys);
   // Giving it back stores nothing else either.
-  await ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({
-      action: 'release', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
-      partKey: 'b'.repeat(64), partLimit: 300,
-    }),
-  }));
+  await post(ledger, {
+    action: 'release', subjectKey: 'a'.repeat(64), subjectLimit: 3_000, globalLimit: 3_000, globalAmount: 0,
+    partKey: 'b'.repeat(64), partLimit: 300,
+  });
   assert.deepEqual([...harness.values.keys()].sort(), callerKeys);
 });
 
@@ -74,15 +90,9 @@ test('reserves subject and global quota atomically', async () => {
     globalLimit: 10,
   };
 
-  const first = await ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify(payload),
-  }));
-  const second = await ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify(payload),
-  }));
-  const third = await ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify(payload),
-  }));
+  const first = await post(ledger, payload);
+  const second = await post(ledger, payload);
+  const third = await post(ledger, payload);
 
   assert.deepEqual(await first.json<QuotaReading>(), {
     accepted: true, subjectUsage: 1, globalUsage: 1, remaining: 1,
@@ -96,11 +106,9 @@ test('reserves subject and global quota atomically', async () => {
 test('cached requests spend subject quota while misses reserve and release their separate global amount', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (action: string, globalAmount: number) => ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify({
-      action, subjectKey: 'a'.repeat(64), subjectLimit: 3, globalLimit: 1, globalAmount,
-    }),
-  })).then(response => response.json<QuotaReading>());
+  const call = (action: string, globalAmount: number) => post(ledger, {
+    action, subjectKey: 'a'.repeat(64), subjectLimit: 3, globalLimit: 1, globalAmount,
+  }).then(response => response.json<QuotaReading>());
   assert.deepEqual(await call('reserve', 1), {
     accepted: true, subjectUsage: 1, globalUsage: 1, remaining: 2,
   });
@@ -119,11 +127,9 @@ test('a short retention deadline replaces the default alarm and later requests c
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-24T12:00:00Z') });
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (expiresAt?: number) => ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify({
-      action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 30, globalLimit: 120, expiresAt,
-    }),
-  }));
+  const call = (expiresAt?: number) => post(ledger, {
+    action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 30, globalLimit: 120, expiresAt,
+  });
   assert.equal((await call()).status, 200);
   assert.equal(harness.alarm(), Date.parse('2026-10-27T12:00:00Z'));
   assert.equal((await call(Date.parse('2026-10-24T12:02:00Z'))).status, 200);
@@ -144,11 +150,9 @@ test('invalid global amounts and expiry deadlines do not write quota state', asy
     { expiresAt: Date.now() }, { expiresAt: Date.now() + 8 * 24 * 60 * 60 * 1000 },
     { expiresAt: 'tomorrow' }, { expiresAt: null },
   ]) {
-    const response = await ledger.fetch(new Request('https://internal', {
-      method: 'POST', body: JSON.stringify({
-        action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 30, globalLimit: 120, ...extra,
-      }),
-    }));
+    const response = await post(ledger, {
+      action: 'reserve', subjectKey: 'a'.repeat(64), subjectLimit: 30, globalLimit: 120, ...extra,
+    });
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { code: 'INVALID_REQUEST' });
   }
@@ -157,27 +161,20 @@ test('invalid global amounts and expiry deadlines do not write quota state', asy
 });
 
 test('quota client hashes the user identity before sending it to storage', async () => {
-  let body;
-  const namespace: TestNamespace = {
-    idFromName: (value: string): unknown => value,
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async (_url, options) => {
-        body = JSON.parse(options!.body as string);
-        return new Response(JSON.stringify({ accepted: true, remaining: 3 }));
-      },
-    })),
-  };
+  const { namespace, bodies } = recordingLedger(() => new Response(JSON.stringify({ accepted: true, remaining: 3 })));
 
-  const result = await reserveRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], {
+  const result = await reserveRequestQuota(namespace, {
     periodKey: 'ai:2026-08-13',
     subject: 'firebase-user-id',
     subjectLimit: 4,
     globalLimit: 100,
   });
 
+  assert.equal(bodies.length, 1);
+  const [body] = bodies;
   assert.equal(result.accepted, true);
-  assert.match(body!.subjectKey, /^[a-f0-9]{64}$/);
-  assert.equal(body!.subjectKey.includes('firebase-user-id'), false);
+  assert.match(body.subjectKey, /^[a-f0-9]{64}$/);
+  assert.equal(body.subjectKey.includes('firebase-user-id'), false);
 });
 
 test('a released use goes back to the subject and to the global counter', async () => {
@@ -188,9 +185,9 @@ test('a released use goes back to the subject and to the global counter', async 
     subjectLimit: 2,
     globalLimit: 10,
   };
-  const call = (action: string) => ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify({ ...payload, action }),
-  })).then(response => response.json<QuotaReading>());
+  const call = (action: string) => post(ledger, {
+    ...payload, action,
+  }).then(response => response.json<QuotaReading>());
 
   await call('reserve');
   await call('reserve');
@@ -207,10 +204,9 @@ test('a released use goes back to the subject and to the global counter', async 
 test('a release cannot mint quota that was never reserved', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (action: string) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ action, subjectKey: 'c'.repeat(64), subjectLimit: 2, globalLimit: 10 }),
-  })).then(response => response.json<QuotaReading>());
+  const call = (action: string) => post(ledger, {
+    action, subjectKey: 'c'.repeat(64), subjectLimit: 2, globalLimit: 10,
+  }).then(response => response.json<QuotaReading>());
 
   await call('release');
   await call('release');
@@ -222,27 +218,16 @@ test('a release cannot mint quota that was never reserved', async () => {
 test('an action the ledger does not know is still refused', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const response = await ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'settle', subjectKey: 'd'.repeat(64), subjectLimit: 2, globalLimit: 10 }),
-  }));
+  const response = await post(ledger, {
+    action: 'settle', subjectKey: 'd'.repeat(64), subjectLimit: 2, globalLimit: 10,
+  });
 
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json<QuotaReading>(), { code: 'INVALID_REQUEST' });
 });
 
 test('the release client hides the identity exactly like the reserve one', async () => {
-  const bodies: Array<{ action: string; subjectKey: string }> = [];
-  const periods: string[] = [];
-  const namespace: TestNamespace = {
-    idFromName: (value: string): unknown => { periods.push(value); return value; },
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async (_url, options) => {
-        bodies.push(JSON.parse(options!.body as string));
-        return new Response(JSON.stringify({ released: true }));
-      },
-    })),
-  };
+  const { namespace, bodies, periods } = recordingLedger(() => new Response(JSON.stringify({ released: true })));
   const options = {
     periodKey: 'ai:2026-08-23',
     subject: 'ai:firebase-user-id',
@@ -250,8 +235,8 @@ test('the release client hides the identity exactly like the reserve one', async
     globalLimit: 1_000,
   };
 
-  await reserveRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], options);
-  await releaseRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], options);
+  await reserveRequestQuota(namespace, options);
+  await releaseRequestQuota(namespace, options);
 
   assert.deepEqual(bodies.map(body => body.action), ['reserve', 'release']);
   assert.equal(bodies[0].subjectKey, bodies[1].subjectKey);
@@ -285,12 +270,9 @@ test('reserves several units in one round trip and refuses the one that would cr
   // be answered by the check it is aiming at: with both set to ten, the global
   // one alone refuses everything the subject one would have, and a subject check
   // that ignored the amount would pass unnoticed.
-  const reserve = (amount: number, limits = { subjectLimit: 10, globalLimit: 100 }) => ledger.fetch(
-    new Request('https://internal', {
-      method: 'POST',
-      body: JSON.stringify({ action: 'reserve', subjectKey: 'a'.repeat(64), ...limits, amount }),
-    }),
-  );
+  const reserve = (amount: number, limits = { subjectLimit: 10, globalLimit: 100 }) => post(ledger, {
+    action: 'reserve', subjectKey: 'a'.repeat(64), ...limits, amount,
+  });
 
   assert.deepEqual(await (await reserve(4)).json<QuotaReading>(), {
     accepted: true, subjectUsage: 4, globalUsage: 4, remaining: 6,
@@ -307,16 +289,13 @@ test('reserves several units in one round trip and refuses the one that would cr
 test('the global ceiling also refuses on what the reservation would spend', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const reserve = (amount: number) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({
-      action: 'reserve',
-      subjectKey: 'a'.repeat(64),
-      subjectLimit: 1_000,
-      globalLimit: 10,
-      amount,
-    }),
-  }));
+  const reserve = (amount: number) => post(ledger, {
+    action: 'reserve',
+    subjectKey: 'a'.repeat(64),
+    subjectLimit: 1_000,
+    globalLimit: 10,
+    amount,
+  });
 
   assert.equal((await (await reserve(9)).json<{ accepted: boolean }>()).accepted, true);
   const refused = await (await reserve(4)).json<{ accepted: boolean; scope: string; globalUsage: number }>();
@@ -328,15 +307,12 @@ test('the global ceiling also refuses on what the reservation would spend', asyn
 test('a reservation that names no amount still spends exactly one', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const response = await ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({
-      action: 'reserve',
-      subjectKey: 'a'.repeat(64),
-      subjectLimit: 1,
-      globalLimit: 1,
-    }),
-  }));
+  const response = await post(ledger, {
+    action: 'reserve',
+    subjectKey: 'a'.repeat(64),
+    subjectLimit: 1,
+    globalLimit: 1,
+  });
 
   assert.deepEqual(await response.json<QuotaReading>(), {
     accepted: true, subjectUsage: 1, globalUsage: 1, remaining: 0,
@@ -347,16 +323,13 @@ test('a zero or negative amount is refused rather than treated as one', async ()
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
   for (const amount of [0, -3, 'many']) {
-    const response = await ledger.fetch(new Request('https://internal', {
-      method: 'POST',
-      body: JSON.stringify({
-        action: 'reserve',
-        subjectKey: 'a'.repeat(64),
-        subjectLimit: 5,
-        globalLimit: 5,
-        amount,
-      }),
-    }));
+    const response = await post(ledger, {
+      action: 'reserve',
+      subjectKey: 'a'.repeat(64),
+      subjectLimit: 5,
+      globalLimit: 5,
+      amount,
+    });
     assert.equal(response.status, 400, `amount ${amount} should not be accepted`);
   }
 });
@@ -367,16 +340,13 @@ test('a release gives back as much as was reserved, not one unit of it', async (
   // on every refund.
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (action: string, amount: number) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({
-      action,
-      subjectKey: 'd'.repeat(64),
-      subjectLimit: 50,
-      globalLimit: 50,
-      amount,
-    }),
-  }));
+  const call = (action: string, amount: number) => post(ledger, {
+    action,
+    subjectKey: 'd'.repeat(64),
+    subjectLimit: 50,
+    globalLimit: 50,
+    amount,
+  });
 
   await call('reserve', 9);
   const released = await (await call('release', 9)).json<{ subjectUsage: number; globalUsage: number }>();
@@ -389,9 +359,9 @@ test('peeking reports the allowance without spending any of it', async () => {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
   const subjectKey = 'b'.repeat(64);
-  const call = (body: { action: string; }) => ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify({ subjectKey, subjectLimit: 10, globalLimit: 100, ...body }),
-  }));
+  const call = (body: { action: string; }) => post(ledger, {
+    subjectKey, subjectLimit: 10, globalLimit: 100, ...body,
+  });
 
   await call({ action: 'reserve' });
   await call({ action: 'reserve' });
@@ -411,9 +381,9 @@ test('a peek past the ceiling reports nothing left rather than a negative', asyn
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
   const subjectKey = 'c'.repeat(64);
-  const call = (body: { action: string; }) => ledger.fetch(new Request('https://internal', {
-    method: 'POST', body: JSON.stringify({ subjectKey, subjectLimit: 1, globalLimit: 100, ...body }),
-  }));
+  const call = (body: { action: string; }) => post(ledger, {
+    subjectKey, subjectLimit: 1, globalLimit: 100, ...body,
+  });
 
   await call({ action: 'reserve' });
   // The allowance can be over-spent across a limit change, and "-3 uses today"
@@ -430,10 +400,9 @@ test('a peek past the ceiling reports nothing left rather than a negative', asyn
 function dayLedger() {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (body: Record<string, unknown>) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ subjectKey: 'e'.repeat(64), subjectLimit: 1_000, globalLimit: 100, ...body }),
-  }));
+  const call = (body: Record<string, unknown>) => post(ledger, {
+    subjectKey: 'e'.repeat(64), subjectLimit: 1_000, globalLimit: 100, ...body,
+  });
   const read = async (body: Record<string, unknown>) => (await call(body)).json<QuotaReading>();
   return { harness, call, read };
 }
@@ -537,22 +506,15 @@ test("a reservation naming a part of the subject's allowance stops at the part, 
 });
 
 test('the quota client sends a part as a hashed key and its limit', async () => {
-  let body: Record<string, unknown> = {};
-  const namespace: TestNamespace = {
-    idFromName: (value: string): unknown => value,
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async (_url, options) => {
-        body = JSON.parse(options!.body as string);
-        return new Response(JSON.stringify({ accepted: true }));
-      },
-    })),
-  };
+  const { namespace, bodies } = recordingLedger(() => new Response(JSON.stringify({ accepted: true })));
 
-  await reserveRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], {
+  await reserveRequestQuota(namespace, {
     periodKey: 'openalex:day:2026-10-23', subject: 'openalex:harvest', subjectLimit: 4_000, globalLimit: 10_000,
     part: { subject: 'openalex:harvest:follows', limit: 700 },
   });
 
+  assert.equal(bodies.length, 1);
+  const [body] = bodies;
   assert.match(String(body.partKey), /^[a-f0-9]{64}$/);
   assert.notEqual(body.partKey, body.subjectKey);
   assert.equal(body.partLimit, 700);
@@ -582,14 +544,18 @@ test('a malformed percent, tally, remaining or part is refused, not ignored', as
   assert.equal(harness.values.size, 0, 'nothing was written');
 });
 
-test('paced slots get send times a spacing apart in whatever order they are reserved, and keep the last one past the retention sweep', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: 9_500 });
+function pacedLedger() {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const reserve = (subjectKey: string, pace: { from: number; by: number; immediate?: boolean }) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'reserve', subjectKey, subjectLimit: 1, globalLimit: 100, pace: { ...pace, spacingMs: 3_000 } }),
-  })).then(response => response.json<QuotaReading>());
+  const reserve = (subjectKey: string, pace: Omit<QuotaPace, 'spacingMs'>) => post(ledger, {
+    action: 'reserve', subjectKey, subjectLimit: 1, globalLimit: 100, pace: { ...pace, spacingMs: 3_000 },
+  }).then(response => response.json<QuotaReading>());
+  return { harness, ledger, reserve };
+}
+
+test('paced slots get send times a spacing apart in whatever order they are reserved, and keep the last one past the retention sweep', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 9_500 });
+  const { harness, ledger, reserve } = pacedLedger();
 
   // The seat at 12 s is booked first, to go out by 12.25 s; the seat at 9 s,
   // taken late, may not go out 2.5 s before it and has to wait until 3 s after
@@ -614,12 +580,7 @@ test('paced slots get send times a spacing apart in whatever order they are rese
 
 test('a paced slot booked ahead does not push back an earlier slot reserved after it, and an immediate one never waits', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
-  const harness = storageHarness();
-  const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const reserve = (subjectKey: string, pace: { from: number; by: number; immediate?: boolean }) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'reserve', subjectKey, subjectLimit: 1, globalLimit: 100, pace: { ...pace, spacingMs: 3_000 } }),
-  })).then(response => response.json<QuotaReading>());
+  const { reserve } = pacedLedger();
 
   assert.equal((await reserve('a'.repeat(64), { from: 9_000, by: 9_000 })).sendAt, 9_000);
   // 3 s before the seat booked at 9 s is still free, and its window is cut
@@ -636,16 +597,14 @@ test('a paced slot booked ahead does not push back an earlier slot reserved afte
 
 test('an immediate paced slot is refused once the ledger\'s clock is past its bound', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 5_600 });
-  const ledger = new RequestQuotaLedger({ storage: storageHarness().storage });
-  const reserve = (subjectKey: string, by: number) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ action: 'reserve', subjectKey, subjectLimit: 1, globalLimit: 100, pace: { from: 3_000, by, immediate: true, spacingMs: 3_000 } }),
-  })).then(response => response.json<QuotaReading>());
+  const { reserve } = pacedLedger();
 
-  const late = await reserve('a'.repeat(64), 5_500);
+  const late = await reserve('a'.repeat(64), { from: 3_000, by: 5_500, immediate: true });
   assert.equal(late.accepted, false);
   assert.equal(late.scope, 'pace');
-  assert.equal((await reserve('b'.repeat(64), 5_600)).sendAt, 5_600);
+  const onTime = await reserve('b'.repeat(64), { from: 3_000, by: 5_600, immediate: true });
+  assert.equal(onTime.accepted, true);
+  assert.equal(onTime.sendAt, 5_600);
 });
 
 // ENG-225: a reader's OpenAlex miss counts against its address's minute and
@@ -734,23 +693,16 @@ test('a malformed rest of the day is refused, not ignored', async () => {
 });
 
 test('the quota client sends the subjects a request is counted apart from as hashed keys', async () => {
-  let body: Record<string, unknown> = {};
-  const namespace: TestNamespace = {
-    idFromName: (value: string): unknown => value,
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async (_url, options) => {
-        body = JSON.parse(options!.body as string);
-        return new Response(JSON.stringify({ accepted: true }));
-      },
-    })),
-  };
+  const { namespace, bodies } = recordingLedger(() => new Response(JSON.stringify({ accepted: true })));
 
-  await reserveRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], {
+  await reserveRequestQuota(namespace, {
     periodKey: 'openalex:day:2026-11-22', subject: 'openalex:minute:2026-11-22T10:00', subjectLimit: 3_000, globalLimit: 10_000,
     secondPart: { subject: 'caller-day', limit: 1_000 },
     apartFrom: { percent: 55, subjects: ['openalex:harvest', 'openalex:harvest:new-follows'] },
   });
 
+  assert.equal(bodies.length, 1);
+  const [body] = bodies;
   assert.match(String(body.secondPartKey), /^[a-f0-9]{64}$/);
   assert.equal(body.secondPartLimit, 1_000);
 
@@ -765,10 +717,9 @@ test('the quota client sends the subjects a request is counted apart from as has
 function claimLedger() {
   const harness = storageHarness();
   const ledger = new RequestQuotaLedger({ storage: harness.storage });
-  const call = (body: Record<string, unknown>) => ledger.fetch(new Request('https://internal', {
-    method: 'POST',
-    body: JSON.stringify({ subjectKey: 'c'.repeat(64), subjectLimit: 1, globalLimit: 1, ...body }),
-  })).then(async response => ({ status: response.status, ...await response.json<QuotaReading & { code?: string }>() }));
+  const call = (body: Record<string, unknown>) => post(ledger, {
+    subjectKey: 'c'.repeat(64), subjectLimit: 1, globalLimit: 1, ...body,
+  }).then(async response => ({ status: response.status, ...await response.json<QuotaReading & { code?: string }>() }));
   return { harness, ledger, call };
 }
 
@@ -850,19 +801,10 @@ test('a claim needs a well-formed token and an expiry, and no other action takes
 });
 
 test('the claim client sends the token and the hashed subject', async () => {
-  const bodies: Array<Record<string, unknown>> = [];
-  const namespace: TestNamespace = {
-    idFromName: (value: string): unknown => value,
-    get: ((): Pick<DurableObjectStub, 'fetch'> => ({
-      fetch: async (_url, options) => {
-        bodies.push(JSON.parse(options!.body as string));
-        return Response.json({ accepted: true });
-      },
-    })),
-  };
+  const { namespace, bodies } = recordingLedger(() => Response.json({ accepted: true }));
   const request = { periodKey: 'tts:paper-claim:x', subject: 'tts:paper-claim', subjectLimit: 1, globalLimit: 1 };
-  await claimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER, expiresAt: 5 });
-  await unclaimRequestQuota(namespace as Env['REQUEST_QUOTA_LEDGER'], { ...request, token: HOLDER });
+  await claimRequestQuota(namespace, { ...request, token: HOLDER, expiresAt: 5 });
+  await unclaimRequestQuota(namespace, { ...request, token: HOLDER });
   assert.deepEqual(bodies.map(body => [body.action, body.token, body.expiresAt]), [['claim', HOLDER, 5], ['unclaim', HOLDER, undefined]]);
   assert.match(String(bodies[0].subjectKey), /^[0-9a-f]{64}$/);
 });

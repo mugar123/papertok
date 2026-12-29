@@ -6,7 +6,7 @@ import { getDoc } from 'firebase/firestore';
 import { arrangeOrcidWorks, loadOrcidPublications, readerPapers, unmatchedWorkKeys, type OrcidListedWork } from './orcid-service.ts';
 import { decisionsForConnection } from './orcid-work-decisions-service.ts';
 import { feedSeedsForConnection, saveFeedSeeds, worksDoc } from './orcid-feed-seeds-store.ts';
-import { feedSeedsFrom, feedSeedsNeedReading, sameFeedSeeds } from '../utils/publication-seeds.ts';
+import { feedSeedsFrom, feedSeedsStale, sameFeedSeeds } from '../utils/publication-seeds.ts';
 
 /**
  * Works out, from the reader's ORCID works, the publications For you ranks by
@@ -47,7 +47,7 @@ export async function refreshFeedSeeds(uid: string, orcid: Pick<OrcidConnection,
   const snapshot = await getDoc(worksDoc(uid));
   // Another tab, or My profile, may have kept fresh ones since the feed read them.
   const current = feedSeedsForConnection(snapshot, connectedAt);
-  if (!feedSeedsNeedReading(current)) return current;
+  if (!feedSeedsStale(current.keptAt)) return current;
   const loaded = await loadOrcidPublications(orcid.id, orcid.host, Promise.resolve(decisionsForConnection(snapshot, connectedAt)));
   if (loaded.attributed.failed || loaded.details === 'failed') throw new Error('The works of the ORCID iD could not all be read');
   const { publications } = arrangeOrcidWorks(loaded, loaded.decisions);

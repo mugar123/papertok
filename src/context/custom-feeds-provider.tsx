@@ -1,9 +1,12 @@
 import type { PropsWithChildren } from 'react';
+import { isDesktop } from '../services/desktop.ts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CustomFeedsContext, type CustomFeedsValue } from './custom-feeds-context.ts';
 import DeleteFeedDialog from '../components/custom-feeds/delete-feed-dialog.tsx';
 import FeedDialog from '../components/custom-feeds/feed-dialog.tsx';
 import { useAuth } from './auth-context.tsx';
+import { auth } from '../services/firebase.ts';
+import { readStoredCustomFeeds, saveStoredCustomFeeds } from '../utils/user-scoped-storage.ts';
 import { FIRST_SNAPSHOT_GRACE_MS } from './following-context.tsx';
 import { useAnalyticsConsent } from './privacy-context.tsx';
 import { changeCustomFeeds, createAnswerTracker, newFeedId, subscribeCustomFeeds } from '../services/custom-feeds-store.ts';
@@ -38,7 +41,10 @@ export function CustomFeedsProvider({ children }: PropsWithChildren) {
   const { user, loading: authLoading } = useAuth();
   const uid = user?.uid ?? null;
   const { trackEvent } = useAnalyticsConsent();
-  const [answer, setAnswer] = useState<{ uid: string; feeds: CustomFeed[] } | null>(null);
+  const [answer, setAnswer] = useState(() => ({ uid, feeds: uid && isDesktop() ? readStoredCustomFeeds(uid) : null }));
+  if (answer.uid !== uid) {
+    setAnswer({ uid, feeds: uid && isDesktop() ? readStoredCustomFeeds(uid) : null });
+  }
   const [unavailableFor, setUnavailableFor] = useState<string | null>(null);
   // The feed window and the delete confirmation to show, each numbered so
   // each opening mounts a fresh one. A confirmation belongs to the account
@@ -63,25 +69,30 @@ export function CustomFeedsProvider({ children }: PropsWithChildren) {
   // A list equal to the one shown keeps the old array, so the value below
   // keeps its identity through snapshots that only change metadata.
   const showFeeds = useCallback((owner: string, feeds: CustomFeed[]) => {
-    setAnswer(current => (current?.uid === owner && sameFeeds(current.feeds, feeds) ? current : { uid: owner, feeds }));
+    if (isDesktop()) saveStoredCustomFeeds(owner, feeds);
+    setAnswer(current => (current.uid === owner && current.feeds && sameFeeds(current.feeds, feeds) ? current : { uid: owner, feeds }));
   }, []);
 
   useEffect(() => {
     if (!uid) return undefined;
+    let active = true;
     // No answer within the grace is `unavailable`, not an account without
     // feeds. The listener stays attached, and a later answer still shows.
     const grace = window.setTimeout(() => setUnavailableFor(uid), FIRST_SNAPSHOT_GRACE_MS);
     const unsubscribe = subscribeCustomFeeds(uid, (feeds) => {
+      if (!active || auth.currentUser?.uid !== uid) return;
       window.clearTimeout(grace);
       answers.answered();
       showFeeds(uid, feeds);
     }, (error) => {
+      if (!active || auth.currentUser?.uid !== uid) return;
       // An error after an answer keeps that answer on screen.
       window.clearTimeout(grace);
       console.error('Error loading custom feeds', error);
       setUnavailableFor(uid);
     });
     return () => {
+      active = false;
       window.clearTimeout(grace);
       unsubscribe();
     };
@@ -94,7 +105,7 @@ export function CustomFeedsProvider({ children }: PropsWithChildren) {
     setListenAttempt(current => current + 1);
   }, []);
 
-  const confirmed = uid && answer?.uid === uid ? answer.feeds : null;
+  const confirmed = uid && answer.uid === uid ? answer.feeds : null;
   const feeds = confirmed ?? NO_FEEDS;
   let status: CustomFeedsValue['status'];
   // While auth has not said whether there is a session, a missing user is not yet a guest.
@@ -104,11 +115,12 @@ export function CustomFeedsProvider({ children }: PropsWithChildren) {
 
   const change = useCallback(async (apply: (current: CustomFeed[]) => CustomFeed[]) => {
     if (!uid) throw new CustomFeedError('invalid');
+    const account = auth.currentUser;
     const stillLatest = answers.beginWrite();
     const written = await changeCustomFeeds(uid, apply);
     // A listener answer since the write began may hold another device's
     // later write; the list must not go back to this one.
-    if (stillLatest()) showFeeds(uid, written);
+    if (auth.currentUser === account && account?.uid === uid && stillLatest()) showFeeds(uid, written);
     return written;
   }, [uid, showFeeds, answers]);
 

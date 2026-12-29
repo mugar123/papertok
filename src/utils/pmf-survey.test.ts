@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 
 import { sanitizeProductEventParams } from '../services/analytics-service.ts';
@@ -17,18 +18,7 @@ import {
 } from './pmf-survey.ts';
 import { clearUserScopedStorage, saveSeenPaperIds } from './user-scoped-storage.ts';
 
-function createStorage() {
-  const values = new Map<string, string>();
-  return {
-    get length() { return values.size; },
-    key: (index: number) => [...values.keys()][index] ?? null,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
-
-type Storage = ReturnType<typeof createStorage>;
+type Storage = ReturnType<typeof memoryStorage>;
 
 const papers = (count: number, from = 1) => Array.from({ length: count }, (_, index) => `W${from + index}`);
 
@@ -50,7 +40,7 @@ function showSurvey(uid: string, version: string, storage: Storage) {
 }
 
 test('a reader is asked once PaperTok was opened on three different days, not before', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19'], storage);
   assert.equal(pmfSurveyDue('reader', '0.3.0', storage), false, 'two days');
   openOn('reader', ['2026-11-19'], storage);
@@ -61,14 +51,14 @@ test('a reader is asked once PaperTok was opened on three different days, not be
 });
 
 test('the first time, days opened on an earlier version count too', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19'], storage, '0.3.0');
   openOn('reader', ['2026-11-25'], storage, '0.4.0');
   assert.equal(pmfSurveyDue('reader', '0.4.0', storage), true);
 });
 
 test('twenty papers kept on screen for a second qualify a reader on the first day, each paper once', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18'], storage);
   dwellOn('reader', papers(19), storage);
   dwellOn('reader', papers(19), storage);
@@ -78,14 +68,14 @@ test('twenty papers kept on screen for a second qualify a reader on the first da
 });
 
 test('papers swiped past or passed over by a load, which the viewed list holds, do not count', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18'], storage);
   saveSeenPaperIds('reader', papers(40), storage);
   assert.equal(pmfSurveyDue('reader', '0.3.0', storage), false);
 });
 
 test('a card that reports after its account signed out, or for another account, counts nothing', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   dwellOn('reader-a', papers(19), storage);
   clearUserScopedStorage('reader-a', storage);
   recordPmfSurveyPaper({ paperId: 'W20', viewerId: 'reader-a', signedInUid: undefined }, storage);
@@ -99,7 +89,7 @@ test('a card that reports after its account signed out, or for another account, 
 });
 
 test('a reader asked for a version is asked again after two days opened on a later one', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage);
   dwellOn('reader', papers(20), storage);
   showSurvey('reader', '0.3.0', storage);
@@ -118,7 +108,7 @@ test('a reader asked for a version is asked again after two days opened on a lat
 });
 
 test('a day opened on two versions counts for the later one, whichever tab writes last', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage);
   showSurvey('reader', '0.3.0', storage);
 
@@ -130,7 +120,7 @@ test('a day opened on two versions counts for the later one, whichever tab write
 });
 
 test('versions compare as numbers, and a later version asked settles an earlier one', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage, '0.10.0');
   showSurvey('reader', '0.10.0', storage);
   assert.equal(pmfSurveyDue('reader', '0.9.0', storage), false);
@@ -144,7 +134,7 @@ test('versions compare as numbers, and a later version asked settles an earlier 
 });
 
 test('signing out sweeps the use but keeps the version asked; deleting the account forgets it', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage);
   showSurvey('reader', '0.3.0', storage);
 
@@ -164,7 +154,7 @@ test('signing out sweeps the use but keeps the version asked; deleting the accou
 });
 
 test('each account counts its own days and papers and keeps its own version asked', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader-a', ['2026-11-18', '2026-11-19', '2026-11-20'], storage);
   dwellOn('reader-b', papers(5), storage);
   showSurvey('reader-c', '0.3.0', storage);
@@ -181,7 +171,7 @@ test('each account counts its own days and papers and keeps its own version aske
 });
 
 test('nobody is asked without an account, with storage blocked or from a garbled record', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   assert.equal(pmfSurveyDue(null, '0.3.0', storage), false);
   assert.equal(pmfSurveyDue('reader', '0.3.0', null), false);
 
@@ -206,7 +196,7 @@ test('nobody is asked without an account, with storage blocked or from a garbled
 });
 
 test('opening the survey settles its version and sends one shown event, and nothing before it opens', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage);
   const sent: unknown[] = [];
   const track = (eventName: string, params: Record<string, unknown>) => {
@@ -230,7 +220,7 @@ test('an opened survey sends its answer once, and a close nobody answered as a d
     sent.push([eventName, params]);
     return Promise.resolve(true);
   };
-  const open = () => recordPmfSurveyShown({ uid: 'reader', signedInUid: 'reader', surveyOpen: true, version: '0.3.0', storage: createStorage(), track });
+  const open = () => recordPmfSurveyShown({ uid: 'reader', signedInUid: 'reader', surveyOpen: true, version: '0.3.0', storage: memoryStorage(), track });
 
   const answered = open();
   answered?.answer({ disappointment: 'very', nps: 9, role: null });
@@ -277,7 +267,7 @@ test('the survey opening reaches analytics as the version and the activation age
 });
 
 test('the papers kept for the first ask are dropped once the survey is shown, and none are kept after it', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   dwellOn('reader', papers(20), storage);
   showSurvey('reader', '0.3.0', storage);
   const keptPapers = () => (JSON.parse(storage.getItem('papertok_pmfSurvey:reader') ?? '{}') as { papers?: unknown[] }).papers;
@@ -308,7 +298,7 @@ test('both survey events describe the reader by reading level and broad areas, a
     sent.push([eventName, sanitizeProductEventParams(eventName, params, 'enabled')]);
     return Promise.resolve(true);
   };
-  const open = (reader?: Parameters<typeof recordPmfSurveyShown>[0]['reader']) => recordPmfSurveyShown({ uid: 'reader', signedInUid: 'reader', surveyOpen: true, version: '0.3.0', reader, storage: createStorage(), track });
+  const open = (reader?: Parameters<typeof recordPmfSurveyShown>[0]['reader']) => recordPmfSurveyShown({ uid: 'reader', signedInUid: 'reader', surveyOpen: true, version: '0.3.0', reader, storage: memoryStorage(), track });
 
   open({ readingLevel: 'researcher', areas: pmfSurveyAreas(['cs.LG', 'quant-ph', 'cs.CV']) })?.answer({ disappointment: 'somewhat', nps: 8, role: 'researcher' });
   open({ readingLevel: 'beginner', areas: [] })?.close();
@@ -349,7 +339,7 @@ test('each event of the survey is sent with the guard it is given, so one that f
   };
   const shown = recordPmfSurveyShown({
     uid: 'reader-a', signedInUid: signedIn, surveyOpen: true, version: '0.3.0', reader: { readingLevel: 'researcher', areas: ['physics'] },
-    storage: createStorage(), track, stillValid: () => signedIn === 'reader-a',
+    storage: memoryStorage(), track, stillValid: () => signedIn === 'reader-a',
   });
   signedIn = 'reader-b';
   shown?.close();
@@ -357,7 +347,7 @@ test('each event of the survey is sent with the guard it is given, so one that f
 });
 
 test('an account switch before the opening effect leaves the survey unrecorded', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   dwellOn('reader-a', papers(20), storage);
   const sent: unknown[] = [];
   const signedInUid = 'reader-b';
@@ -380,8 +370,8 @@ test('an account switch before the opening effect leaves the survey unrecorded',
 });
 
 test('ENG-249: an ask on one device, kept in the account, settles that version on another device', async () => {
-  const phone = createStorage();
-  const laptop = createStorage();
+  const phone = memoryStorage();
+  const laptop = memoryStorage();
   const account = new Map<string, string>();
   const saveToAccount = (uid: string, version: string) => {
     account.set(uid, version);
@@ -400,7 +390,7 @@ test('ENG-249: an ask on one device, kept in the account, settles that version o
 });
 
 test('ENG-249: an older account record does not lower a later version this browser kept', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   showSurvey('reader', '0.10.0', storage);
   adoptAccountPmfSurvey('reader', '0.9.0', storage);
   adoptAccountPmfSurvey('reader', null, storage);
@@ -408,12 +398,12 @@ test('ENG-249: an older account record does not lower a later version this brows
 });
 
 test('ENG-249: an account asked for an earlier version waits for two days on the new one, not the first-ask rule', () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19', '2026-11-20'], storage, '0.4.0');
   assert.equal(pmfSurveyDue('reader', '0.4.0', storage), true, 'three days, never asked here');
   adoptAccountPmfSurvey('reader', '0.3.0', storage);
   assert.equal(pmfSurveyDue('reader', '0.4.0', storage), true, 'asked for 0.3.0 elsewhere, three days on 0.4.0');
-  const fresh = createStorage();
+  const fresh = memoryStorage();
   openOn('reader', ['2026-11-18', '2026-11-19'], fresh, '0.3.0');
   openOn('reader', ['2026-11-20'], fresh, '0.4.0');
   adoptAccountPmfSurvey('reader', '0.3.0', fresh);
@@ -421,7 +411,7 @@ test('ENG-249: an account asked for an earlier version waits for two days on the
 });
 
 test('ENG-249: a version this browser kept from before reaches the account, and a browser with none sends nothing', async () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   const saved: string[] = [];
   const saveToAccount = (_uid: string, version: string) => {
     saved.push(version);
@@ -434,7 +424,7 @@ test('ENG-249: a version this browser kept from before reaches the account, and 
 });
 
 test('ENG-249: a failed account save leaves the survey settled in this browser', async () => {
-  const storage = createStorage();
+  const storage = memoryStorage();
   const warn = console.warn;
   const warnings: unknown[] = [];
   console.warn = (...args: unknown[]) => { warnings.push(args[0]); };

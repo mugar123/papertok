@@ -2,27 +2,16 @@ import { Button } from '../ui/button.tsx';
 import { EmptyState } from '../ui/empty-state.tsx';
 import Petri from '../onboarding/petri.tsx';
 
-// Copy for every non-error variant, as [title, body, action label] per
-// language. 'error' is handled separately below because its body is a
-// runtime message, not a fixed string.
+// Each entry gives the title, body and optional action. The caller supplies the error text.
 const COPY = {
-  filtered: {
-    en: ['Nothing matches these filters', 'Loosen the search or the filters to see the full list again.', 'Clear filters'],
-  },
-  'project-unindexed': {
-    en: ['OpenAIRE has not linked publications to this project yet', 'Projects are indexed with some delay. Papers that acknowledge this grant will appear here once OpenAIRE links them.', 'View on OpenAIRE'],
-  },
-  none: {
-    en: ['No publications here', 'Nothing to show for this entity yet.', null],
-  },
-  authors: {
-    en: ['No authors matched your search', 'Try a different spelling, or clear the search to see everyone on this entity.', null],
-  },
+  filtered: ['Nothing matches these filters', 'Loosen the search or the filters to see the full list again.', 'Clear filters'],
+  'project-unindexed': ['OpenAIRE has not linked publications to this project yet', 'Projects are indexed with some delay. Papers that acknowledge this grant will appear here once OpenAIRE links them.', 'View on OpenAIRE'],
+  none: ['No publications here', 'Nothing to show for this entity yet.', null],
+  authors: ['No authors matched your search', 'Try a different spelling, or clear the search to see everyone on this entity.', null],
+  'authors-journal': ['No match in the top 200 authors', 'Search checks this journal’s 200 most frequent authors. Try another spelling, or clear the search to browse them.', null],
   // The same tab with nothing typed into it. The copy above would be telling
   // the reader to clear a search they never ran.
-  'authors-none': {
-    en: ['No authors here', 'Nobody is listed as an author on this entity yet.', null],
-  },
+  'authors-none': ['No authors here', 'Nobody is listed as an author on this entity yet.', null],
 };
 
 const POSE = {
@@ -30,12 +19,11 @@ const POSE = {
   'project-unindexed': 'flask',
   none: 'blankPage',
   authors: 'search',
+  'authors-journal': 'search',
   'authors-none': 'blankPage',
 } as const;
 
 export function ExplorerEmptyState({ variant, onClearFilters, onRetry, errorMessage, openAireUrl }: { variant: keyof typeof COPY | 'error'; onClearFilters?: () => void; onRetry?: () => void; errorMessage?: string; openAireUrl?: string | null }) {
-  const lang = 'en';
-
   if (variant === 'error') {
     return (
       <EmptyState
@@ -51,7 +39,7 @@ export function ExplorerEmptyState({ variant, onClearFilters, onRetry, errorMess
     );
   }
 
-  const [title, body, action] = COPY[variant][lang];
+  const [title, body, action] = COPY[variant];
 
   return (
     <EmptyState

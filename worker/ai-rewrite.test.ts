@@ -7,7 +7,7 @@ type MockProvider = (url: RequestInfo | URL, options?: RequestInit) => Response 
 type HarnessOptions = { pdf?: MockProvider; provider?: MockProvider };
 type RewriteEvent = Partial<RewriteSection> & {
   type: string; language?: string; code?: string; detail?: string; partial?: boolean; truncated?: boolean;
-  finishReason?: string; sectionCount?: number; cached?: boolean; model?: string; provider?: string;
+  finishReason?: string; sectionCount?: number; cached?: boolean; model?: string; provider?: string; level?: string; promptVersion?: string;
   sourceBasis?: string; remainingUses?: number; quota?: { remainingUses?: number; resetAt?: string; scope?: string; retryAfterSeconds?: number };
 };
 type ModelBody = { stream?: boolean; model: string; messages: NanMessage[]; chat_template_kwargs: { enable_thinking: boolean }; contents: Array<{ parts: Array<{ text: string; inlineData?: { mimeType: string; data: string } }> }> };
@@ -15,6 +15,7 @@ type LedgerState = { reserve: number; release: number; periodKeys: string[] };
 type RewriteLog = Record<string, unknown>;
 import type { TestGlobals } from './test-types.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { normalizePaperForExplanation } from './ai-explanation.ts';
 import {
@@ -32,6 +33,7 @@ import {
   streamModelSections,
   REWRITE_LEVEL_IDS,
   rewriteCacheKey,
+  rewritePromptVersion,
 } from './ai-rewrite.ts';
 
 const extractSseTextDelta = (line: string) => parseSseEvent(line)?.text || '';
@@ -103,6 +105,31 @@ test('the prompt folds subsections, so the cap is not reached before the conclus
   assert.match(prompt, /Fold numbered subsections/);
   assert.match(prompt, /reaching the paper's conclusion/);
   assert.doesNotMatch(prompt, /3\.2 Ablation study/);
+});
+
+test('the Beginner prompt explains terms from the document and labels any outside gloss', () => {
+  // At v3 the Beginner rule "define every term" won over "use only the
+  // document": a rewrite of the LIGO paper added "one megaparsec is about 3.26
+  // million light-years", which the paper never says.
+  const beginner = buildRewritePrompt(paper, 'beginner', 'en');
+  assert.match(beginner, /using only what the document says/);
+  assert.match(beginner, /Do not add conversions, dates, names, or background facts the document does not state/);
+  assert.match(beginner, /keep the paper's own unit and describe what it measures/);
+  assert.match(beginner, /\(a word from the wider field, not this paper's own method, finding, or quantity\)/);
+  assert.match(beginner, /you may add one short gloss in words/);
+  assert.match(beginner, /with no numbers, dates, or names/);
+  assert.match(beginner, /Use that label for every such gloss and for nothing from the paper/);
+  assert.match(beginner, /in the form \(General term, not from the paper: …\)/);
+  assert.match(beginner, /Never highlight a gloss/);
+});
+
+test('the outside-gloss allowance stays out of the University and Researcher prompts', () => {
+  for (const [level, label] of [['university', 'University'], ['researcher', 'Researcher']]) {
+    const prompt = buildRewritePrompt(paper, level, 'en');
+    assert.match(prompt, new RegExp(`^Level: ${label}$`, 'm'));
+    assert.doesNotMatch(prompt, /General term, not from the paper/);
+    assert.doesNotMatch(prompt, /using only what the document says/);
+  }
 });
 
 test('an unknown level is rejected before any request is made', () => {
@@ -329,6 +356,20 @@ test('cache keys separate level, model and paper', async () => {
   assert.match(base, /^paper-rewrite-v3:gemini-3\.5-flash:en:university:/);
 });
 
+test('only the Beginner prompt moved to v4, so the other levels keep their cached rewrites', async () => {
+  // v4 changed only the Beginner register. University and Researcher send the
+  // same request as under v3, and must keep the keys their entries live under.
+  assert.match(await rewriteCacheKey(paper, 'beginner', 'en', 'claude-opus-5-5'), /^paper-rewrite-v4:claude-opus-5-5:en:beginner:[0-9a-f]{64}$/);
+  assert.match(await rewriteCacheKey(paper, 'university', 'en', 'claude-opus-5-5'), /^paper-rewrite-v3:claude-opus-5-5:en:university:[0-9a-f]{64}$/);
+  assert.match(await rewriteCacheKey(paper, 'researcher', 'en', 'claude-opus-5-5'), /^paper-rewrite-v3:claude-opus-5-5:en:researcher:[0-9a-f]{64}$/);
+  assert.equal(rewritePromptVersion('beginner'), 'paper-rewrite-v4');
+  assert.equal(rewritePromptVersion('university'), 'paper-rewrite-v3');
+  assert.equal(rewritePromptVersion('researcher'), 'paper-rewrite-v3');
+  // A saved copy stores the version, and firestore.rules accepts at most 40 characters.
+  for (const level of REWRITE_LEVEL_IDS) assert.ok(rewritePromptVersion(level).length <= 40, level);
+  assert.throws(() => rewritePromptVersion('simple'), /AI_INVALID_LEVEL/);
+});
+
 test('the same paper and settings reuse one cache key', async () => {
   const first = await rewriteCacheKey(paper, 'university', 'en', 'gemini-3.5-flash');
   const second = await rewriteCacheKey({ ...paper, year: 1999 }, 'university', 'en', 'gemini-3.5-flash');
@@ -348,7 +389,7 @@ test('the same paper and settings reuse one cache key', async () => {
  */
 test('the same arXiv paper hashes to one key whatever mirror named it', async () => {
   const base = { title: 'T', arxivId: '2401.00001' };
-  const key = (url: string) => rewriteCacheKey({ ...base, pdfUrl: url }, 'simple', 'en', 'm');
+  const key = (url: string) => rewriteCacheKey({ ...base, pdfUrl: url }, 'beginner', 'en', 'm');
 
   const canonical = await key('https://arxiv.org/pdf/2401.00001');
   assert.equal(await key('https://arxiv.org/pdf/2401.00001v2.pdf'), canonical);
@@ -359,7 +400,7 @@ test('the same arXiv paper hashes to one key whatever mirror named it', async ()
   // A different paper is still a different key, and a URL that is not arXiv at
   // all is left exactly as it came.
   assert.notEqual(
-    await rewriteCacheKey({ ...base, arxivId: '2401.00002', pdfUrl: 'https://arxiv.org/pdf/2401.00002' }, 'simple', 'en', 'm'),
+    await rewriteCacheKey({ ...base, arxivId: '2401.00002', pdfUrl: 'https://arxiv.org/pdf/2401.00002' }, 'beginner', 'en', 'm'),
     canonical,
   );
   assert.notEqual(await key('https://europepmc.org/articles/PMC1?pdf=render'), canonical);
@@ -2204,6 +2245,61 @@ test('with Claude a researcher rewrite asks for medium effort on ANTHROPIC_MODEL
   assert.match(key, /:claude-sonnet-5-5:/);
 });
 
+test('a rewrite records the prompt version of the level that wrote it', async () => {
+  // A saved copy keeps meta.promptVersion, so it must name the version this
+  // level's key was written under, not the newest version of any level.
+  for (const [level, version] of [['beginner', 'paper-rewrite-v4'], ['university', 'paper-rewrite-v3']]) {
+    const store = fakeRewriteStore();
+    const { events } = await runRewrite({
+      provider: async () => anthropicRewrite(),
+    }, anthropicEnv({ AI_REWRITE_STORE: store }), { level });
+
+    const meta = events.find((event) => event.type === 'meta')!;
+    assert.equal(meta.level, level);
+    assert.equal(meta.promptVersion, version);
+    assert.equal(events.at(-1)!.type, 'done');
+    const [[key, entry]] = [...store.entries];
+    assert.ok(key.startsWith(`${version}:claude-opus-5-5:en:${level}:`), key);
+    assert.equal(JSON.parse(entry.value).meta.promptVersion, version);
+  }
+});
+
+test('University and Researcher send byte for byte the request they sent under v3, so their v3 cache stays valid', async () => {
+  // These levels kept paper-rewrite-v3 when Beginner moved to v4, so the request
+  // each one sends must not change. Each hash is the SHA-256 of the body the
+  // provider received on main before v4. If one fails, that level's request
+  // changed: bump its version in REWRITE_PROMPT_VERSIONS, then update the hash.
+  const expected: Record<string, Record<string, string>> = {
+    anthropic: {
+      university: '3718a091411649dd646a10ef23bb6c7fbb4abbaa63c9674ac75f08d7485fb7bf',
+      researcher: 'c42b9c1f33f371171699e45c843b75fa51ab8133a8556e32b573ac1add74221c',
+    },
+    gemini: {
+      university: '7cca8acaec6c12e73a5e9142e8c7a9b73eee7acd4739bc6ce00cf95706e12051',
+      researcher: '89eb37a9f73a9b7af104d1fb65b973f5fa27fa44a0c776d63d89e94e01feda4a',
+    },
+  };
+  for (const level of ['university', 'researcher']) {
+    for (const provider of ['anthropic', 'gemini']) {
+      const sent: string[] = [];
+      await runRewrite({
+        provider: async (_url, options) => {
+          sent.push(options!.body as string);
+          return provider === 'anthropic' ? anthropicRewrite() : sseResponse([
+            sseFrame(sectionLine('intro', 'It began.')),
+            sseFrame('', { finishReason: 'STOP' }),
+          ]);
+        },
+      }, provider === 'anthropic'
+        ? anthropicEnv()
+        : { ...REWRITE_ENV, REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()) }, { level });
+
+      assert.equal(sent.length, 1, `${provider} ${level}`);
+      assert.equal(createHash('sha256').update(sent[0]).digest('hex'), expected[provider][level], `${provider} ${level}`);
+    }
+  }
+});
+
 test('when the PDF will not convert, Claude is handed the PDF as a document block', async () => {
   const asked: Array<{ messages: Array<{ content: Array<{ type: string; source?: { type: string; media_type: string; data: string }; text?: string }> }> }> = [];
   const { events } = await runRewrite({
@@ -2454,4 +2550,279 @@ test('a Claude stream that fails before any text gives the use back', async () =
   assert.equal(events.at(-1)!.type, 'error');
   assert.equal(events.at(-1)!.code, 'AI_UNAVAILABLE');
   assert.equal(state.release, 1);
+});
+
+/* ============================================================
+   The numbers-grounding metric: logged, never acted on
+   ============================================================ */
+
+const LIGO_TEXT = `${PAPER_TEXT}The source lies at a luminosity distance of 410þ160−180 Mpc.`;
+
+const rewriteOf = (...paragraphs: string[]) => () => sseResponse([
+  ...paragraphs.map(paragraph => anthropicText(sectionLine('results', paragraph))),
+  anthropicStop('end_turn'),
+]);
+
+test('the log line says whether the rewrite\'s numbers are in the source, and how many are not, without the numbers', async () => {
+  const store = fakeRewriteStore();
+  const flagged = await runRewriteCapturingLogs({
+    provider: rewriteOf('It lies 410 Mpc away, between 230 and 570.', 'A megaparsec is about 3.26 million light-years.'),
+  }, anthropicEnv({ AI: workersAI(LIGO_TEXT), AI_REWRITE_STORE: store }));
+  assert.equal(flagged.lines.length, 1);
+  assert.equal(flagged.lines[0].grounding, 'flagged');
+  assert.equal(flagged.lines[0].ungroundedNumbers, 1);
+  assert.equal(JSON.stringify(flagged.lines[0]).includes('3.26'), false);
+  assert.equal(flagged.lines[0].refunded, false);
+  // Measured only: the reader's stream and the shared cache are as before.
+  const done = flagged.events.at(-1)!;
+  assert.deepEqual(Object.keys(done).sort(), ['model', 'sectionCount', 'type']);
+  assert.equal(store.entries.size, 1);
+
+  const passed = await runRewriteCapturingLogs({
+    provider: rewriteOf('It lies 410 Mpc away, between 230 and 570.'),
+  }, anthropicEnv({ AI: workersAI(LIGO_TEXT) }));
+  assert.equal(passed.lines[0].grounding, 'passed');
+  assert.equal(passed.lines[0].ungroundedNumbers, 0);
+});
+
+test('a rewrite written from the PDF itself is logged as unchecked', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: rewriteOf('A megaparsec is about 3.26 million light-years.'),
+  }, anthropicEnv({ AI: undefined }));
+  assert.equal(lines[0].grounding, 'unchecked');
+  assert.equal('ungroundedNumbers' in lines[0], false);
+});
+
+/* ============================================================
+   What the model was handed, and what the provider counted
+   ============================================================ */
+
+/** A Claude turn whose two `usage` objects carry the counts the way the API streams them. */
+const countedClaudeRewrite = () => sseResponse([
+  anthropicFrame({
+    type: 'message_start',
+    message: {
+      id: 'msg_test', type: 'message', role: 'assistant', content: [], model: 'claude-opus-5-5',
+      usage: { input_tokens: 36048, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 },
+    },
+  }),
+  anthropicText(sectionLine('intro', 'It began.')),
+  anthropicText(sectionLine('results', 'It worked.')),
+  anthropicFrame({
+    type: 'message_delta',
+    delta: { stop_reason: 'end_turn', stop_sequence: null },
+    // Running totals: the output count replaces the 1 above, and a count sent as
+    // null is not a count.
+    usage: { input_tokens: 36048, cache_creation_input_tokens: null, cache_read_input_tokens: 0, output_tokens: 4046 },
+  }),
+  anthropicFrame({ type: 'message_stop' }),
+]);
+
+test('a rewrite from the extracted text logs the text, that it was whole, and Claude\'s own token counts', async () => {
+  const store = fakeRewriteStore();
+  const state = newLedgerState();
+  const { events, lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI_REWRITE_STORE: store,
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(state),
+  }));
+
+  assert.equal(lines.length, 1);
+  const [logged] = lines;
+  assert.equal(logged.source, 'text');
+  assert.equal(logged.textTruncated, false);
+  assert.equal(logged.textChars, PAPER_TEXT.trim().length);
+  assert.equal('textReason' in logged, false);
+  assert.equal(logged.inputTokens, 36048);
+  assert.equal(logged.outputTokens, 4046);
+  assert.equal(logged.cacheReadTokens, 0);
+  assert.equal(logged.cacheWriteTokens, 0);
+  assert.equal('thoughtTokens' in logged, false);
+  assert.equal('tokenAttempts' in logged, false);
+  // Counts and names only: nothing of the paper or the rewrite.
+  assert.equal(JSON.stringify(logged).includes('ultracold'), false);
+  assert.equal(JSON.stringify(logged).includes('It began'), false);
+  // Logged only: the reader's stream, the cache and the ledger are as before.
+  assert.deepEqual(Object.keys(events.at(-1)!).sort(), ['model', 'sectionCount', 'type']);
+  assert.equal(events.some(event => 'inputTokens' in event || 'source' in event), false);
+  assert.equal(store.entries.size, 1);
+  assert.equal([...store.entries.values()][0].ttl, 30 * 24 * 60 * 60);
+  assert.equal(state.reserve, 1);
+  assert.equal(state.release, 0);
+});
+
+test('a rewrite from text cut at the extraction cap logs that the text was cut', async () => {
+  const long = 'The cooling rate depends on the field amplitude and its frequency. '.repeat(5_000);
+  assert.ok(long.length > 300_000);
+  const { lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI: workersAI(long),
+  }));
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].source, 'text');
+  assert.equal(lines[0].textTruncated, true);
+  assert.equal(lines[0].textChars, 300_000);
+  assert.equal('textReason' in lines[0], false);
+  assert.equal(lines[0].inputTokens, 36048);
+});
+
+test('a rewrite from the PDF logs the PDF and why it was not text, with no cut to report', async () => {
+  const { lines } = await runRewriteCapturingLogs({ provider: async () => countedClaudeRewrite() }, anthropicEnv({
+    AI: undefined,
+  }));
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].source, 'pdf');
+  assert.equal('textTruncated' in lines[0], false);
+  assert.equal(lines[0].textChars, 0);
+  assert.equal(lines[0].textReason, 'unavailable');
+  assert.equal(lines[0].outputTokens, 4046);
+});
+
+test('Gemini is logged as reading the PDF, with the counts of its last chunk', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: sectionLine('intro', 'It began.') }] } }],
+        usageMetadata: { promptTokenCount: 44271, candidatesTokenCount: 12, totalTokenCount: 44283 },
+      })}\r\n\r\n`,
+      `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '' }] }, finishReason: 'STOP' }],
+        usageMetadata: {
+          promptTokenCount: 44271,
+          candidatesTokenCount: 7425,
+          cachedContentTokenCount: 1024,
+          thoughtsTokenCount: 310,
+          totalTokenCount: 52006,
+        },
+      })}\r\n\r\n`,
+    ]),
+  }, {
+    ...REWRITE_ENV,
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
+  });
+
+  assert.equal(lines.length, 1);
+  const [logged] = lines;
+  assert.equal(logged.source, 'pdf');
+  // Gemini is handed the PDF by design, so there is no text to measure.
+  assert.equal('textChars' in logged, false);
+  assert.equal('textTruncated' in logged, false);
+  assert.equal(logged.inputTokens, 44271);
+  assert.equal(logged.outputTokens, 7425);
+  assert.equal(logged.cacheReadTokens, 1024);
+  assert.equal(logged.thoughtTokens, 310);
+  assert.equal('cacheWriteTokens' in logged, false);
+});
+
+test('NaN\'s counts are logged when its stream ends with them, and nothing is guessed when it does not', async () => {
+  const counted = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      chunkFrame(sectionLine('intro', 'It began.')),
+      chunkFrame(null, 'stop'),
+      `data: ${JSON.stringify({
+        object: 'chat.completion.chunk',
+        choices: [],
+        usage: { prompt_tokens: 25828, completion_tokens: 6401, total_tokens: 32229, prompt_tokens_details: { cached_tokens: 512 } },
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ]),
+  }, nanEnv({ REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()) }));
+  assert.equal(counted.lines[0].inputTokens, 25828);
+  assert.equal(counted.lines[0].outputTokens, 6401);
+  assert.equal(counted.lines[0].cacheReadTokens, 512);
+  assert.equal('cacheWriteTokens' in counted.lines[0], false);
+
+  const silent = await runRewriteCapturingLogs({ provider: async () => nanRewrite() }, nanEnv({
+    REQUEST_QUOTA_LEDGER: countingQuotaLedger(newLedgerState()),
+  }));
+  assert.equal(silent.lines[0].source, 'text');
+  for (const field of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'thoughtTokens', 'tokenAttempts']) {
+    assert.equal(field in silent.lines[0], false, `${field} was not reported, so it is not logged`);
+  }
+});
+
+test('a stream that fails part-way still logs the counts the provider had reported', async () => {
+  const state = newLedgerState();
+  const { events, lines } = await runRewriteCapturingLogs({
+    provider: async () => {
+      let sent = false;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (sent) throw new Error('Connection reset by peer');
+          sent = true;
+          controller.enqueue(new TextEncoder().encode([
+            anthropicFrame({
+              type: 'message_start',
+              message: { id: 'msg_test', type: 'message', role: 'assistant', content: [], usage: { input_tokens: 36048, output_tokens: 1 } },
+            }),
+            anthropicText(sectionLine('intro', 'It began.')),
+          ].join('')));
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }, anthropicEnv({ REQUEST_QUOTA_LEDGER: countingQuotaLedger(state) }));
+
+  assert.equal(events.at(-1)!.type, 'error');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'stream_failed');
+  assert.equal(lines[0].source, 'text');
+  assert.equal(lines[0].textTruncated, false);
+  assert.equal(lines[0].inputTokens, 36048);
+  // The output count only comes at the end of the stream; the opening placeholder is not it.
+  assert.equal('outputTokens' in lines[0], false);
+  // The refund is the one it was before the counts were logged.
+  assert.equal(state.release, 1);
+});
+
+test('a failure before the model was asked logs neither a source nor any counts', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    pdf: async () => new Response('gone', { status: 404 }),
+    provider: async () => { throw new Error('The model must not be asked without a PDF'); },
+  }, anthropicEnv());
+
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'stream_failed');
+  assert.equal('source' in lines[0], false);
+  assert.equal('inputTokens' in lines[0], false);
+});
+
+test('when Claude\'s fallback model served the turn, each attempt\'s counts are logged apart', async () => {
+  const { lines } = await runRewriteCapturingLogs({
+    provider: async () => sseResponse([
+      messageStart('claude-opus-4-8'),
+      anthropicText(sectionLine('intro', 'It began.')),
+      anthropicFrame({
+        type: 'message_delta',
+        delta: { stop_reason: 'end_turn', stop_sequence: null },
+        usage: {
+          input_tokens: 412,
+          output_tokens: 264,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          iterations: [
+            { type: 'message', model: 'claude-opus-5-5', input_tokens: 535, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+            { type: 'fallback_message', model: 'claude-opus-4-8', input_tokens: 412, output_tokens: 264, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          ],
+        },
+      }),
+    ]),
+  }, anthropicEnv());
+
+  assert.equal(lines.length, 1);
+  // The top-level counts are copied as this stream sent them.
+  assert.equal(lines[0].inputTokens, 412);
+  assert.equal(lines[0].outputTokens, 264);
+  assert.deepEqual(lines[0].tokenAttempts, [
+    { type: 'message', model: 'claude-opus-5-5', inputTokens: 535, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    { type: 'fallback_message', model: 'claude-opus-4-8', inputTokens: 412, outputTokens: 264, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  ]);
+});
+
+test('a line that reports no counts carries no usage, and a malformed count is not one', () => {
+  assert.equal('usage' in parseSseEvent(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}`)!, false);
+  assert.deepEqual(parseSseEvent(`data: ${JSON.stringify({
+    type: 'message_delta',
+    delta: { stop_reason: 'end_turn' },
+    usage: { input_tokens: '36048', output_tokens: -1, cache_read_input_tokens: 1.5, cache_creation_input_tokens: 7 },
+  })}`)!.usage, { cacheWriteTokens: 7 });
 });

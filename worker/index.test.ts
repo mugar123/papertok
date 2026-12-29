@@ -14,6 +14,7 @@ import { OPENALEX_PEER_REVIEWED_FILTER } from '../src/utils/publication-status.t
 import reportApi from './index.ts';
 import { PaperRewriteSession } from './ai-rewrite-session.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
+import { withCachedIdentity } from './test-support/cached-identity.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
 import { handleAccountOpenAlex, handleHarvestOpenAlex } from './openalex-api.ts';
 import { fetchArxivPapers } from './paper-sources.ts';
@@ -158,28 +159,12 @@ test('serves the email health probe from the edge cache', async () => {
       }),
     } as KVNamespace & { get(): Promise<object> },
   });
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  const stored = new Map<string, Response>();
-  (globalThis as TestGlobals).caches = {
-    default: {
-      async match(key): Promise<Response | null | undefined> {
-        const hit = stored.get(String((key as Request).url));
-        return hit ? hit.clone() : null;
-      },
-      async put(key, response): Promise<void> {
-        stored.set(String((key as Request).url), response.clone());
-      },
-    },
-  };
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     providerCalls += 1;
     return new Response(JSON.stringify({ data: [{ name: 'papertok.app', status: 'verified' }] }), {
       headers: { 'content-type': 'application/json' },
     });
-  };
-
-  try {
+  }, () => withCacheStore('empty', async () => {
     const emailHealthRequest = () => new Request(
       'https://papertok-report-api.example/health/email',
       { headers: { origin: 'https://mugar123.github.io' } },
@@ -192,11 +177,7 @@ test('serves the email health probe from the edge cache', async () => {
     assert.equal(second.status, 200);
     assert.equal(providerCalls, 1);
     assert.equal((await second.json<{ available: boolean }>()).available, true);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 test('reports a missing email delivery ledger binding as unhealthy', async () => {
@@ -526,7 +507,7 @@ test('an OpenAlex 404 is cached for an hour, an OpenAlex outage is not cached', 
   const upstreamCalls = (status: number) => withCountedUpstream(
     async () => new Response(JSON.stringify({ error: 'x' }), { status }),
     async () => {
-      await withIdentityAndCacheStore(async () => {
+      await withCacheStore('identity', async () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const response = await reportApi.fetch(new Request(
             'https://papertok-report-api.example/openalex/works/doi:10.1/unindexed',
@@ -942,16 +923,7 @@ test('requires Firebase authentication before a secret-backed source can be used
 
 test('does not spend protected-provider quota for an invalid authenticated query', async () => {
   let quotaReservations = 0;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (request as Request).url.includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'user-1' }), { headers: { 'content-type': 'application/json' } })
-        : null,
-      put: async (): Promise<unknown> => undefined,
-    },
-  };
-  try {
+  await withCachedIdentity(async () => {
     const response = await reportApi.fetch(new Request(
       'https://papertok-report-api.example/sources/core',
       {
@@ -975,10 +947,7 @@ test('does not spend protected-provider quota for an invalid authenticated query
 
     assert.equal(response.status, 400);
     assert.equal(quotaReservations, 0);
-  } finally {
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  });
 });
 
 test('does not spend protected-provider quota for an authenticated cache hit', async () => {
@@ -1040,23 +1009,13 @@ test('does not spend protected-provider quota for an authenticated cache hit', a
 });
 
 test('canonical source cache keys ignore unknown query parameters', async () => {
-  const responses = new Map();
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     upstreamCalls += 1;
     return new Response(JSON.stringify({ notes: [] }), {
       headers: { 'content-type': 'application/json' },
     });
-  };
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => responses.get((request as Request).url)?.clone() || null,
-      put: async (request, response): Promise<unknown> => responses.set((request as Request).url, response.clone()),
-    },
-  };
-  try {
+  }, () => withCacheStore('empty', async () => {
     const base = 'https://papertok-report-api.example/sources/openreview?q=security&limit=4';
     const options = { headers: { origin: 'https://mugar123.github.io' } };
     const first = await reportApi.fetch(new Request(`${base}&nonce=one`, options), {});
@@ -1064,31 +1023,17 @@ test('canonical source cache keys ignore unknown query parameters', async () => 
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
     assert.equal(upstreamCalls, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 test('duplicate cache parameters cannot create cache variants for one upstream request', async () => {
-  const responses = new Map();
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     upstreamCalls += 1;
     return new Response(JSON.stringify({ notes: [] }), {
       headers: { 'content-type': 'application/json' },
     });
-  };
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => responses.get((request as Request).url)?.clone() || null,
-      put: async (request, response): Promise<unknown> => responses.set((request as Request).url, response.clone()),
-    },
-  };
-  try {
+  }, () => withCacheStore('empty', async () => {
     const base = 'https://papertok-report-api.example/sources/openreview?q=security&limit=4';
     const options = { headers: { origin: 'https://mugar123.github.io' } };
     const first = await reportApi.fetch(new Request(base, options), {});
@@ -1096,11 +1041,7 @@ test('duplicate cache parameters cannot create cache variants for one upstream r
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
     assert.equal(upstreamCalls, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 // `/health` is where an operator learns a key is missing, and for Semantic Scholar
@@ -1452,6 +1393,21 @@ test('figures stops one address at 20 misses a minute while other addresses shar
   });
 });
 
+test('figures kept at the edge before captions carried TeX are not served again', async () => {
+  const stored = new Response(JSON.stringify({ id: '2401.00001', figures: [{ url: 'https://arxiv.org/html/a.png', caption: '0.06 ′′ 0.06^{\\prime\\prime}' }], source: 'arxiv' }));
+  const page = '<figure><img src="a.png"><figcaption><math alttext="0.06^{\\prime\\prime}"><mn>0.06</mn></math></figcaption></figure>';
+  const response = await withWorkerFetchMock(async () => new Response(page, { headers: { 'content-type': 'text/html' } }), () => {
+    (globalThis as TestGlobals).caches!.default.match = async (key: unknown) => (
+      (key as Request).url === 'https://papertok.internal/cache/resources/figures?arxiv_id=2401.00001' ? stored : null
+    );
+    return reportApi.fetch(new Request(FIGURES_URL, { headers: CALLER }), {
+      PDF_RATE_LIMIT_SECRET: CALLER_SECRET, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding,
+    });
+  });
+  const { figures } = await response.json<{ figures: { caption: string }[] }>();
+  assert.equal(figures[0].caption, '\\(0.06^{\\prime\\prime}\\)');
+});
+
 test('a figures miss without a caller address or a rate-limit secret is refused with 503 and asks no renderer', async () => {
   const fetched: string[] = [];
   const responses = await withWorkerFetchMock(
@@ -1497,42 +1453,18 @@ const AUTHENTICATED_ENV = {
   } as Env['REQUEST_QUOTA_LEDGER'],
 };
 
-// A signed-in caller without an Identity Toolkit round trip: the Worker caches a
-// verified identity, so seeding that cache is how a protected route is reached.
-async function withCachedIdentity<Result>(callback: () => Promise<Result>) {
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (String((request as Request).url).includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'user-1' }), { headers: { 'content-type': 'application/json' } })
-        : null),
-      put: async (): Promise<unknown> => undefined,
-    },
-  };
-  try {
-    return await callback();
-  } finally {
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
-}
-
 for (const [route, extraEnv] of SOURCE_ROUTES) {
   test(`gives ${route.split('?')[0]} an upstream deadline it can be cut with`, async () => {
     let seenSignal: AbortSignal | null | undefined;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (_url, options) => {
+    await withStubbedFetch(async (_url, options) => {
       seenSignal ??= options?.signal;
       return new Response('{}', { headers: { 'content-type': 'application/json' } });
-    };
-    try {
+    }, async () => {
       await withCachedIdentity(() => reportApi.fetch(new Request(
         `https://papertok-report-api.example${route}`,
         { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
       ), { ...AUTHENTICATED_ENV, ...extraEnv }));
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    });
 
     assert.ok(seenSignal, `${route} reaches its upstream with no AbortSignal`);
     assert.equal(seenSignal.aborted, false);
@@ -1602,8 +1534,7 @@ test('asks the egress once per miss when it refuses the query as too long', asyn
 // CORE answered in 7-8 s when measured; the shared six-second deadline cut
 // every such search into a 502 before the edge cache could keep it.
 test('answers a CORE search that takes longer than the shared source deadline', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (_url: RequestInfo | URL, options: RequestInit = {}) => new Promise((resolve, reject) => {
+  await withStubbedFetch(async (_url: RequestInfo | URL, options: RequestInit = {}) => new Promise((resolve, reject) => {
     const answer = setTimeout(() => resolve(new Response(JSON.stringify({ results: [{ id: 'slow-paper' }] }), {
       headers: { 'content-type': 'application/json' },
     })), 6_500);
@@ -1611,8 +1542,7 @@ test('answers a CORE search that takes longer than the shared source deadline', 
       clearTimeout(answer);
       reject(options.signal!.reason);
     }, { once: true });
-  }));
-  try {
+  }), async () => {
     const response = await withCachedIdentity(() => reportApi.fetch(new Request(
       'https://papertok-report-api.example/sources/core?q=robotics',
       { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
@@ -1620,21 +1550,17 @@ test('answers a CORE search that takes longer than the shared source deadline', 
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { results: [{ id: 'slow-paper' }] });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 // The feed sends CORE its labels as `"A" OR "B"`, and CORE answers a query
 // that starts with a quoted phrase with a 500 (tester report, 2026-10-20).
 test('sends CORE the query inside parentheses', async () => {
   const upstream: URL[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  await withStubbedFetch(async (url) => {
     upstream.push(new URL(String(url)));
     return new Response(JSON.stringify({ results: [] }), { headers: { 'content-type': 'application/json' } });
-  };
-  try {
+  }, async () => {
     const response = await withCachedIdentity(() => reportApi.fetch(new Request(
       `https://papertok-report-api.example/sources/core?q=${encodeURIComponent('"Signal Processing" OR "Power & Energy Systems"')}`,
       { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
@@ -1643,22 +1569,18 @@ test('sends CORE the query inside parentheses', async () => {
     assert.equal(response.status, 200);
     assert.equal(upstream.length, 1);
     assert.equal(upstream[0].searchParams.get('q'), '("Signal Processing" OR "Power & Energy Systems")');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('falls back to INSPIRE when NASA ADS stalls instead of waiting on it', async () => {
   let inspireQuery = '';
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, options) => {
+  await withStubbedFetch(async (url, options) => {
     if (String(url).includes('api.adsabs.harvard.edu')) return stalledBodyResponse(options?.signal);
     inspireQuery = String(url);
     return new Response(JSON.stringify({ hits: { hits: [], total: 0 } }), {
       headers: { 'content-type': 'application/json' },
     });
-  };
-  try {
+  }, async () => {
     const response = await withShortDeadlines(25, () => withCachedIdentity(
       () => answeredWithin(2_000, reportApi.fetch(new Request(
         'https://papertok-report-api.example/sources/physics?q=malaria&fallback_q=malaria',
@@ -1671,9 +1593,7 @@ test('falls back to INSPIRE when NASA ADS stalls instead of waiting on it', asyn
     // The reason names the stall rather than hiding it behind a generic
     // "unavailable": a hung provider and a refusing one need different answers.
     assert.equal((await response.json<{ _papertok: { fallbackReason: string } }>())._papertok.fallbackReason, 'ads_timeout');
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 });
 
 test('answers 503 AUTH_UNAVAILABLE when Identity Toolkit cannot be reached', async () => {
@@ -1770,16 +1690,18 @@ test('still lets a caller cancellation be told apart from its own deadline', asy
 // did not, and on the routes OpenAlex bills that was money: one identical query,
 // billed against a $1/day budget again for every spelling of it.
 
-// A cache that actually remembers, plus a signed-in caller. `withCachedIdentity`
-// answers the auth lookup but stores nothing, and what these tests measure is
-// whether the second request finds what the first one put away.
-async function withIdentityAndCacheStore<Result>(callback: (stored: Map<string, Response>) => Promise<Result>) {
+// Only response writes count towards the store size. The identity lookup
+// can succeed without putting an entry in the map.
+async function withCacheStore<Result>(
+  auth: 'empty' | 'identity',
+  callback: (stored: Map<string, Response>) => Promise<Result>,
+) {
   const originalCaches = (globalThis as TestGlobals).caches;
   const stored = new Map<string, Response>();
   (globalThis as TestGlobals).caches = {
     default: {
       async match(request): Promise<Response | null | undefined> {
-        if (String((request as Request).url).includes('/auth/')) {
+        if (auth === 'identity' && String((request as Request).url).includes('/auth/')) {
           return new Response(JSON.stringify({ uid: 'user-1' }), {
             headers: { 'content-type': 'application/json' },
           });
@@ -1801,16 +1723,10 @@ async function withIdentityAndCacheStore<Result>(callback: (stored: Map<string, 
 
 async function withCountedUpstream<Result>(handler: MockProvider, callback: (calls: string[]) => Promise<Result>) {
   const calls: string[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, options) => {
+  await withStubbedFetch(async (url, options) => {
     calls.push(String(url));
     return handler(String(url), options);
-  };
-  try {
-    await callback(calls);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  }, () => callback(calls));
   return calls;
 }
 
@@ -1831,7 +1747,7 @@ test('the same DOI in a different shape is the same citation graph', async () =>
   );
   let afterFirst = 0;
   const calls = await withCountedUpstream(citationGraphUpstream, async collected => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const shapes = ['10.1234/AbC', 'https://doi.org/10.1234/abc'];
       for (const doi of shapes) {
         const response = await reportApi.fetch(new Request(
@@ -1856,7 +1772,7 @@ test('a limit the route clamps cannot buy a second cache entry', async () => {
       headers: { 'content-type': 'application/json' },
     }),
     async () => {
-      await withIdentityAndCacheStore(async () => {
+      await withCacheStore('identity', async () => {
         for (const limit of [11, 12]) {
           const response = await reportApi.fetch(new Request(
             `https://papertok-report-api.example/sources/openreview?q=security&limit=${limit}`,
@@ -1878,7 +1794,7 @@ test('whitespace around an OpenAlex filter is trimmed once, for the key and the 
   const calls = await withCountedUpstream(
     async () => new Response(JSON.stringify({ results: [] }), { status: 200 }),
     async () => {
-      await withIdentityAndCacheStore(async () => {
+      await withCacheStore('identity', async () => {
         for (const filter of ['doi:10.1/x', '%20doi:10.1/x%20']) {
           const response = await reportApi.fetch(new Request(
             `https://papertok-report-api.example/openalex/works?filter=${filter}`,
@@ -1932,7 +1848,7 @@ test('an OpenAlex answer fetched in one location is served from the shared store
     async () => {
       // Two locations: each gets an empty edge cache of its own.
       for (let location = 0; location < 2; location += 1) {
-        await withIdentityAndCacheStore(async () => {
+        await withCacheStore('identity', async () => {
           const response = await reportApi.fetch(new Request(OPENALEX_LIST_URL, { headers: BROWSER }), env);
           assert.equal(response.status, 200);
           assert.equal(response.headers.get('access-control-allow-origin'), BROWSER.origin);
@@ -1966,7 +1882,7 @@ for (const [run, ask, ttl] of [
       async () => {
         // Two attempts, each without an edge cache, as inside the Workflow.
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await withIdentityAndCacheStore(async () => {
+          await withCacheStore('identity', async () => {
             const response = await handleHarvestOpenAlex(new Request(OPENALEX_LIST_URL), env, ask);
             assert.equal(response.status, 200);
             bodies.push(await response.text());
@@ -1993,7 +1909,7 @@ for (const source of ['edge', 'shared store via a concurrent reader']) {
     const harvest = () => handleHarvestOpenAlex(request(), env, { canCacheList: body => body === found });
     let upstream = empty;
     const calls = await withCountedUpstream(async () => new Response(upstream), () =>
-      withIdentityAndCacheStore(async edge => {
+      withCacheStore('identity', async edge => {
         const rejected = await harvest();
         assert.equal(rejected.headers.get('cache-control'), 'no-store');
         assert.equal(edge.size, 0);
@@ -2021,7 +1937,7 @@ test('a trailing slash on an OpenAlex path shares the entry, reservation and cal
   const calls = await withCountedUpstream(
     async () => new Response(JSON.stringify({ results: [{ id: 'W1' }] }), { status: 200 }),
     async () => {
-      await withIdentityAndCacheStore(async () => {
+      await withCacheStore('identity', async () => {
         for (const path of ['/openalex/works?search=graphene', '/openalex/works/?search=graphene']) {
           const response = await reportApi.fetch(new Request(`https://papertok-report-api.example${path}`, { headers: BROWSER }), env);
           assert.equal(response.status, 200, path);
@@ -2042,7 +1958,7 @@ test('a work OpenAlex has not indexed is shared for an hour; a refusal and an ou
     await withCountedUpstream(
       async () => new Response(JSON.stringify({ error: 'x' }), { status }),
       async () => {
-        await withIdentityAndCacheStore(async () => {
+        await withCacheStore('identity', async () => {
           const response = await reportApi.fetch(new Request(
             'https://papertok-report-api.example/openalex/works/doi:10.1/unindexed',
             { headers: BROWSER },
@@ -2069,7 +1985,7 @@ test('a 404 served from the shared store keeps its own status', async () => {
     async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }),
     async () => {
       for (let location = 0; location < 2; location += 1) {
-        await withIdentityAndCacheStore(async () => {
+        await withCacheStore('identity', async () => {
           const response = await reportApi.fetch(new Request(
             'https://papertok-report-api.example/openalex/works/doi:10.1/unindexed',
             { headers: BROWSER },
@@ -2143,7 +2059,7 @@ test('a repeated PubMed identifier does not buy a second iCite entry', async () 
       headers: { 'content-type': 'application/json' },
     }),
     async () => {
-      await withIdentityAndCacheStore(async () => {
+      await withCacheStore('identity', async () => {
         for (const pmids of ['123,123,456', '123,456']) {
           const response = await reportApi.fetch(new Request(
             `https://papertok-report-api.example/enrich/icite?pmids=${pmids}`,
@@ -2162,21 +2078,17 @@ test('a repeated PubMed identifier does not buy a second iCite entry', async () 
 // software; the physics route's records reach the corpus (paper-sources.ts).
 test('the physics route asks NASA ADS for papers only', async () => {
   const asked: URL[] = [];
-  await withIdentityAndCacheStore(async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async url => {
+  await withCacheStore('identity', async () => {
+    await withStubbedFetch(async url => {
       const isAds = String(url).includes('adsabs');
       if (isAds) asked.push(new URL(String(url)));
       return Response.json(isAds ? { response: { docs: [] } } : { hits: { hits: [], total: 0 } });
-    };
-    try {
+    }, async () => {
       await reportApi.fetch(new Request(
         'https://papertok-report-api.example/sources/physics?q=galaxies&fallback_q=galaxies',
         { headers: SIGNED_IN },
       ), { ...AUTHENTICATED_ENV, NASA_ADS_API_TOKEN: 'ads-test-token' });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    });
   });
   assert.equal(asked.length, 1);
   assert.match(asked[0].searchParams.get('q')!, / doctype:\(article OR eprint OR inproceedings\)$/);
@@ -2188,23 +2100,18 @@ function maxAgeSeconds(response: Response) {
   return Number(response.headers.get('cache-control')!.match(/s-maxage=(\d+)/)![1]);
 }
 
-async function physicsAnswer(env: WorkerEnv, adsHandler: () => Response | PromiseLike<Response>) {
-  return withIdentityAndCacheStore(async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async url => (String(url).includes('adsabs')
+function physicsAnswer(env: WorkerEnv, adsHandler: () => Response | PromiseLike<Response>) {
+  return withCacheStore('identity', () => withStubbedFetch(
+    async url => (String(url).includes('adsabs')
       ? adsHandler()
       : new Response(JSON.stringify({ hits: { hits: [], total: 0 } }), {
         headers: { 'content-type': 'application/json' },
-      }));
-    try {
-      return await reportApi.fetch(new Request(
-        'https://papertok-report-api.example/sources/physics?q=galaxies&fallback_q=galaxies',
-        { headers: SIGNED_IN },
-      ), { ...AUTHENTICATED_ENV, ...env });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
+      })),
+    () => reportApi.fetch(new Request(
+      'https://papertok-report-api.example/sources/physics?q=galaxies&fallback_q=galaxies',
+      { headers: SIGNED_IN },
+    ), { ...AUTHENTICATED_ENV, ...env }),
+  ));
 }
 
 test('a transient NASA ADS failure does not own the physics entry for six hours', async () => {
@@ -2247,19 +2154,14 @@ test('NASA ADS being unconfigured is a steady state, not a degraded one', async 
   assert.equal(maxAgeSeconds(response), 21600);
 });
 
-async function citationGraphAnswer(upstream: MockProvider) {
-  return withIdentityAndCacheStore(async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async url => upstream(String(url));
-    try {
-      return await reportApi.fetch(new Request(
-        'https://papertok-report-api.example/citation-graph?doi=10.1234/abc&limit=8',
-        { headers: SIGNED_IN },
-      ), AUTHENTICATED_ENV);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
+function citationGraphAnswer(upstream: MockProvider) {
+  return withCacheStore('identity', () => withStubbedFetch(
+    async url => upstream(String(url)),
+    () => reportApi.fetch(new Request(
+      'https://papertok-report-api.example/citation-graph?doi=10.1234/abc&limit=8',
+      { headers: SIGNED_IN },
+    ), AUTHENTICATED_ENV),
+  ));
 }
 
 // One cold graph against an upstream that answers `works/doi:` with `lookup`,
@@ -2277,7 +2179,7 @@ async function coldGraph(lookup: (url: URL) => Response | Promise<Response>) {
     if (url.pathname.includes('/index/v2/references/')) events.push('references');
     return Response.json(url.hostname.includes('opencitations') ? [] : { results: [] });
   }, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const response = await reportApi.fetch(new Request(CITATION_GRAPH_URL, { headers: SIGNED_IN }), {
         ...AUTHENTICATED_ENV,
         OPENALEX_API_KEY: 'worker-key',
@@ -2327,7 +2229,7 @@ test('a citation graph carries rebuilt abstracts, and none where OpenAlex has no
     if (url.pathname.startsWith('/works/doi:')) return Response.json({ id: 'https://openalex.org/W1', cited_by_count: 0 });
     return Response.json({ results: works });
   }, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const response = await reportApi.fetch(new Request(CITATION_GRAPH_URL, { headers: SIGNED_IN }), AUTHENTICATED_ENV);
       body = await response.json();
     });
@@ -2446,7 +2348,7 @@ function recordingLedger(answer: (key: string) => QuotaReading = () => ({ accept
 test('a cold citation graph reserves both OpenAlex ceilings in one call for what it may spend', async () => {
   const ledger = recordingLedger();
   await withCountedUpstream(citationGraphPage, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const response = await reportApi.fetch(new Request(
         CITATION_GRAPH_URL,
         { headers: SIGNED_IN },
@@ -2481,7 +2383,7 @@ async function secondOpenAlexMiss(limits: Record<string, string>) {
   ), env);
   const responses = await withWorkerFetchMock(
     async () => new Response('{"results":[]}', { headers: { 'content-type': 'application/json' } }),
-    () => withIdentityAndCacheStore(async () => [await relay('10.1/x'), await relay('10.1/y')]),
+    () => withCacheStore('identity', async () => [await relay('10.1/x'), await relay('10.1/y')]),
   );
   return { responses, calls: ledger.calls };
 }
@@ -2500,7 +2402,7 @@ test('the costliest cold citation graph spends exactly what it reserves', async 
     if (address.includes('opencitations')) return Response.json([]);
     return Response.json({ id: 'https://openalex.org/W1', cited_by_count: 40, results: [] });
   }, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const response = await reportApi.fetch(new Request(CITATION_GRAPH_URL, { headers: SIGNED_IN }), {
         ...AUTHENTICATED_ENV,
         REQUEST_QUOTA_LEDGER: ledger.binding,
@@ -2521,7 +2423,7 @@ test('an OpenAlex search reserves the ten list calls it is billed as', async () 
     const ledger = recordingLedger();
     await withWorkerFetchMock(
       async () => Response.json({ results: [] }),
-      () => withIdentityAndCacheStore(() => reportApi.fetch(new Request(
+      () => withCacheStore('identity', () => reportApi.fetch(new Request(
         `https://papertok-report-api.example/openalex/works?${query}`,
         { headers: BROWSER },
       ), openAlexEnv({ REQUEST_QUOTA_LEDGER: ledger.binding }))),
@@ -2550,7 +2452,7 @@ test('an OpenAlex entity by id or DOI reserves none of the budget and is still f
         upstream = String(url);
         return Response.json({ id: 'https://openalex.org/W1' });
       },
-      () => withIdentityAndCacheStore(() => reportApi.fetch(new Request(
+      () => withCacheStore('identity', () => reportApi.fetch(new Request(
         `https://papertok-report-api.example/openalex/${path}`,
         { headers: BROWSER },
       ), openAlexEnv({ REQUEST_QUOTA_LEDGER: ledger.binding }))),
@@ -2603,7 +2505,7 @@ test('a cached citation graph spends nothing against either ceiling', async () =
   const ledger = recordingLedger();
   let afterFirst = 0;
   const calls = await withCountedUpstream(citationGraphPage, async collected => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const env = { ...AUTHENTICATED_ENV, REQUEST_QUOTA_LEDGER: ledger.binding };
       const request = () => reportApi.fetch(new Request(
         CITATION_GRAPH_URL,
@@ -2970,14 +2872,10 @@ test('serves a cached PubMed answer without an upstream call or a reservation', 
 test('refuses PubMed with retry-after once the shared per-minute ceiling is full', async () => {
   const state: QuotaState = { reservations: 0, periodKeys: [] };
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withWorkerFetchMock(async () => {
     upstreamCalls += 1;
     throw new Error('No upstream request should be made');
-  };
-  (globalThis as TestGlobals).caches = { default: { match: async (): Promise<Response | null | undefined> => null, put: async (): Promise<unknown> => undefined } };
-  try {
+  }, async () => {
     const response = await reportApi.fetch(new Request(
       'https://papertok-report-api.example/sources/pubmed?q=malaria',
       { headers: { origin: 'https://mugar123.github.io' } },
@@ -2988,11 +2886,7 @@ test('refuses PubMed with retry-after once the shared per-minute ceiling is full
     assert.equal((await response.json<{ code: string }>()).code, 'PROVIDER_RATE_LIMITED');
     assert.equal(upstreamCalls, 0);
     assert.match(state.periodKeys[0], /^pubmed:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  });
 });
 
 test('proxies Semantic Scholar search with the Worker key and a bounded offset', async () => {
@@ -3037,11 +2931,9 @@ test('leaves the Semantic Scholar key off entirely when none is configured', asy
 
 test('charges /related and /sources/s2 to the same Semantic Scholar ceiling', async () => {
   const state: QuotaState = { reservations: 0, periodKeys: [] };
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ recommendedPapers: [] }), {
+  await withStubbedFetch(async () => new Response(JSON.stringify({ recommendedPapers: [] }), {
     headers: { 'content-type': 'application/json' },
-  });
-  try {
+  }), async () => {
     await withCachedIdentity(() => reportApi.fetch(new Request(
       'https://papertok-report-api.example/related?paper_id=ARXIV:2607.12345&limit=20',
       { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
@@ -3051,9 +2943,7 @@ test('charges /related and /sources/s2 to the same Semantic Scholar ceiling', as
       'https://papertok-report-api.example/sources/s2?q=malaria',
       { headers: { origin: 'https://mugar123.github.io' } },
     ), { REQUEST_QUOTA_LEDGER: countingQuotaLedger(state) }));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 
   // One namespace, because both spend the same provider allowance. A limiter with
   // one counter per route is the per-tab limiter this replaced, wearing a hat.
@@ -3069,19 +2959,15 @@ test('charges /related and /sources/s2 to the same Semantic Scholar ceiling', as
 
 test('asks Semantic Scholar for twenty whatever the client asked, so one paper is one entry', async () => {
   let upstreamUrl = '';
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async url => {
+  await withStubbedFetch(async url => {
     upstreamUrl = String(url);
     return new Response(JSON.stringify({ recommendedPapers: [] }), { headers: { 'content-type': 'application/json' } });
-  };
-  try {
+  }, async () => {
     await withCachedIdentity(() => reportApi.fetch(new Request(
       'https://papertok-report-api.example/related?paper_id=ARXIV:2607.12345&limit=8',
       { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
     ), AUTHENTICATED_ENV));
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  });
 
   // The feed seeds from twenty and the sheet shows eight. With `limit` in the key
   // those were two misses and two provider calls for one list of which the
@@ -3090,23 +2976,11 @@ test('asks Semantic Scholar for twenty whatever the client asked, so one paper i
 });
 
 test('serves the sheet and the feed the same /related entry for one paper', async () => {
-  const stored = new Map<string, Response>();
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     upstreamCalls += 1;
     return new Response(JSON.stringify({ recommendedPapers: [] }), { headers: { 'content-type': 'application/json' } });
-  };
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => (String((request as Request).url).includes('/auth/')
-        ? new Response(JSON.stringify({ uid: 'user-1' }), { headers: { 'content-type': 'application/json' } })
-        : stored.get((request as Request).url)?.clone() || null),
-      put: async (request, response): Promise<unknown> => stored.set((request as Request).url, response.clone()),
-    },
-  };
-  try {
+  }, () => withCacheStore('identity', async stored => {
     const ask = (limit: number) => reportApi.fetch(new Request(
       `https://papertok-report-api.example/related?paper_id=ARXIV:2607.12345&limit=${limit}`,
       { headers: { origin: 'https://mugar123.github.io', authorization: 'Bearer test-token' } },
@@ -3115,14 +2989,10 @@ test('serves the sheet and the feed the same /related entry for one paper', asyn
     await ask(20);
     await ask(8);
     await ask(20);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
 
-  assert.equal(upstreamCalls, 1);
-  assert.equal(stored.size, 1);
+    assert.equal(upstreamCalls, 1);
+    assert.equal(stored.size, 1);
+  }));
 });
 
 // Semantic Scholar's 429 reached the browser from `/sources/s2` as a 429 with a
@@ -3436,23 +3306,13 @@ test('does not put PubMed on the Semantic Scholar beat', async () => {
 });
 
 test('keeps two different PubMed queries in two different cache entries', async () => {
-  const stored = new Map<string, Response>();
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     upstreamCalls += 1;
     return new Response(JSON.stringify({ esearchresult: { count: '0', idlist: [] } }), {
       headers: { 'content-type': 'application/json' },
     });
-  };
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => stored.get((request as Request).url)?.clone() || null,
-      put: async (request, response): Promise<unknown> => stored.set((request as Request).url, response.clone()),
-    },
-  };
-  try {
+  }, () => withCacheStore('empty', async stored => {
     const ask = (query: string) => reportApi.fetch(new Request(
       `https://papertok-report-api.example/sources/pubmed?q=${query}&limit=25`,
       { headers: { origin: 'https://mugar123.github.io' } },
@@ -3467,11 +3327,7 @@ test('keeps two different PubMed queries in two different cache entries', async 
     // and the first answer is then served to everybody who asks for anything.
     assert.equal(upstreamCalls, 2);
     assert.equal(stored.size, 2);
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 // The body of a cached answer is the same whoever asks -- same upstream URL,
@@ -3481,21 +3337,11 @@ test('keeps two different PubMed queries in two different cache entries', async 
 // which is cached precisely to guard a weekly provider allowance, a monitor
 // without an `Origin` and a browser with one were two calls for one answer.
 test('one cached answer serves every allowed origin, each with its own CORS header', async () => {
-  const stored = new Map<string, Response>();
   let upstreamCalls = 0;
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = async () => {
+  await withStubbedFetch(async () => {
     upstreamCalls += 1;
     return new Response('{"data":[]}', { headers: { 'content-type': 'application/json' } });
-  };
-  (globalThis as TestGlobals).caches = {
-    default: {
-      match: async (request): Promise<Response | null | undefined> => stored.get((request as Request).url)?.clone() || null,
-      put: async (request, response): Promise<unknown> => stored.set((request as Request).url, response.clone()),
-    },
-  };
-  try {
+  }, () => withCacheStore('empty', async stored => {
     const url = 'https://papertok-report-api.example/sources/s2?q=malaria';
     const ask = (headers: { origin?: string; }) => reportApi.fetch(new Request(url, { headers }), OPEN_ROUTE_ENV);
 
@@ -3511,11 +3357,7 @@ test('one cached answer serves every allowed origin, each with its own CORS head
     // Intermediate and browser caches must not cross-serve either.
     assert.equal(www.headers.get('vary'), 'Origin');
     assert.deepEqual(await www.json(), { data: [] }, 'the shared body is the body');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 // `serveCached` carries `status: cached.status` forward explicitly (:327) --
@@ -3529,26 +3371,10 @@ test('one cached answer serves every allowed origin, each with its own CORS head
 // make the probe report unhealthy -- `checkScopusHealth` returns before it
 // ever reaches the network, so this needs no fetch mock to fake a bad answer.
 test('serves a cached unhealthy Scopus probe as 503, not a false-positive 200, to a different origin', async () => {
-  const stored = new Map<string, Response>();
-  const originalFetch = globalThis.fetch;
-  const originalCaches = (globalThis as TestGlobals).caches;
-  (globalThis as TestGlobals).caches = {
-    default: {
-      async match(key): Promise<Response | null | undefined> {
-        const hit = stored.get(String((key as Request).url));
-        return hit ? hit.clone() : null;
-      },
-      async put(key, response): Promise<void> {
-        stored.set(String((key as Request).url), response.clone());
-      },
-    },
-  };
-  // Canary: an unconfigured Scopus egress must answer without ever reaching
-  // the network. If it did, this would throw instead of silently agreeing.
-  globalThis.fetch = async () => {
+  // The unconfigured probe must answer without reaching Scopus.
+  await withStubbedFetch(async () => {
     throw new Error('unexpected upstream call for an unconfigured Scopus egress');
-  };
-  try {
+  }, () => withCacheStore('empty', async stored => {
     const scopusHealthRequest = (origin: string) => new Request(
       'https://papertok-report-api.example/health/scopus',
       { headers: { origin } },
@@ -3567,11 +3393,7 @@ test('serves a cached unhealthy Scopus probe as 503, not a false-positive 200, t
       "the second, different origin gets its own header, not the first caller's",
     );
     assert.equal((await second.json<{ code: string }>()).code, 'SCOPUS_NOT_CONFIGURED');
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = originalCaches;
-  }
+  }));
 });
 
 test('relays an upstream refusal as a refusal instead of flattening it to 502', async () => {
@@ -3912,7 +3734,7 @@ test('a healthy bioRxiv answer keeps its ten minutes and says nothing is degrade
 test('bioRxiv pages of any limit share one upstream call and one cache entry', async () => {
   const collection = Array.from({ length: 30 }, (_, index) => ({ doi: `10.1101/2026.09.01.${index}`, title: `Preprint ${index}` }));
   const calls = await withCountedUpstream(async () => Response.json({ collection }), async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       for (const limit of [8, 2, 10]) {
         const response = await reportApi.fetch(new Request(
           `https://papertok-report-api.example/sources/biorxiv?category=neuroscience&page=1&limit=${limit}`,
@@ -4267,7 +4089,7 @@ test('each OpenAlex request shape reserves under its tier', async () => {
   }
 
   const graph = recordingLedger();
-  await withCountedUpstream(citationGraphPage, () => withIdentityAndCacheStore(() => reportApi.fetch(
+  await withCountedUpstream(citationGraphPage, () => withCacheStore('identity', () => reportApi.fetch(
     new Request(CITATION_GRAPH_URL, { headers: SIGNED_IN }),
     { ...AUTHENTICATED_ENV, REQUEST_QUOTA_LEDGER: graph.binding },
   )));
@@ -4289,8 +4111,8 @@ test("past the exploration share an exploration miss is refused with its tier na
   const explored = relayPath('authors?filter=last_known_institutions.id:I2&per-page=25');
   const feed = relayPath('works?filter=primary_topic.id:T10604,type:article&per-page=25');
   // A fresh edge cache for every request: another location, or a later hour.
-  const ask = (url: string) => withIdentityAndCacheStore(() => reportApi.fetch(new Request(url, { headers: BROWSER }), env));
-  const harvest = (url: string) => withIdentityAndCacheStore(() => handleHarvestOpenAlex(new Request(url), env));
+  const ask = (url: string) => withCacheStore('identity', () => reportApi.fetch(new Request(url, { headers: BROWSER }), env));
+  const harvest = (url: string) => withCacheStore('identity', () => handleHarvestOpenAlex(new Request(url), env));
 
   const calls = await withCountedUpstream(async () => Response.json({ results: [] }), async () => {
     assert.equal((await ask(stored)).status, 200);
@@ -4620,7 +4442,7 @@ test('/health/openalex/budget reports today\'s units by tier and kind with the c
   // the exploration share by spend the ledger cannot name, and one
   // exploration miss refused.
   const elsewhere = limitOf('exploration') - 12;
-  const upstream = await withCountedUpstream(async () => Response.json({ results: [] }), () => withIdentityAndCacheStore(async () => {
+  const upstream = await withCountedUpstream(async () => Response.json({ results: [] }), () => withCacheStore('identity', async () => {
     assert.equal((await handleHarvestOpenAlex(new Request(relayPath('works?filter=primary_topic.id:T10604,type:article&per-page=25')), env)).status, 200);
     assert.equal((await relay('works?search=ultracold')).status, 200);
     assert.equal((await relay('works?filter=doi:10.1000/a|10.1000/b&per-page=50')).status, 200);
@@ -4635,7 +4457,7 @@ test('/health/openalex/budget reports today\'s units by tier and kind with the c
   const rest = { percent: OPENALEX_REST_PERCENT, limit: Math.floor(cap * OPENALEX_REST_PERCENT / 100), used: used - 1 };
 
   const report = await withCountedUpstream(async () => { throw new Error('the report asks OpenAlex nothing'); }, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const response = await budget();
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('cache-control'), 'public, max-age=30, s-maxage=60');
@@ -4685,7 +4507,7 @@ test('/health/openalex/budget reports today\'s units by tier and kind with the c
   });
   assert.deepEqual(report, []);
 
-  await withIdentityAndCacheStore(async () => {
+  await withCacheStore('identity', async () => {
     assert.equal((await budget({ origin: 'https://evil.example' })).status, 403);
   });
 
@@ -4697,7 +4519,7 @@ test('/health/openalex/budget reports today\'s units by tier and kind with the c
       'x-ratelimit-reset': String((Date.parse('2026-10-23T00:00:00Z') - now) / 1000),
     },
   }), () => relay('works/W1'));
-  await withIdentityAndCacheStore(async () => {
+  await withCacheStore('identity', async () => {
     const body = await (await budget()).json<{ observedCeiling: number; observedAt: string; ceiling: number; remaining: number }>();
     assert.equal(body.observedCeiling, used + left - OPENALEX_OBSERVATION_MARGIN);
     assert.equal(body.observedAt, '2026-10-22T15:00:00.000Z');
@@ -4711,7 +4533,7 @@ test('/health/openalex/budget reports today\'s units by tier and kind with the c
 // object that is already failing.
 test('/health/openalex/budget is unavailable without a ledger to read, and asks a failing ledger once however often it is polled', async () => {
   const budgetUrl = 'https://papertok-report-api.example/health/openalex/budget';
-  await withIdentityAndCacheStore(async () => {
+  await withCacheStore('identity', async () => {
     const response = await reportApi.fetch(new Request(budgetUrl, { headers: BROWSER }), { OPENALEX_API_KEY: 'worker-key' });
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { code: 'PROVIDER_QUOTA_NOT_CONFIGURED' });
@@ -4728,7 +4550,7 @@ test('/health/openalex/budget is unavailable without a ledger to read, and asks 
       },
     }),
   } as unknown as Env['REQUEST_QUOTA_LEDGER'];
-  await withIdentityAndCacheStore(async () => {
+  await withCacheStore('identity', async () => {
     for (let poll = 0; poll < 5; poll += 1) {
       const response = await reportApi.fetch(
         new Request(`${budgetUrl}?poll=${poll}`, { headers: BROWSER }),
@@ -4923,7 +4745,7 @@ test('full text answers with arXiv\'s HTML for a month, with nothing for an hour
 
 // The relay as a reader at `ip` asks it, each request against an empty edge.
 function relayFrom(env: WorkerEnv) {
-  return (ip: string, path: string) => withIdentityAndCacheStore(() => reportApi.fetch(
+  return (ip: string, path: string) => withCacheStore('identity', () => reportApi.fetch(
     new Request(relayPath(path), { headers: { origin: BROWSER.origin, 'cf-connecting-ip': ip } }),
     env,
   ));
@@ -5030,7 +4852,7 @@ test('an OpenAlex lookup by id with no caller address, no secret or no ledger is
     idFromName: ((name: string): unknown => name) as TestNamespace['idFromName'],
     get: ((): Pick<DurableObjectStub, 'fetch'> => ({ fetch: async () => { throw new Error('ledger unreachable'); } })) as TestNamespace['get'],
   } as Env['REQUEST_QUOTA_LEDGER'];
-  const lookup = (headers: Record<string, string>, env: WorkerEnv) => withIdentityAndCacheStore(
+  const lookup = (headers: Record<string, string>, env: WorkerEnv) => withCacheStore('identity',
     () => reportApi.fetch(new Request(relayPath('works/W2741809807'), { headers }), env),
   );
   const upstream = await withCountedUpstream(async () => Response.json({ id: 'https://openalex.org/W1' }), async () => {
@@ -5056,7 +4878,7 @@ test('an OpenAlex lookup by id with no caller address, no secret or no ledger is
 test("an account route's lookup by id carries no address and is not counted against one, while a billed request from it is refused", async () => {
   const ledger = inMemoryQuotaLedger();
   const env = openAlexEnv({ REQUEST_QUOTA_LEDGER: ledger.binding });
-  const ask = (path: string) => withIdentityAndCacheStore(() => handleAccountOpenAlex(new Request(relayPath(path)), env));
+  const ask = (path: string) => withCacheStore('identity', () => handleAccountOpenAlex(new Request(relayPath(path)), env));
   const upstream = await withCountedUpstream(async () => Response.json({ id: 'https://openalex.org/W1' }), async () => {
     assert.equal((await ask('works/W2741809807')).status, 200);
     assert.equal((await ask('works?filter=doi:10.1000/a&per-page=1')).status, 503);
@@ -5143,7 +4965,7 @@ test('desktop citation pages include overlapping provider records once and conti
     const ids = url.searchParams.get('filter')?.split(':')[1].split('|') ?? [];
     return Response.json({ results: ids.map(work) });
   }, async () => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const read = (suffix: string) => reportApi.fetch(new Request(CITATION_GRAPH_URL + suffix, { headers: SIGNED_IN }), AUTHENTICATED_ENV);
       assert.equal((await read('&page=-1')).status, 400);
       type Page = { references: { title: string }[]; citations: { title: string }[]; nextPage: object | null };
@@ -5186,7 +5008,7 @@ test('a desktop citation page asks for the citing index while OpenAlex looks the
     const ids = url.searchParams.get('filter')?.split(':')[1].split('|') ?? [];
     return Response.json({ results: ids.map(work) });
   }, async calls => {
-    await withIdentityAndCacheStore(async () => {
+    await withCacheStore('identity', async () => {
       const answer = reportApi.fetch(new Request(CITATION_GRAPH_URL + '&page=1', { headers: SIGNED_IN }), AUTHENTICATED_ENV);
       // The work lookup is held until the citing index has been asked for, or until it is clear it will not be.
       for (let turn = 0; turn < 50 && !calls.some(call => call.includes('/index/v2/citations/')); turn++) {

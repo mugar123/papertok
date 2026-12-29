@@ -1,0 +1,70 @@
+% Synthetic fixture: an amsart article that leans on its own macros. The results are invented.
+\documentclass{amsart}
+\usepackage{amssymb}
+\usepackage{mathtools}
+
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\set}[2]{\left\{ #1 \mid #2 \right\}}
+\newcommand{\norm}[2][2]{\lVert #2 \rVert_{#1}}
+\renewcommand{\phi}{\varphi}
+\DeclareMathOperator{\rank}{rank}
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\def\eps{\varepsilon}
+\def\half#1{\frac{#1}{2}}
+\let\bar\overline
+\newcommand{\be}{\begin{equation}}
+\newcommand{\ee}{\end{equation}}
+\newcommand{\loopa}{\loopb}
+\newcommand{\loopb}{\loopa}
+
+\theoremstyle{plain}
+\newtheorem{thm}{Theorem}
+\newtheorem*{conj*}{Conjecture}
+\theoremstyle{definition}
+\newtheorem{defn}[thm]{Definition}
+
+\newenvironment{claim}[1]{\par\textbf{Claim #1.} }{\hfill$\diamond$\par}
+
+\begin{document}
+
+\title[Short title]{Invented norms on lattices}
+\author{Iris Example}
+\address{Department of Placeholders, Example University}
+\email{iris@example.org}
+\subjclass[2020]{Primary 00A00}
+\keywords{lattices, norms}
+
+\begin{abstract}
+We study $\norm{x}$ on $\Z^n$.
+\end{abstract}
+
+\maketitle
+
+\section{Norms}
+\begin{defn}
+The \emph{toy norm} is $\norm[1]{x}$.
+\end{defn}
+
+\begin{thm}[Example]\label{thm:main}
+For every $\eps > 0$ the set $\set{x \in \Z^n}{\norm{x} < \eps}$ is finite.
+\end{thm}
+
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
+Since $\rank A = n$ and $\abs{x} \le \half{\phi}$,
+\be \label{eq:rank}
+\rank(A) = \half{n} \tag{$\ast$}
+\ee
+which proves the claim.
+\end{proof}
+
+\begin{conj*}
+Every toy norm is $\bar{x}$-convex.
+\end{conj*}
+
+\begin{claim}{A}
+The bound \eqref{eq:rank} is sharp.
+\end{claim}
+
+A loop such as \loopa{} must not hang the reader.
+
+\end{document}

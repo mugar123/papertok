@@ -1,5 +1,9 @@
+/// <reference types="vite/client" />
+
+import { after } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { createServer, createServerModuleRunner, type Plugin } from 'vite';
+import { createServer, createServerModuleRunner } from 'vite';
 import type { FirebaseStub } from './firebase-stub.ts';
 
 /**
@@ -8,8 +12,10 @@ import type { FirebaseStub } from './firebase-stub.ts';
  * transforms them; React, React DOM and React Router stay the one copy the test
  * imports, so a provider and the hooks that read it share a context.
  *
- * `services/firebase.ts` is the one module replaced: the real one starts a
- * Firebase app and a browser sign-in. The Worker is not replaced. The tests
+ * `services/firebase.ts` is always replaced: the real one starts a Firebase
+ * app and a browser sign-in. A test can replace more through `aliases`, as
+ * `renderFeed({ profile })` does with the interaction profile's load
+ * (`interaction-profile-loader-stub.ts`). The Worker is not replaced. The tests
  * give it an origin and answer its `fetch`, so the app's own request and error
  * code run (see `renderApp`).
  */
@@ -18,9 +24,36 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const FIREBASE_STUB = fileURLToPath(new URL('./firebase-stub.ts', import.meta.url)).replaceAll('\\', '/');
 const WORKER_ORIGIN = 'https://api.papertok.app';
 
-/** `plugins` lets a loader stand in for one more module the tests cannot run (see `email-notifications-provider.ts`). */
-export async function startAppModules({ plugins = [] }: { plugins?: Plugin[] } = {}) {
-  const server = await createServer({
+type Alias = { find: RegExp; replacement: string };
+
+/**
+ * The URL the app's own imports give a module. Vite's runner joins loads under way by URL alone: a
+ * stub asked for by its file path or pre-alias path while a component imports it by this one would
+ * run twice, leaving the component on one copy and the test on the other.
+ */
+function moduleUrl(path: string, alias: readonly Alias[]) {
+  let target = path;
+  for (const entry of alias) {
+    if (entry.find.test(target)) {
+      target = target.replace(entry.find, entry.replacement);
+      break;
+    }
+  }
+  const normalize = (value: string) => value.replaceAll('\\', '/').replace(/^[a-z]:\//, drive => drive.toUpperCase());
+  const file = normalize(target);
+  const base = normalize(root);
+  return file.startsWith(base) ? `/${file.slice(base.length)}` : file;
+}
+
+// Vite can reuse transformed source within a test file. Alias order, flags and
+// replacements affect those transforms, so each configuration needs its own server.
+const servers = new Map<string, ReturnType<typeof createServer>>();
+
+function serverFor(alias: Alias[]) {
+  const key = JSON.stringify(alias.map(({ find, replacement }) => [find.toString(), replacement]));
+  const existing = servers.get(key);
+  if (existing) return existing;
+  const server = createServer({
     root,
     configFile: false,
     logLevel: 'silent',
@@ -30,16 +63,30 @@ export async function startAppModules({ plugins = [] }: { plugins?: Plugin[] } =
     envDir: false,
     optimizeDeps: { noDiscovery: true },
     define: { 'import.meta.env.VITE_PAPER_API_BASE_URL': JSON.stringify(WORKER_ORIGIN) },
-    plugins,
-    resolve: { alias: [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }] },
+    resolve: { alias },
   });
+  servers.set(key, server);
+  return server;
+}
+
+// Import the loader at file scope so this hook runs after the last test in the file.
+after(async () => {
+  await Promise.all([...servers.values()].map(async server => (await server).close()));
+});
+
+/** Each load evaluates its own app and stubs, even when two runners overlap. */
+export async function startAppModules({ aliases = [] }: { aliases?: Alias[] } = {}) {
+  const alias = [{ find: /^(?:.*\/)?firebase\.ts$/, replacement: FIREBASE_STUB }, ...aliases];
+  const server = await serverFor(alias);
   const runner = createServerModuleRunner(server.environments.ssr, { hmr: false });
   return {
-    load: <T>(path: string) => runner.import<T>(path),
-    firebase: () => runner.import<FirebaseStub>(FIREBASE_STUB),
+    load: <T>(path: string) => runner.import<T>(moduleUrl(path, alias)),
+    firebase: () => runner.import<FirebaseStub>(moduleUrl(FIREBASE_STUB, alias)),
     async close() {
       await runner.close();
-      await server.close();
+      // Let promise chains from unmount finish their storage writes before
+      // callers clear the browser state and hand it to the next test.
+      await setImmediate();
     },
   };
 }

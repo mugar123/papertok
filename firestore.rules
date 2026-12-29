@@ -244,24 +244,8 @@ service cloud.firestore {
         && (!('emailDigestOptIn' in request.resource.data)
           || request.resource.data.emailDigestOptIn is bool);
 
-      // No `request.query.limit` ceiling here, unlike `highlights` above and
-      // every other listable collection under this tree — deliberately, and for
-      // a reason that does not apply to the others.
-      //
-      // Every client query against this collection is
-      // `where(documentId(), 'in', [...])`. That filter is itself the ceiling:
-      // Firestore refuses more than thirty comparison values, measured (31
-      // returns `invalid-argument: 'IN' supports up to 30 comparison values.`),
-      // so a caller cannot read more than thirty documents per query no matter
-      // what it asks for. The read amplification a limit clause exists to stop
-      // is already impossible.
-      //
-      // Adding the clause anyway would not be free: it would refuse every
-      // existing caller that omits `limit()`, which is all of them, and the
-      // refusal arrives at the user as the same generic "could not load" as a
-      // flaky network. If a caller is ever added that lists this collection
-      // WITHOUT an `in` filter, this exception stops applying and the ceiling
-      // has to come back.
+      // Existing owner reads batch up to thirty document IDs and omit limit().
+      // Desktop paper-alias lookups set an explicit limit, as do paginated scans.
       match /interactions/{paperId} {
         allow read, delete: if ownsUserTree(userId);
         allow create, update: if ownsUserTree(userId)
@@ -372,15 +356,13 @@ service cloud.firestore {
       }
 
       match /authorMetricReceipts/{receipt} {
-        // Only the daily cleanup releases slots. Client deletion would allow unlimited re-creation.
-        allow delete: if ownsUserTree(userId)
-          && receipt.matches('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}');
+        allow delete: if ownsUserTree(userId);
         allow create: if ownsUserTree(userId)
           && request.auth.token.email_verified == true
           && authorMetricAccountActive(userId)
           && authorMetricConsentAllowsSave(userId)
           && authorMetricCollectionActive()
-          && receipt.matches('slot-[0-4][0-9]')
+          && receipt.matches('[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}')
           && request.resource.data.keys().hasOnly(['paperId', 'savedAt', 'expiresAt'])
           && validNonEmptyString(request.resource.data.paperId, 300)
           && request.resource.data.savedAt == request.time
@@ -403,10 +385,11 @@ service cloud.firestore {
       }
 
       // The newest version of the Mac app's announcement of the reader's own
-      // agent that this account was shown, so it does not return on another Mac.
-      // A record of what was on screen, not of any agent being set up. Kept like
-      // privacyNotice above: its own document, fetched by id, written only by the
-      // owner, removed with the account by the service identity.
+      // agent that this account was shown (src/services/agent-intro-service.ts),
+      // so it does not return on another Mac. A record of what was on screen,
+      // not of any agent being set up. Kept like privacyNotice above: its own
+      // document, fetched by id, written only by the owner, removed with the
+      // account by the service identity.
       match /settings/agentIntro {
         allow get: if ownsUserTree(userId);
         allow create, update: if ownsUserTree(userId)
@@ -577,7 +560,7 @@ service cloud.firestore {
       // fresh `serverTimestamp()`, so freezing it would deny re-saving a
       // selection. The consequence is that a partial `updateDoc` — say, to edit
       // `note` — has to re-stamp `createdAt` too, since a merged write carrying
-      // the stored value forward is not `request.time`. Nothing does that today.
+      // the stored value forward is not `request.time`. Recolouring does this.
       // The field is private to its owner, so a timestamp here cannot tell
       // anyone else who edited most recently.
       match /highlights/{highlightId} {
@@ -603,7 +586,6 @@ service cloud.firestore {
           && validNonEmptyString(request.resource.data.paperId, 400)
           // A note's passage, up to several paragraphs of the paper (MAX_QUOTE_LENGTH).
           && validString(request.resource.data.quote, 10000)
-          // The paper's own text can be marked by a single symbol; a rewrite's passage is a phrase.
           && request.resource.data.quote.size() >= (request.resource.data.level == 'full-text' ? 1 : 8)
           && validNonEmptyString(request.resource.data.sectionId, 40)
           && request.resource.data.createdAt == request.time
@@ -641,7 +623,6 @@ service cloud.firestore {
           && (!('occurrence' in request.resource.data)
             || (request.resource.data.occurrence is int
               && request.resource.data.occurrence >= 1
-              // A symbol or a short word repeats more than a hundred times in a whole paper.
               && (request.resource.data.level == 'full-text' || request.resource.data.occurrence <= 100)))
           && (!('paperTitle' in request.resource.data)
             || validString(request.resource.data.paperTitle, 1000))

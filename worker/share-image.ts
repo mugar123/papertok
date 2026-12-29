@@ -3,6 +3,7 @@ import type { ShareDependencies, ShareRoute } from './share-pages.ts';
 import type { WorkerGlobals } from './env.ts';
 
 import { DEFAULT_PUBLIC_ORIGIN, getShareImage } from '../src/utils/public-navigation.ts';
+import { readBoundedBytes } from './bounded-body.ts';
 import { entityShareCard, matchShareRoute, paperShareCard, readRecord } from './share-pages.ts';
 
 /**
@@ -44,8 +45,9 @@ const WIKIMEDIA_USER_AGENT = 'PaperTok/1.0 (https://papertok.app; mailto:app@pap
 type EntityRoute = Extract<ShareRoute, { kind: 'entity' }>;
 type PaperRoute = Extract<ShareRoute, { kind: 'paper' }>;
 
-// Cards being drawn in this isolate: a fan-out of crawlers for one link draws once.
-const drawsInFlight = new Map<string, Promise<Response>>();
+// workerd ties a Response body to one request. Share the drawing and let
+// each crawler build a response in its own request.
+const drawsInFlight = new Map<string, Promise<ReturnType<typeof answer>>>();
 
 /** The route a card address stands for, or null: only a paper or a looked-up entity has a card. */
 export function matchShareImageRoute(url: URL): EntityRoute | PaperRoute | null {
@@ -98,7 +100,8 @@ export function createPhotoLoader({ fetchImpl = fetch, timeoutMs = PHOTO_TIMEOUT
           await response.body?.cancel();
           return null;
         }
-        const bytes = await readAtMost(response, PHOTO_MAX_BYTES);
+        if (!response.body) return null;
+        const bytes = await readBoundedBytes(response, PHOTO_MAX_BYTES);
         return bytes && bytes.byteLength > 0 ? `data:${type};base64,${base64(bytes)}` : null;
       }
     } catch (error) {
@@ -108,38 +111,12 @@ export function createPhotoLoader({ fetchImpl = fetch, timeoutMs = PHOTO_TIMEOUT
   };
 }
 
-// The body, or null as soon as it passes `limit` bytes: a missing or wrong
-// content-length does not make the Worker read a large file to the end.
-async function readAtMost(response: Response, limit: number) {
-  if (!response.body) return null;
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
-}
-
 // A response as the edge keeps it (`s-maxage`) and as a crawler gets it (`max-age`).
 function answer(body: Uint8Array | null, status: number, headers: Record<string, string>, seconds: number) {
-  return {
-    kept: new Response(body, { status, headers: { ...headers, 'cache-control': `public, s-maxage=${seconds}` } }),
-    sent: new Response(body, { status, headers: { ...headers, 'cache-control': `public, max-age=${seconds}` } }),
-  };
+  return (age: 'max-age' | 's-maxage') => new Response(body, {
+    status,
+    headers: { ...headers, 'cache-control': `public, ${age}=${seconds}` },
+  });
 }
 
 function fallback(type: string) {
@@ -200,18 +177,19 @@ export async function handleShareImage(request: Request, {
   if (!response) {
     let drawing = drawsInFlight.get(key.url);
     if (!drawing) {
-      drawing = drawCard(route, { ...deps, cache }).then(async ({ kept, sent }) => {
+      drawing = drawCard(route, { ...deps, cache }).then(async makeResponse => {
         try {
-          await cache?.put(key, kept);
+          await cache?.put(key, makeResponse('s-maxage'));
         } catch {
           // A card that cannot be kept is still a card.
         }
-        return sent;
+        return makeResponse;
       });
       drawsInFlight.set(key.url, drawing);
       void drawing.finally(() => drawsInFlight.delete(key.url)).catch(() => {});
     }
-    response = (await drawing).clone();
+    const makeResponse = await drawing;
+    response = makeResponse('max-age');
   }
   return request.method === 'HEAD' ? new Response(null, { status: response.status, headers: response.headers }) : response;
 }

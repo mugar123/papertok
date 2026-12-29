@@ -1,3 +1,4 @@
+import { abstractPassage, bodyPassage } from '../../utils/full-text.ts';
 import type { Block, FullText, Inline } from '../../utils/full-text.ts';
 import { plainScientificText } from '../../utils/plain-scientific-text.ts';
 
@@ -8,6 +9,16 @@ export interface SpokenPassage {
   utterances: string[];
   /** The heading read before the passage, as its first utterance; it is not in the passage's block. */
   heading?: string;
+  /** An empty language is unknown. An omitted language inherits the document’s. */
+  lang?: string;
+}
+
+export interface ReadAloudDocument {
+  /** Account, paper and selected revision. A different key ends the previous speech session. */
+  key: string;
+  lang?: string;
+  /** Private edited text uses only an installed voice, without contacting the audio service. */
+  localOnly: boolean;
 }
 
 export const passageText = (item: SpokenPassage) => item.utterances.join(' ');
@@ -21,6 +32,7 @@ export function spokenInlines(content: Inline[]): string {
   return content.map((item) => {
     switch (item.t) {
       case 'text': return item.text;
+      case 'break': return '\n';
       case 'math': return item.tex ? plainScientificText(`$${item.tex}$`) : 'formula';
       case 'formula-image': return '';
       case 'ref': return item.cites ? '' : spokenInlines(item.children);
@@ -71,6 +83,43 @@ function parts(lines: string[]) {
   return out.filter(group => group.length > 0);
 }
 
+/** Preserve explicit language changes through emphasis, links and list items. */
+function spokenRuns(content: Inline[], lang?: string) {
+  const runs: { text: string; lang?: string }[] = [];
+  const append = (text: string, language?: string) => {
+    if (!text) return;
+    const previous = runs.at(-1);
+    if (previous && previous.lang === language) previous.text += text;
+    else runs.push({ text, lang: language });
+  };
+  const read = (items: Inline[], language?: string) => {
+    for (const item of items) {
+      switch (item.t) {
+        case 'language': read(item.children, item.lang); break;
+        case 'text': case 'break': case 'math': case 'formula-image': append(spokenInlines([item]), language); break;
+        case 'ref': if (!item.cites) read(item.children, language); break;
+        default: read(item.children, language);
+      }
+    }
+  };
+  read(content, lang);
+  const spoken: typeof runs = [];
+  let prefix = '';
+  for (const run of runs) {
+    const previous = spoken.at(-1);
+    // Punctuation around a translated span belongs to its words, not to another voice.
+    if (/^[\s.,;:!?()[\]{}"“”‘’'—–-]*$/u.test(run.text)) {
+      if (previous) previous.text += run.text;
+      else prefix += run.text;
+      continue;
+    }
+    if (previous && previous.lang === run.lang) previous.text += prefix + run.text;
+    else spoken.push({ ...run, text: prefix + run.text });
+    prefix = '';
+  }
+  return spoken;
+}
+
 export interface ReadAloudChapter {
   number: string;
   title: string;
@@ -84,45 +133,66 @@ export interface ReadAloudChapter {
  * and start a chapter; a display formula is announced once instead of read;
  * figures, tables, citation marks, notes and references are left out.
  */
-export function fullTextListen(doc: Pick<FullText, 'abstract' | 'body'>, { withAbstract }: { withAbstract: boolean }) {
+export function fullTextListen(doc: Pick<FullText, 'abstract' | 'body' | 'leftOut' | 'lang'> & Partial<Pick<FullText, 'source' | 'sourceUrl' | 'passages'>>, { withAbstract }: { withAbstract: boolean }) {
   const queue: SpokenPassage[] = [];
   const chapters: ReadAloudChapter[] = [];
-  let heading: string | null = null;
+  const headings: { number: string; title: string; text: string; lang?: string; passage: string }[] = [];
+  const speakHeadings = (target?: string, proseLanguage?: string) => {
+    let heading = '';
+    for (const [index, item] of headings.entries()) {
+      const { number, title, text, lang, passage } = item;
+      heading = heading ? `${heading} ${text}` : text;
+      // Headings can share a paragraph's target. Without prose each has its own.
+      const next = headings[index + 1];
+      if (target && next && next.lang === lang) continue;
+      chapters.push({ number, title, first: queue.length });
+      if (target && !next && lang === proseLanguage) break;
+      queue.push({ passage: target ?? passage, utterances: [heading], heading, ...(lang !== undefined ? { lang } : {}) });
+      heading = '';
+    }
+    headings.length = 0;
+    return heading;
+  };
   let formulas = 0;
 
-  const read = (blocks: Block[], prefix: string) => blocks.forEach((block, index) => {
+  const read = (blocks: Block[], passage: (index: number) => string) => blocks.forEach((block, index) => {
+    if (block.t === 'pdf-only') return;
     if (block.t === 'heading') {
       const title = tidy(spokenInlines(block.children));
       if (!title) return;
-      chapters.push({ number: block.label?.replace(/\.$/, '') ?? '', title, first: queue.length });
-      const spoken = block.label ? `${block.label.replace(/\.$/, '')}. ${title}.` : `${title}.`;
-      heading = heading ? `${heading} ${spoken}` : spoken;
+      const number = block.label?.replace(/\.$/, '') ?? '';
+      const spoken = number ? `${number}. ${title}.` : `${title}.`;
+      const lang = block.lang ?? spokenRuns(block.children)[0]?.lang ?? doc.lang;
+      headings.push({ number, title, text: spoken, lang, passage: passage(index) });
       return;
     }
     if (block.t === 'equation') {
-      if (heading || queue.length === 0) formulas += 1;
+      if (headings.length || queue.length === 0) formulas += 1;
       else queue[queue.length - 1].utterances.push(FORMULA_OMITTED);
       return;
     }
     if (block.t !== 'p' && block.t !== 'list') return;
-    const text = tidy(block.t === 'p'
-      ? spokenInlines(block.children)
-      : block.items.map(item => spokenInlines(item)).join('. '));
-    if (!text) return;
-    const lines = [...(heading ? [heading] : []), ...Array<string>(formulas).fill(FORMULA_OMITTED), ...sentences(text)];
-    const said = heading;
-    heading = null;
-    formulas = 0;
-    for (const [part, group] of parts(lines).entries()) {
-      queue.push({ passage: `${prefix}${index}`, utterances: group, ...(part === 0 && said ? { heading: said } : {}) });
+    const content = block.t === 'p' ? block.children
+      : block.items.flatMap((item, index) => index ? [{ t: 'text' as const, text: '. ' }, ...item] : item);
+    for (const run of spokenRuns(content, block.lang)) {
+      const text = tidy(run.text);
+      if (!text) continue;
+      const lang = run.lang;
+      const said = speakHeadings(passage(index), lang ?? doc.lang);
+      const lines = [...(said ? [said] : []), ...Array<string>(formulas).fill(FORMULA_OMITTED), ...sentences(text)];
+      formulas = 0;
+      for (const [part, group] of parts(lines).entries()) {
+        queue.push({ passage: passage(index), utterances: group, ...(lang !== undefined ? { lang } : {}), ...(part === 0 && said ? { heading: said } : {}) });
+      }
     }
   });
 
   if (withAbstract && doc.abstract.length > 0) {
     chapters.push({ number: '', title: 'Abstract', first: 0 });
-    read(doc.abstract, 'a');
+    read(doc.abstract, index => abstractPassage(doc, index));
   }
-  read(doc.body, 'b');
+  read(doc.body, index => bodyPassage(doc, index));
+  speakHeadings();
   queue[queue.length - 1]?.utterances.push(...Array<string>(formulas).fill(FORMULA_OMITTED));
   return { queue, chapters: chapters.filter((chapter, index) => chapter.first < queue.length && chapter.first !== chapters[index + 1]?.first) };
 }

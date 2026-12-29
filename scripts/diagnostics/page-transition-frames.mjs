@@ -2,7 +2,7 @@
 // the entity back to the feed, a tab to the next — for the before/after of
 // docs/superpowers/specs/2026-09-06-transicion-tarjeta-entidad-design.md.
 //
-//   node scripts/diagnostics/page-transition-frames.mjs '<css selector>' <label> [demo] [mobile] [back] [idx=N] [scroll=N] [backat=MS]
+//   node scripts/diagnostics/page-transition-frames.mjs '<css selector>' <label> [mobile] [back] [idx=N] [scroll=N] [backat=MS]
 //
 // Loads ORIGIN (default http://localhost:5174) at `#/`, waits for the selector
 // and the 4.5 s the explorer chunk prefetch needs, then records around ONE
@@ -28,47 +28,38 @@
 //     ticks, so the sampler counts frames the page produced, not wall-clock
 //     milliseconds.
 //
-// `demo` seeds a signed-in demo session in localStorage before the first
-// script: build with IS_DEMO = true in src/services/firebase.js for it, and
-// put it back to false before committing anything. `mobile` is 390×844 at 2x
-// with touch emulation. `idx=N` clicks the Nth match; `scroll=N` (with `back`)
+// `mobile` emulates touch at 390×844 and 2x scale. `idx=N` selects a match by
+// its zero-based index. With `back`, `scroll=N`
 // scrolls the page it opened N px down before the way back, so the leaving
 // page's lift by its own scroll (`top` in the samples) is on record. PORT=9232 picks another
 // debugging port; OUT=<dir> another output directory; CHROME=<path> another
 // binary. `backat=MS` is how long after the click the way back is taken
 // (2200 ms by default, when the page it opened has settled); a smaller number
 // records the way back taken WHILE the page arriving is still moving, which is
-// the interruption case. PROFILE_DIR=<dir> reuses a profile the user has signed
-// in to instead of a throwaway one — used as-is and never deleted, and the only
-// way to record a transition a signed-out reader cannot reach. No dependencies;
-// Node ≥ 22 for the global WebSocket.
-import { spawn } from 'node:child_process';
+// the interruption case. Node 22 or later supplies the global WebSocket.
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { connectPage, emulateMobile, launchChrome } from './chrome-probe.mjs';
 
-const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = Number(process.env.PORT || 9231);
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5174';
 const OUT = process.env.OUT || process.cwd();
-// A run of its own leaves its profile behind, and inside the repo that is an
-// untracked directory. `PROFILE_DIR` names a profile to reuse instead — one the
-// user has signed in to, for what the page only does for a signed-in reader. It
-// is used as-is, so a session survives between runs, and it is NEVER deleted.
+// Use PROFILE_DIR for a disposable Firebase emulator session. Only profiles
+// created by this script are removed on exit.
 const OWN_PROFILE = !process.env.PROFILE_DIR;
 const PROFILE = process.env.PROFILE_DIR || join(tmpdir(), `papertok-page-transition-${process.pid}`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const [, , sel, label = 'run', ...rest] = process.argv;
 if (!sel) {
-  console.error("usage: page-transition-frames.mjs '<css selector>' <label> [demo] [mobile] [back] [idx=N] [scroll=N]");
+  console.error("usage: page-transition-frames.mjs '<css selector>' <label> [mobile] [back] [idx=N] [scroll=N]");
   process.exit(2);
 }
 const flags = new Set(rest);
 const idx = Number(([...flags].find((f) => f.startsWith('idx=')) || 'idx=0').slice(4));
 const mobile = flags.has('mobile');
-const demo = flags.has('demo');
 const back = flags.has('back');
 const scrollPx = Number(([...flags].find((f) => f.startsWith('scroll=')) || 'scroll=0').slice(7));
 // How long after the click the way back is taken. 2200ms by default — the
@@ -77,12 +68,6 @@ const scrollPx = Number(([...flags].find((f) => f.startsWith('scroll=')) || 'scr
 // case: 400ms of it is the screencast warming up, so the wait before that is
 // the rest.
 const backAt = Number(([...flags].find((f) => f.startsWith('backat=')) || 'backat=2200').slice(7));
-
-const DEMO_SEED = `(() => { try {
-  localStorage.setItem('papertok_user', JSON.stringify({ uid: 'demo-user-123', displayName: 'Demo User', email: 'demo@papertok.app', photoURL: '', providerData: [{ providerId: 'google.com' }] }));
-  localStorage.setItem('papertok_onboardingComplete', 'true');
-  localStorage.setItem('papertok_selectedCategories', JSON.stringify(['bio.neuro', 'physics']));
-} catch {} })();`;
 
 // Installed in the page the same tick the navigation is triggered, so t=0 is
 // the tap. Samples for 1.4 s, well past every duration in page-transition.css.
@@ -108,43 +93,7 @@ const SAMPLER = `(() => {
   window.__ptSamples = samples;
 })();`;
 
-mkdirSync(PROFILE, { recursive: true });
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
-
-async function pageTarget() {
-  for (let i = 0; i < 150; i++) {
-    try {
-      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-      const page = list.find((t) => t.type === 'page');
-      if (page) return page.webSocketDebuggerUrl;
-    } catch { /* not up yet */ }
-    await sleep(100);
-  }
-  throw new Error('no page target');
-}
-
-class CDP {
-  constructor(ws) {
-    this.ws = ws; this.id = 0; this.pending = new Map(); this.listeners = new Map();
-    ws.addEventListener('message', (e) => {
-      const m = JSON.parse(e.data);
-      if (m.id) {
-        const p = this.pending.get(m.id); this.pending.delete(m.id);
-        if (m.error) p.reject(new Error(JSON.stringify(m.error))); else p.resolve(m.result);
-      } else (this.listeners.get(m.method) || []).forEach((fn) => fn(m.params));
-    });
-  }
-  send(method, params = {}) {
-    const id = ++this.id;
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.ws.send(JSON.stringify({ id, method, params })); });
-  }
-  on(method, fn) { if (!this.listeners.has(method)) this.listeners.set(method, []); this.listeners.get(method).push(fn); }
-  async eval(expression) {
-    const r = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + ' ' + JSON.stringify(r.exceptionDetails.exception || {}));
-    return r.result.value;
-  }
-}
+const chrome = launchChrome(PORT, PROFILE);
 
 function summarise(samples) {
   const total = samples.length;
@@ -179,16 +128,10 @@ function summarise(samples) {
 }
 
 try {
-  const ws = new WebSocket(await pageTarget());
-  await new Promise((r) => ws.addEventListener('open', r));
-  const cdp = new CDP(ws);
+  const cdp = await connectPage(PORT);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
-  if (mobile) {
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-  }
-  if (demo) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: DEMO_SEED });
+  if (mobile) await emulateMobile(cdp);
   await cdp.send('Page.navigate', { url: `${ORIGIN}/?probe=${Date.now()}#/` });
   let ready = false;
   for (let i = 0; i < 400; i++) {

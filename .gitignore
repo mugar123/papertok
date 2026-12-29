@@ -1,5 +1,6 @@
 node_modules
 dist
+*.tsbuildinfo
 .wrangler
 /worker-configuration.d.ts
 .vercel

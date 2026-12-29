@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseHTML } from 'linkedom/worker';
+import { parseArxivHtml } from '../../utils/full-text.ts';
 import type { Block, FullText, Inline } from '../../utils/full-text.ts';
 import { chapterAt, fullTextListen, locateInListen, readAloudStart, readAloudTimeline, spokenInlines, spokenWordAt, wordStarts } from './read-aloud.ts';
 
@@ -9,6 +11,106 @@ const heading = (label: string, title: string): Block => ({ t: 'heading', level:
 
 const doc = (body: Block[], abstract: Block[] = []): FullText => ({
   source: 'arxiv', sourceUrl: 'https://arxiv.org/html/2610.00001', abstract, body, references: [], notes: [], conversionErrors: 0,
+});
+
+test('explicit Reader line breaks separate words in speech and its queue', () => {
+  const children: Inline[] = [text('First line.'), { t: 'break' }, text('Second line.')];
+  assert.equal(spokenInlines(children), 'First line.\nSecond line.');
+  assert.deepEqual(fullTextListen(doc([p(...children)]), { withAbstract: false }).queue, [
+    { passage: 'b0', utterances: ['First line.', 'Second line.'] },
+  ]);
+});
+
+test('two final headings in the same language each keep their own chapter and target', () => {
+  const marker = { t: 'pdf-only' as const, passages: 1 };
+  const { queue, chapters } = fullTextListen(doc([
+    heading('1', 'Methods'), marker, heading('2', 'Results'), marker,
+  ]), { withAbstract: false });
+  assert.deepEqual(queue.map(item => [item.passage, item.utterances]), [['b0', ['1. Methods.']], ['b2', ['2. Results.']]]);
+  assert.deepEqual(chapters.map(chapter => chapter.first), [0, 1]);
+});
+
+for (const lang of ['', 'es']) {
+  test(`Listen keeps final headings at their own targets with ${lang || 'unknown'} and inherited languages`, () => {
+    const gap = { t: 'pdf-only' as const, passages: 1 };
+    const document = { ...doc([
+      p(text('First.')), { ...heading('1', 'Pruebas'), lang }, gap, heading('2', 'Next section'), gap,
+    ]), lang: 'en' };
+    const { queue, chapters } = fullTextListen(document, { withAbstract: false });
+    assert.deepEqual(queue.slice(1), [
+      { passage: 'b1', utterances: ['1. Pruebas.'], heading: '1. Pruebas.', lang },
+      { passage: 'b3', utterances: ['2. Next section.'], heading: '2. Next section.', lang: 'en' },
+    ]);
+    assert.deepEqual(chapters.map(chapter => chapter.first), [1, 2]);
+  });
+
+  test(`consecutive headings keep the first heading’s ${lang || 'unknown'} language across a gap`, () => {
+    for (const gap of [[], [{ t: 'pdf-only' as const, passages: 1 }]]) {
+      const document = { ...doc([
+        { ...heading('1', 'Pruebas'), lang }, ...gap, heading('1.1', 'Next section'), p(text('The test passed.')),
+      ]), lang: 'en' };
+      const { queue, chapters } = fullTextListen(document, { withAbstract: false });
+      assert.deepEqual(queue.map(item => [item.utterances, item.lang ?? document.lang]), [
+        [['1. Pruebas.'], lang], [['1.1. Next section.', 'The test passed.'], 'en'],
+      ]);
+      assert.deepEqual(chapters.map(chapter => chapter.first), [0, 1]);
+    }
+  });
+}
+
+test('a translated paragraph retains its language while the original heading and remaining prose stay English', () => {
+  const document = { ...doc([
+    heading('1', 'Introduction'),
+    { ...p(text('El primer párrafo está traducido.')), lang: 'es' },
+    p(text('The remaining prose is unchanged.')),
+    p(text(' '), { t: 'language', lang: 'fr', children: [text('Un autre paragraphe traduit.')] }, text(' ')),
+  ]), lang: 'en' };
+  assert.deepEqual(fullTextListen(document, { withAbstract: false }).queue, [
+    { passage: 'b1', utterances: ['1. Introduction.'], heading: '1. Introduction.', lang: 'en' },
+    { passage: 'b1', utterances: ['El primer párrafo está traducido.'], lang: 'es' },
+    { passage: 'b2', utterances: ['The remaining prose is unchanged.'] },
+    { passage: 'b3', utterances: ['Un autre paragraphe traduit.'], lang: 'fr' },
+  ]);
+});
+
+test('language changes inside formatted prose split speech without losing words or passage identity', () => {
+  const document = { ...doc([
+    { t: 'p', lang: 'en', children: [{ t: 'strong', children: [
+      text('We compare '), { t: 'language', lang: 'es', children: [text('dos métodos')] },
+      text(' using '), { t: 'language', lang: 'fr', children: [text('un modèle')] }, text('.'),
+    ] }] },
+  ]), lang: 'en' };
+  assert.deepEqual(fullTextListen(document, { withAbstract: false }).queue, [
+    { passage: 'b0', utterances: ['We compare'], lang: 'en' },
+    { passage: 'b0', utterances: ['dos métodos'], lang: 'es' },
+    { passage: 'b0', utterances: ['using'], lang: 'en' },
+    { passage: 'b0', utterances: ['un modèle.'], lang: 'fr' },
+  ]);
+});
+
+test('translated list items retain their individual languages in speech', () => {
+  const document = doc([{ t: 'list', lang: 'en', ordered: false, items: [
+    [text('A baseline')],
+    [{ t: 'language', lang: 'es', children: [text('Una alternativa')] }],
+    [{ t: 'language', lang: 'fr', children: [text('Un autre modèle')] }],
+  ] }]);
+  assert.deepEqual(fullTextListen(document, { withAbstract: false }).queue, [
+    { passage: 'b0', utterances: ['A baseline.'], lang: 'en' },
+    { passage: 'b0', utterances: ['Una alternativa.'], lang: 'es' },
+    { passage: 'b0', utterances: ['Un autre modèle'], lang: 'fr' },
+  ]);
+});
+
+test('recovering a vector figure leaves Listen aligned to existing paragraph annotations', () => {
+  const parsed = parseArxivHtml(`<article class="ltx_document"><section id="S1"><h2 class="ltx_title">Introduction</h2>
+    <figure id="S1.F1" class="ltx_figure"><object type="image/svg+xml" data="diagram.svg"></object><figcaption>Not spoken.</figcaption></figure>
+    <p class="ltx_p">Words before.</p><figure id="S1.F2" class="ltx_figure"><span class="ltx_ERROR">{forest}</span><figcaption>Also not spoken.</figcaption></figure>
+    <p class="ltx_p">Words after.</p></section></article>`, 'https://arxiv.org/html/2604.00965v1', source => parseHTML(source).document);
+  assert.ok(parsed);
+  assert.deepEqual(fullTextListen(parsed, { withAbstract: false }).queue, [
+    { passage: 'b1', utterances: ['Introduction.', 'Words before.'], heading: 'Introduction.' },
+    { passage: 'b2', utterances: ['Words after.'] },
+  ]);
 });
 
 test('spoken text keeps inline maths as words and drops citation marks', () => {
@@ -132,3 +234,22 @@ test('the word being spoken follows ElevenLabs\' timings, and is estimated from 
   assert.equal(spokenWordAt(formula, null, { seconds: 3, fraction: 0.7 }), 4);
 });
 
+test('the listen names a passage as the reader does when the title page was left out', () => {
+  const { queue } = fullTextListen({ ...doc([heading('1', 'Introduction'), p(text('Agents read untrusted text.'))]), leftOut: [0, 1, 2, 3, 4, 5] }, { withAbstract: false });
+  assert.deepEqual(queue.map(part => part.passage), ['b7']);
+});
+
+
+test('Listen and annotations share revision-specific native passage identities', () => {
+  const original = doc([p(text('A paragraph.'))], [p(text('An abstract.'))]);
+  const first: FullText = { ...original, source: 'editor', sourceUrl: 'papertok-editor://first-build' };
+  const second = { ...first, sourceUrl: 'papertok-editor://second-build' };
+  assert.deepEqual(fullTextListen(original, { withAbstract: true }).queue.map(row => row.passage), ['a0', 'b0']);
+  assert.deepEqual(fullTextListen(first, { withAbstract: true }).queue.map(row => row.passage), ['e:first-build:a0', 'e:first-build:b0']);
+  assert.deepEqual(fullTextListen(second, { withAbstract: true }).queue.map(row => row.passage), ['e:second-build:a0', 'e:second-build:b0']);
+});
+
+test('PDF-only passages have no spoken text', () => {
+  const document = doc([{ t: 'pdf-only', passages: 2 }, p(text('Visible text.'))]);
+  assert.deepEqual(fullTextListen(document, { withAbstract: false }).queue, [{ passage: 'b1', utterances: ['Visible text.'] }]);
+});

@@ -1,18 +1,6 @@
-/* ============================================
-   ui/drawer — the bottom sheet a thumb dismisses (Base UI Drawer)
-
-   The only stylesheet in ui/. The swipe is a calc() over Base UI's
-   --drawer-swipe-* variables and belongs in CSS, not in a class name; every
-   colour, rule and radius here is still a token. `--bleed` is the extra
-   sheet pulled below the viewport edge so an overshoot never shows the page
-   behind it.
-
-   `--drawer-enter-ms` and `--drawer-enter-ease` are the arrival (and the
-   spring back from a swipe that does not dismiss). The default curve speeds
-   up for four frames and then brakes hard, which a short sheet hides and a
-   tall one does not; a tall sheet sets its own on the popup and on the
-   backdrop (`overlayClassName`), as abstract-sheet.css does.
-   ============================================ */
+/* The extra sheet beyond the viewport (--bleed) covers the gap when a swipe
+   overshoots. A custom entrance curve or duration also affects the return
+   after a cancelled swipe. Set both the popup and backdrop to the same timing. */
 
 .ui-drawer-backdrop {
   --backdrop-opacity: 0.4;
@@ -48,23 +36,8 @@
   justify-content: center;
 }
 
-.ui-drawer-viewport[data-side='top'] {
-  align-items: flex-start;
-}
-
-.ui-drawer-viewport[data-side='left'] {
-  align-items: stretch;
-  justify-content: flex-start;
-}
-
-.ui-drawer-viewport[data-side='right'] {
-  align-items: stretch;
-  justify-content: flex-end;
-}
-
 .ui-drawer-popup {
   --bleed: 3rem;
-  --drawer-swipe-movement-x: 0px;
   --drawer-swipe-movement-y: 0px;
   box-sizing: border-box;
   display: flex;
@@ -107,56 +80,6 @@
 .ui-drawer-popup[data-side='bottom'][data-nested-drawer-open] {
   transform: translateY(calc(var(--drawer-swipe-movement-y) - 12px)) scale(0.94);
   transform-origin: 50% 0;
-}
-
-/* Side drawers: the bleed moves to the outer edge and the swipe to the x axis. */
-.ui-drawer-popup[data-side='right'],
-.ui-drawer-popup[data-side='left'] {
-  width: min(420px, calc(100vw - 40px + var(--bleed)));
-  height: 100%;
-  max-height: none;
-  margin-bottom: 0;
-  padding-bottom: var(--inset-bottom);
-  border-bottom: 1px solid var(--border-default);
-  border-radius: 0;
-  transform: translateX(var(--drawer-swipe-movement-x));
-}
-
-.ui-drawer-popup[data-side='right'] {
-  margin-right: calc(-1 * var(--bleed));
-  padding-right: var(--bleed);
-  border-right: 0;
-}
-
-.ui-drawer-popup[data-side='left'] {
-  margin-left: calc(-1 * var(--bleed));
-  padding-left: var(--bleed);
-  border-left: 0;
-}
-
-.ui-drawer-popup[data-side='right'][data-starting-style],
-.ui-drawer-popup[data-side='right'][data-ending-style] {
-  transform: translateX(calc(100% - var(--bleed) + 2px));
-}
-
-.ui-drawer-popup[data-side='left'][data-starting-style],
-.ui-drawer-popup[data-side='left'][data-ending-style] {
-  transform: translateX(calc(-100% + var(--bleed) - 2px));
-}
-
-.ui-drawer-popup[data-side='top'] {
-  margin-top: calc(-1 * var(--bleed));
-  margin-bottom: 0;
-  padding-top: calc(var(--inset-top) + var(--bleed));
-  padding-bottom: 0;
-  border-top: 0;
-  border-bottom: 1px solid var(--border-default);
-  border-radius: 0 0 var(--radius-2xl) var(--radius-2xl);
-}
-
-.ui-drawer-popup[data-side='top'][data-starting-style],
-.ui-drawer-popup[data-side='top'][data-ending-style] {
-  transform: translateY(calc(-100% + var(--bleed) - 2px));
 }
 
 .ui-drawer-handle {

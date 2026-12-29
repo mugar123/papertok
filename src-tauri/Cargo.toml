@@ -1,0 +1,59 @@
+[package]
+name = "papertok-desktop"
+version = "0.1.23"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+plist = "1"
+napi-build = "2.7"
+
+[dependencies]
+napi = { version = "3.17", features = ["napi8", "tokio_rt", "serde-json"] }
+napi-derive = "3.8"
+url = "2"
+base64 = "0.22"
+getrandom = "0.4"
+# Reads the requests of the reader's tools (src/agent/annotations.rs); already in the lock through hyper.
+httparse = "1.10"
+# Reject malformed converted XHTML before it can replace the selected Reader text.
+roxmltree = "0.21"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Pinned upstream plus the remote private-metadata boundary fix documented in README.
+lattice-core = { path = "vendor/lattice/src-tauri/lattice-core", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "system-proxy"] }
+flate2 = "1"
+tar = "0.4"
+walkdir = "2"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+tokio = { version = "1", features = ["sync", "process", "io-util", "time", "rt", "macros"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-authentication-services = { version = "0.3", default-features = false, features = ["std", "ASFoundation", "ASWebAuthenticationSession", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSApplication", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWorkspace", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSEnumerator", "NSError", "NSFileManager", "NSString", "NSURL"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Names each passage's language offline, as NaturalLanguage does on macOS (src/editor/reader-language.rs).
+whatlang = "0.16"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop portal's file dialogs. They link libwayland-client, so a build needs pkg-config
+# and libwayland-dev.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }
+# The version lattice-core uses. Win32_Security, Win32_UI_WindowsAndMessaging,
+# Win32_System_IO and Win32_System_Ioctl hold types for job objects, ShellExecuteW,
+# and Win32 directory junctions.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

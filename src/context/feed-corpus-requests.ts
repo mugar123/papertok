@@ -1,5 +1,5 @@
 import type { CorpusPageRequest } from '../services/paper-store-service.ts';
-import type { FollowEntity } from '../utils/following.ts';
+import { MAX_FOLLOWED_JOURNALS, type FollowEntity } from '../utils/following.ts';
 import type { InterestGroup, InterestMemoryInput } from '../utils/interest-memory.ts';
 
 import { corpusPositiveIds } from '../services/paper-store-service.ts';
@@ -63,7 +63,8 @@ export function feedPlanFor(current: FeedPlan | null, page: number, input: Inter
  * follow change after the error. That includes the later pages it fetches
  * while every card of its first page was seen. A load over shown cards (a
  * refresh, a follow change, an interests edit that restored a saved page,
- * their automatic retry) keeps the store's usual deadline, as do next pages.
+ * their automatic retry) keeps the store's usual deadline; blocking next pages
+ * use `waitsForMainPage`.
  * The automatic retry of a first screen that timed out has had its wait
  * (`retriesTimeout`, automaticRetry in feed-load-failure.ts).
  *
@@ -73,6 +74,19 @@ export function feedPlanFor(current: FeedPlan | null, page: number, input: Inter
  */
 export function waitsAsFirstScreen({ reset, hasPapers, listShown = hasPapers, retriesTimeout = false }: { reset: boolean; hasPapers: boolean; listShown?: boolean; retriesTimeout?: boolean }) {
   return reset && !listShown && !retriesTimeout;
+}
+
+/**
+ * Whether the main and followed corpus requests wait the longer blocking-page
+ * deadline (`FIRST_SCREEN_TIMEOUT_MS`, 10 s): a first screen
+ * (`waitsAsFirstScreen`) or a next-page load (`!reset`), where the reader has
+ * reached the end of the loaded cards and the Worker's 60 s auth cache or
+ * 15 min ranking cache may be cold. Refreshes over shown cards and the
+ * immediate retry after a 10 s first-screen timeout keep `STORE_TIMEOUT_MS`
+ * (3.5 s).
+ */
+export function waitsForMainPage(load: Parameters<typeof waitsAsFirstScreen>[0]) {
+  return waitsAsFirstScreen(load) || !load.reset;
 }
 
 /** The reader's interests, asked by group. */
@@ -85,21 +99,42 @@ export function mainCorpusRequest(plan: FeedPlan, shared: SharedRequest): Corpus
  * call. The main page is awaited until its own deadline; each optional source
  * (the follows, exploration) holds the screen for its budget at most, counted
  * from this call, and gives no papers when it fails or runs out. On a first
- * screen (`firstScreen`, waitsAsFirstScreen) an answer that arrived after its
- * budget but while the main page was awaited is kept, since the reader waited
- * for it anyway (ENG-116); a refresh over shown cards and a next page leave it
- * out. An optional source's failure is handled from this call, so one that
- * fails while the main page is awaited is not reported as an unhandled
- * rejection.
+ * screen (`firstScreen`, waitsAsFirstScreen), or for a source marked
+ * `waitWithMain` (follows on a blocking next page), an answer that arrived
+ * after its budget but while the main page was awaited is kept, since the
+ * reader waited for it anyway (ENG-116); a refresh over shown cards and
+ * exploration on a next page leave it out. An optional source's failure is
+ * handled from this call, so one that fails while the main page is awaited is
+ * not reported as an unhandled rejection. A progressive first screen can show
+ * usable main results and consume unfinished sources separately, with the same
+ * deadlines.
  */
-export async function awaitScreenSources<T, O>(main: PromiseLike<T>, optional: Array<{ answer: PromiseLike<O[]>; budgetMs: number }>, firstScreen: boolean) {
+export async function awaitScreenSources<T, O>(
+  main: PromiseLike<T>,
+  optional: Array<{ answer: PromiseLike<O[]>; budgetMs: number; waitWithMain?: boolean }>,
+  firstScreen: boolean,
+  progressive?: { canShow: (main: T) => boolean; defer: (remaining: Promise<O[][]>) => void },
+) {
   const startedAt = Date.now();
-  const optionalAnswers = optional.map(({ answer, budgetMs }) => {
-    const papers = Promise.resolve(answer).then(answered => answered, () => [] as O[]);
-    return { papers, onTime: firstScreen ? null : resolveWithin(papers, budgetMs, [] as O[]), budgetMs };
+  const optionalAnswers = optional.map(({ answer, budgetMs, waitWithMain }) => {
+    const settled: { value?: O[] } = {};
+    const papers = Promise.resolve(answer).then(answered => answered, () => [] as O[]).then(value => {
+      settled.value = value;
+      return value;
+    });
+    const keepWithMain = firstScreen || Boolean(waitWithMain);
+    return { papers, settled, onTime: keepWithMain ? null : resolveWithin(papers, budgetMs, [] as O[]), budgetMs };
   });
   const mainAnswer = await Promise.resolve(main).then(value => ({ value }), (error: unknown) => ({ error }));
   const waited = Date.now() - startedAt;
+  if (firstScreen && progressive && 'value' in mainAnswer && progressive.canShow(mainAnswer.value)) {
+    // Answers already in hand keep their first-page places. Only unfinished
+    // sources join the unread queue later, within the original render budget.
+    progressive.defer(Promise.all(optionalAnswers.map(({ papers, settled, budgetMs }) => (
+      settled.value === undefined ? resolveWithin(papers, budgetMs - waited, [] as O[]) : Promise.resolve([] as O[])
+    ))));
+    return { main: mainAnswer, optional: optionalAnswers.map(({ settled }) => settled.value ?? []) };
+  }
   const optionalPapers = await Promise.all(optionalAnswers.map(({ papers, onTime, budgetMs }) => onTime ?? resolveWithin(papers, budgetMs - waited, [] as O[])));
   return { main: mainAnswer, optional: optionalPapers };
 }
@@ -114,10 +149,22 @@ export function followedCorpusRequest(plan: FeedPlan, followedEntities: FollowEn
   const categoryFollows = followedEntities
     .map(follow => ({ follow, categoryIds: follow.type === 'topic' ? categoryIdsOf(follow) : [] }))
     .filter(entry => entry.categoryIds.length > 0);
+  // The corpus accepts a separate budget of journals. Put the newest
+  // desktop choices first and rotate only these lanes on later pages.
+  const journals = followedEntities.filter(follow => follow.type === 'journal');
+  let follows = followedEntities;
+  if (journals.length > MAX_FOLLOWED_JOURNALS) {
+    const start = (shared.page * MAX_FOLLOWED_JOURNALS) % journals.length;
+    journals.reverse();
+    follows = [
+      ...followedEntities.filter(follow => follow.type !== 'journal'),
+      ...journals.slice(start), ...journals.slice(0, start),
+    ];
+  }
   const request: CorpusPageRequest = {
     ...shared,
     categories: [...new Set(categoryFollows.flatMap(entry => entry.categoryIds))],
-    follows: followedEntities,
+    follows,
     positiveIds: plan.positiveIds,
     exampleKindsById: plan.exampleKindsById,
     pageSize: FOLLOWED_PER_PAGE,

@@ -18,7 +18,6 @@
   white-space: nowrap;
 }
 
-/* The link form: one field and its button on a line that wraps on a phone. */
 .institution-link {
   display: flex;
   flex-direction: column;
@@ -41,10 +40,6 @@
   color: var(--accent-danger);
 }
 
-.institution-link-feedback.is-success {
-  color: var(--accent-success);
-}
-
 .institution-link.is-linked {
   flex-direction: row;
   flex-wrap: wrap;
@@ -59,10 +54,6 @@
   color: var(--text-secondary);
   font-size: var(--fs-sm);
   line-height: var(--lh-normal);
-}
-
-.institution-link.is-linked > .institution-link-feedback {
-  flex-basis: 100%;
 }
 
 /* The Settings window: the Dialog's sheet with the app's inner spacing. */
@@ -166,10 +157,6 @@
   .institution-link-spinner { animation-duration: 2.4s; }
 }
 
-/* The library's platforms, under the linked row: a mono kicker, then a grid of
-   tiles that falls to one column on a phone. A column is at least 220px so the
-   88px logo plate leaves the name about 110px; the 460px Settings dialog
-   therefore shows one column. */
 .institution-link.is-linked > .institution-services {
   flex-basis: 100%;
 }
@@ -317,32 +304,6 @@
 @media (hover: hover) and (pointer: fine) {
   .institution-service-summary:hover, a.institution-service-title-link:hover { background: var(--bg-glass-hover); }
   a.institution-service-title-link:hover .institution-service-title-name { text-decoration: underline; text-underline-offset: 3px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .institution-link-reveal,
-  .is-just-linked > .institution-pill,
-  .institution-service-titles > li { animation: none; }
-  .institution-services-message,
-  .institution-services-retry,
-  .institution-services-count,
-  .institution-services-pending > li { animation: appear var(--motion-base) linear backwards; }
-  .institution-services-pending > li { animation-delay: 320ms; }
-  .institution-services-message[data-state='loading'] {
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-  .institution-placeholder-plate,
-  .institution-placeholder-lines > span { animation: none; }
-  .institution-services-list > li { animation: fadeIn 100ms ease-out; }
-  .institution-service-chevron, .institution-service-panel { transition: none; }
-  .institution-service-details { transition: opacity 100ms ease-out; }
-}
-
-@media (max-width: 480px) {
-  .institution-service-summary { gap: var(--space-2); }
-  .institution-service-summary .institution-service-plate { width: 64px; }
-  .institution-placeholder-plate { width: 64px; }
 }
 
 /* The brand colour is data from the Worker's catalogue, like a field's
@@ -519,6 +480,33 @@
   object-fit: contain;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .institution-link-reveal,
+  .is-just-linked > .institution-pill,
+  .institution-service-titles > li { animation: none; }
+  .institution-services-list > li { animation: fadeIn 100ms ease-out; }
+  .institution-services-message,
+  .institution-services-message[data-state='loading'],
+  .institution-services-retry,
+  .institution-services-count,
+  .institution-services-pending > li { animation: appear var(--motion-base) linear backwards; }
+  .institution-services-pending > li { animation-delay: 320ms; }
+  .institution-services-message[data-state='loading'] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .institution-placeholder-plate,
+  .institution-placeholder-lines > span { animation: none; }
+  .institution-service-chevron, .institution-service-panel { transition: none; }
+  .institution-service-details { transition: opacity 100ms ease-out; }
+}
+
+@media (max-width: 480px) {
+  .institution-service-summary, .institution-service-placeholder { gap: var(--space-2); }
+  .institution-service-summary .institution-service-plate { width: 64px; }
+  .institution-placeholder-plate { width: 64px; }
+}
+
 /* The verification page is the app's status screen (EmptyState) on its own
    route. Petri arrives as she does everywhere; the one moment of its own is
    the confirmation: she changes into her university look, settles with a
@@ -575,4 +563,45 @@
   .is-connected .institution-pill,
   .is-stopped .institution-verification-state,
   .is-stopped .petri .onboarding-petri-body { animation: none; }
+}
+
+:root[data-platform] {
+  .institution-title {
+    width: fit-content;
+    max-width: calc(100% - var(--space-8));
+    border-radius: var(--radius-md);
+    &:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+  }
+  .institution-dialog {
+    padding: var(--space-5);
+    gap: var(--space-2);
+    overscroll-behavior: contain;
+    scroll-padding-block: var(--space-3);
+    .institution-dialog-lede { padding-right: 0; }
+  }
+  .institution-link {
+    .institution-link-input, .institution-link-submit { height: 2rem; }
+    .institution-link-input::placeholder { font-size: inherit; }
+    .institution-link-submit { width: 2rem; }
+    .institution-link-feedback, .institution-service-count { font: var(--caption); }
+    .institution-link-feedback.is-error { color: var(--tint-red-fg); }
+    .institution-link-copy { font: var(--body); overflow-wrap: anywhere; }
+    .institution-services-kicker { font: var(--title); }
+    .institution-service-summary { min-height: 3.5rem; border-radius: var(--radius-md); }
+    @media (hover: hover) and (pointer: fine) {
+      .institution-service-summary:hover { background-color: var(--row-hover); }
+    }
+  }
+  .institution-pill { max-width: 100%; white-space: normal; text-transform: none; overflow-wrap: anywhere; }
+
+  @media (max-height: 26rem) {
+    /* Even the expired link explanation leaves room for the way back. */
+    .institution-verification .institution-verification-state {
+      padding-block: 0;
+      .empty-state-art { margin-bottom: var(--space-2); }
+      .empty-state-art > svg { width: 3rem; height: 3rem; }
+      .empty-state-actions { margin-top: var(--space-3); }
+      .empty-state-actions button { min-height: 2rem; height: auto; padding-block: 6px; white-space: normal; }
+    }
+  }
 }

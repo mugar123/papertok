@@ -1,26 +1,18 @@
 import type { PaperFollowMatch } from '../models/paper.ts';
+import { isListedWorkingPaperSeries } from './publication-status.ts';
 import { queryIsAuthoritative } from './cache-authority.ts';
 import { getAllLeafCategories, getAreaLeaves } from '../data/category-taxonomy.ts';
 export type FollowMetadata = { labelEn?: string; query?: string; categoryIds?: string[]; source?: string; funder?: string; arxivId?: string; localizedNames?: Record<string, string>; }
 export type FollowEntity = Omit<PaperFollowMatch, 'metadata'> & { metadata?: FollowMetadata; categoryIds?: string[]; followKey?: string };
 export type FollowInput = Omit<Partial<FollowEntity>, 'type'> & { type?: PaperFollowMatch['type'] | 'concept'; id?: string; display_name?: string; name?: string };
 
-/**
- * What a reader can follow. A journal no longer can: its follows were
- * retired, and the ones stored are deleted when the follow list loads
- * (`isRetiredFollow`). A journal is still a custom feed's ingredient, which
- * reaches the Worker's lanes as a `journal` follow (`corpusRequestOf`).
- */
-const SUPPORTED_FOLLOW_TYPES = new Set(['author', 'topic', 'institution', 'project']);
-/**
- * The follow types the weekly digest is built from: every type a reader can
- * follow. The Worker keeps no other, so a journal sent by an app from before
- * journal follows were retired takes no follow slot or preview.
- */
-export const DIGEST_FOLLOW_TYPES: readonly string[] = [...SUPPORTED_FOLLOW_TYPES];
+// The account and the weekly digest share four follow types. Journals
+// belong to the desktop profile and never enter the account's follow list.
+export const DIGEST_FOLLOW_TYPES: readonly string[] = ['author', 'topic', 'institution', 'project'];
+const SUPPORTED_FOLLOW_TYPES = new Set([...DIGEST_FOLLOW_TYPES, 'journal']);
 export const isDigestFollow = (follow: unknown) => DIGEST_FOLLOW_TYPES.includes(String((follow as { type?: unknown } | null | undefined)?.type));
 
-/** A stored follow of a type no longer followed: a journal (ENG-123), deleted when the list loads. */
+/** Legacy remote records are separate from the desktop's journal choices. */
 export const isRetiredFollow = (follow: { type?: unknown }) => follow.type === 'journal';
 
 /**
@@ -59,6 +51,13 @@ export const MAX_FOLLOWED_JOURNALS = 10;
  */
 export const FOLLOWED_JOURNAL_WORK_TYPES: readonly string[] = ['article', 'review'];
 export const FOLLOWED_JOURNAL_TYPE_FILTER = `type:${FOLLOWED_JOURNAL_WORK_TYPES.join('|')}`;
+
+/** Source ids, never the displayed title, distinguish two journals. */
+export function journalFollowId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim().replace(/^https?:\/\/(?:api\.)?openalex\.org\/(?:sources\/)?/i, '').replace(/\/$/, '').toUpperCase();
+  return /^S\d+$/.test(id) && !isListedWorkingPaperSeries(id) ? id : null;
+}
 
 export function normalizeFollowText(value: unknown) {
   return String(value || '')
@@ -101,7 +100,9 @@ export function createFollowEntity(input: FollowInput = {}): FollowEntity | null
   if (!SUPPORTED_FOLLOW_TYPES.has(type!)) return null;
 
   const displayName = String(input.displayName || input.display_name || input.name || '').trim();
-  const canonicalId = normalizeFollowId(input.canonicalId || input.id || displayName);
+  const canonicalId = type === 'journal'
+    ? journalFollowId(input.canonicalId || input.id)
+    : normalizeFollowId(input.canonicalId || input.id || displayName);
   if (!canonicalId || !displayName) return null;
 
   return compactFollowData({
@@ -151,6 +152,15 @@ const VERIFIED_FOLLOW_ID: Partial<Record<FollowEntity['type'], (id: string) => b
 /** Whether `id` is a provider id the type's follow is known by (not a name or address-bar text). */
 export const isVerifiedFollowId = (type: FollowEntity['type'], id: string) => Boolean(VERIFIED_FOLLOW_ID[type]?.(id));
 
+/** A pending press or its retry may come from a view that only knows the alternate ID. */
+export function followActionKeys(entity: FollowEntity) {
+  const keys = [createFollowKey(entity.type, entity.canonicalId)];
+  if (entity.type !== 'author' && entity.type !== 'institution') return keys;
+  const alias = normalizeFollowId(entity.type === 'author' ? entity.externalIds?.orcid : entity.externalIds?.ror);
+  if (alias !== entity.canonicalId && isVerifiedFollowId(entity.type, alias)) keys.push(createFollowKey(entity.type, alias));
+  return keys;
+}
+
 /**
  * The ids an institution is identified by, by namespace: its OpenAlex id and
  * the ROR id it carries beside it. A follow without one (a legacy follow
@@ -196,6 +206,7 @@ export function followsEntity(followedEntities: FollowEntity[], entity: FollowIn
 
   return (followedEntities || []).some((follow) => {
     if (follow.type !== normalized.type) return false;
+    if (normalized.type === 'journal') return journalFollowId(follow.canonicalId) === id;
     if (normalizeFollowId(follow.canonicalId) === id) return true;
     // Ids in one namespace tell two institutions apart even when they share a name.
     // With no namespace in common, the name decides, as it does for a follow
@@ -255,11 +266,12 @@ export function followSnapshotAction(
 }
 
 /**
- * What a press of Follow does to the follow list in hand: unfollows `entity`
- * when the list has it, and follows it otherwise.
+ * A press toggles the entity. When applying the press or rolling it back on
+ * a newer list, keep the target fixed in case a snapshot already applied it.
  */
-export function planFollowToggle(followedEntities: FollowEntity[], entity: FollowEntity) {
+export function planFollowToggle(followedEntities: FollowEntity[], entity: FollowEntity, wanted?: boolean) {
   const existing = followedEntities.find(follow => followsEntity([follow], entity));
+  if (wanted === Boolean(existing)) return { existing, next: followedEntities };
   if (existing) return { existing, next: followedEntities.filter(follow => !followsEntity([follow], entity)) };
   return { existing, next: [...followedEntities, entity] };
 }

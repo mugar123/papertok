@@ -149,14 +149,7 @@ export async function rebuildInteractionProfile({
   return { profile, reads, truncated, documentsRead: documents.length };
 }
 
-/**
- * @param {object} deps
- * @param {() => Promise<{exists: boolean, data: object|null}>} deps.readAggregate one Firestore read
- * @param {(cursor: {pageSize: number, startAfterId: string|null}) => Promise<{documents: Array, hasMore: boolean}>} deps.listInteractionPage
- * @param {(document: object) => Promise<void>} [deps.writeAggregate]
- * @param {string} [deps.userId] keys the per-session rebuild cache
- * @returns {Promise<object>} one of the three shapes in INTERACTION_PROFILE_STATUS
- */
+/** The user ID scopes rebuilds to one account for the session. */
 export async function loadInteractionProfile({
   readAggregate,
   listInteractionPage,
@@ -213,10 +206,7 @@ export async function loadInteractionProfile({
   });
 }
 
-/**
- * @returns {{reads: number, missing: number, exceedsThreshold: boolean}|null}
- *   null when the count could not be taken, which is never a reason to rebuild.
- */
+/** A failed count cannot justify rebuilding the profile. */
 async function measureDrift(countInteractions: NonNullable<LoadOptions['countInteractions']>, stored: InteractionProfile) {
   try {
     const { count, reads = 1 } = await countInteractions();

@@ -1,6 +1,9 @@
 import type { Ref } from 'react';
 import { useState } from 'react';
-import { ArrowClockwise, ArrowCounterClockwise, Pause, Play } from '@phosphor-icons/react';
+import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
+import { Pause } from '@phosphor-icons/react/dist/csr/Pause';
+import { Play } from '@phosphor-icons/react/dist/csr/Play';
 import { Button } from '../ui/button.tsx';
 import type { ReadAloudTimeline } from './read-aloud.ts';
 import { chapterAt, clock, spokenClock } from './read-aloud.ts';

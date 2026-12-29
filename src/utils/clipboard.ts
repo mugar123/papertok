@@ -30,11 +30,18 @@ export async function copyText(value: string) {
   input.setAttribute('readonly', '');
   input.style.position = 'fixed';
   input.style.opacity = '0';
-  document.body.appendChild(input);
-  input.select();
-  const copied = document.execCommand('copy');
-  input.remove();
-  if (!copied) throw new Error('Clipboard access is unavailable.');
+  const previous = document.activeElement;
+  const container = previous?.closest('dialog[open], [role="dialog"], [role="alertdialog"]') ?? document.body;
+  container.appendChild(input);
+  try {
+    input.select();
+    if (!document.execCommand('copy')) throw new Error('Clipboard access is unavailable.');
+  } finally {
+    if (document.activeElement === input && previous instanceof HTMLElement && previous.isConnected) {
+      previous.focus({ preventScroll: true });
+    }
+    input.remove();
+  }
 }
 
 /**
@@ -48,12 +55,29 @@ export async function copyImage(src: string) {
     .then(response => (response.ok ? response.blob() : Promise.reject(new Error(`Image request failed: ${response.status}`))))
     .then(async (blob) => {
       if (blob.type === 'image/png') return blob;
-      const bitmap = await createImageBitmap(blob);
+      // WebKit can display SVG in an Image while createImageBitmap rejects it.
+      const image = new Image();
       const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
-      return new Promise<Blob>((resolve, reject) => canvas.toBlob(out => (out ? resolve(out) : reject(new Error('Image could not be converted.'))), 'image/png'));
+      const url = URL.createObjectURL(blob);
+      try {
+        image.src = url;
+        await image.decode();
+        const { naturalWidth: width, naturalHeight: height } = image;
+        if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 16_777_216) {
+          throw new Error('Image is too large to copy.');
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Image conversion is unavailable.');
+        context.drawImage(image, 0, 0);
+        return await new Promise<Blob>((resolve, reject) => canvas.toBlob(out => (out ? resolve(out) : reject(new Error('Image could not be converted.'))), 'image/png'));
+      } finally {
+        URL.revokeObjectURL(url);
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     });
-  await globalThis.navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  const writing = globalThis.navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  await Promise.all([writing, png]);
 }

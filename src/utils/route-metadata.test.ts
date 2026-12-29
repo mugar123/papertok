@@ -13,6 +13,11 @@ test('titles the main authenticated routes', () => {
   assert.equal(routeLabel('/help'), 'Help')
 })
 
+test("the Mac app's Editor page is titled and announced as Editor, not as the feed it came from", () => {
+  assert.equal(routeTitle('/editor'), 'Editor | PaperTok')
+  assert.equal(routeLabel('/editor'), 'Editor')
+})
+
 test('normalizes trailing slashes', () => {
   assert.equal(routeTitle('/lists/'), 'My lists | PaperTok')
 })
@@ -35,6 +40,33 @@ test('the lists and a list opened by its address are one page, as the settings p
   assert.equal(routePageKey('/listserv'), '/listserv')
 })
 
+test('desktop sidebar lists each get a page transition while the folder index keeps its own location', t => {
+  const sections = [
+    ['/lists/__favorites__', 'Favorites'],
+    ['/lists/__read_later__', 'Read later'],
+    ['/lists/__read__', 'Reading history'],
+  ]
+  for (const [path] of sections) {
+    assert.equal(routePageKey(path), '/lists', 'web lists open in place')
+    assert.equal(routeLabel(path), 'My lists')
+  }
+  Object.defineProperty(globalThis, 'paperTokDesktop', { configurable: true, value: {} })
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop') })
+  for (const [path, name] of sections) {
+    assert.equal(routePageKey(path), path)
+    assert.equal(routePageKey(path + '/'), path)
+    assert.equal(routeLabel(path), name)
+    assert.equal(routeTitle(path), name + ' | PaperTok')
+    assert.notEqual(routePageKey(path, 'from-reader'), routePageKey(path))
+  }
+  const folder = '/lists/list_1732600000000'
+  assert.notEqual(routePageKey(folder), routePageKey('/lists'))
+  assert.notEqual(routePageKey(folder), routePageKey('/lists/list_1732600000001'))
+  assert.equal(routePageKey(folder + '/'), routePageKey(folder))
+  assert.equal(routeTitle(folder), 'My lists | PaperTok')
+  assert.equal(routeLabel('/lists/list_1732600000000'), 'My lists')
+})
+
 test('announces and titles public conference pages', () => {
   assert.equal(routeLabel('/conferences'), 'Conference calendar')
   assert.equal(routeTitle('/conferences'), 'Conference calendar | PaperTok')
@@ -48,7 +80,7 @@ test('returns null for self-titled and unknown routes', () => {
   // themselves (settings-page.tsx, usePublicPageMetadata); the announcer must
   // not fight them.
   assert.equal(routeTitle('/settings'), null)
-  for (const page of ['profile', 'discovery', 'reading', 'notifications', 'privacy']) {
+  for (const page of ['profile', 'discovery', 'reading', 'agents', 'notifications', 'privacy']) {
     assert.equal(routeTitle(`/settings/${page}`), null, `/settings/${page}`)
   }
   assert.equal(routeTitle('/paper/x'), null)
@@ -61,6 +93,7 @@ test('labels announce even self-titled routes', () => {
   assert.equal(routeLabel('/settings'), 'Settings')
   assert.equal(routeLabel('/settings/profile'), 'Account · Settings')
   assert.equal(routeLabel('/settings/privacy'), 'Privacy · Settings')
+  assert.equal(routeLabel('/settings/agents'), 'Agents · Settings')
   assert.equal(routeLabel('/nonsense'), null)
 })
 
@@ -75,4 +108,25 @@ test('a custom feed this account\'s list does not name is titled "Your feed", so
   // an id the list lacks.
   assert.equal(routeTitle('/feeds/abcd1234', []), 'Your feed | PaperTok')
   assert.equal(routeTitle('/feeds/unknown', [{ id: 'abcd1234', name: 'Thesis' }]), 'Your feed | PaperTok')
+})
+
+
+test('a list over the reader has its own page even when the paper opened from another list', () => {
+  assert.equal(routePageKey('/lists/list_a', 'first'), '/lists/list_a:first')
+  assert.equal(routePageKey('/lists/list_b', 'first'), '/lists/list_b:first')
+  assert.equal(routePageKey('/lists/list_b/', 'first'), '/lists/list_b:first')
+  assert.equal(routePageKey('/lists/list_a'), '/lists')
+  assert.equal(routePageKey('/paper/cited', 'first'), '/paper/cited')
+  assert.notEqual(routePageKey('/lists/list_a', 'first'), routePageKey('/lists/list_a', 'second'), 'opening the same list from a second paper starts a new entrance')
+})
+
+test('a chat link to the page underneath the reader starts a distinct visit and can return', () => {
+  for (const address of ['/paper/abc', '/feeds/gravitation', '/explorer/author/A123', '/public/list/example']) {
+    const below = routePageKey(address)
+    const first = routePageKey(address, 'first', true)
+    assert.notEqual(first, below)
+    assert.notEqual(routePageKey(address, 'second', true), first)
+    assert.equal(routePageKey(address, 'first', true), first, 'history restores this same entry')
+    assert.equal(routePageKey(address, undefined, true), below, 'a chat without a parked reader uses normal routes')
+  }
 })

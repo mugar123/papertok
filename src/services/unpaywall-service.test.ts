@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { findOpenAccessCopy, mapUnpaywallResult, normalizeDoi } from './unpaywall-service.ts';
 
@@ -6,19 +7,12 @@ import { findOpenAccessCopy, mapUnpaywallResult, normalizeDoi } from './unpaywal
 async function withUpstream<T>(respond: () => Response | Promise<Response>, callback: (state: { calls: string[]; store: Map<string, string> }) => T): Promise<Awaited<T>> {
   const originalFetch = globalThis.fetch;
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const store = new Map<string, string>();
+  const storage = memoryStorage();
   const calls: string[] = [];
   globalThis.fetch = async (url) => { calls.push(String(url)); return respond(); };
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => (store.has(key) ? store.get(key) : null),
-      setItem: (key: string, value: string) => { store.set(key, String(value)); },
-      removeItem: (key: string) => { store.delete(key); },
-    },
-  });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
   try {
-    return await callback({ calls, store });
+    return await callback({ calls, store: storage.values });
   } finally {
     globalThis.fetch = originalFetch;
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);

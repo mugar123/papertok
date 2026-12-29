@@ -34,6 +34,14 @@ test('a Hugging Face paper without a publication date keeps the year unknown', (
   assert.equal(paper!.year, undefined);
 });
 
+test('keeps the original project URL but drops a link containing credentials', () => {
+  const links = mapHuggingFaceResources({
+    githubRepo: 'https://guest@github.com/example/model',
+    projectPage: 'http://example.org/project',
+  });
+  assert.deepEqual(links.map(resource => resource.url), ['http://example.org/project']);
+});
+
 test('maps linked Hugging Face models and datasets as research resources', () => {
   const resources = mapHuggingFaceResources({
     linkedModels: [{ id: 'paper/model', downloads: 12, likes: 3 }],

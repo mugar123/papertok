@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode, SyntheticEvent } from 'react';
 
 import { Menu } from '@base-ui/react/menu';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTitle, DrawerTrigger } from '../ui/drawer.tsx';
+import { menuShortcut } from '../ui/handle-menu-shortcut.ts';
 import useIsPhone from '../../hooks/use-is-phone.ts';
 // The rail's two overflow buttons open the same surface (share-panel.css).
 import './share-panel.css';
@@ -38,7 +39,7 @@ export default function RailMenu({ title, trigger, menu, sheet, side = 'left', a
       <Menu.Trigger render={trigger} />
       <Menu.Portal>
         <Menu.Positioner className="pc-share-menu-positioner" side={side} align={align} sideOffset={12}>
-          <Menu.Popup className="pc-share-menu" aria-label={title} onClick={stop}>{menu}</Menu.Popup>
+          <Menu.Popup className="pc-share-menu" aria-label={title} onClick={stop} onKeyDownCapture={menuShortcut}>{menu}</Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>

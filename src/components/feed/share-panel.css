@@ -156,6 +156,12 @@
   }
 }
 
+/* In the Mac app the paper's options are a menu beside the rail (paper-menu.tsx), wide enough
+   for its longest command and the caret of Cite. */
+.pc-options-menu {
+  min-width: 15rem;
+}
+
 /* On desktop the paper's options sit in a centred dialog. */
 .pc-paper-menu {
   max-height: min(85vh, 640px);
@@ -305,7 +311,6 @@ ul.pc-menu-group {
 .pc-menu-item[data-action='about'] { --tone: var(--accent-sky); }
 .pc-menu-item[data-action='skip'] { --tone: var(--tint-red-fg); }
 .pc-menu-item:is([data-action='bibtex'], [data-action='ris'], [data-action='zotero']) { --tone: var(--accent-violet); }
-.pc-menu-item[data-action='view'] { --tone: var(--accent-teal); }
 .pc-menu-item[data-action='delete'] { --tone: var(--accent-danger); }
 
 .pc-menu-item-icon {
@@ -320,11 +325,12 @@ ul.pc-menu-group {
   transition: background-color 120ms ease-out;
 }
 
-.pc-menu-item:active {
+.pc-menu-item:active:not(:disabled, [aria-disabled='true']) {
   background: color-mix(in srgb, var(--tone, var(--text-secondary)) 6%, var(--bg-card));
 }
 
-.pc-menu-item:disabled {
+/* `aria-disabled` keeps the row in the tab order while it cannot act yet (Zotero's check). */
+.pc-menu-item:is(:disabled, [aria-disabled='true']) {
   cursor: default;
   opacity: 0.5;
 }
@@ -420,12 +426,12 @@ li:has(> .pc-menu-item[data-action='delete']) {
     background: var(--bg-secondary);
   }
 
-  .pc-menu-item:hover {
+  .pc-menu-item:hover:not(:disabled, [aria-disabled='true']) {
     border-color: color-mix(in srgb, var(--tone, var(--text-secondary)) 30%, var(--border-subtle));
     background: color-mix(in srgb, var(--tone, var(--text-secondary)) 6%, var(--bg-card));
   }
 
-  .pc-menu-item:hover .pc-menu-item-icon {
+  .pc-menu-item:hover:not(:disabled, [aria-disabled='true']) .pc-menu-item-icon {
     background: color-mix(in srgb, var(--tone, var(--text-secondary)) 18%, var(--bg-card));
   }
 }

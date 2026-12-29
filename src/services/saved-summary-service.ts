@@ -47,6 +47,7 @@ import { toRewriteSection } from '../models/rewrite.ts';
 import { patientRead } from '../utils/bounded-read.ts';
 import { documentIsAuthoritative, queryIsAuthoritative } from '../utils/cache-authority.ts';
 import { getPaperKey, parsePaperKey } from '../utils/public-navigation.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { AI_EXPLANATION_LEVEL_IDS } from '../utils/user-settings.ts';
 
 /**
@@ -130,6 +131,57 @@ export async function getSavedSummary(uid: string | null | undefined, paper: Sum
 }
 
 /**
+ * The first page of each account's history, as this session last read it. The
+ * list paints with it on arrival and reads again behind it, so opening
+ * Reading & AI does not start from "Loading" each time (session-cache.ts).
+ * Keyed by account, and dropped when the account signs out.
+ */
+const firstPages = createSessionCache<SummaryHistoryPage>({ maxEntries: 2 });
+const warming = new Map<string, Promise<SummaryHistoryPage | null>>();
+
+export const knownSummaryHistory = (uid: string) => firstPages.get(uid);
+
+/**
+ * The read ahead still on its way, for a list that opens before it answers:
+ * its page, or null when it failed and the list has to read for itself.
+ */
+export const summaryHistoryOnTheWay = (uid: string) => warming.get(uid);
+
+/** Keeps the first page the list shows, in place of a read ahead that has not answered yet. */
+export function rememberSummaryHistory(uid: string, page: SummaryHistoryPage) {
+  warming.delete(uid);
+  firstPages.set(uid, page);
+}
+
+export function forgetSummaryHistory(uid: string | undefined) {
+  if (!uid) return;
+  warming.delete(uid);
+  firstPages.delete(uid);
+}
+
+/**
+ * Reads the first page ahead of the list, unless the session already holds it
+ * or is reading it: the Mac app asks when the account opens, and Settings when
+ * any of its pages opens. A read that fails keeps nothing, and the list asks
+ * for itself when it opens.
+ */
+export function warmSummaryHistory(uid: string, overrides?: HistoryOperations) {
+  if (!uid || firstPages.get(uid) || warming.has(uid)) return;
+  const request: Promise<SummaryHistoryPage | null> = listSummaryHistory(uid, {}, overrides).then((page) => {
+    // Still this account's read: not signed out, and no page shown or saved over it since.
+    if (warming.get(uid) === request) {
+      warming.delete(uid);
+      firstPages.set(uid, page);
+    }
+    return page;
+  }, () => {
+    if (warming.get(uid) === request) warming.delete(uid);
+    return null;
+  });
+  warming.set(uid, request);
+}
+
+/**
  * Keeps a finished rewrite. Not awaited by the reader: Firestore resolves a
  * write only once the server has it, and the summary on screen does not depend
  * on that. A failure costs a future regeneration, not the summary being read.
@@ -142,6 +194,8 @@ export async function saveSummary(uid: string | null | undefined, paper: Summary
     batch.set(doc(db, 'users', uid, 'summaries', write.id), write.summary);
     batch.set(doc(db, 'users', uid, 'summaryHistory', write.id), { ...write.history, updatedAt: serverTimestamp() });
     await batch.commit();
+    // The page this session read ahead no longer has the newest row: the next settings page reads it again.
+    forgetSummaryHistory(uid);
     return true;
   } catch (error) {
     console.warn('Could not save the AI summary', error);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deleteFeedTitle, feedMovedAnnouncement, feedTabMoves, holdOutcome, tabAfterDelete } from './feed-tab-menu.ts';
+import { clickOpensFeedTabMenu, deleteFeedTitle, feedMovedAnnouncement, feedTabMoves, holdOutcome, tabAfterDelete } from './feed-tab-menu.ts';
 
 const feeds = [
   { id: 'aaaaaaaa', name: 'Physics' },
@@ -48,6 +48,37 @@ test('a menu opening with no touch pressing that tab is a mouse or the keyboard'
   assert.equal(holdOutcome(null, 'feed:aaaaaaaa', () => { asked = true; return false; }), 'none');
   assert.equal(holdOutcome('feed:bbbbbbbb', 'feed:aaaaaaaa', () => false), 'none');
   assert.equal(asked, false, 'the line is not asked about when no finger pressed this tab');
+});
+
+const click = { button: 0, detail: 1, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+const doubleClick = { ...click, detail: 2 };
+
+for (const platform of ['macos', 'windows', 'linux'] as const) {
+  test(`${platform}: a plain double click opens the menu and a single click follows the link`, () => {
+    assert.equal(clickOpensFeedTabMenu(doubleClick, platform), true);
+    assert.equal(clickOpensFeedTabMenu(click, platform), false);
+  });
+
+  test(`${platform}: Alt, Meta, Shift or another button leaves the click alone`, () => {
+    for (const base of [click, doubleClick, { ...click, ctrlKey: true }]) {
+      for (const change of [{ altKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }, { button: 2 }]) {
+        assert.equal(clickOpensFeedTabMenu({ ...base, ...change }, platform), false, JSON.stringify({ ...base, ...change }));
+      }
+    }
+  });
+}
+
+test('Control-click, single or double, opens the menu on macOS only', () => {
+  for (const base of [click, doubleClick]) {
+    assert.equal(clickOpensFeedTabMenu({ ...base, ctrlKey: true }, 'macos'), true);
+    assert.equal(clickOpensFeedTabMenu({ ...base, ctrlKey: true }, 'windows'), false);
+    assert.equal(clickOpensFeedTabMenu({ ...base, ctrlKey: true }, 'linux'), false);
+  }
+});
+
+test('no click opens the menu in a browser', () => {
+  assert.equal(clickOpensFeedTabMenu(doubleClick, null), false);
+  assert.equal(clickOpensFeedTabMenu({ ...click, ctrlKey: true }, null), false);
 });
 
 test('the confirmation names the feed inside quotes, isolated from the sentence', () => {

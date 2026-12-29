@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setCardsCovered, trackVisibleTime } from './visible-time.ts';
 
@@ -163,4 +163,94 @@ test('returning to a card starts a separate interval and repeated observations d
   v.hide(false);
   v.tracker.stop();
   assert.deepEqual(v.reported, [2, 3]);
+});
+
+function persistedView(t: TestContext, hidden = false) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const visibility = Object.assign(new EventTarget(), { hidden });
+  const reported: number[] = [];
+  const viewed: string[] = [];
+  const tracker = trackVisibleTime(visibility, seconds => reported.push(seconds), Date.now, () => viewed.push('paper'));
+  t.after(() => { tracker.stop(); setCardsCovered(false); });
+  return {
+    tracker, reported, viewed,
+    advance: (milliseconds: number) => t.mock.timers.tick(milliseconds),
+    hide(value: boolean) {
+      visibility.hidden = value;
+      visibility.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
+}
+
+test('a visible paper is remembered before shutdown without ending its dwell interval', t => {
+  const v = persistedView(t);
+  v.tracker.setInView(true);
+  v.advance(100);
+  assert.deepEqual(v.viewed, [], 'a tenth of a second is not yet a view');
+  v.advance(1);
+  assert.deepEqual(v.viewed, ['paper'], 'the view survives even if no cleanup runs');
+  assert.deepEqual(v.reported, [], 'remembering the view does not report a skip or dwell');
+  v.advance(1899);
+  v.tracker.setInView(true);
+  v.tracker.stop();
+  assert.deepEqual(v.reported, [2]);
+  assert.deepEqual(v.viewed, ['paper']);
+});
+
+test('remembering a view combines foreground stretches and excludes hidden time', t => {
+  const v = persistedView(t, true);
+  v.tracker.setInView(true);
+  v.advance(60000);
+  assert.deepEqual(v.viewed, []);
+  v.hide(false);
+  v.advance(60);
+  v.hide(true);
+  v.advance(60000);
+  assert.deepEqual(v.viewed, []);
+  v.hide(false);
+  v.advance(40);
+  assert.deepEqual(v.viewed, []);
+  v.advance(1);
+  assert.deepEqual(v.viewed, ['paper']);
+  v.advance(99);
+  v.tracker.stop();
+  assert.deepEqual(v.reported, [0.2]);
+});
+
+test('covered and departing cards cannot become viewed while their timers wait', t => {
+  const v = persistedView(t);
+  setCardsCovered(true);
+  v.tracker.setInView(true);
+  v.advance(1000);
+  assert.deepEqual(v.viewed, []);
+  setCardsCovered(false);
+  v.advance(60);
+  setCardsCovered(true);
+  v.advance(1000);
+  assert.deepEqual(v.viewed, []);
+  setCardsCovered(false, { leaving: true });
+  v.advance(1000);
+  assert.deepEqual(v.viewed, []);
+  v.tracker.stop();
+  assert.deepEqual(v.reported, [0.06]);
+});
+
+test('a view checkpoint is cancelled on exit and starts again on a new visit', t => {
+  const v = persistedView(t);
+  v.tracker.setInView(true);
+  v.advance(100);
+  v.tracker.setInView(false);
+  v.advance(1000);
+  assert.deepEqual(v.viewed, []);
+  v.tracker.setInView(true);
+  v.advance(101);
+  assert.deepEqual(v.viewed, ['paper']);
+  v.tracker.setInView(false);
+  v.advance(1000);
+  v.tracker.setInView(true);
+  v.advance(50);
+  v.tracker.stop();
+  v.advance(1000);
+  assert.deepEqual(v.viewed, ['paper'], 'a stopped tracker has no pending checkpoint');
+  assert.deepEqual(v.reported, [0.1, 0.101, 0.05]);
 });

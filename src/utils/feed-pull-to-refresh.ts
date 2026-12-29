@@ -54,7 +54,7 @@ export function pullBandDepth(containerHeight = 0): number {
  * scroller's — the expanded abstract used to answer its own drag with a feed
  * reload under the reader.
  */
-export const PULL_BLOCKING_SCROLLERS = '.pc-abstract--open';
+const PULL_BLOCKING_SCROLLERS = '.pc-abstract--open';
 
 /**
  * Scrollers that keep a drag down only while they are scrolled. The card's

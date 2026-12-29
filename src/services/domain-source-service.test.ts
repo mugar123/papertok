@@ -24,7 +24,8 @@ import { PaperBuilder } from './paper-builder.ts';
 import { isFeedPublication } from './feed-publication-rules.ts';
 import { scorePaperForRecommendation } from '../utils/recommendation-engine.ts';
 import { areaAccentForPaper, areaKeyForPaper, areaLabelForPaper } from '../utils/area-accent.ts';
-import { paperLegacyAdapter } from '../models/paper.ts';
+import { openTargetsForPaper } from '../utils/paper-open-targets.ts';
+import { knownCitationCount, paperLegacyAdapter } from '../models/paper.ts';
 import { serializeLibraryPaper } from '../utils/reading-library.ts';
 import { buildSavedPaperPayload } from '../utils/saved-paper-payload.ts';
 
@@ -211,6 +212,41 @@ test('a Europe PMC record dated after today shows no year and no date', (t) => {
   const current = mapEuropePmcSearchResult({ ...PROTOCOL_CHAPTER, firstPublicationDate: '2026-10-20' }, ['bio.mol']);
   assert.equal(current!.year, 2026);
   assert.equal(current!.published, '2026-10-20');
+});
+
+// Synthetic provider records with omitted, empty and explicit citation counts.
+test('a citation count of zero requires a count from the source', () => {
+  const core = { id: 1, title: 'Cell growth' };
+  const ads = { bibcode: '2024ApJ...1A', title: ['Gas clouds'] };
+  const inspire = { control_number: 1, title: 'Proton mass' };
+  for (const paper of [
+    mapCoreWork(core), mapCoreWork({ ...core, citationCount: null }),
+    mapAdsPaper({ ...ads, citation_count: '' }),
+    mapInspirePaper({ ...inspire, citation_count: null }),
+  ]) {
+    assert.equal(knownCitationCount(paper!), null, paper!.id);
+  }
+  assert.equal(knownCitationCount(mapCoreWork({ ...core, citationCount: 0 })!), 0);
+  assert.equal(knownCitationCount(mapCoreWork({ ...core, citationCount: 12 })!), 12);
+  assert.equal(knownCitationCount(mapAdsPaper({ ...ads, citation_count: '0' })!), 0);
+  assert.equal(knownCitationCount(mapInspirePaper({ ...inspire, citation_count: '7' })!), 7);
+});
+
+test('an HTTP download does not displace a working DOI link', () => {
+  const paper = mapCoreWork({
+    id: '2', title: 'Cell growth', doi: '10.1000/example', downloadUrl: 'http://example.org:8080/cells.pdf',
+  });
+  assert.deepEqual(openTargetsForPaper(paper), [{ mode: 'external', url: 'https://doi.org/10.1000/example' }]);
+});
+
+test('an unusable PDF link leaves the paper available without an open access claim', () => {
+  const core = mapCoreWork({ id: 1, title: 'Cell growth', downloadUrl: 'https://guest@example.org/cells.pdf' });
+  const nasa = mapNasaRecord({ id: 3, title: 'Flight', downloads: [{ links: { pdf: 'http://[' } }] });
+  for (const paper of [core, nasa]) {
+    assert.ok(paper);
+    assert.ok(!paper.pdfUrl);
+    assert.ok(!paper.openAccess);
+  }
 });
 
 test('maps CORE, OSTI and NASA records to stable open paper records', () => {

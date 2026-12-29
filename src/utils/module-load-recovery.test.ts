@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { loadOptionalModule, recoverModuleLoad } from './module-load-recovery.ts';
@@ -6,11 +7,7 @@ import { loadOptionalModule, recoverModuleLoad } from './module-load-recovery.ts
 function browser(t: TestContext) {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
-  const values = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-  };
+  const storage = memoryStorage();
   let reloads = 0;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { sessionStorage: storage, location: { reload() { reloads++; } } } });
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage });
@@ -21,7 +18,7 @@ function browser(t: TestContext) {
     else Reflect.deleteProperty(globalThis, 'sessionStorage');
   });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
-  return { reloads: () => reloads, values, storage };
+  return { reloads: () => reloads, values: storage.values, storage };
 }
 
 function failImport(error: Error): Promise<never> {

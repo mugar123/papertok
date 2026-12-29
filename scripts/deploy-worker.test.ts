@@ -642,7 +642,7 @@ const tagArgs = ['--tag', 'test'];
 async function deploy(p: Project, extra: Record<string, string> = {}, args = tagArgs, nodeArgs: string[] = []) {
   const child = spawn(process.execPath, [...process.execArgv, ...nodeArgs, wrapper, ...args], {
     cwd: p.dir,
-    env: { ...p.env, ...extra },
+    env: { ...p.env, NODE_COMPILE_CACHE: join(template.root, 'compile-cache'), ...extra },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 60_000,
   });

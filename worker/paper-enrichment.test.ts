@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import type { Paper } from '../src/models/paper.ts';
 import type { AbstractRetries } from './paper-enrichment.ts';
-import type { TestGlobals } from './test-types.ts';
 import type { WorkerEnv } from './env.ts';
 import { enrichPending } from './paper-enrichment.ts';
 import { embedWorks, evictExpired, ingestPapers, keepLiked, readNotableCandidates } from './paper-store.ts';
@@ -14,6 +13,7 @@ import { mapAdsPaper } from '../src/services/domain-source-records.ts';
 import { parseXmlDocument } from './xml-dom.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import { inMemoryQuotaLedger } from './test-support/quota-ledger.ts';
+import { stubProviderFetch } from './test-support/provider-fetch.ts';
 import { reserveRequestQuota } from './request-quota-ledger.ts';
 import { OPENALEX_TIER_PERCENT } from './provider-runtime.ts';
 // Captured Crossref work 10.1186/s40545-021-00394-9 with its registration paragraph.
@@ -38,9 +38,7 @@ const book = { ...mapOpenAlexWork({ id: 'https://openalex.org/W568341909', doi: 
 
 function providers(t: import('node:test').TestContext, { openAlexStatus = 200, shortWait = false, referenceCount = 0 }: { openAlexStatus?: number; shortWait?: boolean; referenceCount?: unknown } = {}) {
   const asked: string[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     asked.push(url.hostname);
     if (url.hostname === 'api.openalex.org') {
@@ -65,12 +63,6 @@ function providers(t: import('node:test').TestContext, { openAlexStatus = 200, s
       return Response.json({ message: { 'total-results': 1, items: [{ DOI: '10.1007/978-3-540-76956-9', type: 'book' }] } });
     }
     return Response.json({});
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   return asked;
 }
@@ -205,9 +197,7 @@ function recoveryProviders(t: import('node:test').TestContext, {
   europePmc = () => Response.json({ resultList: { result: [] } }),
 }: { crossref?: () => Response; semanticScholar?: () => Response; openAlex?: () => Response; europePmc?: () => Response }) {
   const asked: Asked[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     asked.push({ url, method: request.method, body: await request.text(), apiKey: request.headers.get('x-api-key') });
@@ -216,12 +206,6 @@ function recoveryProviders(t: import('node:test').TestContext, {
     if (url.hostname === 'api.openalex.org') return openAlex();
     if (url.hostname === 'www.ebi.ac.uk') return europePmc();
     return Response.json({});
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   return asked;
 }
@@ -811,20 +795,12 @@ const RETRACTED_WORK = {
 // the fields the request selects. Europe PMC answers every search with the
 // records `europePmc` gives at the time; every other provider answers empty.
 function openAlexAnswers(t: import('node:test').TestContext, works: Array<Record<string, unknown>>, europePmc: () => Array<Record<string, unknown>> = () => []) {
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname === 'www.ebi.ac.uk') return Response.json({ resultList: { result: europePmc() } });
     if (url.hostname !== 'api.openalex.org') return Response.json({});
     const selected = url.searchParams.get('select')?.split(',') ?? [];
     return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
 }
 
@@ -994,9 +970,7 @@ const JOURNAL_ONLY_WORK = {
 for (const [found, arxivAnswer, enrichedByOpenAlex] of [['an unretracted eprint', [EPRINT_WORK], true], ['nothing', [], false]] as const) {
   test(`an ADS paper whose arXiv id finds ${found} is retracted by its journal DOI's work, and is not offered as notable`, async t => {
     const filters: string[] = [];
-    const realFetch = globalThis.fetch;
-    const realCaches = (globalThis as TestGlobals).caches;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    stubProviderFetch(t, async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       if (url.hostname !== 'api.openalex.org') return Response.json({});
       const filter = url.searchParams.get('filter') ?? '';
@@ -1004,12 +978,6 @@ for (const [found, arxivAnswer, enrichedByOpenAlex] of [['an unretracted eprint'
       const selected = url.searchParams.get('select')?.split(',') ?? [];
       const works = filter.startsWith('doi:') ? [JOURNAL_ONLY_WORK] : arxivAnswer;
       return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
-    });
-    (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-    t.after(() => {
-      globalThis.fetch = realFetch;
-      if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-      else (globalThis as TestGlobals).caches = realCaches;
     });
     const { binding, db } = testD1();
     const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
@@ -1075,9 +1043,7 @@ for (const { works, answer, count, retracted } of TWO_WORKS_OF_ONE_ARXIV_ID) {
 for (const [arxivCount, doiCount] of [[0, 45], [45, 0]]) {
   test(`a paper whose eprint reports ${arxivCount} references and whose journal DOI's work reports ${doiCount} stores 45`, async t => {
     const filters: string[] = [];
-    const realFetch = globalThis.fetch;
-    const realCaches = (globalThis as TestGlobals).caches;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    stubProviderFetch(t, async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input));
       if (url.hostname !== 'api.openalex.org') return Response.json({});
       const filter = url.searchParams.get('filter') ?? '';
@@ -1085,12 +1051,6 @@ for (const [arxivCount, doiCount] of [[0, 45], [45, 0]]) {
       const selected = url.searchParams.get('select')?.split(',') ?? [];
       const works = filter.startsWith('doi:') ? [articleOfPreprint(doiCount, { onArxiv: false })] : [eprintOfPreprint(arxivCount)];
       return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
-    });
-    (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-    t.after(() => {
-      globalThis.fetch = realFetch;
-      if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-      else (globalThis as TestGlobals).caches = realCaches;
     });
     const { binding, db } = testD1();
     const env = { PAPER_STORE: binding, REQUEST_QUOTA_LEDGER: inMemoryQuotaLedger().binding, OPENALEX_API_KEY: 'test-key' } as unknown as WorkerEnv;
@@ -1107,9 +1067,7 @@ for (const [arxivCount, doiCount] of [[0, 45], [45, 0]]) {
 // which used to fail the chunk and stop the whole pass.
 test('a DOI holding a comma is never put in an OpenAlex filter: the paper is asked by its arXiv id and the pass goes on', async t => {
   const filters: string[] = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname !== 'api.openalex.org') return Response.json({});
     const filter = url.searchParams.get('filter') ?? '';
@@ -1122,12 +1080,6 @@ test('a DOI holding a comma is never put in an OpenAlex filter: the paper is ask
       type: 'preprint',
       locations: [{ landing_page_url: 'https://arxiv.org/abs/2610.33333' }],
     }] : [] });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   t.mock.method(console, 'warn', () => {});
   const onArxiv = { ...preprint, id: '2610.33333', arxivId: '2610.33333', doi: '10.1103/PhysRevD.1,10.1103/PhysRevD.2', title: 'A paper that lists both its journal versions' };
@@ -1156,10 +1108,8 @@ test('a DOI holding a comma is never put in an OpenAlex filter: the paper is ask
 // DOI in `twoWorksFor` is answered by an unretracted duplicate record first.
 function openAlexByFilter(t: import('node:test').TestContext, retractedDois: string[], { twoWorksFor = [] as string[] } = {}) {
   const filters: Array<string | null> = [];
-  const realFetch = globalThis.fetch;
-  const realCaches = (globalThis as TestGlobals).caches;
   let answered = 0;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  stubProviderFetch(t, async (input: RequestInfo | URL) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     if (url.hostname !== 'api.openalex.org') return Response.json({});
     const filter = url.searchParams.get('filter');
@@ -1171,12 +1121,6 @@ function openAlexByFilter(t: import('node:test').TestContext, retractedDois: str
       return { ...JOURNAL_ONLY_WORK, id, doi: `https://doi.org/${doi}`, ids: { openalex: id, doi: `https://doi.org/${doi}` }, is_retracted: retracted };
     })).slice(0, Number(url.searchParams.get('per_page')));
     return Response.json({ results: works.map(work => Object.fromEntries(Object.entries(work).filter(([field]) => selected.includes(field)))) });
-  });
-  (globalThis as TestGlobals).caches = { default: { match: async () => null, put: async () => undefined } };
-  t.after(() => {
-    globalThis.fetch = realFetch;
-    if (realCaches === undefined) delete (globalThis as TestGlobals).caches;
-    else (globalThis as TestGlobals).caches = realCaches;
   });
   return filters;
 }
@@ -1417,7 +1361,8 @@ test('an arXiv abstract lookup can confirm the conference of the matching stored
   await ingestPapers(env, [{ paper, lanes: [] }], { now: NOW });
   providers(t);
   const upstream = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  // providers(t) restores fetch. A nested mock would reinstall the stub after that cleanup.
+  globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== 'export.arxiv.org') return upstream(input, init);
     assert.equal(url.searchParams.get('id_list'), '2610.98765');
@@ -1425,7 +1370,7 @@ test('an arXiv abstract lookup can confirm the conference of the matching stored
       <id>http://arxiv.org/abs/2610.98765v1</id><published>2026-10-10</published><title>A separate paper</title>
       <summary>We recover the abstract from the matching arXiv record.</summary><category term="cs.LG"/>
       <arxiv:comment>Accepted at NeurIPS 2026</arxiv:comment></entry></feed>`);
-  });
+  };
   await enrichPending(env, 50, NOW);
   const works = stored(db);
   assert.deepEqual(works[paper.id].paper.acceptedConference, { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' });

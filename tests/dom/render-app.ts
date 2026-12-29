@@ -11,7 +11,7 @@ import { stubWorker } from './worker-stub.ts';
  * jsdom's `window`, so a test reads the address and history the app leaves there.
  * The Worker answers nothing: a request the first screens make is unreachable.
  */
-export async function renderApp(address: string) {
+export async function renderApp(address: string, routeState?: Record<string, unknown>) {
   const app = await startAppModules();
   const worker = stubWorker();
   const stop = async () => {
@@ -19,12 +19,12 @@ export async function renderApp(address: string) {
     worker.stop();
     await app.close();
   };
-  // A setup that throws still releases the Vite server and `fetch`.
+  // A setup that throws still releases the module runner and `fetch`.
   try {
-    window.history.replaceState(null, '', address);
+    window.history.replaceState(routeState ? { usr: routeState } : null, '', address);
     const { default: App } = await app.load<{ default: () => ReactNode }>('/src/app.tsx');
-    render(createElement(BrowserRouter, null, createElement(App)));
-    return { stop };
+    render(createElement(BrowserRouter, { useTransitions: false }, createElement(App)));
+    return { stop, worker };
   } catch (error) {
     await stop();
     throw error;

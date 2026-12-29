@@ -1,12 +1,10 @@
 import React from 'react';
 import { captureAppException, trackAppCrash } from './services/analytics-service.ts';
 
-const COPY = {
-  title: 'Something went wrong',
-  body: 'PaperTok could not complete this action. Reload the page to try again.',
-  retry: 'Reload',
-  details: 'Technical details',
-};
+import { Button } from './components/ui/button.tsx';
+import { EmptyState } from './components/ui/empty-state.tsx';
+import PetriUpset from './components/onboarding/petri-upset.tsx';
+import './global-error-boundary.css';
 
 export default class GlobalErrorBoundary extends React.Component<React.PropsWithChildren, { hasError: boolean; error: Error | null; errorInfo: React.ErrorInfo | null }> {
   constructor(props: React.PropsWithChildren) {
@@ -27,24 +25,25 @@ export default class GlobalErrorBoundary extends React.Component<React.PropsWith
 
   render() {
     if (this.state.hasError) {
-      const copy = COPY;
       return (
-        <div style={{ padding: '24px', background: '#0c0b10', color: '#f6f4fb', zIndex: 99999, position: 'fixed', inset: 0, overflow: 'auto', display: 'grid', placeItems: 'center', textAlign: 'center', fontFamily: 'Inter, system-ui, sans-serif' }}>
-          <div style={{ maxWidth: '560px' }}>
-            <h2 style={{ marginBottom: '10px' }}>{copy.title}</h2>
-            <p style={{ color: '#a7a2b3', lineHeight: 1.6 }}>{copy.body}</p>
-            <button type="button" onClick={() => window.location.reload()} style={{ marginTop: '16px', padding: '11px 18px', border: '1px solid #6d45bb', borderRadius: '6px', background: '#7c3aed', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
-              {copy.retry}
-            </button>
+        <main className="app-crash">
+          <div className="app-crash-content">
+            <EmptyState as="h1" role="alert" art={<PetriUpset />}
+              title="PaperTok couldn’t display this page"
+              actions={<Button onClick={() => window.location.reload()}>Reload</Button>}
+            >
+              Reload the page to try again.
+            </EmptyState>
             {import.meta.env.DEV && (
-              <details style={{ marginTop: '28px', textAlign: 'left', color: '#a7a2b3' }}>
-                <summary>{copy.details}</summary>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{this.state.error?.stack}</pre>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{this.state.errorInfo?.componentStack}</pre>
+              <details className="app-crash-details">
+                <summary>Technical details</summary>
+                <p>{this.state.error?.message}</p>
+                <pre>{this.state.error?.stack}</pre>
+                <pre>{this.state.errorInfo?.componentStack}</pre>
               </details>
             )}
           </div>
-        </div>
+        </main>
       );
     }
 

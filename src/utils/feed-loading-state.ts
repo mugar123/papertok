@@ -21,7 +21,10 @@ export function firstLoadSettled({ hasPapers, loadStarted, loading, error }: { h
  * (ENG-116): under the first wait when `initialLoadPending` says this is the
  * first load, under the emptied feed's wait otherwise.
  */
-export function getFeedDisplayState({ hasPapers, loading, error, isRefreshing, showLoader, initialLoadPending, autoRetryPending, hasSourceEmptyState }: { hasPapers?: boolean; loading?: boolean; error?: unknown; isRefreshing?: boolean; showLoader?: boolean; initialLoadPending?: boolean; autoRetryPending?: boolean; hasSourceEmptyState?: boolean }) {
+export function getFeedDisplayState({ sessionPending, hasPapers, loading, error, isRefreshing, showLoader, initialLoadPending, autoRetryPending, hasSourceEmptyState }: { sessionPending?: boolean; hasPapers?: boolean; loading?: boolean; error?: unknown; isRefreshing?: boolean; showLoader?: boolean; initialLoadPending?: boolean; autoRetryPending?: boolean; hasSourceEmptyState?: boolean }) {
+  // The account's sidebar determines the final width. A cached card can
+  // already mount under the cover, without painting at the wrong width.
+  if (sessionPending) return FEED_DISPLAY_STATES.INITIAL_DISCOVERY;
   if (error && error !== FEED_EMPTY && !hasPapers && !autoRetryPending) return FEED_DISPLAY_STATES.ERROR;
   if (hasPapers) return FEED_DISPLAY_STATES.FEED;
   if (initialLoadPending) return FEED_DISPLAY_STATES.INITIAL_DISCOVERY;

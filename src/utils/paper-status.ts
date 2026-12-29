@@ -3,23 +3,7 @@ import type { Paper } from '../models/paper.ts';
 import type { mapUnpaywallResult } from '../services/unpaywall-service.ts';
 type OpenCopy = Partial<NonNullable<ReturnType<typeof mapUnpaywallResult>>> | null;
 
-/**
- * What a card may honestly say about a paper: whether it has been through peer
- * review, and whether the reader can actually open it.
- *
- * Those are the two questions asked before deciding to read anything, and the
- * feed card had stopped answering either. Its status row rendered `Verified`
- * and `DOI` for published work and — because the whole row hung off
- * `{!isPreprint && …}` — *nothing at all* for a preprint, so the papers that
- * most needed the caveat were the only ones carrying no label. The access
- * chips had no JSX left anywhere; `.pc-chip--preprint` and `.pc-chip--open`
- * survived in the stylesheet as rules nothing rendered.
- *
- * The Research hero, since removed, answered both from its own copy of the
- * tests, and the two copies had already drifted: the card asked
- * `publicationStatus`, the hero asked `publicationStatus || publicationType`.
- * Same paper, two answers. One place, so no two screens can disagree.
- */
+// Keep review and access decisions here so all cards report the same evidence.
 
 /**
  * Peer review, as far as the record goes: 'retracted', 'preprint',
@@ -66,11 +50,8 @@ export const isChemRxivDoi = (doi: unknown) => CHEMRXIV_DOI.test(String(doi || '
  * Whether the paper opens without a subscription: 'open', 'subscription', or
  * null when the record does not say.
  *
- * Null matters here too, in the other direction. The hero treated anything not
- * known to be open as paywalled, which turns a gap in the metadata into a claim
- * about a publisher — and not every adapter fills `openAccess`. A missing field
- * is not a locked door, so a paper with nothing to go on gets no chip rather
- * than a wrong one. Only an explicit `false` is a paywall.
+ * Some adapters omit `openAccess`. Only an explicit `false` can justify
+ * a subscription label. A generic PDF link alone cannot override it.
  *
  * `openCopy` is what the open-access lookup found (`mapUnpaywallResult`): a free
  * copy of a paper whose own record did not show one.
@@ -103,43 +84,29 @@ const REVIEW_TAGS = {
   retracted: {
     key: 'retracted',
     tone: 'amber',
-    label: { en: 'Retracted' },
-    hint: {
-      en: 'Retracted: the journal or publisher has withdrawn this paper.',
-    },
+    label: 'Retracted',
+    hint: 'Retracted: the journal or publisher has withdrawn this paper.',
   },
   preprint: {
     key: 'preprint',
     tone: 'amber',
-    label: { en: 'Preprint' },
-    hint: {
-      en: 'Preprint: shared before peer review.',
-    },
+    label: 'Preprint',
+    hint: 'Preprint: shared before peer review.',
   },
   workingPaper: {
     key: 'workingPaper',
     tone: 'amber',
-    label: { en: 'Working paper' },
-    hint: {
-      en: 'Working paper or report: issued without journal peer review.',
-    },
+    label: 'Working paper',
+    hint: 'Working paper or report: issued without journal peer review.',
   },
-  /* No entry for 'verified', on purpose. The blue badge was retired on
-     2026-09-12: it marked the norm, not the exception. Most of what is read
-     here has been through review, so the badge said nothing and competed with
-     the title for attention. `reviewStatusForPaper` still returns 'verified'
-     (it is a fact of the record), but only the caveats get a tag: retracted,
-     preprint and working paper. */
 } as const;
 
 const ACCESS_TAGS = {
   open: {
     key: 'open',
     tone: 'green',
-    label: { en: 'Open access' },
-    hint: {
-      en: 'Free to read in full.',
-    },
+    label: 'Open access',
+    hint: 'Free to read in full.',
   },
   // A weaker claim than open access, and worth saying differently: the
   // published version is paywalled, and what we found is a legal free copy of
@@ -147,38 +114,26 @@ const ACCESS_TAGS = {
   openCopy: {
     key: 'openCopy',
     tone: 'green',
-    label: { en: 'Open version' },
-    hint: {
-      en: 'A free copy exists, though the published version is paywalled.',
-    },
+    label: 'Open version',
+    hint: 'A free copy exists, though the published version is paywalled.',
   },
   subscription: {
     key: 'subscription',
     tone: 'neutral',
-    label: { en: 'Closed access' },
-    hint: {
-      en: 'The full text may require a subscription or payment.',
-    },
+    label: 'Closed access',
+    hint: 'The full text may require a subscription or payment.',
   },
 } as const;
 
 /** The key of every tag a card can show; a component keyed by it covers them all. */
 export type StatusTagKey = keyof typeof REVIEW_TAGS | keyof typeof ACCESS_TAGS;
 
-function localize<Key extends StatusTagKey>(tag: { key: Key; tone: string; label: { en: string }; hint: { en: string } }) {
-  return {
-    key: tag.key,
-    tone: tag.tone,
-    label: tag.label.en,
-    hint: tag.hint.en,
-  };
-}
-
 /** The peer-review chip for a paper, or null when there is nothing to flag. */
 export function reviewTagForPaper(paper: Partial<Paper> | null | undefined) {
   const status = reviewStatusForPaper(paper);
-  const tag = status ? REVIEW_TAGS[status as keyof typeof REVIEW_TAGS] : null;
-  return tag ? localize(tag) : null;
+  // The card flags caveats only. Verified papers have no chip.
+  if (!status || status === 'verified') return null;
+  return { ...REVIEW_TAGS[status] };
 }
 
 /**
@@ -194,9 +149,8 @@ export function isPublishedVersionCopy(copy: OpenCopy) {
 /**
  * The availability chip for a paper, or null when the record cannot say.
  *
- * The reader's library is not in here on purpose: what anyone can read is
- * what the chip says, and the way in through a library is the button's to
- * name (`PaperCard`), since the button is what goes through it.
+ * This describes general availability. The desktop record adds library
+ * coverage separately for this paper and the currently linked account.
  */
 export function accessTagForPaper(paper: Partial<Paper> | null | undefined, { openCopy = null }: { openCopy?: OpenCopy } = {}) {
   const status = accessStatusForPaper(paper, { openCopy });
@@ -205,7 +159,19 @@ export function accessTagForPaper(paper: Partial<Paper> | null | undefined, { op
   // that IS the published one.
   const weakerCopy = status === 'open' && openCopy && !isPublishedVersionCopy(openCopy);
   const tag = weakerCopy ? ACCESS_TAGS.openCopy : ACCESS_TAGS[status];
-  return localize(tag);
+  return { ...tag };
+}
+
+/** About in the desktop app describes how this reader can read the work.
+ * Only pass a library name with a positive answer for the linked domain and DOI. */
+export function desktopRecordAccess(record: ReturnType<typeof accessTagForPaper>, library: string | null) {
+  if (record?.key === 'open') return record;
+  if (record?.key === 'openCopy') return { ...record, key: 'open' as const, label: 'Open access' };
+  if (library) return {
+    key: 'university' as const, label: 'University access', tone: 'blue',
+    hint: `Access to the published article through ${library}.`,
+  };
+  return record;
 }
 
 /**

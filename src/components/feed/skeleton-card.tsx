@@ -1,9 +1,63 @@
+import { isDesktop } from '../../services/desktop.ts';
 import './paper-card.css';
+import './desktop-paper-card.css';
 import './skeleton-card.css';
 
 // Enough lines to fill a tall phone's well; the well clips the rest, as the
 // real one clips a long abstract.
 const ABSTRACT_LINES = [100, 97, 100, 94, 100, 98, 100, 91, 100, 96, 100, 88, 100, 95, 100, 93, 100, 97, 100, 90, 100, 96, 100, 89];
+
+/** The desktop card's abstract while it is on its way. */
+export function FeedAbstractSkeleton() {
+  return (
+    <div className="pc-abstract sk-feed-lines" aria-hidden="true">
+      {ABSTRACT_LINES.slice(0, 10).map((width, i) => (
+        <span key={i} className="sk-block" style={{ width: `${width}%` }} />
+      ))}
+    </div>
+  );
+}
+
+/** Built on the desktop card's own boxes, which size themselves to the window,
+ *  with the column a paper keeps for its figures. */
+function DesktopSkeletonCard() {
+  return (
+    <div className="pc sk" aria-hidden="true">
+      <div className="dpc" data-figures="expected">
+        <div className="dpc-head">
+          <span className="sk-block dpc-mark" />
+          <div className="dpc-id">
+            <span className="sk-block" style={{ width: '94%' }} />
+            <span className="sk-block" style={{ width: '58%' }} />
+            <span className="sk-block" style={{ width: '15rem' }} />
+          </div>
+          <div className="dpc-bar">
+            <div className="dpc-tools">
+              <span className="sk-block sk-read" />
+              <span className="sk-block sk-cite" />
+              <span className="dpc-rule" />
+              <span className="sk-block sk-tools" />
+            </div>
+            <div className="dpc-facts"><span className="sk-block" /></div>
+          </div>
+        </div>
+        <div className="dpc-body">
+          <div className="dpc-main">
+            <div className="dpc-box dpc-abstract">
+              <span className="sk-block" style={{ width: '4.25rem' }} />
+              <FeedAbstractSkeleton />
+            </div>
+          </div>
+          <div className="dpc-side">
+            <div className="dpc-box sk-side">
+              {[28, 62, 48, 70].map(width => <span key={width} className="sk-block" style={{ width: `${width}%` }} />)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /**
  * The card while its paper loads. Built on the card's own frame (`.pc`,
@@ -14,6 +68,7 @@ const ABSTRACT_LINES = [100, 97, 100, 94, 100, 98, 100, 91, 100, 96, 100, 88, 10
  * Decoration for assistive tech; the page announces the loading itself.
  */
 export default function SkeletonCard() {
+  if (isDesktop()) return <DesktopSkeletonCard />;
   return (
     <div className="pc sk" aria-hidden="true">
       <div className="pc-sheet">
@@ -49,7 +104,7 @@ export default function SkeletonCard() {
           </div>
         </div>
       </div>
-      <div className="pc-side-actions sk-rail">
+      <div className="pc-side-actions">
         {[0, 1, 2, 3, 4].map((i) => (
           <span key={i} className="pc-side-btn">
             <span className="pc-side-icon"><span className="sk-block sk-glyph" /></span>

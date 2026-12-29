@@ -2,7 +2,8 @@ import type { Paper } from '../models/paper.ts';
 import type { PaperSearchFilters } from './adapters/index.ts';
 
 import { OpenAlexAdapter } from './adapters/open-alex-adapter.ts';
-import { OPENALEX_SEARCH_TYPES } from '../utils/open-alex-work.ts';
+import type { OpenAlexWork } from './adapters/open-alex-types.ts';
+import { formatOpenAlexWorkAsPaper, OPENALEX_SEARCH_TYPES } from '../utils/open-alex-work.ts';
 import type { OpenReviewNote } from './open-review-service.ts';
 import { searchPapers as searchArxivPapers } from './arxiv-service.ts';
 import { mapOpenReviewNote } from './open-review-service.ts';
@@ -10,7 +11,7 @@ import { fetchWorkerSourceJson } from './worker-api-client.ts';
 import { mergeRankedPapers } from './paper-search-merge.ts';
 import { PaperBuilder } from './paper-builder.ts';
 import { fetchOpenReviewPaper, findArxivPaper } from './paper-lookup.ts';
-import { normalizeSearchText } from '../utils/search-relevance.ts';
+import { normalizeSearchText, scorePaperSearchMatch } from '../utils/search-relevance.ts';
 import { getPaperKey, normalizeArxivId, normalizeOpenReviewId } from '../utils/public-navigation.ts';
 import { settleWithin } from '../utils/async-timing.ts';
 
@@ -51,9 +52,9 @@ import { settleWithin } from '../utils/async-timing.ts';
  * OpenReview as the provider that failed.
  *
  * A pasted arXiv link or id (`arxiv.org/abs/2307.09288`, `/pdf/…`, `/html/…`,
- * `arXiv:2307.09288`, `10.48550/arXiv.2307.09288`, `hep-th/9901001`) is the
- * same case for arXiv: as text, the link matched nothing, because OpenAlex
- * and arXiv's `all:"…"` compare it with titles and abstracts. It is looked up by id through `findArxivPaper`
+ * `arXiv:2307.09288`, `hep-th/9901001`) is the same case for arXiv: as text,
+ * the link matched nothing, because OpenAlex and arXiv's `all:"…"` compare it
+ * with titles and abstracts. It is looked up by id through `findArxivPaper`
  * (arXiv and OpenAlex at once, the first record either holds), and its
  * failure names arXiv as the provider. A bare id may be text someone meant to
  * search, so it is looked up beside the text search, and the paper it names
@@ -71,22 +72,6 @@ export const OPENREVIEW_SEARCH_TIMEOUT_MS = 5_000;
 const openAlexAdapter = new OpenAlexAdapter();
 
 const ARXIV_LINK = /^(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html|format)\/([^?#\s]+?)\/?(?:[?#]\S*)?$/i;
-// Also arXiv's own "Cite as" line, `arXiv:2307.09288 [cs.CL]`.
-const ARXIV_PREFIXED = /^arxiv:\s*(\S+?)(?:\s+\[[^\]\s]+\])?$/i;
-// The DOI arXiv registers for every paper, `10.48550/arXiv.<id>`, bare, as
-// `doi:` or as a doi.org link, query and fragment dropped.
-const ARXIV_DOI = /^(?:doi:\s*|(?:https?:\/\/)?(?:dx\.)?doi\.org\/)?10\.48550\/arxiv\.([^?#\s]+?)(?:[?#]\S*)?$/i;
-
-/**
- * The id part of a search that says it names an arXiv paper (a link, `arXiv:`
- * or arXiv's DOI), valid or not, without the punctuation or slash that ends it
- * in a copied reference (`arXiv:2307.09288.`, `…/arXiv.2307.09288/`): no arXiv
- * id ends in one.
- */
-function arxivReference(text: string) {
-  const id = (text.match(ARXIV_LINK) || text.match(ARXIV_PREFIXED) || text.match(ARXIV_DOI))?.[1];
-  return id === undefined ? null : id.replace(/[.,;:)\]/]+$/, '');
-}
 
 const validMonth = (mm: string) => Number(mm) >= 1 && Number(mm) <= 12;
 
@@ -100,13 +85,11 @@ const OLD_ARXIV_ARCHIVES = new Set([
 ]);
 
 /**
- * The arXiv id a search names, and whether the search said it was one (a link,
- * an `arXiv:` prefix or arXiv's DOI) rather than typed a bare id. Null when it
- * names none.
+ * The arXiv id a search names, and whether the search said it was one (a link
+ * or an `arXiv:` prefix) rather than typed a bare id. Null when it names none.
  *
  * Accepted: a link on arxiv.org (abstract, PDF, HTML or format page, query
- * and fragment dropped), an `arXiv:` id, arXiv's DOI `10.48550/arXiv.<id>`
- * (bare, `doi:` or a doi.org link) or a bare id. The id has to be one
+ * and fragment dropped), an `arXiv:` id or a bare one. The id has to be one
  * arXiv could have issued: a modern `YYMM.N…` from 0704 on, with a real month
  * and the month's digit count (four after the dot until 1412, five from 1501),
  * so neither `2023.12345` nor a half-typed `2307.0928` is taken for one; an
@@ -116,9 +99,8 @@ const OLD_ARXIV_ARCHIVES = new Set([
  */
 export function parseArxivSearch(value: unknown) {
   const text = String(value || '').trim();
-  const referenced = arxivReference(text);
-  const explicit = referenced !== null;
-  const normalized = normalizeArxivId(referenced ?? text);
+  const linked = text.match(ARXIV_LINK);
+  const normalized = normalizeArxivId(linked ? linked[1] : text);
   if (!normalized) return null;
   const modern = normalized.match(/^(\d{2})(\d{2})\.(\d+)/);
   if (modern) {
@@ -127,7 +109,7 @@ export function parseArxivSearch(value: unknown) {
     // Modern ids began in 0704 and cannot come from a later year than this one
     // (`9912.12345` is the 1990s, which had none).
     if (!validMonth(mm) || yymm < '0704' || yy > String(new Date().getUTCFullYear() % 100).padStart(2, '0') || /^0+$/.test(number) || (yymm >= '1501') !== (number.length === 5)) return null;
-    return { arxivId: normalized, explicit };
+    return { arxivId: normalized, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
   }
   const old = normalized.match(/^([a-z-]+)(?:\.[a-z0-9-]+)?\/((\d{2})(\d{2})(\d{3})(?:v\d+)?)$/);
   if (!old) return null;
@@ -135,7 +117,7 @@ export function parseArxivSearch(value: unknown) {
   const yymm = `${yy}${mm}`;
   // Each month's numbering started at 001.
   if (!OLD_ARXIV_ARCHIVES.has(archive) || !validMonth(mm) || serial === '000' || (yymm < '9108' && yymm > '0703')) return null;
-  return { arxivId: `${archive}/${number}`, explicit };
+  return { arxivId: `${archive}/${number}`, explicit: Boolean(linked) || /^arxiv:/i.test(text) };
 }
 
 /** An arXiv id without its version or an old-style id's subject class. */
@@ -159,30 +141,6 @@ function arxivLookupError(lookup: { status: 'rejected'; reason: unknown } | { st
 /** The arXiv id a search names (`parseArxivSearch`), or ''. */
 export function arxivIdFromSearchText(value: unknown) {
   return parseArxivSearch(value)?.arxivId || '';
-}
-
-/**
- * What an empty papers answer means for a search that names an arXiv paper,
- * or null for any other search. The answer is empty only when arXiv was asked
- * and holds no such paper: a refused or timed-out lookup rejects instead
- * (`searchPapersAcrossSources`), and the empty state is not shown under an
- * outage. A link, `arXiv:` or DOI whose id looks like one but arXiv could
- * not have issued is searched as text, and this says why that found nothing.
- * It looks like one when it starts with a letter or digit, holds only letters,
- * digits, dots, hyphens and slashes, and has a digit, as every arXiv id does;
- * after `arXiv:.`, `arXiv: [cs.CL]` or `arXiv:hep-th/` no message could name
- * an id, so the ordinary empty state shows. `scope` is the search's open
- * section, or 'all'.
- */
-export function arxivSearchMiss(value: unknown, scope = 'all') {
-  // Only papers come from arXiv: another scope keeps its own empty state.
-  if (scope !== 'all' && scope !== 'papers') return null;
-  const text = String(value || '').trim();
-  const search = parseArxivSearch(text);
-  if (search) return `arXiv has no paper with the id ${search.arxivId}.`;
-  const referenced = arxivReference(text);
-  const idLike = referenced !== null && /^[a-z0-9][a-z0-9./-]*$/i.test(referenced) && /\d/.test(referenced);
-  return idLike ? `${referenced} is not an arXiv id. arXiv ids look like 2307.09288 or hep-th/9901001.` : null;
 }
 
 /**
@@ -254,7 +212,7 @@ export async function searchPapersAcrossSources(query: unknown, {
     return paper ? [paper] : [];
   }
 
-  // A link, an `arXiv:` id or arXiv's DOI says what it is: its paper is the whole answer.
+  // A link or an `arXiv:` id says what it is: its paper is the whole answer.
   // A bare id may have been meant as text, so it is looked up beside the text
   // search, inside the same deadline, and its paper leads when there is one.
   const arxivSearch = parseArxivSearch(term);
@@ -312,4 +270,50 @@ export async function searchPapersAcrossSources(query: unknown, {
     if (named && named.status !== 'fulfilled') throw arxivLookupError(named);
   }
   return results;
+}
+
+/** What a bibliography entry says of the paper it cites when it gives no identifier (utils/full-text.ts). */
+interface TitledReference { title: string; authors: string[]; year?: string; text: string }
+
+// The same title is not the same paper: "Deep learning" is a book by Goodfellow, Bengio and
+// Courville and a Nature review by LeCun, Bengio and Hinton, a year apart. The paper's first
+// author has to be the entry's: named by its first author or, for an entry the parser left
+// whole, somewhere in its text outside the title. A year the entry gives has to be the paper's
+// within one, the distance between a preprint and its proceedings. An entry with neither authors
+// nor text names nobody, and is not matched on its title alone.
+function citesPaper(reference: TitledReference, paper: Paper) {
+  if (scorePaperSearchMatch(reference.title, paper) !== 100) return false;
+  const year = Number(reference.year);
+  if (year && paper.year && Math.abs(paper.year - year) > 1) return false;
+  const first = paper.authors?.[0];
+  const surname = normalizeSearchText(typeof first === 'string' ? first : first?.name).split(' ').at(-1);
+  const named = reference.authors[0] ?? reference.text.replace(reference.title, ' ');
+  return Boolean(surname) && normalizeSearchText(named).split(' ').includes(surname!);
+}
+
+/**
+ * The paper a reference cites by its title, for a bibliography entry with no DOI, arXiv id or
+ * PMID: OpenAlex's title search, and the first work with that exact title whose first author
+ * and year the entry also names. Null when no work is; a provider failure rejects, so the card
+ * can offer a retry. One search of the reader's budget (ten units) for each such card opened.
+ *
+ * Only the title's words are sent. A title with a character the phrase search does not take
+ * ("β-VAE", "A/B testing") would otherwise go whole into OpenAlex's filter, where a comma ends
+ * the clause.
+ */
+export async function findCitedPaper(reference: TitledReference, {
+  signal,
+  searchOpenAlex = DEFAULT_PAPER_SEARCH_PROVIDERS.searchOpenAlex,
+}: { signal?: AbortSignal; searchOpenAlex?: PaperSearchProviders['searchOpenAlex'] } = {}) {
+  const words = reference.title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9']+/g, ' ').trim();
+  if (!words) return null;
+  const found = papersFrom(await searchOpenAlex(words, { signal, priority: true }));
+  const match = found.find(paper => citesPaper(reference, paper));
+  if (!match) return null;
+  // The title search already returned the work. Use the same card and interaction id
+  // as a direct DOI or OpenAlex lookup, without asking for the same record again.
+  const work = match.raw as OpenAlexWork | undefined;
+  if (!work?.id) return match;
+  const paper = formatOpenAlexWorkAsPaper(work);
+  return match.doi ? paper : { ...paper, id: match.id };
 }

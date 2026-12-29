@@ -1,0 +1,72 @@
+/* Leave the full first row for the message, even with a long model name. */
+.orb-prompt .ag-agent {
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  gap: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font: var(--control);
+}
+.orb-prompt .ag-agent > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.orb-prompt .ag-agent > svg { flex: none; }
+.orb-prompt .ag-agent:is(:hover, [data-popup-open]):not([aria-disabled="true"], :disabled) {
+  color: var(--text-primary);
+  background: var(--row-hover);
+}
+
+.ag-model-menu {
+  min-width: min(12.5rem, 100vw - 1rem);
+  max-width: min(16rem, 100vw - 1rem);
+}
+
+.ag-model-menu :is([data-slot='dropdown-menu-radio-item'], [data-slot='dropdown-menu-sub-trigger']) {
+  min-height: 32px;
+  gap: 6px;
+  padding-inline: var(--space-2);
+  font-size: 0.78125rem;
+}
+
+.ag-model-menu [data-slot='dropdown-menu-group-label'] {
+  gap: 6px;
+  padding: 6px var(--space-2) 2px;
+  font: var(--mono-label);
+  letter-spacing: var(--mono-track);
+}
+
+/* The name takes the free width, so its meta, check or caret sit at the row's end. */
+.ag-model-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-model-meta {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: var(--space-2);
+  font: var(--caption);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ag-model-menu [data-slot='dropdown-menu-radio-item'] .ag-model-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The answering model's check, in the green the tool rows use for a call that answered. */
+.ag-model-menu [data-slot='dropdown-menu-radio-indicator'] svg {
+  color: var(--tint-green-fg);
+}

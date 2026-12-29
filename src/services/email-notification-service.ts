@@ -2,12 +2,11 @@ import type { Paper, PaperAuthor } from '../models/paper.ts';
 import { isDigestFollow, type FollowEntity } from '../utils/following.ts';
 type NotificationPaper = Partial<Paper>;
 export interface NotificationPreferences { enabled?: boolean; maxPapers?: number; frequency?: string; language?: string; email?: string; lastSentAt?: string | null; lastTestAt?: string | null }
-/** `uid` binds the request to the account that asked for it (see `workerRequestUser`). */
-interface NotificationSaveOptions { sync?: boolean; interests?: readonly string[]; uid?: string }
+interface NotificationSaveOptions { sync?: boolean; interests?: readonly string[] }
 interface EmailHealth { configured?: boolean; available?: boolean; provider?: string; senderMode?: string; permissionLimited?: boolean; code?: string }
 
 import { auth } from './firebase.ts';
-import { authenticatedWorkerFetch, trustedWorkerUrl, WorkerApiAuthError } from './worker-api-client.ts';
+import { authenticatedWorkerFetch, trustedWorkerUrl } from './worker-api-client.ts';
 import { areaKeyForPaper } from '../utils/area-accent.ts';
 import { getFollowDisplayName } from '../utils/follow-display-name.ts';
 import {
@@ -16,6 +15,8 @@ import {
   MAX_QUERY_TOPIC_LENGTH,
   MAX_QUERY_TOPIC_SOURCE_LENGTH,
 } from '../utils/topic-navigation.ts';
+
+export const DIGEST_PAPER_LIMITS: readonly number[] = [3, 5, 10];
 
 export class EmailNotificationServiceError extends Error {
   declare code: string | undefined;
@@ -90,52 +91,50 @@ export function serializeUpdateForNotifications(paper: NotificationPaper = {}) {
   };
 }
 
-async function authenticatedRequest<T extends object>(path: string, options: RequestInit = {}, uid?: string) {
+function deliveryTime(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
+}
+
+function readPreferences(value: unknown): Required<NotificationPreferences> {
+  const { enabled, frequency, language, maxPapers, email, lastSentAt, lastTestAt } = (value ?? {}) as Record<string, unknown>;
+  if (typeof enabled !== 'boolean' || frequency !== 'weekly' || language !== 'en'
+      || typeof maxPapers !== 'number' || !DIGEST_PAPER_LIMITS.includes(maxPapers)
+      || typeof email !== 'string' || !email.trim() || !deliveryTime(lastSentAt) || !deliveryTime(lastTestAt)) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return { enabled, frequency, language, maxPapers, email, lastSentAt, lastTestAt };
+}
+
+async function authenticatedRequest(path: string, options: RequestInit = {}) {
   if (!auth.currentUser) throw new EmailNotificationServiceError('EMAIL_AUTH_REQUIRED', 401);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 25_000);
   try {
     const response = await authenticatedWorkerFetch(`${apiBase()}${path}`, {
       ...options,
-      signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+      signal: controller.signal,
       headers: {
         ...(options.body ? { 'content-type': 'application/json' } : {}),
         ...options.headers,
       },
-    }, undefined, uid);
-    const payload = await response.json().catch(() => ({})) as T & { code?: string };
-    if (!response.ok) throw new EmailNotificationServiceError(payload.code || 'EMAIL_UNAVAILABLE', response.status);
+    });
+    const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
+    if (!response.ok || !payload) {
+      const code = typeof payload?.code === 'string' && payload.code ? payload.code : 'EMAIL_UNAVAILABLE';
+      throw new EmailNotificationServiceError(code, response.status);
+    }
     return payload;
   } catch (error) {
     if (error instanceof EmailNotificationServiceError) throw error;
-    if (error instanceof WorkerApiAuthError && error.code === 'WORKER_ACCOUNT_CHANGED') throw new EmailNotificationServiceError('EMAIL_ACCOUNT_CHANGED', 401);
     throw new EmailNotificationServiceError((error as { name?: string } | null)?.name === 'AbortError' ? 'EMAIL_TIMEOUT' : 'EMAIL_UNAVAILABLE');
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-export async function getEmailNotificationPreferences(uid?: string) {
-  const payload = await authenticatedRequest<{ preferences: Required<NotificationPreferences> }>('/notifications/preferences', {}, uid);
-  return payload.preferences;
-}
-
-interface ReactivationConsent { enabled: boolean; revision: number }
-
-export function getReactivationConsent(uid: string, signal: AbortSignal) {
-  return authenticatedRequest<ReactivationConsent>('/notifications/reactivation', { signal }, uid);
-}
-
-export function saveReactivationConsent(uid: string, enabled: boolean, revision: number | undefined, signal: AbortSignal) {
-  return authenticatedRequest<ReactivationConsent>('/notifications/reactivation', {
-    method: 'PUT',
-    body: JSON.stringify(enabled ? { enabled, revision } : { enabled }),
-    signal,
-  }, uid);
-}
-
-export async function recordDigestVisit(uid: string, revision: number, signal: AbortSignal) {
-  await authenticatedRequest('/notifications/visit', { method: 'POST', body: JSON.stringify({ revision }), signal }, uid);
+export async function getEmailNotificationPreferences() {
+  const payload = await authenticatedRequest('/notifications/preferences');
+  return readPreferences(payload.preferences);
 }
 
 export async function getEmailNotificationHealth() {
@@ -176,16 +175,6 @@ export function hasDigestFollows(follows: readonly Partial<FollowEntity>[]) {
   return follows.some(isDigestFollow);
 }
 
-/** The follows and preview papers of a request body, as a save and an opt-in both send them. */
-function digestItemsPayload(follows: Partial<FollowEntity>[], previewItems: NotificationPaper[]) {
-  return {
-    follows: follows.filter(isDigestFollow).slice(0, 40).map(follow => serializeFollowForNotifications(follow)),
-    previewItems: previewItems
-      .slice(0, 20)
-      .map(paper => serializeUpdateForNotifications(paper)),
-  };
-}
-
 /**
  * The body of a preferences save. The digest is weekly for everyone; the
  * frequency is still sent, always as weekly, because this frontend can be live
@@ -201,54 +190,43 @@ function digestItemsPayload(follows: Partial<FollowEntity>[], previewItems: Noti
  * Without them the field is left out and the Worker keeps the stored ones.
  */
 export function buildNotificationPreferencesPayload(preferences: NotificationPreferences, follows: Partial<FollowEntity>[] = [], previewItems: NotificationPaper[] = [], { sync = false, interests }: NotificationSaveOptions = {}) {
+  const maxPapers = Number(preferences.maxPapers);
   return {
     ...(sync ? { sync: true } : {}),
     enabled: Boolean(preferences.enabled),
     frequency: 'weekly',
-    maxPapers: [3, 5, 10].includes(Number(preferences.maxPapers)) ? Number(preferences.maxPapers) : 5,
+    maxPapers: DIGEST_PAPER_LIMITS.includes(maxPapers) ? maxPapers : 5,
     // English only: a preference saved as 'es' before the interface went
     // English-only must not keep the emails in Spanish.
     language: 'en',
-    ...digestItemsPayload(follows, previewItems),
+    follows: follows.filter(isDigestFollow).slice(0, 40).map(follow => serializeFollowForNotifications(follow)),
+    previewItems: previewItems
+      .slice(0, 20)
+      .map(paper => serializeUpdateForNotifications(paper)),
     ...(interests ? { interests: [...new Set(interests)].sort() } : {}),
   };
 }
 
 export async function saveEmailNotificationPreferences(preferences: NotificationPreferences, follows: Partial<FollowEntity>[] = [], previewItems: NotificationPaper[] = [], options: NotificationSaveOptions = {}) {
-  const payload = await authenticatedRequest<{ preferences: Required<NotificationPreferences> }>('/notifications/preferences', {
+  const choice = buildNotificationPreferencesPayload(preferences, follows, previewItems, options);
+  const payload = await authenticatedRequest('/notifications/preferences', {
     method: 'PUT',
-    body: JSON.stringify(buildNotificationPreferencesPayload(preferences, follows, previewItems, options)),
-  }, options.uid);
-  return payload.preferences;
+    body: JSON.stringify(choice),
+  });
+  const saved = readPreferences(payload.preferences);
+  // Sync returns the stored choice. Turning updates off deletes the subscription and resets its paper count.
+  if (!options.sync && (saved.enabled !== choice.enabled || (saved.enabled && saved.maxPapers !== choice.maxPapers))) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return saved;
 }
 
-export async function sendEmailNotificationTest(uid?: string) {
-  return authenticatedRequest<{ ok: boolean; providerId: string | null; paperCount: number; followCount: number; preferences: Required<NotificationPreferences> }>('/notifications/test', { method: 'POST' }, uid);
-}
-
-export type DigestOptInOutcome = 'created' | 'on' | 'declined';
-
-/**
- * Hands the Worker a yes to the weekly email given on the welcome screen
- * (`POST /notifications/opt-in`). `consent` is the version of the welcome's
- * wording the yes was given under (utils/digest-consent.ts). The Worker starts
- * the subscription only for an account that has never decided about the email:
- * `created` when it did, `on` when the email was already on, `declined` when
- * the reader had turned it off or decided before. A yes given under the
- * first-follow wording sends the follows and previews as a save does.
- */
-export async function startEmailDigestOptIn({ consent, interests, follows, previewItems }: {
-  consent: string;
-  interests: readonly string[];
-  follows?: Partial<FollowEntity>[];
-  previewItems?: NotificationPaper[];
-}, uid: string) {
-  return authenticatedRequest<{ outcome: DigestOptInOutcome; preferences: Required<NotificationPreferences> }>('/notifications/opt-in', {
-    method: 'POST',
-    body: JSON.stringify({
-      consent,
-      ...(follows ? digestItemsPayload(follows, previewItems ?? []) : {}),
-      interests: [...new Set(interests)].sort(),
-    }),
-  }, uid);
+export async function sendEmailNotificationTest() {
+  const { ok, providerId, paperCount, followCount, preferences } = await authenticatedRequest('/notifications/test', { method: 'POST' });
+  if (ok !== true || (providerId !== null && typeof providerId !== 'string')
+      || typeof paperCount !== 'number' || !Number.isSafeInteger(paperCount) || paperCount < 0
+      || typeof followCount !== 'number' || !Number.isSafeInteger(followCount) || followCount < 0) {
+    throw new EmailNotificationServiceError('EMAIL_UNAVAILABLE');
+  }
+  return { ok, providerId, paperCount, followCount, preferences: readPreferences(preferences) };
 }

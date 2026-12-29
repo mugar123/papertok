@@ -1,5 +1,5 @@
 import type { Paper } from '../models/paper.ts';
-import type { FollowEntity } from '../utils/following.ts';
+import { FOLLOWED_JOURNAL_WORK_TYPES, journalFollowId, type FollowEntity } from '../utils/following.ts';
 import type { fetchTopicPapers } from './topic-retrieval-service.ts';
 type TopicRetriever = (...args: Parameters<typeof fetchTopicPapers>) => Promise<Pick<Awaited<ReturnType<typeof fetchTopicPapers>>, 'papers' | 'allFailed'>>;
 interface FollowingResult { papers: Paper[]; checkedEntities: number; totalEntities: number; failedEntities: number; }
@@ -15,15 +15,16 @@ import { settleWithin } from '../utils/async-timing.ts';
 import { isScientificCategoryId } from '../utils/topic-navigation.ts';
 import { fetchPapersByIds, getAuthorPapers } from './arxiv-service.ts';
 import { fetchPapersByDois, getWorksByEntity } from './open-alex-service.ts';
+import { isFeedPublication } from './feed-publication-rules.ts';
 import { getPapersByProject } from './open-aire-service.ts';
 import {
   isRecentFollowingUpdate,
+  MAX_FOLLOWS_PER_REFRESH,
   mergeFollowingUpdatePapers,
   papersCarriedFor,
 } from '../utils/following-updates.ts';
 
 const PAPERS_PER_ENTITY = 5;
-const MAX_FOLLOWS_PER_REFRESH = 40;
 // A follow whose source has stalled must not hold the whole refresh: the
 // cache is only written, and `lastUpdatedAt` only set, once every follow has
 // settled. A safety net, not a scheduler: arXiv requests wait their turn in
@@ -134,6 +135,14 @@ async function fetchProjectUpdates(follow: FollowEntity) {
 async function fetchUpdatesForFollow(follow: FollowEntity, options: FollowingOptions = {}) {
   if (follow.type === 'topic') return fetchTopicUpdates(follow, options.topicRetriever);
   if (follow.type === 'author') return fetchAuthorUpdates(follow);
+  if (follow.type === 'journal') {
+    const id = journalFollowId(follow.canonicalId);
+    if (!id) return [];
+    const { papers } = await getWorksByEntity('source', id, 'publication_date:desc', 1);
+    // OpenAlex searches all locations, including secondary copies. Only the primary journal gets credit.
+    return papers.filter(paper => paper.venueId === id
+      && FOLLOWED_JOURNAL_WORK_TYPES.includes(paper.publicationType ?? '') && isFeedPublication(paper));
+  }
   if (follow.type === 'institution') return fetchInstitutionUpdates(follow);
   if (follow.type === 'project') return fetchProjectUpdates(follow);
   return [];
@@ -148,7 +157,7 @@ function resolvesThroughOpenAlex(follow: FollowEntity) {
   const id = cleanOpenAlexId(follow?.canonicalId);
   if (follow?.type === 'author') return /^A\d+$/i.test(id);
   if (follow?.type === 'topic') return /^[TC]\d+$/i.test(id);
-  return follow?.type === 'institution';
+  return follow?.type === 'institution' || follow?.type === 'journal';
 }
 
 export function orderFollowsForRefresh(follows: FollowEntity[] = []) {
@@ -175,6 +184,8 @@ export function orderFollowsForRefresh(follows: FollowEntity[] = []) {
  */
 export async function fetchFollowingUpdates(followedEntities: FollowEntity[] = [], options: FollowingOptions = {}): Promise<FollowingResult> {
   const follows = orderFollowsForRefresh(followedEntities.slice(0, MAX_FOLLOWS_PER_REFRESH));
+  // Keep papers from the other batches until each follow has a turn.
+  const retained = followedEntities.some(follow => follow.type === 'journal') ? followedEntities : follows;
   const fetchOne = options.fetchUpdatesForFollow || fetchUpdatesForFollow;
   const deadlineMs = Number.isFinite(options.entityTimeoutMs) ? options.entityTimeoutMs : ENTITY_DEADLINE_MS;
   const limit = options.limit || 60;
@@ -189,7 +200,7 @@ export async function fetchFollowingUpdates(followedEntities: FollowEntity[] = [
   const deliver = () => ({
     papers: mergeFollowingUpdatePapers(
       // Kept papers go first so a fresh answer's copy of a shared paper wins the merge.
-      [...papersCarriedFor(options.previous || [], follows.filter(follow => !answered.has(follow))), ...collected]
+      [...papersCarriedFor(options.previous || [], retained.filter(follow => !answered.has(follow))), ...collected]
         .filter(paper => isRecentFollowingUpdate(paper, options.now, maxAgeDays)),
       limit,
     ),

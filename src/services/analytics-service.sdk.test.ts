@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { gunzipSync } from 'node:zlib';
@@ -22,15 +23,7 @@ for (const name of ['setTimeout', 'setInterval'] as const) {
 }
 
 const browser = { userAgent: '', webdriver: false };
-const store = new Map<string, string>();
-const storage = {
-  getItem: (key: string) => store.get(key) ?? null,
-  setItem: (key: string, value: string) => { store.set(key, String(value)); },
-  removeItem: (key: string) => { store.delete(key); },
-  clear: () => { store.clear(); },
-  key: (index: number) => [...store.keys()][index] ?? null,
-  get length() { return store.size; },
-};
+const storage = memoryStorage();
 const location = { hostname: 'papertok.app', host: 'papertok.app', protocol: 'https:', origin: 'https://papertok.app', href: 'https://papertok.app/feed', pathname: '/feed', search: '', hash: '' };
 const unloadHandlers: Array<() => void> = [];
 const requests: Array<{ url: string; body: Promise<Buffer> }> = [];

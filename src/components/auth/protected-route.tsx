@@ -4,8 +4,11 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/auth-context.tsx';
 import { peekAuthReturn } from '../../utils/auth-return.ts';
 import { getUiErrorMessage } from '../../utils/error-messages.ts';
+import { Button } from '../ui/button.tsx';
+import { EmptyState } from '../ui/empty-state.tsx';
+import './protected-route.css';
 import Petri from '../onboarding/petri.tsx';
-
+import { isDesktop } from '../../services/desktop.ts';
 export default function ProtectedRoute({ children, requireOnboarding = true }: PropsWithChildren<{ requireOnboarding?: boolean }>) {
   const location = useLocation();
   const {
@@ -21,7 +24,12 @@ export default function ProtectedRoute({ children, requireOnboarding = true }: P
   // redirect on every auth update — three times per bounce — and a route
   // already leaving under AnimatePresence kept sending the new account to the
   // onboarding "to return to /feed", over the destination it had just reached.
-  const requestedPath = `${location.pathname}${location.search}`;
+  // The Mac app has no links into a search, so one met without a session, or
+  // by an account that did not run it, was a previous account's. Signing in
+  // or finishing the onboarding returns to Search, not to that query.
+  const foreignSearch = isDesktop() && location.pathname === '/search'
+    && (!user || (Boolean(location.state?.searchOwner) && location.state.searchOwner !== user.uid));
+  const requestedPath = foreignSearch ? '/search' : `${location.pathname}${location.search}`;
   const signInState = useMemo(() => ({ authRequired: true, returnTo: requestedPath }), [requestedPath]);
   // A new account can be sent to the onboarding from a route other than the
   // one it asked for, so "return to this route" would be the wrong one. The
@@ -47,31 +55,12 @@ export default function ProtectedRoute({ children, requireOnboarding = true }: P
       return children;
     }
 
+    // The desktop wait is announced; on the web the brand name under the flask is decoration.
+    const desktop = isDesktop();
     return (
-      <div className="loading-screen">
-        <Petri pose="flask" className="petri-loader loading-atom" />
-        <p className="loading-text" aria-hidden="true">PaperTok</p>
-        <style>{`
-          .loading-screen {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            min-height: 100dvh;
-            background: var(--bg-primary);
-            gap: var(--space-4);
-          }
-          .petri.loading-atom {
-            width: 80px;
-            height: 80px;
-            margin: 0;
-          }
-          .loading-text {
-            color: var(--text-secondary);
-            font-size: var(--fs-sm);
-          }
-        `}</style>
+      <div className="profile-loading" role={desktop ? 'status' : undefined}>
+        <Petri pose="flask" className="petri-loader" />
+        <p aria-hidden={desktop ? undefined : true}>PaperTok</p>
       </div>
     );
   }
@@ -88,58 +77,17 @@ export default function ProtectedRoute({ children, requireOnboarding = true }: P
 
   if (profileLoadError) {
     return (
-      <div className="loading-screen">
-        <Petri pose="flask" className="petri-loader loading-atom" />
-        <h2 className="loading-error-title">{'Your profile could not be loaded'}</h2>
-        <p className="loading-text">
+      <main className="profile-load-error">
+        <EmptyState
+          as="h1"
+          role="alert"
+          art={<Petri pose="upset" />}
+          title="Your profile didn’t load"
+          actions={<Button onClick={retryProfileLoad}>Try again</Button>}
+        >
           {getUiErrorMessage(profileLoadError, 'PROFILE_LOAD_FAILED')}
-        </p>
-        <button className="loading-retry" onClick={retryProfileLoad}>{'Try again'}</button>
-        <style>{`
-          .loading-screen {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            min-height: 100dvh;
-            padding: 24px;
-            background: var(--bg-primary);
-            gap: var(--space-4);
-            text-align: center;
-          }
-          .loading-atom {
-            color: var(--accent-primary);
-            filter: drop-shadow(0 0 15px var(--accent-primary));
-          }
-          .loading-text {
-            max-width: 520px;
-            margin: 0;
-            color: var(--text-secondary);
-            font-size: var(--fs-sm);
-          }
-          .loading-error-title {
-            margin: 0;
-            color: var(--text-primary);
-            font-size: 22px;
-            letter-spacing: 0;
-          }
-          .loading-retry {
-            min-height: 44px;
-            padding: 0 22px;
-            border: 1px solid rgba(139, 92, 246, 0.5);
-            border-radius: 7px;
-            background: rgba(139, 92, 246, 0.14);
-            color: var(--text-primary);
-            font: inherit;
-            font-weight: 700;
-            cursor: pointer;
-          }
-          .loading-retry:hover {
-            background: rgba(139, 92, 246, 0.24);
-          }
-        `}</style>
-      </div>
+        </EmptyState>
+      </main>
     );
   }
 

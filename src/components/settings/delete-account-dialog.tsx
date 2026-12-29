@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { CircleNotch, Trash, X } from '@phosphor-icons/react';
+import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { deleteAccount } from '../../services/account-deletion-service.ts';
 import { reauthenticateCurrentUser } from '../../services/auth-identity-service.ts';
 import { popupReadiness } from '../../services/firebase.ts';

@@ -223,3 +223,35 @@ export function forgetCustomFeedPagesOf(uid: string, feedId: string): void {
   customFeedPagesCache.deleteWhere(belongs);
   customFeedRunsCache.deleteWhere(belongs);
 }
+
+type FeedFirstPage = { papers: Paper[]; hasMore: boolean; loading: LoadingFollow[]; run: FeedRunSignals };
+
+/** First pages asked for before their feed's page opened, by `feedPagesKey`, while they are on their way. */
+const firstPagesInFlight = new Map<string, Promise<FeedFirstPage>>();
+
+/**
+ * Asks a feed's first page before its page opens, and keeps the answer where
+ * the page starts from (`customFeedPagesCache`, with its run), so the page
+ * opens on its papers. For a feed the reader is about to open, as one the
+ * agent just made. A key the session already holds pages for, or one being
+ * asked for, is not asked again. `stillCurrent` says the account the key
+ * belongs to is still signed in; an answer that lands after it changed is
+ * dropped, and a failure keeps nothing, so the page asks as it would have.
+ */
+export function prefetchFeedFirstPage(key: string, ask: () => Promise<FeedFirstPage>, stillCurrent: () => boolean): Promise<void> {
+  if (customFeedPagesCache.get(key) || firstPagesInFlight.has(key)) return Promise.resolve();
+  const answer = ask();
+  firstPagesInFlight.set(key, answer);
+  return answer.then((page) => {
+    if (!stillCurrent() || customFeedPagesCache.get(key)) return;
+    customFeedPagesCache.set(key, mergeFeedPage(null, page, 0));
+    customFeedRunsCache.set(key, page.run);
+  }, () => undefined).finally(() => {
+    if (firstPagesInFlight.get(key) === answer) firstPagesInFlight.delete(key);
+  });
+}
+
+/** The first page `prefetchFeedFirstPage` is still waiting for under `key`: a page opening meanwhile takes this answer instead of asking twice. */
+export function firstPageInFlight(key: string): Promise<FeedFirstPage> | undefined {
+  return firstPagesInFlight.get(key);
+}

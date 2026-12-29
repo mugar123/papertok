@@ -1,7 +1,11 @@
-import type { ExternalToast } from 'sonner';
-
-import { InstagramLogo, LinkedinLogo, RedditLogo, WhatsappLogo, XLogo } from '@phosphor-icons/react';
+import { InstagramLogo } from '@phosphor-icons/react/dist/csr/InstagramLogo';
+import { LinkedinLogo } from '@phosphor-icons/react/dist/csr/LinkedinLogo';
+import { RedditLogo } from '@phosphor-icons/react/dist/csr/RedditLogo';
+import { WhatsappLogo } from '@phosphor-icons/react/dist/csr/WhatsappLogo';
+import { XLogo } from '@phosphor-icons/react/dist/csr/XLogo';
 import { toast } from 'sonner';
+import { copyText } from '../../utils/clipboard.ts';
+import { actionStart, afterOverlaysSince, confirmCopy, sameAccount, toastError, type ActionStart } from '../ui/toast.ts';
 
 export type Shared = (method: string) => void;
 type ShareData = { text: string; url: string };
@@ -18,14 +22,34 @@ export const NETWORKS = [
 
 export const INSTAGRAM_NOTE = 'Link copied. Paste it in your Instagram story or bio.';
 
-export async function copyLink({ url, onShared, method, message, position }: { url: string; onShared?: Shared; method: string; message: string; position?: ExternalToast['position'] }) {
+let latestCopy: ActionStart | undefined;
+let copyNotice: { id: string | number; copied: boolean } | undefined;
+
+function clearCopyError() {
+  if (!copyNotice || copyNotice.copied) return;
+  toast.dismiss(copyNotice.id);
+  copyNotice = undefined;
+}
+
+export async function copyLink({ url, onShared, method, message, modal = false }: { url: string; onShared?: Shared; method: string; message: string; modal?: boolean }) {
+  const startedAt = actionStart({ leaving: Number(modal) });
+  latestCopy = startedAt;
+  clearCopyError();
   try {
-    await navigator.clipboard.writeText(url);
+    await copyText(url);
   } catch (error) {
     console.error('Could not copy the link', error);
-    toast.error('Could not copy the link', { position });
+    afterOverlaysSince(startedAt, () => {
+      if (latestCopy !== startedAt) return;
+      if (copyNotice) toast.dismiss(copyNotice.id);
+      copyNotice = { id: toastError('Could not copy the link'), copied: false };
+    });
     return;
   }
+  if (!sameAccount(startedAt)) return;
   onShared?.(method);
-  toast.success(message, { position });
+  if (latestCopy === startedAt) {
+    clearCopyError();
+    copyNotice = { id: confirmCopy(message), copied: true };
+  }
 }

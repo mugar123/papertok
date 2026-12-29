@@ -151,13 +151,15 @@ test('the in-app notice announces the version this page is dated', () => {
   assert.equal(revision ? `${dated} (revision ${revision})` : dated, shown, 'a dated change to this page bumps PRIVACY_POLICY_VERSION and its summary in src/legal/privacy-policy.ts');
 });
 
-test('the current notice announces read aloud, the connected assistant, the 23 November count and the 20 November Anthropic point', () => {
+test('the current notice explains local editor retention and sharing with collaborators and the agent provider', () => {
   const notice = PRIVACY_POLICY_CHANGE.join(' ');
-  assert.match(notice, /paragraph is sent to Cartesia, or to ElevenLabs/i);
-  assert.match(notice, /An AI assistant you connect to PaperTok can read your lists and custom feeds/i);
-  assert.match(notice, /with permission, create private ones/i);
-  assert.match(notice, /OpenAlex lookups now count per IP address each day, under a protected day identifier/i);
-  assert.match(notice, /Anthropic may run rewrites\/explanations outside the EU/i);
+  assert.match(notice, /source projects, figures and notes on this Mac per account/i);
+  assert.match(notice, /alongside compiled PDFs, history, drafts and project details/i);
+  assert.match(notice, /Signing out leaves them/i);
+  assert.match(notice, /deleting your account in the Mac app removes its local copies/i);
+  assert.match(notice, /Connecting Overleaf stores its session on this Mac/i);
+  assert.match(notice, /Sync and live editing share source, Reader notes and highlights with its collaborators/i);
+  assert.match(notice, /source text, build logs and Reader annotation details it reads to its provider under your account/i);
 });
 
 test('the notice start is an ISO UTC instant that is not before the effective time', () => {
@@ -209,6 +211,59 @@ test("every clause of the in-app summary is the page's own words", () => {
   for (const [claim, why] of unsaid) assert.doesNotMatch(summary, claim, why);
 });
 
+test("the page says the Mac app's agent highlights stay in the account and out of Zotero, and what the Mac app keeps until sign-out", () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  // use-passage-annotations.ts writes `kind: 'agent'` to users/{uid}/highlights; worker/zotero.ts leaves that kind out.
+  assert.match(html, /Those highlights and notes are saved with your own highlights in your PaperTok account, marked as made by your agent/);
+  assert.match(html, /Highlights made by the AI, and those your agent made in the Mac app, are not sent\./);
+  // closeAccountSession clears the desktop notes, highlights, list order and settings answers (account-session.ts).
+  assert.match(html, /The Mac app keeps more under your account identifier, and signing out clears it:[^.]*a record for each paper you read, liked, saved or put in Read later[^.]*highlights[^.]*the order you put your lists in[^.]*weekly totals for authors, whether Zotero is connected and whether Overleaf is signed in/);
+});
+
+test('the page distinguishes persistent editor projects and drafts from pending viewed-paper details', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /A local list keeps project details: paper identifiers, titles, authors, available abstracts, publication and citation information, source links and the last project activity time/);
+  assert.match(html, /Details of a paper you only view wait in memory until a source project exists; changing accounts discards those pending details/);
+  assert.match(html, /Signing out leaves the local copies, including the project list/);
+  assert.match(html, /The Mac editor keeps unsaved drafts in the app's local storage under your account identifier, with a record for each paper and source project/);
+  assert.match(html, /Closing the reader, quitting the app and signing out keep them/);
+  assert.match(html, /A conflicting draft waits for your choice before it can be saved/);
+  assert.match(html, /discarding a draft removes it/);
+  assert.match(html, /Deleting the account from Settings in the Mac app removes that account's drafts, and clearing the app's local storage removes them too/);
+  assert.match(html, /Drafts are not sent to Overleaf until they become saved edits and you synchronize or have enabled live editing/);
+  assert.match(html, /Editor source, notes, drafts, project details and Overleaf sessions are not sent to PaperTok analytics/);
+  assert.match(html, /PaperTok does not cloud-sync editor projects, their local history, drafts or the project list/);
+});
+
+test('Reader notes rendered into LaTeX are disclosed as exported and shared source, while the authoritative account notes stay separate', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  assert.match(html, /Notes become numbered footnotes in the compiled PDF, and highlights keep their colors/);
+  assert.match(html, /In the edited Reader, your notes appear through the Reader's note controls/);
+  assert.match(html, /The generated source files containing those notes and highlights are included in source exports/);
+  assert.match(html, /including Reader notes and highlights, to Overleaf, where project collaborators can read it/);
+  assert.match(html, /The original annotations remain in your PaperTok account; editing LaTeX does not change them there/);
+  assert.match(html, /General paper and project notes have no selected passage and are not inserted as footnotes/);
+  assert.match(html, /Any older source-only notes remain in private local metadata and are not included in exports or sent to Overleaf/);
+  assert.match(html, /This includes Reader notes and highlights copied into source that the agent reads/);
+  assert.match(html, /These Reader tools cannot list your existing highlights, remove them or write over them/);
+  assert.match(html, /With editor access enabled, the agent can also read the saved Reader annotation details described below/);
+  assert.match(html, /Opening the source project also gives the agent the saved annotation quotes, notes, colors and placement status, including annotations not yet placed in LaTeX/);
+  assert.match(html, /Those annotation details go to the agent's provider even when they have not been inserted into source/);
+  assert.doesNotMatch(html, /PaperTok gives it no way to list your highlights/);
+});
+
+test('the page names the sources the browser asks directly, ROR among them, and what they receive', () => {
+  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
+  // ror-service.ts, open-aire-service.ts, data-cite-service.ts, feed-publication-service.ts,
+  // inspire-abstract-service.ts, europe-pmc-service.ts and orcid-service.ts fetch their APIs from the
+  // browser; open-alex-client.ts sends OpenAlex through the Worker.
+  assert.doesNotMatch(html, /Those queries <strong>do not leave from your browser/);
+  assert.match(html, /the searches and lookups your browser sends straight to Crossref, DataCite, Europe PMC, INSPIRE, OpenAIRE, ORCID, ROR and Wikimedia/);
+  assert.match(html, /your browser sends ROR the search text: for a search of three or more words, to recognise an institution named in it/);
+  assert.match(html, /These sources receive the search text, names or identifiers looked up, your IP address and the headers your browser sends with any request/);
+  assert.match(html, /<li><strong>ROR<\/strong> \(Research Organization Registry\)/);
+});
+
 test('the page lists the notice key among what the browser keeps and what removes it, and says it is remembered once shown', () => {
   const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
   const storage = html.match(/<h2>Storage in your browser<\/h2>.*?<h2>/)?.[0] ?? '';
@@ -220,66 +275,4 @@ test('the page lists the notice key among what the browser keeps and what remove
   const changes = html.match(/<h2>Changes<\/h2>.*?<\/p>/)?.[0] ?? '';
   assert.match(changes, /Once the announcement is shown, your account remembers that version however you close it/);
   assert.doesNotMatch(changes, /Hide for now/);
-});
-
-// worker/email-notifications.ts `startDigestOptIn` and the welcome hand-off in
-// context/email-notifications-context.tsx; `emailDigestOptIn` in context/auth-context.tsx.
-test('the page says a welcome yes starts the weekly email when the account is created, and that a yes under the earlier wording waits in the profile', () => {
-  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
-  assert.match(html, /If you say yes to the weekly email on the welcome screen, it starts as soon as you finish creating your account/);
-  assert.match(html, /Your browser sends that yes to PaperTok's server with the subjects you chose and the version of the welcome's wording you saw/);
-  assert.match(html, /If it cannot reach the server, it tries again up to three times over the next few minutes/);
-  assert.match(html, /If you said yes while the welcome said the email would start with your first follow, PaperTok keeps that yes in your account profile in <strong>Google Firestore<\/strong>\. When you first follow an author, topic, institution or project, your browser asks PaperTok's server to start the email, which it does unless you have already turned email updates on or off yourself/);
-  // legacyFlagSettles (utils/digest-opt-in.ts): any answer, or a refusal no retry changes.
-  assert.match(html, /The saved yes is deleted once the email starts, PaperTok finds it cannot start, or you save your email settings yourself/);
-  // No per-account record of the yes is kept in the browser any more.
-  assert.doesNotMatch(html, /which wording of the welcome's weekly email choice you said yes to, or that this yes no longer applies/);
-});
-
-// worker/email-subscription-store.ts: `version`, `cancelledAt` and the cleanup journal outlive the record.
-test('the page says a count of changes to the email subscription stays after unsubscribing, and for 30 days, or at most 60, after account deletion, up top too', () => {
-  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
-  assert.match(html, /Unsubscribing deletes the subscription\. So that a yes you gave earlier, or a request still on its way, can never turn the email back on, the Durable Object of your account then keeps, under your account identifier and without your address or preferences, a count of the changes made to your email subscription and the number of the change that last ended it/);
-  assert.match(html, /Until PaperTok confirms it has deleted the subscription's other email records, the object also keeps their identifiers/);
-  assert.match(html, /After you delete your account, the count stays for 30 days and is then deleted, with everything else the object holds; deleting an account that never had the email leaves one for those 30 days too/);
-  const summary = html.match(/<section class="lp-short".*?<\/section>/)?.[0] ?? '';
-  assert.match(summary, /A count of the changes made to your email subscription, without your address, stays for 30 more days, or at most 60 if deleting your other email records keeps failing, and a deleted email subscription can remain in Cloudflare's storage history for up to 30 days \(see Email updates\)/);
-  const kept = html.match(/<h2>How long it is kept<\/h2>.*?<h2>/)?.[0] ?? '';
-  assert.match(kept, /The count of the changes made to your email subscription, which holds neither your address nor your preferences, stays for 30 more days, or at most 60 if deleting your other email records keeps failing, and an email subscription or reminder consent deleted from your account's Durable Object can remain in Cloudflare's 30-day storage history/);
-});
-
-// worker/email-subscription-store.ts: `resident` outlives the record. worker/email-notifications.ts: an index
-// put can land after INDEX_WRITE_DEADLINE_MS, and after a later unsubscribe or account purge.
-// worker/account-deletion.ts does not reach RequestQuotaLedger, whose subjects expire on their own.
-test('the page says how long the mark of a welcome start and a late index write stay, what stays in a browser that never signs in, and that the request counts outlive the account', () => {
-  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
-  assert.match(html, /If the email was started from the welcome screen, the object also keeps a mark that it was\./);
-  // Nothing on the page says that these stay without a limit.
-  assert.doesNotMatch(html, /The mark stays as well|stays until that link is used|The count stays after you delete your account|also stays, and (a deleted|an) email subscription/);
-  assert.match(html, /leaves one for those 30 days too\. If deleting the subscription's other email records is still failing then, the object waits for it, for at most 30 more days\. The mark is kept and deleted with the count\./);
-  assert.match(html, /In the rare case that Cloudflare's storage answers late while the email is being started, its settings saved or an email sent, an entry with your account identifier and the unsubscribe identifier, without your address, can be written to <strong>Cloudflare Workers KV<\/strong> after you have unsubscribed or deleted your account\. It starts no email\. If the email was started from the welcome screen, the entry the schedule reads is removed at its next run\. The entry of the unsubscribe link expires 120 days after it was written\./);
-  const kept = html.match(/<h2>How long it is kept<\/h2>.*?<h2>/)?.[0] ?? '';
-  assert.match(kept, /The mark that the email was started from the welcome screen is kept and deleted with the count\. An entry that links an unsubscribe identifier to your account identifier, which a late write can leave in Cloudflare Workers KV, expires 120 days after it was written\./);
-  assert.match(html, /In a browser that never signs in, these answers stay until you clear this site's data; a yes older than 24 hours stays with them but is not used\./);
-  assert.match(kept, /The request counts Cloudflare keeps under hashed account identifiers, to limit test emails, requests to start the email and citation lookups, are not deleted with the account either: they expire on their own within three days, or at the end of their week for citation lookups \(see Email updates\)\./);
-});
-
-// wrangler.toml lists EmailSubscriptionStore under new_sqlite_classes: Cloudflare keeps 30 days of
-// point-in-time history for that storage. The record holds `displayName` (worker/email-notifications.ts).
-test('the page says a deleted subscription can stay in Cloudflare\'s storage history for 30 days, that the subscription holds the sign-in name, and that welcome requests are counted', () => {
-  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
-  assert.match(html, /Cloudflare keeps a 30-day point-in-time history of the Durable Object's storage\. A subscription deleted from it, with its address, name, subjects and follows, and reminder consent with its address, can therefore remain in that history for up to 30 more days after you unsubscribe, withdraw the consent or delete your account; PaperTok never reads or restores that history/);
-  assert.match(html, /PaperTok stores your email address, the name your sign-in gives \(the email greets you with it\), your sending preferences/);
-  // RequestQuotaLedger is a SQLite-backed Durable Object too (wrangler.toml).
-  assert.match(html, /The same history covers the request counts Cloudflare keeps in Durable Objects under hashed identifiers/);
-  // OPT_IN_ACCOUNT_HOURLY_LIMIT in worker/email-notifications.ts; the ledger keeps a subject for three days.
-  assert.match(html, /To limit test emails, and to allow at most ten requests an hour to start the email from the welcome, Cloudflare counts them under a hashed account identifier that it keeps for up to three days/);
-});
-
-// utils/guest-interests.ts: `emailDigestConsent` travels with a yes, and `WELCOME_DIGEST_YES_MAX_AGE_MS` bounds it.
-test('the page says the browser keeps the welcome answer about the weekly email with its wording version, and that a yes is used only for 24 hours', () => {
-  const html = stripHtmlComments(read('privacy.html')).replace(/\s+/g, ' ');
-  const storage = html.match(/<h2>Storage in your browser<\/h2>.*?<h2>/)?.[0] ?? '';
-  assert.match(storage, /This browser saves your welcome interests and your answer about the weekly email with the version of the welcome's wording you saw, until they are saved to a new account, an account with existing interests loads, or you sign out or switch accounts/);
-  assert.match(storage, /A yes to the weekly email is used only for 24 hours after you give it/);
 });

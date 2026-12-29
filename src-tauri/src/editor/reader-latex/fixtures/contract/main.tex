@@ -1,0 +1,99 @@
+% One of every shape the converter gives the page. `expected.json` is what it becomes.
+\documentclass{article}
+\usepackage[ngerman,english]{babel}
+\usepackage{authblk,amsmath,amsthm,graphicx,subcaption,multirow,hyperref}
+\newcommand{\bibinfo}[2]{#2}
+\newtheorem{theorem}{Theorem}
+\input{papertok-reader-annotations.tex}
+\title{A Small Paper about \emph{Shapes}}
+\author{Ada Example}
+\affil{Institute of Samples, Sampleton}
+\begin{document}
+\maketitle
+\begin{abstract}
+The abstract has a formula, $a+b$, and \textbf{strong} text.
+\end{abstract}
+
+\section{Introduction}\label{sec:intro}
+Growth follows $x^{2}$ and \eqref{eq:energy}, as \cite{first,second} show and
+\PaperTokPassage{bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}{every \emph{marked} sample} repeats.\footnote{A note
+with a \href{https://example.org/note}{link}.} See Section~\ref{sec:method}.
+
+\begin{equation}\label{eq:energy}
+E = mc^2
+\end{equation}
+
+\begin{itemize}
+\item One item.
+\item Another item:
+  \begin{enumerate}
+  \item inside it.
+  \end{enumerate}
+\end{itemize}
+
+\subsection{Method}\label{sec:method}
+Text with \texttt{code}, H\textsubscript{2}O, the 2\textsuperscript{nd} and \foreignlanguage{ngerman}{ein Wort}.
+
+\begin{theorem}\label{thm:one}
+Every shape has a test.
+\end{theorem}
+
+\begin{verbatim}
+let shape = 1;
+  shape + 1
+\end{verbatim}
+
+\begin{figure}
+\includegraphics[alt={A plain plot}]{plot.png}
+\caption{One picture.}\label{fig:one}
+\end{figure}
+
+\begin{figure}
+\begin{subfigure}{0.4\textwidth}
+\includegraphics{panel-a.png}
+\caption{The first panel.}\label{fig:first}
+\end{subfigure}
+\begin{subfigure}{0.4\textwidth}
+\includegraphics{panel-b.pdf}
+\caption{The second panel.}
+\end{subfigure}
+\caption{Two panels, beside Figure~\ref{fig:one}.}\label{fig:two}
+\end{figure}
+
+\begin{figure}
+\includegraphics{missing.png}
+\caption{A picture that is not there.}
+\end{figure}
+
+\begin{figure}
+\begin{subfigure}{0.4\textwidth}
+\includegraphics{missing.png}
+\caption{A panel that is not there.}
+\end{subfigure}
+\begin{subfigure}{0.4\textwidth}
+\includegraphics{panel-a.png}
+\caption{A panel that is.}
+\end{subfigure}
+\caption{Half a figure.}
+\end{figure}
+
+\begin{table}
+\caption{Values of Theorem~\ref{thm:one}.}\label{tab:values}
+\begin{tabular}{lcc}
+\hline
+Name & \multicolumn{2}{c}{Values} \\
+\hline
+\multirow{2}{*}{Toy} & 1 & $2$ \\
+ & 3 & 4 \\
+\hline
+\end{tabular}
+\end{table}
+
+\input{missing-section}
+
+\begin{thebibliography}{9}
+\bibitem{first} \bibinfo{author}{A.~Example} and \bibinfo{author}{B.~Sample}. \bibinfo{title}{A first title}.
+  \emph{\bibinfo{journal}{Journal of Samples}}, \bibinfo{year}{2020}. doi:10.1000/182.
+\bibitem{second} C.~Example. A second title. arXiv:2001.00001, 2021. \url{https://example.org/second}
+\end{thebibliography}
+\end{document}

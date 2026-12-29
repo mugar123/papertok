@@ -130,7 +130,8 @@ test('the controls that only show or hide something are marked free', () => {
 
 test('each allowance has a distinct stamp and a rule for the legend', () => {
   const allowances = Object.keys(HELP_ALLOWANCE_RULES) as HelpAllowance[];
-  assert.equal(allowances.length, 5);
+  assert.deepEqual(allowances.toSorted(), ['agent', 'ai', 'ai-new', 'free', 'publish', 'publish-if-public']);
+  assert.equal(allowanceLabel('agent'), 'Agent plan');
   assert.equal(new Set(allowances.map(allowanceLabel)).size, allowances.length);
   for (const allowance of allowances) assert.ok(HELP_ALLOWANCE_RULES[allowance].endsWith('.'));
   assert.equal(allowanceLabel('free'), 'Free');

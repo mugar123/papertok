@@ -207,13 +207,19 @@ async function patchObject(z: Zotero, objectKey: string, version: number, fields
   return Number(response.headers.get('last-modified-version')) || version;
 }
 
+function isVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 /** The object's version, or null only when Zotero answers that it does not have it. */
 async function versionOf(z: Zotero, objectKey: string) {
   const response = await apiRequest(z, 'GET', `/users/${z.userId}/items?format=versions&itemKey=${encodeURIComponent(objectKey)}`);
   if (!response.ok) throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
   const versions = await response.json().catch(() => null) as Record<string, number> | null;
-  if (!versions || typeof versions !== 'object') throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
-  return typeof versions[objectKey] === 'number' ? versions[objectKey] : null;
+  if (!versions || typeof versions !== 'object' || Array.isArray(versions)) throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
+  if (!Object.keys(versions).length) return null;
+  if (!isVersion(versions[objectKey])) throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
+  return versions[objectKey];
 }
 
 // ---------------------------------------------------------------------------
@@ -450,7 +456,7 @@ async function sendPaper(admin: Admin, uid: string, z: Zotero, paper: ZoteroPape
 
   if (highlights.length) {
     const note = { note: highlightsNote(paper.title, highlights) };
-    const noteState = await settle(z, record.noteKey ?? undefined, record.noteVersion, note);
+    const noteState = await updateNote(z, record, note);
     if (typeof noteState === 'number') {
       record.noteVersion = noteState;
     } else {
@@ -460,9 +466,9 @@ async function sendPaper(admin: Admin, uid: string, z: Zotero, paper: ZoteroPape
       await save({ noteVersion: await createObject(z, { itemType: 'note', ...note, key: noteKey, parentItem: record.itemKey, tags: [], collections: [], relations: {} }) });
     }
   } else if (record.noteKey) {
-    // Every highlight was removed: the note PaperTok wrote goes too, unless the reader edited it in Zotero.
-    const noteVersion = record.noteVersion === 0 ? await versionOf(z, record.noteKey) : record.noteVersion;
-    if (typeof noteVersion === 'number') {
+    // A lookup of the latest version alone cannot authorize deleting a note.
+    const { noteVersion } = record;
+    if (isVersion(noteVersion)) {
       const response = await apiRequest(z, 'DELETE', `/users/${z.userId}/items/${encodeURIComponent(record.noteKey)}`, undefined, {
         'if-unmodified-since-version': String(noteVersion),
       });
@@ -476,19 +482,40 @@ async function sendPaper(admin: Admin, uid: string, z: Zotero, paper: ZoteroPape
   return { sentAt, highlights: highlights.length };
 }
 
-/**
- * Where one object PaperTok wrote stands, updated to `fields` when it is
- * still as PaperTok left it: its new version, 'changed' when it was edited
- * in Zotero since, or 'missing' when it has to be created. A stored version
- * of 0 marks a create whose answer never came back; null, an object edited
- * in Zotero on an earlier send.
- */
-async function settle(z: Zotero, objectKey: string | undefined, version: number | null | undefined, fields: Record<string, unknown>) {
-  if (!objectKey) return 'missing' as const;
-  if (typeof version === 'number' && version > 0) return patchObject(z, objectKey, version, fields);
-  const current = await versionOf(z, objectKey);
-  if (current === null) return 'missing' as const;
-  return version === 0 ? current : 'changed' as const;
+// Zotero returns sanitized HTML. Keep the markup and the text within each
+// block significant, including any spaces the reader added to a quote.
+function comparableNote(html: string) {
+  return html.trim().replace(/>[ \t\r\n]+</g, '><')
+    .replace(/&(?:nbsp|#160|#[xX][aA]0);/g, '\u00a0')
+    .replace(/&(?:apos|#39|#x27);/gi, "'")
+    .replace(/&(?:quot|#34|#x22);/gi, '"');
+}
+
+async function updateNote(z: Zotero, record: ItemRecord, note: { note: string }) {
+  const { noteKey, noteVersion } = record;
+  if (!noteKey) return 'missing' as const;
+  if (noteVersion !== 0) {
+    return isVersion(noteVersion) ? patchObject(z, noteKey, noteVersion, note) : 'changed' as const;
+  }
+
+  // After a lost create response the latest version may already contain the reader's edits.
+  const response = await apiRequest(z, 'GET', `/users/${z.userId}/items/${encodeURIComponent(noteKey)}`);
+  if (response.status === 404) return 'missing' as const;
+  if (!response.ok) throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
+  const saved = await response.json().catch(() => null) as {
+    key?: string; version?: number; data?: Record<string, unknown>;
+  } | null;
+  const data = saved?.data;
+  if (saved?.key !== noteKey || !isVersion(saved.version)
+    || !data || typeof data.itemType !== 'string') {
+    throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
+  }
+  if (data.itemType !== 'note') return 'changed' as const;
+  if (typeof data.note !== 'string') throw new ZoteroError('ZOTERO_UNAVAILABLE', 502);
+  return data.parentItem === record.itemKey && comparableNote(data.note) === comparableNote(note.note)
+    && !data.deleted && Array.isArray(data.tags) && data.tags.length === 0
+    && data.relations && typeof data.relations === 'object' && !Object.keys(data.relations).length
+    ? saved.version : 'changed' as const;
 }
 
 /**
@@ -497,10 +524,15 @@ async function settle(z: Zotero, objectKey: string | undefined, version: number 
  */
 async function updateItem(z: Zotero, itemKey: string | undefined, version: number | null | undefined, item: Record<string, unknown>) {
   if (!itemKey) return 'missing' as const;
-  const state = await settle(z, itemKey, version, item);
-  if (state !== 'changed') return state;
+  if (isVersion(version)) {
+    const state = await patchObject(z, itemKey, version, item);
+    if (state !== 'changed') return state;
+  }
   const current = await versionOf(z, itemKey);
   if (current === null) return 'missing' as const;
+  // A lost create response gives us no version to check for edits. Recover
+  // the key now and leave citation updates to the next explicit send.
+  if (version === 0) return current;
   const retried = await patchObject(z, itemKey, current, item);
   return retried === 'changed' ? 'kept' as const : retried;
 }

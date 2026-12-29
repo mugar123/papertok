@@ -30,19 +30,44 @@ export function trackVisibleTime(
   visibility: Pick<Document, 'hidden'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>,
   report: (seconds: number) => void,
   now = () => performance.now(),
+  onViewed?: () => void,
 ) {
   let inView = false;
   let leaving = false;
   let startedAt: number | null = null;
   let elapsed = 0;
+  let viewed = false;
+  let viewTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Closing a webview need not unmount React. Remember the view while the
+  // card is visible; the complete dwell interval is still reported on exit.
+  const rememberView = () => {
+    const visibleMs = elapsed + (startedAt === null ? 0 : now() - startedAt);
+    if (!viewed && onViewed && visibleMs > 100) {
+      viewed = true;
+      onViewed();
+    }
+    return visibleMs;
+  };
 
   const pause = () => {
+    clearTimeout(viewTimer);
+    viewTimer = undefined;
     if (startedAt !== null) elapsed += now() - startedAt;
     startedAt = null;
+    rememberView();
   };
   const update = () => {
-    if (inView && !cardsCovered && !leaving && !visibility.hidden) startedAt ??= now();
-    else pause();
+    if (inView && !cardsCovered && !leaving && !visibility.hidden) {
+      startedAt ??= now();
+      const visibleMs = rememberView();
+      if (onViewed && !viewed && viewTimer === undefined) {
+        viewTimer = setTimeout(() => {
+          viewTimer = undefined;
+          update();
+        }, Math.max(1, 101 - visibleMs));
+      }
+    } else pause();
   };
   const onCover = (coverLeaving: boolean) => {
     leaving = coverLeaving;
@@ -52,6 +77,7 @@ export function trackVisibleTime(
     pause();
     const seconds = elapsed / 1000;
     elapsed = 0;
+    viewed = false;
     if (seconds > 0) report(seconds);
   };
 

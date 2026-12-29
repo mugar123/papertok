@@ -8,7 +8,7 @@ const API_BASE = import.meta.env?.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '') ||
 export function institutionIconUrl(homepageUrl: string | null | undefined) {
   try {
     const host = API_BASE && homepageUrl ? new URL(homepageUrl).hostname : '';
-    return host ? `${API_BASE}/institution-logo?domain=${encodeURIComponent(host)}` : '';
+    return host ? `${API_BASE}/institution-logo?domain=${encodeURIComponent(host)}&v=2` : '';
   } catch {
     return '';
   }

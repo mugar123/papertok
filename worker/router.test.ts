@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test';
 import worker from './index.ts';
 import { routeForLog } from './router.ts';
 import { fakeIdToken } from '../src/test-support/firebase-id-token.ts';
-import { PAPER_STORE_PING_CRON } from './paper-store.ts';
+import { PAPER_STORE_PING_CRON, reserveFeedRequest } from './paper-store.ts';
 import { resetAccessTokenCache } from './firebase-service-account.ts';
 import { testD1 } from './test-support/sqlite-d1.ts';
 import type { WorkerEnv } from './env.ts';
@@ -347,6 +347,70 @@ test('a paper store ping that fails fails the cron run instead of passing as a q
   const jobs: Promise<unknown>[] = [];
   await assert.rejects(worker.scheduled(minute, { PAPER_STORE }, { waitUntil: job => jobs.push(job) }), /D1_ERROR/);
   await Promise.allSettled(jobs);
+});
+
+function feedLedger(answer: () => Promise<Response> = async () => Response.json({ accepted: true })) {
+  const calls: Array<{ periodKey: string; action: string; hint?: string }> = [];
+  const binding = {
+    idFromName: (name: string) => name,
+    get: (name: string, options?: { locationHint?: string }) => ({
+      fetch: async (_url: string, init: RequestInit) => {
+        calls.push({ periodKey: name, action: (JSON.parse(String(init.body)) as { action: string }).action, hint: options?.locationHint });
+        return answer();
+      },
+    }),
+  } as unknown as WorkerEnv['REQUEST_QUOTA_LEDGER'];
+  return { calls, binding };
+}
+
+test("the minute cron opens the next hour's feed ledger object in the hour's last minute, the object the hour's first page then reserves in", async t => {
+  consoleLines(t);
+  const ledger = feedLedger();
+  const { PAPER_STORE } = countingPaperStore();
+  const env = { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding };
+  const jobs: Promise<unknown>[] = [];
+  const context = { waitUntil: (job: Promise<unknown>) => { jobs.push(job); } };
+  await worker.scheduled(minute, env, context);
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:59:00Z') }, env, context);
+  await Promise.all(jobs);
+  assert.deepEqual(ledger.calls, [{ periodKey: 'store-feed:hour:2026-10-31T22', action: 'peek', hint: 'weur' }], 'one peek, only at :59, for 22:00-22:59');
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-31T22:00:05Z') });
+  await reserveFeedRequest(env, 'reader-uid');
+  assert.deepEqual(ledger.calls[1], { periodKey: 'store-feed:hour:2026-10-31T22', action: 'reserve', hint: 'weur' });
+});
+
+test("the minute cron at 23:59 on New Year's Eve opens the first hour of the next year", async t => {
+  consoleLines(t);
+  const ledger = feedLedger();
+  const { PAPER_STORE } = countingPaperStore();
+  const jobs: Promise<unknown>[] = [];
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-12-31T23:59:00Z') }, { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding }, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.deepEqual(ledger.calls.map(call => call.periodKey), ['store-feed:hour:2027-01-01T00']);
+});
+
+test('a next-hour feed ledger that answers with an error code is logged, and the ping still runs', async t => {
+  const lines = consoleLines(t);
+  const ledger = feedLedger(async () => Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }));
+  const { store, PAPER_STORE } = countingPaperStore();
+  const jobs: Promise<unknown>[] = [];
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:59:00Z') }, { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding }, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.equal(store.statements, 1, 'the ping ran');
+  assert.match(String(lines.at(-1)?.[0]), /Next hour feed quota ledger did not open/);
+});
+
+test('a next-hour feed ledger that cannot be opened leaves the minute cron and its ping running', async t => {
+  const lines = consoleLines(t);
+  const ledger = feedLedger(async () => { throw new Error('Durable Object reset'); });
+  const { store, PAPER_STORE } = countingPaperStore();
+  const jobs: Promise<unknown>[] = [];
+  await worker.scheduled({ ...minute, scheduledTime: Date.parse('2026-10-31T21:59:00Z') }, { PAPER_STORE, REQUEST_QUOTA_LEDGER: ledger.binding }, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  assert.equal(store.statements, 1, 'the ping ran');
+  assert.equal(ledger.calls.length, 1);
+  assert.match(String(lines.at(-1)?.[0]), /Next hour feed quota ledger did not open/);
 });
 
 // Cloudflare hands the handler the expression as wrangler.toml spells it, and

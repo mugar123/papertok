@@ -1,17 +1,29 @@
 import type { Paper } from '../models/paper.ts';
+import { isDesktop } from '../services/desktop.ts';
 import { applyKnownPublicationTypes } from '../services/feed-publication-service.ts';
 import { isFeedPublication } from '../services/feed-publication-rules.ts';
 import { keepNotablePlaces } from '../utils/feed-enrichment.ts';
 import { lastVisitAfterLoad, type LastVisit } from '../utils/feed-loading-state.ts';
 import { resumeIndex } from '../utils/feed-mount-window.ts';
 import { feedResumeMemory, forYouScrollKey } from '../utils/feed-resume-memory.ts';
+import { readSeenPaperIds } from '../utils/user-scoped-storage.ts';
+import { desktopJournalIds } from './desktop-journal-follows.ts';
 import { PAGE_SIZE } from './feed-pagination.ts';
 
 // `savedAt` is set only on a snapshot read back from storage. `notableAfter`
 // is the card just before a notable card the reader met and dismissed: the
 // next page counts its notable place from there (notablePlaceAfterDismissal).
 // `excludedIds` is the exclusion snapshot the list's pages were asked with.
-export interface FeedSnapshot { papers: Paper[]; page: number; hasMore: boolean; savedAt?: number; notableAfter?: string | null; excludedIds?: string[] }
+export interface FeedSnapshot {
+  papers: Paper[];
+  page: number;
+  hasMore: boolean;
+  savedAt?: number;
+  notableAfter?: string | null;
+  excludedIds?: string[];
+  /** Sorted local source ids used for this page. Older snapshots predate journal follows. */
+  journalIds?: string[];
+}
 
 type SnapshotStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type ResumeMemory = Pick<typeof feedResumeMemory, 'get' | 'remember' | 'persist'>;
@@ -21,6 +33,15 @@ const FEED_SNAPSHOT_MAX_PAPERS = PAGE_SIZE * 2;
 
 function feedSnapshotKey(userId: string | null | undefined, signature: string) {
   return `papertok_feed_snapshot_${encodeURIComponent(userId || 'guest')}_${encodeURIComponent(signature)}`;
+}
+
+// Check the device's current choice even on a delayed write. Another window
+// may have saved a new page before its storage event reached this one.
+function matchesJournals(snapshot: FeedSnapshot, userId: string, storage: Pick<Storage, 'getItem'>) {
+  if (!isDesktop()) return true;
+  const ids = desktopJournalIds(userId, storage);
+  const saved = snapshot.journalIds ?? [];
+  return Array.isArray(saved) && saved.length === ids.length && saved.every((id, i) => id === ids[i]);
 }
 
 // The card the account's For You opens on in this tab, from the place
@@ -59,7 +80,8 @@ export function readFeedSnapshot(
   try {
     const target = storage ?? localStorage;
     const snapshot = JSON.parse(target.getItem(feedSnapshotKey(userId, signature)) || 'null');
-    if (!snapshot || snapshot.publicationPolicy !== 3 || Date.now() - snapshot.savedAt > FEED_SNAPSHOT_TTL_MS || !Array.isArray(snapshot.papers)) {
+    if (!snapshot || snapshot.publicationPolicy !== 3 || Date.now() - snapshot.savedAt > FEED_SNAPSHOT_TTL_MS
+        || !Array.isArray(snapshot.papers) || !matchesJournals(snapshot, userId, target)) {
       return withoutPlace();
     }
     // A card can be saved before Crossref answered, or kept because the reader
@@ -77,7 +99,11 @@ export function readFeedSnapshot(
       return withoutPlace();
     }
     const met = reader + 1;
-    const ahead = papers.slice(met).filter(isFeedPublication);
+    // A new webview has no place to resume. Keep the unread cache available
+    // immediately, but do not replay cards viewed during a previous visit.
+    const viewed = reader === -1 ? readSeenPaperIds(userId, target) : new Set<string>();
+    const ahead = papers.slice(met).filter(paper => isFeedPublication(paper) && !viewed.has(paper.id));
+    if (met === 0 && ahead.length === 0) return withoutPlace();
     return {
       ...snapshot,
       notableAfter: typeof snapshot.notableAfter === 'string' ? snapshot.notableAfter : null,
@@ -113,9 +139,10 @@ export function lastVisitCards(
 ): { papers: Paper[]; savedAt: number } | null {
   if (!userId || !signature) return null;
   try {
-    const snapshot = JSON.parse((storage ?? localStorage).getItem(feedSnapshotKey(userId, signature)) || 'null');
+    const target = storage ?? localStorage;
+    const snapshot = JSON.parse(target.getItem(feedSnapshotKey(userId, signature)) || 'null');
     if (!snapshot || snapshot.publicationPolicy !== 3 || !Array.isArray(snapshot.papers) || typeof snapshot.savedAt !== 'number') return null;
-    if (Date.now() - snapshot.savedAt > FEED_SNAPSHOT_FALLBACK_MAX_AGE_MS) return null;
+    if (Date.now() - snapshot.savedAt > FEED_SNAPSHOT_FALLBACK_MAX_AGE_MS || !matchesJournals(snapshot, userId, target)) return null;
     const papers = applyKnownPublicationTypes(snapshot.papers as Paper[]).filter(isUnseen);
     return papers.length > 0 ? { papers, savedAt: snapshot.savedAt } : null;
   } catch {
@@ -142,12 +169,14 @@ export function loadOverList({ listed, joined, lastVisit }: { listed: Paper[]; j
 export function writeFeedSnapshot(userId: string | null | undefined, signature: string, snapshot: FeedSnapshot, storage?: SnapshotStorage) {
   if (!userId || !signature || !snapshot?.papers?.length) return;
   try {
+    const target = storage ?? localStorage;
+    if (!matchesJournals(snapshot, userId, target)) return;
     const papers = snapshot.papers.slice(0, FEED_SNAPSHOT_MAX_PAPERS).map(paper => {
       const snapshotPaper = { ...paper };
       delete snapshotPaper.raw;
       return snapshotPaper;
     });
-    (storage ?? localStorage).setItem(feedSnapshotKey(userId, signature), JSON.stringify({
+    target.setItem(feedSnapshotKey(userId, signature), JSON.stringify({
       ...snapshot,
       papers,
       publicationPolicy: 3,

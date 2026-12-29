@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import type { Paper } from '../models/paper.ts';
 import { placeNotableCards } from '../utils/feed-enrichment.ts';
@@ -271,15 +272,6 @@ test('a page puts its first notable card in the place the related papers a like 
   const joined = joinFeedPage(current, records('corpus-2'), Array.from({ length: asked }, (_, index) => notable(`page-notable-${index}`)), reader);
   assert.deepEqual(metNotableAt(shown.slice(0, 4), joined, 'card-3'), [15, 30, 45, 60]);
 });
-
-function memoryStorage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
 
 // The notable steps of a load, in the order FeedContext.loadPapers runs them,
 // over a corpus that offers the reader's unseen notable papers in `order`

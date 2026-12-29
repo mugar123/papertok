@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
+  <!-- PaperTok DMG window background, 660 x 400 pt (the Finder content area).
+       Finder draws both icons (128 pt) and their names; this artwork draws
+       neither. Icon centres: PaperTok.app (180, 232), Applications (480, 232).
+       Colours are the warm paper and navy ink from design.md. -->
+  <defs>
+    <marker id="head" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="12" markerHeight="12"
+            markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1 L11 6 L1 11 Z" fill="#1d2b53" stroke="#1d2b53" stroke-width="1" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="660" height="400" fill="#fbf8f0"/>
+
+  <!-- A proofreader's move mark: a dashed arc from the app to the folder,
+       starting and ending 18 pt clear of each 128 pt icon. -->
+  <path d="M262 222 Q330 168 396 220" fill="none" stroke="#1d2b53" stroke-width="2"
+        stroke-linecap="round" stroke-dasharray="7 6" marker-end="url(#head)"/>
+</svg>

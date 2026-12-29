@@ -11,7 +11,8 @@ and `eslint-rules/`. This suite separately checks Firestore authorization.
 `tests/dom/` is not a test suite. It holds the helpers behind the React tests in
 `src/` (`src/app.test.ts`, `src/context/feed-failure-events.test.ts`): a jsdom
 browser, a Vite module runner for the `.tsx` modules, and stand-ins for
-`services/firebase.ts` and the Worker's `fetch`. It lives here, outside `src/`,
+`services/firebase.ts`, the Worker's `fetch` and, when a test asks
+(`renderFeed({ profile })`), the interaction profile's load. It lives here, outside `src/`,
 so the app's TypeScript project does not compile Vite and jsdom with Node's
 types. `CONTRIBUTING.md` says when to use it.
 
@@ -55,8 +56,7 @@ denial messages can mention the limit for unrelated reasons, so only `allowed`
 is a reliable signal when a test measures headroom.
 
 Publishing a list exceeded this budget with one realistic paper, which is why
-the Worker writes public lists. `P19: the heaviest highlight a reader can write is a clean allow`,
-`P20: an AI annotation at full length is still a clean allow` and
-`P21: the heaviest highlight an agent can write is a clean allow, written and written again` write the
-largest highlight the rules admit. If a change to `firestore.rules` makes any of them
+the Worker writes public lists. `P19: the heaviest highlight a reader can write is a clean allow`
+and `P20: an AI annotation at full length is still a clean allow` write the
+largest highlight the rules admit. If a change to `firestore.rules` makes either
 fail, the highlights rule has run out of budget.
