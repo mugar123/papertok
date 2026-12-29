@@ -353,3 +353,53 @@ test('journal rows retain separate ISSN identities while sharing the platform lo
     { id: 'journal-1476-1122', platformId: 'nature', url: 'https://library.example/journal/1476-1122' },
   ]);
 });
+
+test('bounds access answers, service answers and unsupported domains with LRU eviction', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const domain = institution('evict-access.es');
+  const accessCounts = new Map<string, number>();
+  const accessApi = {
+    apiBase: API,
+    request: async (url: string | URL) => {
+      const doi = new URL(url).searchParams.get('doi')!;
+      accessCounts.set(doi, (accessCounts.get(doi) ?? 0) + 1);
+      return new Response(JSON.stringify(ENTITLED.body), { status: 200 });
+    },
+  };
+  for (let i = 0; i < 256; i += 1) await findInstitutionAccess(`10.1000/evict-${i}`, domain, accessApi);
+  await findInstitutionAccess('10.1000/evict-0', domain, accessApi);
+  await findInstitutionAccess('10.1000/evict-256', domain, accessApi);
+  await findInstitutionAccess('10.1000/evict-0', domain, accessApi);
+  await findInstitutionAccess('10.1000/evict-1', domain, accessApi);
+  assert.equal(accessCounts.get('10.1000/evict-0'), 1);
+  assert.equal(accessCounts.get('10.1000/evict-1'), 2);
+
+  const serviceApi = worker(servicesAnswer(false));
+  for (let i = 0; i < 256; i += 1) await findInstitutionServices(institution(`svc-evict-${i}.es`), { ...serviceApi, apiBase: API });
+  assert.ok(knownInstitutionServices(institution('svc-evict-0.es')));
+  await findInstitutionServices(institution('svc-evict-256.es'), { ...serviceApi, apiBase: API });
+  assert.ok(knownInstitutionServices(institution('svc-evict-0.es')));
+  assert.equal(knownInstitutionServices(institution('svc-evict-1.es')), undefined);
+
+  const unsupportedCounts = new Map<string, number>();
+  const unsupportedApi = {
+    apiBase: API,
+    request: async (url: string | URL) => {
+      const dom = new URL(url).searchParams.get('domain')!;
+      unsupportedCounts.set(dom, (unsupportedCounts.get(dom) ?? 0) + 1);
+      return new Response(JSON.stringify({ code: 'INSTITUTION_NOT_SUPPORTED' }), { status: 404 });
+    },
+  };
+  for (let i = 0; i < 256; i += 1) await findInstitutionAccess('10.1000/u', institution(`unsup-${i}.es`), unsupportedApi);
+  assert.equal(await findInstitutionAccess('10.1000/u', institution('unsup-0.es'), unsupportedApi), null);
+  await findInstitutionAccess('10.1000/u', institution('unsup-256.es'), unsupportedApi);
+  assert.equal(await findInstitutionAccess('10.1000/u', institution('unsup-0.es'), unsupportedApi), null);
+  assert.equal(await findInstitutionAccess('10.1000/u', institution('unsup-1.es'), unsupportedApi), null);
+  assert.equal(unsupportedCounts.get('unsup-0.es'), 1);
+  assert.equal(unsupportedCounts.get('unsup-1.es'), 2);
+});

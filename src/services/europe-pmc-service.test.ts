@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mapEuropePmcResult, mergeEuropePmcEnrichment } from './europe-pmc-records.ts';
+import { enrichPubmedIds } from './europe-pmc-service.ts';
 import { PaperBuilder } from './paper-builder.ts';
 
 test('maps Europe PMC open full text and biomedical metadata', () => {
@@ -131,4 +132,40 @@ test('an open record points the landing page at Europe PMC, as the adapter used 
   }]]));
   assert.equal(merged.landingPageUrl, 'https://europepmc.org/article/MED/777');
   assert.equal(merged.openAccess, true);
+});
+
+test('bounds Europe PMC memory cache to 500 entries while preserving negative cache hits', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const counts = new Map<string, number>();
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const query = new URL(String(input)).searchParams.get('query') || '';
+    const pmids = [...query.matchAll(/EXT_ID:(\d+)/g)].map(match => match[1]);
+    for (const pmid of pmids) counts.set(pmid, (counts.get(pmid) ?? 0) + 1);
+    const results = pmids
+      .filter(pmid => pmid !== '9000000')
+      .map(pmid => ({ id: pmid, citedByCount: 1 }));
+    return Response.json({ resultList: { result: results } });
+  });
+
+  const pmid = (index: number) => String(9000000 + index);
+  // Seed 500 entries (9000000 is absent -> negative cached as null).
+  for (let i = 0; i < 500; i += 50) {
+    await enrichPubmedIds(Array.from({ length: 50 }, (_, offset) => pmid(i + offset)));
+  }
+  assert.equal(counts.get(pmid(0)), 1);
+  // Negative hit on 9000000 refreshes recency without re-fetching.
+  assert.equal((await enrichPubmedIds([pmid(0)])).size, 0);
+  assert.equal(counts.get(pmid(0)), 1);
+
+  await enrichPubmedIds([pmid(500)]);
+  assert.equal((await enrichPubmedIds([pmid(0)])).size, 0);
+  assert.equal(counts.get(pmid(0)), 1, 'recently accessed negative cache entry stays cached');
+
+  await enrichPubmedIds([pmid(1)]);
+  assert.equal(counts.get(pmid(1)), 2, 'least recently used entry was evicted');
 });

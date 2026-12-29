@@ -188,3 +188,64 @@ test('cancelling one institution search leaves the shared ROR response on its de
     assert.equal(stalled.mock.callCount(), 1);
   });
 });
+
+test('bounds ROR search cache (50) and entity cache (500) with LRU eviction and negative caching', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const searchCounts = new Map<string, number>();
+  const entityCounts = new Map<string, number>();
+  await withStubbedFetch(async input => {
+    const url = new URL(String(input));
+    const query = url.searchParams.get('query');
+    if (query !== null) {
+      const attempt = (searchCounts.get(query) ?? 0) + 1;
+      searchCounts.set(query, attempt);
+      const index = Number(query.split('-').pop());
+      const rorId = `08${String(index).padStart(7, '0')}`;
+      return Response.json({ items: [{
+        ...ROR_RECORD,
+        id: `https://ror.org/${rorId}`,
+        names: [{ value: `${query} #${attempt}`, lang: 'en', types: ['ror_display', 'label'] }],
+      }] });
+    }
+    const rorId = url.pathname.split('/').pop()!;
+    const attempt = (entityCounts.get(rorId) ?? 0) + 1;
+    entityCounts.set(rorId, attempt);
+    if (rorId === '000000000') return new Response(null, { status: 404 });
+    return Response.json({
+      ...ROR_RECORD,
+      id: `https://ror.org/${rorId}`,
+      names: [{ value: `Entity ${rorId} #${attempt}`, lang: 'en', types: ['ror_display', 'label'] }],
+    });
+  }, async () => {
+    for (let i = 0; i < 50; i += 1) await searchRorCandidates(`evict-ror-query-${i}`);
+    const touchedSearch0 = await searchRorCandidates('evict-ror-query-0');
+    assert.equal(touchedSearch0[0]?.display_name, 'evict-ror-query-0 #1');
+    const addedSearch50 = await searchRorCandidates('evict-ror-query-50');
+    assert.equal(addedSearch50[0]?.display_name, 'evict-ror-query-50 #1');
+    const cachedSearch0 = await searchRorCandidates('evict-ror-query-0');
+    const refetchedSearch1 = await searchRorCandidates('evict-ror-query-1');
+    assert.equal(searchCounts.get('evict-ror-query-0'), 1);
+    assert.deepEqual(cachedSearch0, touchedSearch0);
+    assert.equal(searchCounts.get('evict-ror-query-1'), 2);
+    assert.equal(refetchedSearch1[0]?.display_name, 'evict-ror-query-1 #2');
+
+    const rorId = (index: number) => `0${String(index).padStart(8, '0')}`;
+    for (let i = 0; i < 500; i += 1) await getRorInstitution(rorId(i));
+    // Entry 0 is a cached negative (404 -> null); reading it must hit cache and refresh LRU.
+    assert.equal(await getRorInstitution(rorId(0)), null);
+    assert.equal(entityCounts.get(rorId(0)), 1);
+
+    const addedEntity500 = await getRorInstitution(rorId(500));
+    assert.equal(addedEntity500?.display_name, `Entity ${rorId(500)} #1`);
+    assert.equal(await getRorInstitution(rorId(0)), null);
+    assert.equal(entityCounts.get(rorId(0)), 1, 'recently read negative ROR entry stays cached');
+    const refetchedEntity1 = await getRorInstitution(rorId(1));
+    assert.equal(entityCounts.get(rorId(1)), 2, 'least recently used ROR entry was evicted');
+    assert.equal(refetchedEntity1?.display_name, `Entity ${rorId(1)} #2`);
+  });
+});

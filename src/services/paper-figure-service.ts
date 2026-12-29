@@ -1,5 +1,6 @@
 import type { Paper } from '../models/paper.ts';
 export interface PaperFigure { url: string; caption: string }
+import { createSessionCache } from '../utils/session-cache.ts';
 import { trustedWorkerUrl } from './worker-api-client.ts';
 
 /**
@@ -14,7 +15,7 @@ import { trustedWorkerUrl } from './worker-api-client.ts';
  * would retry a conversion that is never going to exist.
  */
 
-const figureCache = new Map<string, PaperFigure[]>();
+const figureCache = createSessionCache<PaperFigure[]>({ maxEntries: 256 });
 /** In-flight requests, so a double mount does not fetch the same paper twice
  *  and then race to cache each other's result. */
 const pendingRequests = new Map<string, Promise<PaperFigure[]>>();
@@ -77,13 +78,14 @@ async function requestFigures(url: string, arxivId: string) {
 export function peekPaperFigures(paper: Partial<Paper> | null | undefined) {
   const arxivId = normalizeArxivFigureId(paper);
   if (!arxivId) return null;
-  return figureCache.has(arxivId) ? figureCache.get(arxivId)! : null;
+  return figureCache.get(arxivId) ?? null;
 }
 
 export async function getPaperFigures(paper: Partial<Paper> | null | undefined) {
   const arxivId = normalizeArxivFigureId(paper);
   if (!arxivId) return [];
-  if (figureCache.has(arxivId)) return figureCache.get(arxivId)!;
+  const cached = figureCache.get(arxivId);
+  if (cached !== undefined) return cached;
   if (pendingRequests.has(arxivId)) return pendingRequests.get(arxivId)!;
 
   const apiBase = (import.meta as ImportMeta & { env: { VITE_PAPER_API_BASE_URL?: string } }).env.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '');

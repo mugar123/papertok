@@ -375,3 +375,21 @@ test('a read adding reset metadata at the reserved balance leaves a pending refu
   refundRead({ remainingUses: 1, dailyLimit: 10, resetAt: RESET_AT });
   assert.equal(lastKnownAIUses(uid)?.remainingUses, 1);
 });
+
+test('bounds remembered AI uses per account with LRU eviction and still clears on account switch', () => {
+  clearRewriteCache();
+  for (let i = 0; i < 256; i += 1) {
+    rememberAIUses(`evict-uid-${i}`, { remainingUses: i, dailyLimit: 500 });
+  }
+  // Touch uid 0 so uid 1 becomes the least recently used.
+  assert.equal(lastKnownAIUses('evict-uid-0')?.remainingUses, 0);
+
+  rememberAIUses('evict-uid-256', { remainingUses: 256, dailyLimit: 500 });
+  assert.equal(lastKnownAIUses('evict-uid-0')?.remainingUses, 0);
+  assert.equal(lastKnownAIUses('evict-uid-1'), null);
+  assert.equal(lastKnownAIUses('evict-uid-256')?.remainingUses, 256);
+
+  clearRewriteCache();
+  assert.equal(lastKnownAIUses('evict-uid-0'), null);
+  assert.equal(lastKnownAIUses('evict-uid-256'), null);
+});

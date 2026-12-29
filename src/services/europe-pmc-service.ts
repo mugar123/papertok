@@ -3,16 +3,18 @@ type Enrichment = EuropePmcEnrichment;
 interface CacheEntry { value: Enrichment | null; timestamp: number; ttl: number; }
 
 import { mapEuropePmcResult, type EuropePmcEnrichment } from './europe-pmc-records.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 
 const API_BASE = 'https://www.ebi.ac.uk/europepmc/webservices/rest/search';
 const CACHE_PREFIX = 'papertok_epmc_';
 const POSITIVE_TTL = 7 * 24 * 60 * 60 * 1000;
 const NEGATIVE_TTL = 24 * 60 * 60 * 1000;
-const MEMORY_CACHE = new Map<string, CacheEntry>();
+const MEMORY_CACHE = createSessionCache<CacheEntry>({ maxEntries: 500 });
 
 function readCache(pmid: string) {
   const memory = MEMORY_CACHE.get(pmid);
   if (memory && Date.now() - memory.timestamp < memory.ttl) return memory.value;
+  if (memory) MEMORY_CACHE.delete(pmid);
   if (typeof localStorage === 'undefined') return undefined;
   try {
     const stored = JSON.parse(localStorage.getItem(`${CACHE_PREFIX}${pmid}`)!) as CacheEntry | null;

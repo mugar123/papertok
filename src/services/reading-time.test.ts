@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { FullText } from '../utils/full-text.ts';
+import type { getFullText } from './full-text-service.ts';
 import { askReadingMinutes, knownReadingMinutes } from './reading-time.ts';
 
 const words = (count: number) => Array.from({ length: count }, () => 'word').join(' ');
@@ -51,4 +52,27 @@ test('a lookup that throws could not tell either, and does not stand in the way 
   const failing = () => Promise.reject(new Error('refused'));
   assert.equal(await askReadingMinutes(paper, failing), undefined);
   assert.equal(typeof await askReadingMinutes(paper, () => Promise.resolve({ doc: doc(460), failed: false })), 'number');
+});
+
+test('bounds known reading times to 500 entries while preserving cached null answers', async () => {
+  const counts = new Map<string, number>();
+  const load: typeof getFullText = paper => {
+    const id = paper.id ?? '';
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    return Promise.resolve({ doc: id === 'arxiv:2402.00000' ? null : doc(460), failed: false });
+  };
+  const paper = (index: number) => ({ id: `arxiv:2402.${String(index).padStart(5, '0')}`, arxivId: `2402.${String(index).padStart(5, '0')}` });
+
+  for (let i = 0; i < 500; i += 1) await askReadingMinutes(paper(i), load);
+  // Touch entry 0 (a negative null cache hit) so entry 1 becomes least recently used.
+  assert.equal(knownReadingMinutes(paper(0)), null);
+  assert.equal(await askReadingMinutes(paper(0), load), null);
+  assert.equal(counts.get(paper(0).id), 1);
+
+  await askReadingMinutes(paper(500), load);
+  assert.equal(knownReadingMinutes(paper(0)), null, 'recently accessed negative cache entry stays cached');
+  assert.equal(knownReadingMinutes(paper(1)), undefined, 'least recently used entry was evicted');
+
+  await askReadingMinutes(paper(1), load);
+  assert.equal(counts.get(paper(1).id), 2);
 });

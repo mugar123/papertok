@@ -18,17 +18,17 @@ interface RorRecord {
 import { filterRelevantSearchResults, institutionSearchValues, normalizeSearchText } from '../utils/search-relevance.ts';
 import { withEnforcedDeadline } from '../utils/request-deadline.ts';
 import { safeCatalogUrl } from '../utils/external-url.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 
 const API_BASE = 'https://api.ror.org/v2/organizations';
 // Older desktop records omitted the current logo identity for up to 30 days.
 const CACHE_PREFIX = isDesktop() ? 'papertok_ror_v4_' : 'papertok_ror_v3_';
 const CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
-const MEMORY_CACHE = new Map<string, { value: OpenAlexInstitution | null; timestamp: number }>();
+const MEMORY_CACHE = createSessionCache<{ value: OpenAlexInstitution | null; timestamp: number }>({ maxEntries: 500 });
 const SEARCH_CACHE_TTL = 10 * 60 * 1000;
 // Every search of three words or more now keeps a page of twenty records here
 // (`searchRorCandidates`), so the oldest go past this many queries.
-const SEARCH_CACHE_LIMIT = 50;
-const SEARCH_CACHE = new Map<string, { value: OpenAlexInstitution[]; timestamp: number }>();
+const SEARCH_CACHE = createSessionCache<{ value: OpenAlexInstitution[]; timestamp: number }>({ maxEntries: 50 });
 const SEARCH_REQUESTS = new Map<string, Promise<OpenAlexInstitution[]>>();
 
 export function normalizeRorId(value: unknown) {
@@ -158,6 +158,7 @@ export function mergeInstitutionWithRor(openAlexInstitution: OpenAlexInstitution
 function readCache(rorId: string) {
   const memory = MEMORY_CACHE.get(rorId);
   if (memory && Date.now() - memory.timestamp < CACHE_TTL) return memory.value;
+  if (memory) MEMORY_CACHE.delete(rorId);
   if (typeof localStorage === 'undefined') return undefined;
   try {
     const stored = JSON.parse(localStorage.getItem(`${CACHE_PREFIX}${rorId}`)!) as { value: OpenAlexInstitution | null; timestamp: number } | null;
@@ -217,11 +218,8 @@ export async function searchRorCandidates(query: unknown, options: { signal?: Ab
   if (!cleanQuery) return [];
   const cacheKey = cleanQuery;
   const cached = SEARCH_CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < SEARCH_CACHE_TTL) {
-    SEARCH_CACHE.delete(cacheKey);
-    SEARCH_CACHE.set(cacheKey, cached);
-    return cached.value;
-  }
+  if (cached && Date.now() - cached.timestamp < SEARCH_CACHE_TTL) return cached.value;
+  if (cached) SEARCH_CACHE.delete(cacheKey);
 
   let request = SEARCH_REQUESTS.get(cacheKey);
   if (!request) {
@@ -232,7 +230,6 @@ export async function searchRorCandidates(query: unknown, options: { signal?: Ab
         .map(normalizeRorInstitution)
         .filter(Boolean) as OpenAlexInstitution[];
       SEARCH_CACHE.set(cacheKey, { value: institutions, timestamp: Date.now() });
-      if (SEARCH_CACHE.size > SEARCH_CACHE_LIMIT) SEARCH_CACHE.delete(SEARCH_CACHE.keys().next().value!);
       return institutions;
     }).finally(() => SEARCH_REQUESTS.delete(cacheKey));
     SEARCH_REQUESTS.set(cacheKey, request);

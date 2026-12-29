@@ -33,6 +33,7 @@ import {
   ENTITY_SCREEN_BUDGET_MS,
   getAuthorProfileExact,
   getAuthorsByEntity,
+  getEntityRecentImpact,
   getLocalTopicEntity,
   getWorksByEntity,
   CITING_WORKS_MAX_CITED,
@@ -2330,4 +2331,161 @@ test('the papers citing the reader\'s works are asked once, with no retry, and t
     console.warn = warn;
   }
   assert.equal(calls, 1);
+});
+
+test('bounds enrichment cache (500) and recent impact cache (256) with LRU eviction', async t => {
+  const previousStorage = openAlexClient.storage;
+  const previousStore = openAlexClient.persistentStore;
+  openAlexClient.storage = null;
+  openAlexClient.persistentStore = null;
+  t.after(() => {
+    openAlexClient.storage = previousStorage;
+    openAlexClient.persistentStore = previousStore;
+  });
+
+  t.mock.method(openAlexClient, 'fetch', async (input: string | URL | Request) => {
+    const filter = new URL(String(input)).searchParams.get('filter') || '';
+    if (filter.startsWith('openalex:')) {
+      const ids = decodeURIComponent(filter.slice('openalex:'.length)).split('|');
+      return Response.json({
+        results: ids.map(id => ({ id: `https://openalex.org/${id}`, cited_by_count: 1, locations: [] })),
+      });
+    }
+    return Response.json({ results: [] });
+  });
+
+  // Enrichment cache (500 entries)
+  const workIds = Array.from({ length: 500 }, (_, i) => `openalex:W960${String(i).padStart(4, '0')}`);
+  await enrichPapersBatch(workIds);
+  assert.ok(cachedEnrichment(workIds[0]));
+  await enrichPapersBatch(['openalex:W9600500']);
+  assert.ok(cachedEnrichment(workIds[0]), 'recently accessed enrichment stays cached');
+  assert.equal(cachedEnrichment(workIds[1]), undefined, 'least recently used enrichment was evicted');
+
+  // Recent impact cache (256 entries)
+  const fixedDate = new Date('2026-06-01T00:00:00Z');
+  for (let i = 0; i < 256; i += 1) {
+    const result = await getEntityRecentImpact('author', `A960${String(i).padStart(4, '0')}`, fixedDate);
+    assert.equal(result?.cacheStatus, 'network');
+  }
+  assert.equal((await getEntityRecentImpact('author', 'A9600000', fixedDate))?.cacheStatus, 'memory-cache');
+  assert.equal((await getEntityRecentImpact('author', 'A9600256', fixedDate))?.cacheStatus, 'network');
+  assert.equal((await getEntityRecentImpact('author', 'A9600000', fixedDate))?.cacheStatus, 'memory-cache');
+  assert.equal((await getEntityRecentImpact('author', 'A9600001', fixedDate))?.cacheStatus, 'network');
+});
+
+test('bounds author institution localization lookups (500) with LRU eviction', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const counts = new Map<string, number>();
+  await withStubbedFetch(async input => {
+    const rorId = new URL(String(input)).pathname.split('/').pop()!;
+    const count = (counts.get(rorId) ?? 0) + 1;
+    counts.set(rorId, count);
+    // First attempt fails so ror-service's own cache stores nothing and
+    // AUTHOR_INSTITUTION_LOOKUPS is the only cache remembering the lookup.
+    if (count === 1) return new Response(null, { status: 500 });
+    return Response.json({
+      id: `https://ror.org/${rorId}`,
+      names: [{ value: `Institution ${rorId}`, lang: 'en', types: ['ror_display', 'label'] }],
+    });
+  }, async () => {
+    const authorFor = (index: number): OpenAlexAuthor => {
+      const rorId = `09${String(index).padStart(7, '0')}`;
+      return {
+        id: `https://openalex.org/A97${index}`,
+        display_name: `Author ${index}`,
+        last_known_institutions: [{
+          id: `https://openalex.org/I97${index}`,
+          display_name: `Inst ${index}`,
+          ror: `https://ror.org/${rorId}`,
+        }],
+      };
+    };
+
+    for (let i = 0; i < 500; i += 1) await enrichAuthorInstitutionLocalization(authorFor(i));
+    // Touch entry 0 so entry 1 becomes the least recently used.
+    await enrichAuthorInstitutionLocalization(authorFor(0));
+    assert.equal(counts.get('090000000'), 1);
+
+    await enrichAuthorInstitutionLocalization(authorFor(500));
+    const kept = await enrichAuthorInstitutionLocalization(authorFor(0));
+    assert.equal(counts.get('090000000'), 1, 'recently read lookup stays cached');
+    assert.equal(kept.institutionData?.localized_names?.en, undefined);
+
+    const refetched = await enrichAuthorInstitutionLocalization(authorFor(1));
+    assert.equal(counts.get('090000001'), 2, 'least recently used lookup was evicted');
+    assert.equal(refetched.institutionData?.localized_names?.en, 'Institution 090000001');
+  });
+});
+
+test('coalesces a pending author institution lookup across 500 intervening lookups and preserves timeouts', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const slowRorId = '099999999';
+  let resolveSlow!: (response: Response) => void;
+  const slowFetch = new Promise<Response>(resolve => { resolveSlow = resolve; });
+  const counts = new Map<string, number>();
+
+  await withStubbedFetch(async input => {
+    const rorId = new URL(String(input)).pathname.split('/').pop()!;
+    counts.set(rorId, (counts.get(rorId) ?? 0) + 1);
+    if (rorId === slowRorId) return slowFetch;
+    return new Response(null, { status: 500 });
+  }, async () => {
+    const authorFor = (rorId: string): OpenAlexAuthor => ({
+      id: `https://openalex.org/A${rorId}`,
+      display_name: `Author ${rorId}`,
+      last_known_institutions: [{
+        id: `https://openalex.org/I${rorId}`,
+        display_name: `Inst ${rorId}`,
+        ror: `https://ror.org/${rorId}`,
+      }],
+    });
+
+    const slowAuthor = authorFor(slowRorId);
+    const firstPending = enrichAuthorInstitutionLocalization(slowAuthor, { timeoutMs: 1800 });
+
+    // 500 completed lookups fill the bounded LRU while slowAuthor is still unresolved.
+    for (let i = 0; i < 500; i += 1) {
+      await enrichAuthorInstitutionLocalization(authorFor(`098${String(i).padStart(6, '0')}`));
+    }
+
+    // A second caller joins the still-pending lookup instead of launching a duplicate fetch.
+    const secondPending = enrichAuthorInstitutionLocalization(slowAuthor, { timeoutMs: 1800 });
+    assert.equal(counts.get(slowRorId), 1, 'pending lookup must stay coalesced across 500 intervening lookups');
+
+    // A shorter-timeout caller settles without localized names while the shared request stays in flight.
+    const timedOutPending = enrichAuthorInstitutionLocalization(slowAuthor, { timeoutMs: 100 });
+    t.mock.timers.tick(100);
+    const timedOut = await timedOutPending;
+    assert.equal(timedOut.institutionData?.localized_names?.en, undefined);
+    assert.equal(counts.get(slowRorId), 1);
+
+    resolveSlow(Response.json({
+      id: `https://ror.org/${slowRorId}`,
+      names: [{ value: 'Delayed University', lang: 'en', types: ['ror_display', 'label'] }],
+    }));
+
+    const [first, second] = await Promise.all([firstPending, secondPending]);
+    assert.equal(first.institutionData?.localized_names?.en, 'Delayed University');
+    assert.equal(second.institutionData?.localized_names?.en, 'Delayed University');
+    assert.equal(counts.get(slowRorId), 1);
+
+    // Settled result is cached and reused without another fetch.
+    const cached = await enrichAuthorInstitutionLocalization(slowAuthor, { timeoutMs: 1800 });
+    assert.equal(cached.institutionData?.localized_names?.en, 'Delayed University');
+    assert.equal(counts.get(slowRorId), 1);
+  });
 });

@@ -23,6 +23,7 @@ import { authenticatedWorkerFetch, workerSourceUrl } from './worker-api-client.t
 import { normalizeDoi } from './unpaywall-service.ts';
 import { safeExternalUrl } from '../utils/external-url.ts';
 import { withEnforcedDeadline, withRequestDeadline } from '../utils/request-deadline.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 
 const DEFINITE_TTL = 7 * 24 * 60 * 60 * 1000;
 const UNKNOWN_TTL = 6 * 60 * 60 * 1000;
@@ -31,11 +32,11 @@ const UNKNOWN_TTL = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10000;
 const STATUSES = new Set(['entitled', 'not-entitled', 'unknown']);
 
-const answers = new Map<string, { access: InstitutionAccess; expiresAt: number }>();
+const answers = createSessionCache<{ access: InstitutionAccess; expiresAt: number }>({ maxEntries: 256 });
 const inFlight = new Map<string, Promise<InstitutionAccess | null>>();
 // Domains the Worker has no resolver for. It will not gain one mid-session, and
 // every card of every reader from that domain would otherwise ask again.
-const unsupportedDomains = new Set<string>();
+const unsupportedDomains = createSessionCache<true>({ maxEntries: 256 });
 
 function operations(overrides: AccessOperations = {}) {
   return {
@@ -74,7 +75,7 @@ async function lookUp(api: ReturnType<typeof operations>, doi: string, instituti
     const payload = await response.json().catch(() => null) as AccessPayload | null;
     if (!response.ok) {
       if (response.status === 404 && payload?.code === 'INSTITUTION_NOT_SUPPORTED') {
-        unsupportedDomains.add(institution.domain);
+        unsupportedDomains.set(institution.domain, true);
       }
       return null;
     }
@@ -97,11 +98,12 @@ async function lookUp(api: ReturnType<typeof operations>, doi: string, instituti
 export function findInstitutionAccess(rawDoi: unknown, institution: InstitutionInput | null | undefined, overrides?: AccessOperations) {
   const doi = normalizeDoi(rawDoi);
   const domain = typeof institution?.domain === 'string' ? institution.domain.trim().toLowerCase() : '';
-  if (!doi.startsWith('10.') || !domain || unsupportedDomains.has(domain)) return Promise.resolve(null);
+  if (!doi.startsWith('10.') || !domain || unsupportedDomains.get(domain)) return Promise.resolve(null);
 
   const key = `${domain}|${doi}`;
   const cached = answers.get(key);
   if (cached && Date.now() < cached.expiresAt) return Promise.resolve(cached.access);
+  if (cached) answers.delete(key);
   if (inFlight.has(key)) return inFlight.get(key)!;
 
   const pending = lookUp(operations(overrides), doi, { ...institution, domain })
@@ -131,7 +133,7 @@ interface StoredServices { answer: ServicesList; expiresAt: number }
 // The list is the library's, so it is kept by institution and survives an
 // account change, like the per-paper answers above. localStorage keeps it
 // across reloads, so the dialog opens on the list instead of "Checking".
-const serviceAnswers = new Map<string, StoredServices>();
+const serviceAnswers = createSessionCache<StoredServices>({ maxEntries: 256 });
 const servicesInFlight = new Map<string, Promise<ServicesAnswer | null>>();
 
 function normalizeService(raw: Record<string, unknown> | null | undefined) {
@@ -208,7 +210,7 @@ async function lookUpServices(api: ReturnType<typeof operations>, institution: I
       const payload = await response.json().catch(() => null) as ServicesPayload | null;
       if (!response.ok) {
         if (!answer && response.status === 404 && payload?.code === 'INSTITUTION_NOT_SUPPORTED') {
-          unsupportedDomains.add(institution.domain);
+          unsupportedDomains.set(institution.domain, true);
           return UNSUPPORTED_SERVICES;
         }
         throw new Error('library list unavailable');
@@ -255,7 +257,7 @@ function servicesKey(institution: InstitutionInput, domain: string) {
 export function knownInstitutionServices(institution: InstitutionInput | null | undefined): ServicesAnswer | undefined {
   const domain = servicesDomain(institution);
   if (!domain) return undefined;
-  if (unsupportedDomains.has(domain)) return UNSUPPORTED_SERVICES;
+  if (unsupportedDomains.get(domain)) return UNSUPPORTED_SERVICES;
   const stored = readStoredServices(servicesKey(institution!, domain));
   return stored && Date.now() < stored.expiresAt ? stored.answer : undefined;
 }

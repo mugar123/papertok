@@ -138,3 +138,33 @@ test('a DOI nobody could answer for yet is asked again hours later, a closed one
     Date.now = realNow;
   }
 });
+
+test('bounds Unpaywall memory cache to 500 entries while preserving negative cache hits', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const counts = new Map<string, number>();
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const href = decodeURIComponent(String(input));
+    const match = href.match(/10\.5555\/evict-\d+/i);
+    const doi = match ? match[0].toLowerCase() : href;
+    counts.set(doi, (counts.get(doi) ?? 0) + 1);
+    if (doi === '10.5555/evict-0') return jsonResponse({ doi, is_oa: false, best_oa_location: null }, 404);
+    return jsonResponse({ doi, is_oa: false, best_oa_location: null });
+  });
+
+  const doi = (index: number) => `10.5555/evict-${index}`;
+  for (let i = 0; i < 500; i += 1) await findOpenAccessCopy(doi(i));
+  assert.equal(await findOpenAccessCopy(doi(0)), null);
+  assert.equal(counts.get(doi(0)), 1);
+
+  await findOpenAccessCopy(doi(500));
+  assert.equal(await findOpenAccessCopy(doi(0)), null);
+  assert.equal(counts.get(doi(0)), 1, 'recently accessed negative cache entry stays cached');
+
+  await findOpenAccessCopy(doi(1));
+  assert.equal(counts.get(doi(1)), 2, 'least recently used entry was evicted');
+});

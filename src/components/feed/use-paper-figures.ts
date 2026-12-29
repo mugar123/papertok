@@ -2,6 +2,7 @@ import { useEffect, useState, type RefObject } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import { getPaperFigures, normalizeArxivFigureId, peekPaperFigures, type PaperFigure } from '../../services/paper-figure-service.ts';
 import { connectionIsFrugal } from '../../utils/lazy-preload.ts';
+import { createSessionCache } from '../../utils/session-cache.ts';
 
 /** A figure whose picture is decoded. `ratio` is its width over its height. */
 export interface CardFigure extends PaperFigure { ratio: number }
@@ -15,8 +16,8 @@ const CARD_DELAY_MS = 240;
 const NEXT_DELAY_MS = 600;
 
 const NONE: CardFigure[] = [];
-const decodedSets = new Map<string, CardFigure[]>();
-const decoding = new Map<string, Promise<CardFigure[]>>();
+const decodedSets = createSessionCache<{ token: symbol; figures: CardFigure[] }>({ maxEntries: 128 });
+const decoding = new Map<string, { token: symbol; promise: Promise<CardFigure[]> }>();
 // Whether the last paper on screen got an answer. The next one waits for it,
 // and asks for nothing in advance while the route fails.
 let answered = Promise.resolve(true);
@@ -34,10 +35,12 @@ async function decodeFigure(figure: PaperFigure): Promise<CardFigure | null> {
  *  others, and one that stalls joins `decodedSets` when it comes. */
 function decodeSet(id: string, listed: PaperFigure[]): Promise<CardFigure[]> {
   const known = decodedSets.get(id);
-  if (known) return Promise.resolve(known);
+  if (known) return Promise.resolve(known.figures);
   const running = decoding.get(id);
-  if (running) return running;
-  const request = new Promise<CardFigure[]>(resolve => {
+  if (running) return running.promise;
+  const token = Symbol(id);
+  const owns = () => decoding.get(id)?.token === token || decodedSets.get(id)?.token === token;
+  const promise = new Promise<CardFigure[]>(resolve => {
     const decoded: (CardFigure | null)[] = listed.map(() => null);
     let left = listed.length;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,8 +48,10 @@ function decodeSet(id: string, listed: PaperFigure[]): Promise<CardFigure[]> {
       clearTimeout(timer);
       timer = undefined;
       const set = decoded.filter(figure => figure !== null);
-      if (set.length) decodedSets.set(id, set);
-      decoding.delete(id);
+      if (owns()) {
+        if (set.length) decodedSets.set(id, { token, figures: set });
+        if (decoding.get(id)?.token === token) decoding.delete(id);
+      }
       resolve(set);
     };
     listed.forEach((figure, index) => {
@@ -54,12 +59,12 @@ function decodeSet(id: string, listed: PaperFigure[]): Promise<CardFigure[]> {
         decoded[index] = result;
         left -= 1;
         if (!left) publish();
-        else if (result) timer ??= setTimeout(publish, SET_WAIT_MS);
+        else if (result && owns()) timer ??= setTimeout(publish, SET_WAIT_MS);
       });
     });
   });
-  decoding.set(id, request);
-  return request;
+  decoding.set(id, { token, promise });
+  return promise;
 }
 
 /**
@@ -73,7 +78,7 @@ export function usePaperFigures(paper: Paper, card: RefObject<HTMLElement | null
   const [set, setSet] = useState(() => (peekPaperFigures(paper)?.length === 0 ? NONE : null));
   const [next, setNext] = useState(false);
   // Only arXiv has them, and a paper's own page can learn later that it is there.
-  const figures = id ? decodedSets.get(id) ?? set : NONE;
+  const figures = id ? decodedSets.get(id)?.figures ?? set : NONE;
   const waiting = !figures;
 
   // The feed skips the contents of cards off screen, which hides them from an
