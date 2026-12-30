@@ -41,7 +41,9 @@ tests, Vite build and Worker dry-run. Run `npm run test:rules` separately with J
 firebase-tools as described in [`tests/README.md`](tests/README.md). CI runs the same
 commands; a pull request also needs Documentation, Verification and Review sections
 filled in as described in [documentation maintenance](#documentation-maintenance)
-and `.github/workflows/pr-body.yml`.
+and `.github/workflows/pr-body.yml`. A pull request that changes `firestore.rules`
+or `firestore.indexes.json` also needs its deploy line in `## Production`, as
+described in [Firestore rules and indexes](#firestore-rules-and-indexes).
 
 On macOS, full checks in the same Git clone run one at a time. If an
 agent is already checking another worktree, leave your check queued.
@@ -404,6 +406,102 @@ the version tag matches the deployed commit. The daily production smoke
 workflow reports failures in a GitHub issue. See the
 [Worker deployment instructions](worker/README.md#deployment).
 
+### Firestore rules and indexes
+
+Vercel and the Worker deploy separately from Firestore. From the release
+checkout, deploy Firestore rules and indexes before merging the web change
+that needs them, then verify the deployed configuration from that same checkout.
+
+```sh
+firebase deploy --only firestore:rules,firestore:indexes --project papertok-168df
+node scripts/firestore-rules-check.ts --firebase-cli-token
+```
+
+Between that deploy and the web merge, the daily check reports that the deployed
+rules differ from `main`, because it compares them with `main`. Merge in the
+same release window so that the monitoring issue closes on the next run.
+
+Wait for new composite indexes to reach `READY` before merging. For a PR that
+changes `firestore.rules`, put `Deploy Firestore rules before the web merge.` in
+its `## Production` section. For `firestore.indexes.json`, put
+`Deploy Firestore indexes before the web merge.` there. Use both lines when
+both files change. The PR check enforces the statement. Each must be a line of
+its own, plain or after a list marker; a checkbox (`- [ ] Deploy…`) or other
+wording does not count. The release operator
+performs the deploy and checks the result.
+
+The check reads the active rules release and index configuration for the default
+database. It ignores carriage returns in the rules file and checks composite
+indexes, declared single-field overrides and exemptions, and TTL policies.
+It reports unexpected composites, single-field overrides, and TTL policies.
+It requires declared indexes and TTL policies to be ready and submits synthetic writes to the Rules API
+against the active source. Create cases, including onboarding, send `resource: null`
+explicitly. Omitting `resource` triggers a null-value error when rules compare
+it to `null`. Rules tests use synthetic identities and mock document lookups.
+The ORCID fixture uses an opaque connection string because the simulator
+otherwise converts the ISO string stored by the Worker into a timestamp.
+The synthetic writes are a sample of the web's writes: sign-up, interest and
+digest settings, the settings documents, ORCID, highlights, author save receipts
+and paper interactions. Saved papers, lists, following and summaries have no case.
+
+#### Configure the daily Firestore check
+
+Nico (`mugar123`) owns the check's key. Nico sets up the service account, the role,
+the environment and its secret once for `mugar123/papertok`, and rotates the key
+yearly, whenever someone with write access leaves and whenever it may have been
+exposed. Nico may change that interval.
+
+1. Create a dedicated service account in Google Cloud project `papertok-168df`.
+   Grant [Firebase Rules Viewer](https://docs.cloud.google.com/iam/docs/roles-permissions/firebaserules#firebaserules.viewer)
+   (`roles/firebaserules.viewer`) to read the release and source.
+2. Create and grant a project custom **Firestore Smoke Reader** role with
+   `firebaserules.rulesets.test`, `datastore.indexes.list`, and
+   `datastore.indexes.get`. These allow `projects:test` and read access to index
+   and TTL configuration. See the [Firebase Rules permission table](https://firebase.google.com/docs/projects/iam/permissions/)
+   and [Firestore IAM permission table](https://docs.cloud.google.com/firestore/docs/security/iam#required_permissions_for_api_methods).
+   Grant the account no other role. In particular, it must have no
+   `datastore.entities.*`, `firebaserules.releases.update` or
+   `firebaserules.rulesets.create` permission: anyone holding the key can
+   request any OAuth scope, so only IAM limits what the key can do.
+3. Create a JSON key for that service account. If an organization policy blocks
+   key creation, the alternative is Workload Identity Federation for GitHub
+   Actions, which the workflow and the check do not support yet.
+4. In the upstream GitHub repo, open **Settings → Environments**, create (or
+   open) the `firestore-check` environment, and set its branch rule before saving
+   the key. The Production smoke job uses it, and a run that names a missing
+   environment creates one with no restrictions. The rules apply to the whole
+   job: a run they reject or hold skips the production probe and the monitoring
+   issue too.
+   - Under **Deployment branches and tags**, choose **Selected branches and
+     tags** and add only `main`. Do not use **Protected branches only**, and add
+     no tag rule.
+   - Add no required reviewer or wait timer: either would hold every scheduled run.
+   - Under **Environment secrets**, save the entire JSON as
+     `FIREBASE_RULES_READER_KEY`, then remove the downloaded key from disk. Do not
+     save it as a repository secret, which every branch can read; delete one if
+     it exists.
+
+   Never print this variable or run the step with `set -x`: GitHub cannot
+   reliably mask a JSON secret in logs. An absent secret fails the Firestore step
+   with `not configured` and contributes to the same production monitoring issue.
+5. Keep `main` closed to direct pushes: its ruleset must require a pull request.
+   That does not stop someone with write access from merging a workflow that
+   reads the environment, so anyone with write access can reach the key. The key
+   can only read the project's security rules (the source of every Firestore and
+   Cloud Storage ruleset, not only the deployed one) and Firestore's index and
+   field settings, and test rules in the simulator; it cannot read or change
+   user data or deploy rules. Rotate it whenever someone with write access
+   leaves. Never use `firestore-check` from a workflow that runs on `main` while
+   it handles others' input, such as one triggered by `pull_request_target`,
+   `workflow_run` or `issue_comment`: the branch rule would let it use the key.
+6. After merge, run **Production smoke** from `main` and confirm that both the
+   production probe and the Firestore step pass.
+
+For local runs, `--firebase-cli-token` uses the refresh token saved by
+`firebase login` in `~/.config/configstore/firebase-tools.json` (or under
+`$XDG_CONFIG_HOME`). Use a Firebase CLI account with access to the production
+rules and indexes. The check does not write to Firestore or change the CLI login.
+
 ## Documentation maintenance
 
 [ARCHITECTURE.md](ARCHITECTURE.md#documentation-owners) identifies the primary
@@ -469,7 +567,8 @@ git ls-files --cached --others --exclude-standard '*.md' ':!:.agents/skills/impe
 ```
 
 The PR check also runs when its description is edited. It reads the event JSON
-as data, without executing PR text, and needs no provider credentials.
+as data, without executing PR text, and needs no provider credentials. It lists
+the PR's changed files through the GitHub API with the workflow's own token.
 `npm run check` also tests the PR-body checker; CI runs link validation as a step
 in the `check` job. The repository ruleset already requires `check` and `pr-body`,
 so both gates block merging without adding a separate required status. Local

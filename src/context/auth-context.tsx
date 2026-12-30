@@ -113,6 +113,7 @@ import { forgetAccountToasts } from '../components/ui/toast.ts';
 import { accountLooksOnboarded } from '../utils/account-onboarding.ts';
 import { nextAdded, nextDeselected } from '../utils/interest-memory.ts';
 import { clearGuestInterests, readGuestInterests } from '../utils/guest-interests.ts';
+import { interestPreferencesWrite, onboardingProfileWrite } from '../utils/profile-writes.ts';
 import { toggleFollowedAuthor } from '../utils/followed-authors.ts';
 
 const PROFILE_CACHE_TIMEOUT_MS = 800;
@@ -474,9 +475,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // preferences below stay unflipped.
       await confirmOnboardingWrite(
         setDoc(doc(db, 'users', userId), {
-          onboardingComplete: true,
-          ...(guestReading ? { readingPreferences: guestReading } : {}),
-          preferences,
+          ...onboardingProfileWrite(preferences, guestReading),
           ...RETIRED_INTEREST_SETTINGS,
         }, { merge: true }),
         PROFILE_NETWORK_TIMEOUT_MS,
@@ -514,9 +513,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       const deselected = nextDeselected(userPreferences ?? [], newPreferences, deselectedPreferences);
       const added = nextAdded(userPreferences ?? [], newPreferences, addedPreferences, deselectedPreferences);
       const patch = {
-        preferences: newPreferences,
-        deselectedPreferences: deselected,
-        addedPreferences: added,
+        ...interestPreferencesWrite(newPreferences, deselected, added),
         ...RETIRED_INTEREST_SETTINGS,
       };
       await setDoc(doc(db, 'users', userId), patch, { merge: true });
