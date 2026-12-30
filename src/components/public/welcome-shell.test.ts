@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadWelcomeShell } from '../../../tests/dom/component-modules.ts';
 import { renderErrors, translatePage } from '../../../tests/dom/browser-translation.ts';
 
@@ -54,4 +55,49 @@ test('on a translated welcome, the topic fold\'s button shows its new label when
     cleanup();
     await close();
   }
+});
+
+test('the welcome stylesheet disables selection on chrome while keeping fields, editable elements and alerts selectable', async t => {
+  const modules = await startAppModules();
+  t.after(() => modules.close());
+  const sheet = await modules.load<{ default: string }>('/src/components/public/guest-welcome.css?inline');
+  const style = document.createElement('style');
+  style.textContent = sheet.default;
+  document.head.append(style);
+  t.after(() => {
+    cleanup();
+    style.remove();
+  });
+
+  const { container } = render(createElement(
+    'main', { className: 'gw' },
+    createElement('h1', { className: 'gw-title' }, 'Do you read through a university library?'),
+    createElement('input', { type: 'email', placeholder: 'name@university.edu' }),
+    createElement('textarea', { placeholder: 'Notes' }),
+    createElement('div', { contentEditable: true, suppressContentEditableWarning: true }),
+    createElement('div', { contentEditable: '', suppressContentEditableWarning: true }),
+    createElement('div', { contentEditable: 'plaintext-only', suppressContentEditableWarning: true }),
+    createElement('div', { contentEditable: false }),
+    createElement('p', { role: 'alert' }, 'Enter a full university email.'),
+  ));
+
+  const root = container.querySelector('.gw')!;
+  const input = container.querySelector('input')!;
+  const textarea = container.querySelector('textarea')!;
+  const editable = container.querySelector('[contenteditable="true"]')!;
+  const bareEditable = container.querySelector('[contenteditable=""]')!;
+  const plaintext = container.querySelector('[contenteditable="plaintext-only"]')!;
+  const nonEditable = container.querySelector('[contenteditable="false"]')!;
+  const alert = container.querySelector('[role="alert"]')!;
+
+  assert.equal(window.getComputedStyle(root).getPropertyValue('user-select'), 'none');
+  assert.equal(window.getComputedStyle(input).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(textarea).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(editable).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(bareEditable).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(plaintext).getPropertyValue('user-select'), 'text');
+  assert.notEqual(window.getComputedStyle(nonEditable).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(alert).getPropertyValue('user-select'), 'text');
+  assert.equal(window.getComputedStyle(input, '::placeholder').getPropertyValue('user-select'), 'none');
+  assert.equal(window.getComputedStyle(textarea, '::placeholder').getPropertyValue('user-select'), 'none');
 });

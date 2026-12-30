@@ -18,7 +18,7 @@
 .gw :is(
   input,
   textarea,
-  [contenteditable='true'],
+  [contenteditable]:not([contenteditable='false']),
   [role='alert'],
   .institution-link-copy,
   .institution-link-feedback,
@@ -26,6 +26,11 @@
 ) {
   -webkit-user-select: text;
   user-select: text;
+}
+
+.gw :is(input, textarea)::placeholder {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .gw::before,
