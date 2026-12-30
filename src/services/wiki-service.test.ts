@@ -997,3 +997,60 @@ test('retries Wikidata author search when CirrusSearch responds with cirrussearc
   assert.equal(attempts, 2);
   assert.equal(result?.thumbnail, 'https://upload.wikimedia.org/wikipedia/commons/busy.jpg');
 });
+
+test('bounds entity (500) and author (200) wiki caches with LRU eviction and negative caching', async t => {
+  const authorCounts = new Map<string, number>();
+  const entityCounts = new Map<string, number>();
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.host === 'www.wikidata.org' && url.searchParams.get('list') === 'search') {
+      const id = url.searchParams.get('srsearch')!.split('=')[1];
+      authorCounts.set(id, (authorCounts.get(id) ?? 0) + 1);
+      return Response.json({ query: { search: [], searchinfo: { totalhits: 0 } } });
+    }
+    if (url.host === 'www.wikidata.org' && url.searchParams.get('action') === 'wbgetentities') {
+      const qid = url.searchParams.get('ids')!;
+      const attempt = (entityCounts.get(qid) ?? 0) + 1;
+      entityCounts.set(qid, attempt);
+      return Response.json(wikidataEntity(qid, { enwiki: `Article ${qid} #${attempt}` }));
+    }
+    if (url.host === 'en.wikipedia.org') {
+      const title = url.searchParams.get('titles')!;
+      const qid = title.match(/Q\d+/)![0];
+      return Response.json(wikipediaPage({ title, extract: `Summary for ${title}.`, qid }));
+    }
+    return new Response('', { status: 404 });
+  });
+
+  // Author negative-cache bounding (200 entries)
+  for (let i = 0; i < 200; i += 1) await loadEntityWikiInfo({ entity: { id: `A95${String(i).padStart(4, '0')}` } });
+  assert.equal(await loadEntityWikiInfo({ entity: { id: 'A950000' } }), null);
+  assert.equal(authorCounts.get('A950000'), 1);
+  await loadEntityWikiInfo({ entity: { id: 'A950200' } });
+  assert.equal(await loadEntityWikiInfo({ entity: { id: 'A950000' } }), null);
+  assert.equal(authorCounts.get('A950000'), 1, 'recently read negative author miss stays cached');
+  await loadEntityWikiInfo({ entity: { id: 'A950001' } });
+  assert.equal(authorCounts.get('A950001'), 2, 'least recently used author entry was evicted');
+
+  // Entity cache bounding (500 entries)
+  for (let i = 0; i < 500; i += 1) await getEntityWikiInfoByIdentity({ qid: `Q95${String(i).padStart(4, '0')}`, textOnly: true });
+  const touchedEntity0 = await getEntityWikiInfoByIdentity({ qid: 'Q950000', textOnly: true });
+  assert.equal(entityCounts.get('Q950000'), 1);
+  assert.ok(touchedEntity0?.source === 'wikipedia');
+  assert.equal(touchedEntity0.title, 'Article Q950000 #1');
+  assert.equal(touchedEntity0.extract, 'Summary for Article Q950000 #1.');
+
+  const addedEntity500 = await getEntityWikiInfoByIdentity({ qid: 'Q950500', textOnly: true });
+  assert.ok(addedEntity500?.source === 'wikipedia');
+  assert.equal(addedEntity500.title, 'Article Q950500 #1');
+
+  const cachedEntity0 = await getEntityWikiInfoByIdentity({ qid: 'Q950000', textOnly: true });
+  assert.equal(entityCounts.get('Q950000'), 1, 'recently read entity entry stays cached');
+  assert.deepEqual(cachedEntity0, touchedEntity0);
+
+  const refetchedEntity1 = await getEntityWikiInfoByIdentity({ qid: 'Q950001', textOnly: true });
+  assert.equal(entityCounts.get('Q950001'), 2, 'least recently used entity entry was evicted');
+  assert.ok(refetchedEntity1?.source === 'wikipedia');
+  assert.equal(refetchedEntity1.title, 'Article Q950001 #2');
+  assert.equal(refetchedEntity1.extract, 'Summary for Article Q950001 #2.');
+});

@@ -238,3 +238,42 @@ test('the pages already answered are read back in order, up to the first one mis
   assert.deepEqual(kept(), ['P1', 'P2', 'P3']);
   assert.deepEqual(cachedCitationGraphPages({ doi: '10.1000/other' }), []);
 });
+
+test('bounds the citation graph cache and evicts the least recently used entry', async () => {
+  const counts = new Map<string, number>();
+  const deps = {
+    apiBase: 'https://worker.example',
+    authenticatedWorkerFetch: async (url: string | URL) => {
+      const doi = new URL(url).searchParams.get('doi')!;
+      const attempt = (counts.get(doi) ?? 0) + 1;
+      counts.set(doi, attempt);
+      return jsonResponse({
+        references: [{ id: doi, doi, title: `Ref ${doi} #${attempt}`, year: 2019 }],
+        citations: [],
+        counts: { references: attempt, citations: 0 },
+        source: 'opencitations',
+      });
+    },
+  };
+  const paper = (index: number) => ({ doi: `10.1000/evict-${index}` });
+
+  for (let i = 0; i < 64; i += 1) await getCitationGraph(paper(i), 8, deps);
+  // Touch entry 0 so entry 1 becomes the least recently used.
+  const touched0 = await getCitationGraph(paper(0), 8, deps);
+  assert.equal(counts.get('10.1000/evict-0'), 1);
+  assert.equal(touched0?.references[0]?.title, 'Ref 10.1000/evict-0 #1');
+
+  const added64 = await getCitationGraph(paper(64), 8, deps);
+  assert.equal(added64?.references[0]?.title, 'Ref 10.1000/evict-64 #1');
+
+  const cached0 = await getCitationGraph(paper(0), 8, deps);
+  assert.equal(counts.get('10.1000/evict-0'), 1, 'recently read entry stays cached');
+  assert.equal(cached0, touched0);
+  assert.equal(cached0?.references[0]?.title, 'Ref 10.1000/evict-0 #1');
+  assert.equal(cached0?.counts.references, 1);
+
+  const refetched1 = await getCitationGraph(paper(1), 8, deps);
+  assert.equal(counts.get('10.1000/evict-1'), 2, 'least recently used entry was evicted');
+  assert.equal(refetched1?.references[0]?.title, 'Ref 10.1000/evict-1 #2');
+  assert.equal(refetched1?.counts.references, 2);
+});

@@ -7,11 +7,12 @@ export type CitationGraph = ReturnType<typeof mapCitationGraphPayload>;
 import { PaperBuilder } from './paper-builder.ts';
 import { isDesktop } from './desktop.ts';
 import { deduplicateCitationGraphPapers, normalizeCitationDoi } from '../utils/citation-graph.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { fetchPapersByDois } from './open-alex-service.ts';
 import { findOpenAccessCopy } from './unpaywall-service.ts';
 import { authenticatedWorkerFetch } from './worker-api-client.ts';
 
-const CACHE = new Map<string, { data: CitationGraph; timestamp: number }>();
+const CACHE = createSessionCache<{ data: CitationGraph; timestamp: number }>({ maxEntries: 64 });
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * Requests that have not answered yet, keyed like the cache.
@@ -209,7 +210,12 @@ async function requestCitationGraph(doi: string, selection: number | GraphPage, 
 
 function cachedAnswer(cacheKey: string) {
   const cached = CACHE.get(cacheKey);
-  return cached && Date.now() - cached.timestamp < CACHE_TTL_MS ? cached.data : null;
+  if (!cached) return null;
+  if (Date.now() - cached.timestamp >= CACHE_TTL_MS) {
+    CACHE.delete(cacheKey);
+    return null;
+  }
+  return cached.data;
 }
 
 /** The pages already answered for a paper, from the first up to the first one missing. */

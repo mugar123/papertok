@@ -210,3 +210,32 @@ test('the deadline covers a DataCite body that never finishes', async () => {
     );
   });
 });
+
+test('bounds DataCite memory cache to 500 entries using LRU eviction', async t => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined });
+  t.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const counts = new Map<string, number>();
+  await withStubbedFetch(async url => {
+    const parsed = new URL(String(url));
+    if (parsed.searchParams.has('query')) return Response.json({ data: [] });
+    const doi = decodeURIComponent(parsed.pathname.split('/').pop()!);
+    counts.set(doi, (counts.get(doi) ?? 0) + 1);
+    return new Response(null, { status: 404 });
+  }, async () => {
+    const doi = (index: number) => `10.1000/evict-${index}`;
+    for (let i = 0; i < 500; i += 1) await getRelatedResearchResources(doi(i));
+    assert.deepEqual(await getRelatedResearchResources(doi(0)), []);
+    assert.equal(counts.get(doi(0)), 1);
+
+    await getRelatedResearchResources(doi(500));
+    assert.deepEqual(await getRelatedResearchResources(doi(0)), []);
+    assert.equal(counts.get(doi(0)), 1, 'recently accessed entry stays cached');
+
+    await getRelatedResearchResources(doi(1));
+    assert.equal(counts.get(doi(1)), 2, 'least recently used entry was evicted');
+  });
+});

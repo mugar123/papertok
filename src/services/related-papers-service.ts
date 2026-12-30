@@ -3,9 +3,10 @@ import type { SemanticScholarRecord } from './adapters/semantic-scholar-adapter.
 interface RelatedOptions { fetchWorker?: (input: string | URL, options: RequestInit) => Promise<Response>; apiBase?: string; }
 
 import { PaperBuilder } from './paper-builder.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { authenticatedWorkerFetch, workerSourceUrl } from './worker-api-client.ts';
 
-const CACHE = new Map<string, { data: Paper[]; timestamp: number }>();
+const CACHE = createSessionCache<{ data: Paper[]; timestamp: number }>({ maxEntries: 128 });
 const CACHE_TTL = 24 * 60 * 60 * 1000;
 // One promise per paper while it is being asked: the cache only fills once the
 // answer is in, and two callers in the same tick used to be two Worker calls
@@ -119,6 +120,7 @@ export async function getRelatedPapers(paper: Partial<Paper>, limit = 8, { fetch
   if (!paperId) return [];
   const cached = CACHE.get(paperId);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) return cached.data.slice(0, limit);
+  if (cached) CACHE.delete(paperId);
 
   let request = IN_FLIGHT.get(paperId);
   if (!request) {

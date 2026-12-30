@@ -35,6 +35,7 @@ import { matchesAuthorName } from '../utils/author-name-match.ts';
 import { paperReferenceFor } from '../utils/explorer-paths.ts';
 import { normalizeDoi as normalizePublicDoi } from '../utils/public-navigation.ts';
 import { withEnforcedDeadline, withRequestDeadline } from '../utils/request-deadline.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import {
   applyInstitutionWorksFallback,
   calculateEntityRecentImpact,
@@ -71,9 +72,9 @@ import {
   authorSearchValues,
 } from '../utils/search-relevance.ts';
 
-const CACHE = new Map<string, Enrichment>();
+const CACHE = createSessionCache<Enrichment>({ maxEntries: 500 });
 const enrichmentChanges = new EventTarget();
-const RECENT_IMPACT_CACHE = new Map<string, { data: RecentImpact; savedAt: number }>();
+const RECENT_IMPACT_CACHE = createSessionCache<{ data: RecentImpact; savedAt: number }>({ maxEntries: 256 });
 const ENTITY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const ENTITY_STALE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const IMPACT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -144,12 +145,15 @@ export function isOpenAlexEnrichmentId(id: unknown): boolean {
 // Reuse semantic/citation signals across sessions so a temporary outage does
 // not erase recommendation quality for papers the user has already encountered.
 export function cachedEnrichment(id: string) {
-  if (!CACHE.has(id)) {
-    // Earlier patches omitted author ORCIDs, work institutions and affiliations.
-    const persisted = readOpenAlexPersistent<Enrichment>(`enrichment:v3:${id}`, ENRICHMENT_CACHE_TTL_MS);
-    if (persisted && !persisted.stale) CACHE.set(id, persisted.data);
+  const existing = CACHE.get(id);
+  if (existing !== undefined) return existing;
+  // Earlier patches omitted author ORCIDs, work institutions and affiliations.
+  const persisted = readOpenAlexPersistent<Enrichment>(`enrichment:v3:${id}`, ENRICHMENT_CACHE_TTL_MS);
+  if (persisted && !persisted.stale) {
+    CACHE.set(id, persisted.data);
+    return persisted.data;
   }
-  return CACHE.get(id);
+  return undefined;
 }
 
 // Only the reader follows the latest byline for a work. Each feed entry keeps
@@ -262,13 +266,13 @@ export async function enrichPapersBatch(arxivIds: string[], options: EnrichmentO
     .filter(isOpenAlexEnrichmentId))];
     
   const result: Record<string, Enrichment> = {};
-  
+  const toFetch: string[] = [];
+
   validIds.forEach(id => {
     const cached = cachedEnrichment(id);
-    if (cached) result[id] = cached;
+    if (cached !== undefined) result[id] = cached;
+    else toFetch.push(id);
   });
-
-  const toFetch = validIds.filter(id => !CACHE.has(id));
   
   if (toFetch.length === 0) return result;
 
@@ -625,7 +629,8 @@ export function dedupeAuthors<T extends OpenAlexAuthor>(authors: T[]): T[] {
   return ordered.map(cluster => cluster.author);
 }
 
-const AUTHOR_INSTITUTION_LOOKUPS = new Map<string, Promise<OpenAlexInstitution | null>>();
+const AUTHOR_INSTITUTION_LOOKUPS = createSessionCache<OpenAlexInstitution | null>({ maxEntries: 500 });
+const AUTHOR_INSTITUTION_IN_FLIGHT = new Map<string, Promise<OpenAlexInstitution | null>>();
 
 function settleAuthorInstitutionLookup<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
@@ -667,15 +672,25 @@ export async function enrichAuthorInstitutionLocalization<T extends OpenAlexAuth
     || String(sourceInstitution.display_name || '').trim().toLowerCase();
   if (!lookupKey) return { ...author, institutionData: sourceInstitution };
 
-  let lookup = AUTHOR_INSTITUTION_LOOKUPS.get(lookupKey);
-  if (!lookup) {
-    lookup = sourceInstitution.ror
-      ? getRorInstitution(sourceInstitution.ror).catch(() => null)
-      : resolveRorInstitution({ name: sourceInstitution.display_name }).catch(() => null);
-    AUTHOR_INSTITUTION_LOOKUPS.set(lookupKey, lookup);
+  let rorInstitution = AUTHOR_INSTITUTION_LOOKUPS.get(lookupKey);
+  if (rorInstitution === undefined) {
+    let lookup = AUTHOR_INSTITUTION_IN_FLIGHT.get(lookupKey);
+    if (!lookup) {
+      lookup = (sourceInstitution.ror
+        ? getRorInstitution(sourceInstitution.ror).catch(() => null)
+        : resolveRorInstitution({ name: sourceInstitution.display_name }).catch(() => null)
+      ).then(resolved => {
+        AUTHOR_INSTITUTION_LOOKUPS.set(lookupKey, resolved);
+        return resolved;
+      }).finally(() => {
+        if (AUTHOR_INSTITUTION_IN_FLIGHT.get(lookupKey) === lookup) {
+          AUTHOR_INSTITUTION_IN_FLIGHT.delete(lookupKey);
+        }
+      });
+      AUTHOR_INSTITUTION_IN_FLIGHT.set(lookupKey, lookup);
+    }
+    rorInstitution = await settleAuthorInstitutionLookup(lookup, timeoutMs);
   }
-
-  const rorInstitution = await settleAuthorInstitutionLookup(lookup, timeoutMs);
   const localizedNames = rorInstitution?.localized_names || {};
   const localizedInstitution = {
     ...sourceInstitution,

@@ -1,4 +1,5 @@
 import { isDesktop } from './desktop.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 
 interface WikiPage { index?: number; title?: string; extract?: string; thumbnail?: { source?: string }; fullurl?: string; pageprops?: { wikibase_item?: string; disambiguation?: unknown } }
 interface WikipediaPayload { query?: { pages?: Record<string, WikiPage> } }
@@ -20,8 +21,8 @@ interface WikiArticle { source: 'wikipedia'; title: string; extract: string; thu
 interface WikiImage { source: 'commons'; thumbnail: string; imageSourceUrl: string; width?: number; height?: number; incomplete?: boolean; imageCredit?: string; imageLicenseUrl?: string; imagePublicDomain?: boolean }
 export type WikiInfo = WikiArticle | WikiImage;
 
-const entityWikiCache = new Map<string, WikiInfo>();
-const authorWikiCache = new Map<string, { value: WikiInfo | null; expires: number }>();
+const entityWikiCache = createSessionCache<WikiInfo>({ maxEntries: 500 });
+const authorWikiCache = createSessionCache<{ value: WikiInfo | null; expires: number }>({ maxEntries: 200 });
 const authorWikiPending = new Map<string, Promise<WikiInfo | null>>();
 const authorWikiActive = new Set<Promise<{ value: WikiInfo | null; cacheable: boolean }>>();
 
@@ -96,7 +97,8 @@ async function searchWikipedia(title: string, language: string, signal: AbortSig
 
   const normalizedLanguage = 'en';
   const cacheKey = `${normalizedLanguage}:${strictTitleMatch ? 'strict' : 'fuzzy'}:${normalizedTitle.toLocaleLowerCase('en-US')}`;
-  if (entityWikiCache.has(cacheKey)) return entityWikiCache.get(cacheKey)!;
+  const cached = entityWikiCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const url = new URL(`https://${normalizedLanguage}.wikipedia.org/w/api.php`);
   url.searchParams.set('action', 'query');
   url.searchParams.set('generator', 'search');
@@ -671,15 +673,13 @@ function authorWikiInfo(orcid: string, openalex: string, qid: string, displayNam
   const key = `${orcid}:${openalex}:${qid}${rorSuffix}`;
   const cached = authorWikiCache.get(key);
   if (cached && cached.expires > Date.now()) return Promise.resolve(cached.value);
+  if (cached) authorWikiCache.delete(key);
   let pending = authorWikiPending.get(key);
   if (!pending) {
     if (authorWikiPending.size >= 200) return Promise.reject(new Error('Too many author photos are loading.'));
     pending = limitedAuthorWikiInfo(orcid, openalex, qid, displayName, institutionRors).then(({ value, cacheable }) => {
       if (cacheable) {
-        authorWikiCache.delete(key);
         authorWikiCache.set(key, { value, expires: Date.now() + (value?.thumbnail ? 86_400_000 : 300_000) });
-        const oldest = authorWikiCache.keys().next().value;
-        if (authorWikiCache.size > 200 && oldest !== undefined) authorWikiCache.delete(oldest);
       }
       return value;
     }).finally(() => authorWikiPending.delete(key));
@@ -739,7 +739,8 @@ export async function getEntityWikiInfoByIdentity({ qid = '', enwikiTitle = '', 
   if (!qid && !normalizedTitle) return null;
 
   const cacheKey = `identity:en:${qid || `enwiki:${normalizedTitle}`}${textOnly ? ':text' : ''}`;
-  if (entityWikiCache.has(cacheKey)) return entityWikiCache.get(cacheKey)!;
+  const cached = entityWikiCache.get(cacheKey);
+  if (cached !== undefined) return cached;
 
   const item = await fetchWikidataSitelinks({ qid, enwikiTitle: normalizedTitle, signal });
   if (!item) return null;

@@ -30,6 +30,7 @@ import { toRewriteSection } from '../models/rewrite.ts';
 import { isAIReadablePdfUrl } from '../utils/ai-explanation-access.ts';
 import { isTransientReadError } from '../utils/bounded-read.ts';
 import { accessStatusForPaper } from '../utils/paper-status.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { getSavedSummary, saveSummary } from './saved-summary-service.ts';
 import { authenticatedWorkerFetch } from './worker-api-client.ts';
 
@@ -47,13 +48,13 @@ import { authenticatedWorkerFetch } from './worker-api-client.ts';
  * another day neither calls the worker nor spends a use.
  */
 
-const rewriteCache = new Map<string, RewriteResult>();
+const rewriteCache = createSessionCache<RewriteResult>({ maxEntries: 128 });
 // Moves on with every change of account, so a rewrite still streaming for the
 // previous one cannot land in the memory the next one reads.
 let rewriteCacheAccount = 0;
 
 export type AIUses = { remainingUses: number; dailyLimit: number | null; unlimited?: boolean; resetAt?: string };
-const lastAIUses = new Map<string, { version: number; uses: AIUses | null }>();
+const lastAIUses = createSessionCache<{ version: number; uses: AIUses | null }>({ maxEntries: 256 });
 
 let quotaSequence = 0;
 const quotaChanges = new EventTarget();
@@ -375,8 +376,8 @@ export async function rewritePaper(paper: RewritePaperInput, level = 'university
   // read: a copy that was never read must not be written over.
   let keepInAccount = Boolean(uid);
 
-  if (reuse && rewriteCache.has(cacheKey)) {
-    const cached = rewriteCache.get(cacheKey)!;
+  const cached = reuse ? rewriteCache.get(cacheKey) : undefined;
+  if (cached !== undefined) {
     onMeta?.({ ...cached.meta, cached: true, remainingUses: null });
     cached.sections.forEach((section, index) => onSection?.(section, index));
     return cached;

@@ -248,3 +248,41 @@ test('does not wait out a refusal measured in minutes, and gives up after two sh
   assert.equal(busyCalls, 3, 'the first request and two retries, no more');
   assert.match(String((outcome as { error?: unknown } | null)?.error), /429/);
 });
+
+test('bounds the related papers cache to 128 entries using LRU eviction', async () => {
+  clearRelatedPapersCache();
+  const counts = new Map<string, number>();
+  const fetchWorker = async (url: string | URL) => {
+    const id = new URL(url).searchParams.get('paper_id')!;
+    const attempt = (counts.get(id) ?? 0) + 1;
+    counts.set(id, attempt);
+    return new Response(JSON.stringify({
+      recommendedPapers: Array.from({ length: 10 }, (_, index) => ({
+        paperId: `${id}-${attempt}-${index}`,
+        title: `${id} #${attempt} - ${index}`,
+        externalIds: { ArXiv: `2601.${String(index).padStart(5, '0')}` },
+        authors: [],
+      })),
+    }), { headers: { 'content-type': 'application/json' } });
+  };
+  const paper = (index: number) => ({ id: `arxiv:2607.${String(index).padStart(5, '0')}`, arxivId: `2607.${String(index).padStart(5, '0')}` });
+
+  for (let i = 0; i < 128; i += 1) await getRelatedPapers(paper(i), 8, { fetchWorker, apiBase: WORKER });
+  // Touch entry 0 so entry 1 becomes the oldest.
+  const touched0 = await getRelatedPapers(paper(0), 8, { fetchWorker, apiBase: WORKER });
+  assert.equal(counts.get('ARXIV:2607.00000'), 1);
+  assert.equal(touched0.length, 8);
+  assert.equal(touched0[0].title, 'ARXIV:2607.00000 #1 - 0');
+
+  const added128 = await getRelatedPapers(paper(128), 8, { fetchWorker, apiBase: WORKER });
+  assert.equal(added128[0].title, 'ARXIV:2607.00128 #1 - 0');
+
+  const cached0 = await getRelatedPapers(paper(0), 8, { fetchWorker, apiBase: WORKER });
+  assert.equal(counts.get('ARXIV:2607.00000'), 1, 'recently read paper stays cached');
+  assert.deepEqual(cached0, touched0);
+
+  const refetched1 = await getRelatedPapers(paper(1), 8, { fetchWorker, apiBase: WORKER });
+  assert.equal(counts.get('ARXIV:2607.00001'), 2, 'least recently used paper was evicted');
+  assert.equal(refetched1.length, 8);
+  assert.equal(refetched1[0].title, 'ARXIV:2607.00001 #2 - 0');
+});

@@ -1,24 +1,26 @@
 import type { Paper } from '../models/paper.ts';
 import { readingMinutes } from '../utils/full-text.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { fullTextQuery, getFullText } from './full-text-service.ts';
 
 /**
- * A paper's reading time comes from its full text, which is a document to fetch and parse. It is
- * asked for once per paper and kept for the session, so About this paper can ask as soon as the
- * reader shows interest and find the answer already there when it opens. `null` is a paper with
+ * A paper's reading time comes from its full text, which is a document to fetch and parse. Answers
+ * are kept in a bounded LRU cache so About this paper can ask as soon as the reader shows interest
+ * and reuse recent results; evicted papers are timed again when revisited. `null` is a paper with
  * no text to time; a lookup that failed is forgotten, to be asked again.
  */
-const known = new Map<string, number | null>();
+const known = createSessionCache<number | null>({ maxEntries: 500 });
 const asking = new Map<string, Promise<number | null | undefined>>();
 
-/** The minutes if they are known, `null` if the paper has no text, `undefined` if nobody has asked yet. */
+/** The minutes if cached, `null` if the paper has no text, `undefined` when no cached answer exists. */
 export function knownReadingMinutes(paper: Pick<Paper, 'id'>) {
   return known.get(paper.id);
 }
 
 /** `undefined` when the lookup could not tell. `load` is the full-text lookup, replaced in tests. */
 export function askReadingMinutes(paper: Partial<Paper> & Pick<Paper, 'id'>, load: typeof getFullText = getFullText) {
-  if (known.has(paper.id)) return Promise.resolve(known.get(paper.id));
+  const cached = known.get(paper.id);
+  if (cached !== undefined) return Promise.resolve(cached);
   const pending = asking.get(paper.id);
   if (pending) return pending;
   if (!fullTextQuery(paper)) {

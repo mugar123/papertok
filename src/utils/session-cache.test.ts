@@ -41,6 +41,17 @@ test('delete and clear remove entries', () => {
   assert.equal(cache.get('b'), undefined);
 });
 
+test('preserves falsy and null cached values as hits distinct from undefined misses and refreshes recency', () => {
+  const cache = createSessionCache<number | boolean | null>({ maxEntries: 2 });
+  cache.set('negative', null);
+  cache.set('zero', 0);
+  assert.equal(cache.get('negative'), null);
+  cache.set('flag', false);
+  assert.equal(cache.get('negative'), null);
+  assert.equal(cache.get('zero'), undefined);
+  assert.equal(cache.get('flag'), false);
+});
+
 test('a size budget evicts cold entries first and keeps other values when one item cannot fit', () => {
   const cache = createSessionCache<string>({ budget: { limit: 9, measure: (text, key) => text.length + key.length } });
   cache.set('a', '12');

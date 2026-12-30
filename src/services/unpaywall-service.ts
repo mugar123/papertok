@@ -5,8 +5,9 @@ interface OpenAccessPayload {
 interface CacheEntry { value: ReturnType<typeof mapUnpaywallResult>; timestamp: number; ttl: number; }
 
 import { safeCatalogUrl } from '../utils/external-url.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 
-const MEMORY_CACHE = new Map<string, CacheEntry>();
+const MEMORY_CACHE = createSessionCache<CacheEntry>({ maxEntries: 500 });
 const POSITIVE_TTL = 7 * 24 * 60 * 60 * 1000;
 const NEGATIVE_TTL = 24 * 60 * 60 * 1000;
 // Neither Unpaywall nor Crossref could speak for the DOI yet, which is what a
@@ -48,6 +49,7 @@ export function mapUnpaywallResult(payload: OpenAccessPayload) {
 function readCache(doi: string) {
   const memory = MEMORY_CACHE.get(doi);
   if (memory && Date.now() - memory.timestamp < memory.ttl) return memory.value;
+  if (memory) MEMORY_CACHE.delete(doi);
   if (typeof localStorage === 'undefined') return undefined;
   try {
     const stored = JSON.parse(localStorage.getItem(`papertok_oa_${doi}`)!) as CacheEntry | null;

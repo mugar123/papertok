@@ -10,6 +10,7 @@ type ArxivFetchError = Error & { status?: number; retryAfterMs?: number };
 const isDev = import.meta.env?.DEV === true;
 import { CATEGORIES } from '../data/categories.ts';
 import { withRequestDeadline } from '../utils/request-deadline.ts';
+import { createSessionCache } from '../utils/session-cache.ts';
 import { arxivPaper, isArxivCategory } from './arxiv-records.ts';
 import { createArxivRequestQueue } from './arxiv-request-queue.ts';
 
@@ -17,7 +18,7 @@ const ARXIV_DEV = '/api/arxiv';
 const ARXIV_PROD = 'https://export.arxiv.org/api/query';
 const PAPER_API_BASE = import.meta.env?.VITE_PAPER_API_BASE_URL?.replace(/\/$/, '');
 
-const cache = new Map<string, { data: Paper[]; timestamp: number }>();
+const cache = createSessionCache<{ data: Paper[]; timestamp: number }>({ maxEntries: 64 });
 const CACHE_TTL = 5 * 60 * 1000;
 
 // Biology and medicine use their specialist sources in the feed. Engineering
@@ -267,8 +268,11 @@ export async function fetchPapers(categoriesOrQuery: string | string[], start = 
   const url = `${baseUrl}?${params.toString()}`;
 
   const cacheKey = url;
-  const cached = cache.get(cacheKey);
-  if (!options.forceRefresh && cached && Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
+  if (!options.forceRefresh) {
+    const cached = cache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
+    if (cached) cache.delete(cacheKey);
+  }
 
   try {
     const fetchedPapers = await fetchArxivData(url);
@@ -321,6 +325,7 @@ export async function fetchPapersByIds(arxivIds: string[] | null | undefined) {
   const cacheKey = url;
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) return cached.data;
+  if (cached) cache.delete(cacheKey);
 
   try {
     const papers = await fetchArxivData(url);
