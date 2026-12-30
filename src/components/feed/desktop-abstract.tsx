@@ -197,7 +197,7 @@ export function DesktopAbstract({ paper, text, loading, status, visible, menu, h
           <p className="pc-feed-missing">{missing.title}</p>
           <p>{missing.body}</p>
           {missing.publisher && (
-            <Button variant="outline" size="sm" role="link" aria-label={`${missing.publisher.label} (opens in a new tab)`}
+            <Button variant="outline" size="sm" role="link" aria-label={`${missing.publisher.label} (opens in your browser)`}
               render={<a href={missing.publisher.url} target="_blank" rel="noopener noreferrer" />}>
               <ExternalLinkIcon size={14} aria-hidden="true" />{missing.publisher.label}
             </Button>

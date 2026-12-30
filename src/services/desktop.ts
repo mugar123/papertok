@@ -43,6 +43,10 @@ export function trashName() {
   return desktopPlatform() === 'windows' ? 'Recycle Bin' : 'Trash';
 }
 
+export function externalLinkDestination() {
+  return isDesktop() ? 'in your browser' : 'in a new tab';
+}
+
 // Structural: one of the projects that type-checks this module has no DOM types.
 interface ModifierState { metaKey: boolean; ctrlKey: boolean; getModifierState(key: string): boolean }
 

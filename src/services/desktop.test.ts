@@ -4,6 +4,7 @@ import type { DesktopBridge, DesktopPlatform } from '../types/desktop.d.ts';
 import {
   desktopPlatform,
   desktopShortcut,
+  externalLinkDestination,
   fileManagerName,
   platformKeys,
   primaryModifier,
@@ -29,12 +30,14 @@ function withDesktopPlatform(platform: DesktopPlatform | undefined, run: () => v
 
 test('desktop platform copy adapts between macOS, Windows and Linux', () => {
   assert.equal(desktopPlatform(), null);
+  assert.equal(externalLinkDestination(), 'in a new tab');
   assert.equal(thisComputer(), 'this Mac');
   assert.equal(fileManagerName(), 'Finder');
   assert.equal(desktopShortcut('⇧⌘P'), '⇧⌘P');
 
   withDesktopPlatform('macos', () => {
     assert.equal(desktopPlatform(), 'macos');
+    assert.equal(externalLinkDestination(), 'in your browser');
     assert.equal(thisComputer(), 'this Mac');
     assert.equal(yourComputer(), 'your Mac');
     assert.equal(fileManagerName(), 'Finder');
@@ -47,6 +50,7 @@ test('desktop platform copy adapts between macOS, Windows and Linux', () => {
 
   withDesktopPlatform('windows', () => {
     assert.equal(desktopPlatform(), 'windows');
+    assert.equal(externalLinkDestination(), 'in your browser');
     assert.equal(thisComputer(), 'this computer');
     assert.equal(yourComputer(), 'your computer');
     assert.equal(fileManagerName(), 'File Explorer');
@@ -62,6 +66,7 @@ test('desktop platform copy adapts between macOS, Windows and Linux', () => {
 
   withDesktopPlatform('linux', () => {
     assert.equal(desktopPlatform(), 'linux');
+    assert.equal(externalLinkDestination(), 'in your browser');
     assert.equal(thisComputer(), 'this computer');
     assert.equal(yourComputer(), 'your computer');
     assert.equal(fileManagerName(), 'file manager');

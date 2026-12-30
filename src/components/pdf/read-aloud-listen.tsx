@@ -271,7 +271,7 @@ export default function ReadAloudListen({ title, queue, player, onPlayPause, arr
         {blocked && (
           <div className="rd-podcast-wait">
             <p className="rd-podcast-wait-what">{usedUp}</p>
-            <Button variant="outline" onClick={onBrowserVoice}>Listen with this browser’s voice</Button>
+            <Button variant="outline" onClick={onBrowserVoice}>{desktop ? 'Listen with this device’s voice' : 'Listen with this browser’s voice'}</Button>
           </div>
         )}
         {speechError && (

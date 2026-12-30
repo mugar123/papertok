@@ -4,6 +4,7 @@ import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import { deleteAccount } from '../../services/account-deletion-service.ts';
 import { reauthenticateCurrentUser } from '../../services/auth-identity-service.ts';
+import { externalLinkDestination, isDesktop } from '../../services/desktop.ts';
 import { popupReadiness } from '../../services/firebase.ts';
 import usePopupReady from '../../hooks/use-popup-ready.ts';
 import useRetryFocus from '../../hooks/use-retry-focus.ts';
@@ -25,13 +26,16 @@ const COPY = {
   en: {
     title: 'Delete account',
     close: 'Close',
-    lead: 'This deletes your lists, highlights, AI summaries, follows, preferences, newsletter subscription, and sign-in account, along with any profile, photo, comments or content reports from earlier versions of PaperTok. It cannot be undone. Before anything is deleted, a new window asks you to sign in again.',
+    lead: (desktop: boolean) => (desktop
+      ? 'This deletes your lists, highlights, AI summaries, follows, preferences, newsletter subscription, and sign-in account, along with any profile, photo, comments or content reports from earlier versions of PaperTok. It cannot be undone. Before anything is deleted, you’ll be asked to sign in again.'
+      : 'This deletes your lists, highlights, AI summaries, follows, preferences, newsletter subscription, and sign-in account, along with any profile, photo, comments or content reports from earlier versions of PaperTok. It cannot be undone. Before anything is deleted, a new window asks you to sign in again.'),
     privacy: 'Privacy policy',
-    privacyNewTab: 'opens in a new tab',
     typeLabel: 'Type DELETE to confirm',
     phrase: 'DELETE',
     confirm: 'Delete my account',
-    signingIn: 'Sign in again in the new window to continue.',
+    signingIn: (desktop: boolean) => (desktop
+      ? 'Sign in again to continue.'
+      : 'Sign in again in the new window to continue.'),
     preparing: 'Preparing sign-in…',
     loadFailed: 'Sign-in could not load.',
     retry: 'Try again',
@@ -50,6 +54,7 @@ const COPY = {
  */
 export default function DeleteAccountDialog({ open: openOnMount = true, onClose, onDeleted }: { open?: boolean; onClose: () => void; onDeleted: () => void | Promise<void>; language?: string }) {
   const copy = COPY['en'];
+  const desktop = isDesktop();
   const inputId = useId();
   const errorId = useId();
   const [open, setOpen] = useState(openOnMount);
@@ -130,13 +135,13 @@ export default function DeleteAccountDialog({ open: openOnMount = true, onClose,
           <X size={18} />
         </AlertDialogCancel>
         <AlertDialogTitle>{copy.title}</AlertDialogTitle>
-        <AlertDialogDescription>{copy.lead}</AlertDialogDescription>
+        <AlertDialogDescription>{copy.lead(desktop)}</AlertDialogDescription>
         <p>
           <a
             href="/privacy.html"
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={`${copy.privacy} (${copy.privacyNewTab})`}
+            aria-label={`${copy.privacy} (opens ${externalLinkDestination()})`}
           >
             {copy.privacy}
           </a>
@@ -162,7 +167,7 @@ export default function DeleteAccountDialog({ open: openOnMount = true, onClose,
           role="status"
           aria-live="polite"
         >
-          {step === 'signingIn' && copy.signingIn}
+          {step === 'signingIn' && copy.signingIn(desktop)}
           {step === 'deleting' && copy.working}
           {held && (readiness === 'failed' ? copy.loadFailed : copy.preparing)}
           {error}

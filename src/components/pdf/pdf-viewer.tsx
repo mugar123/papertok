@@ -7,7 +7,7 @@ import { Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, u
 import { useEditorReaderAnnotations } from '../../hooks/use-editor-reader-annotations.ts';
 import { usePlacementNotice } from '../editor/use-placement-notice.ts';
 import { AnimatePresence, motion } from 'framer-motion';
-import { desktopShortcut, isDesktop, listen, platformKeys } from '../../services/desktop.ts';
+import { desktopShortcut, externalLinkDestination, isDesktop, listen, platformKeys } from '../../services/desktop.ts';
 import { useNavigate } from 'react-router-dom';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { PaperCopyItems } from '../feed/paper-copy-items.tsx';
@@ -2279,7 +2279,7 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
                   {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer" className="pdf-fallback-link">
                     {fullTextUrl
                       ? ('Open the full PDF →')
-                      : ('Open original source in a new tab →')}
+                      : (`Open original source ${externalLinkDestination()} →`)}
                   </a>}
                 </div>
               )}

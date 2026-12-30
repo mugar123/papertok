@@ -12,7 +12,7 @@ import { Question } from '@phosphor-icons/react/dist/csr/Question';
 import { SignIn } from '@phosphor-icons/react/dist/csr/SignIn';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { UserPlus } from '@phosphor-icons/react/dist/csr/UserPlus';
-import { isDesktop } from '../../services/desktop.ts';
+import { externalLinkDestination, isDesktop } from '../../services/desktop.ts';
 import { CATEGORIES } from '../../data/categories.ts';
 import { Button } from '../ui/button.tsx';
 import { GithubMark } from '../ui/github-mark.tsx';
@@ -304,9 +304,9 @@ export default function GuestWelcome({ onSignIn }: { onSignIn?: () => void }) {
               On the landing it wears the theme switch's halftone beside it. */}
           <PrivacyPopover className={`gw-bar-button${onLanding ? ' btn-halftone' : ''}`} />
           {/* Help is a public page: a visitor can read what each button does,
-              and what needs an account, before signing in. A new tab, because
-              the answers chosen so far live only in this page's state. */}
-          <Link to="/help" target="_blank" rel="noopener noreferrer" className={`gw-bar-button${onLanding ? ' btn-halftone' : ''}`} aria-label="Help (opens in a new tab)" title="Help (opens in a new tab)">
+              and what needs an account, before signing in. Opens externally,
+              because the answers chosen so far live only in this page's state. */}
+          <Link to="/help" target="_blank" rel="noopener noreferrer" className={`gw-bar-button${onLanding ? ' btn-halftone' : ''}`} aria-label={`Help (opens ${externalLinkDestination()})`} title={`Help (opens ${externalLinkDestination()})`}>
             <Question size={17} aria-hidden="true" />
           </Link>
           {!onLanding && (

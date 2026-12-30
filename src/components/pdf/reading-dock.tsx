@@ -1,5 +1,5 @@
 import { readerContent } from './reader-content.ts';
-import { desktopShortcut, isDesktop, platformKeys } from '../../services/desktop.ts';
+import { desktopShortcut, externalLinkDestination, isDesktop, platformKeys } from '../../services/desktop.ts';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Paper } from '../../models/paper.ts';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
@@ -70,17 +70,20 @@ export function ReadingDock({ title, paper, scroll, contents, menu, spoken, docu
     paperId: paper?.id,
     document: { key: speechKey, lang: document?.lang, localOnly },
     onFallback: (cause) => {
+      const voice = isDesktop() ? 'this device’s voice' : 'this browser’s voice';
       const code = cause instanceof ReadAloudError ? cause.code : '';
       if (code === 'AI_QUOTA_EXHAUSTED' && (cause as ReadAloudError).scope === 'user') {
         setVoiceRead(read => read + 1);
-        toast('You have used today’s papers with PaperTok’s voice, so this browser’s voice reads the parts without it. More tomorrow.');
+        toast(`You have used today’s papers with PaperTok’s voice, so ${voice} reads the parts without it. More tomorrow.`);
       } else if (code === 'AI_QUOTA_EXHAUSTED' || code === 'AI_AUDIO_NOT_STORED') {
-        toast('Parts of this paper have no PaperTok audio yet, so this browser’s voice reads them.');
+        toast(`Parts of this paper have no PaperTok audio yet, so ${voice} reads them.`);
       } else {
-        toast('PaperTok’s voice is not available right now, so this browser’s voice reads instead.');
+        toast(`PaperTok’s voice is not available right now, so ${voice} reads instead.`);
       }
     },
-    onError: () => toast.error('Reading aloud stopped. This browser could not play the voice.'),
+    onError: () => toast.error(isDesktop()
+      ? 'Reading aloud stopped. This device could not play the voice.'
+      : 'Reading aloud stopped. This browser could not play the voice.'),
     onBlocked: () => toast('The audio is ready. Press play to listen.'),
   });
   const { paragraph: speaking, reset: resetReadAloud } = readAloud;
@@ -178,7 +181,8 @@ export function ReadingDock({ title, paper, scroll, contents, menu, spoken, docu
     if (audio && paperId) void markPaperVoiced(paperId, audio);
   }, [voiced, paperId, audioKeys]);
 
-  const original = originalUrl && <Button role="link" variant="ghost" size="icon" aria-label="Open in a new tab" title="Open in a new tab" render={<a href={originalUrl} target="_blank" rel="noopener noreferrer" />}><ExternalLinkIcon size={18} aria-hidden="true" /></Button>;
+  const openOriginalLabel = `Open ${externalLinkDestination()}`;
+  const original = originalUrl && <Button role="link" variant="ghost" size="icon" aria-label={openOriginalLabel} title={openOriginalLabel} render={<a href={originalUrl} target="_blank" rel="noopener noreferrer" />}><ExternalLinkIcon size={18} aria-hidden="true" /></Button>;
   return <>
     {podcast && !localOnly && topbar && createPortal(
       <div className="rd-listen-corner">

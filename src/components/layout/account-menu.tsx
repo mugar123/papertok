@@ -18,6 +18,7 @@ import { useAuth } from '../../context/auth-context.tsx';
 import { useFeed } from '../../context/feed-context.tsx';
 import { useTheme } from '../../context/theme-context.tsx';
 import useIsPhone from '../../hooks/use-is-phone.ts';
+import { externalLinkDestination } from '../../services/desktop.ts';
 import { GithubMark } from '../ui/github-mark.tsx';
 import { Drawer, DrawerContent, DrawerHandle, DrawerTrigger } from '../ui/drawer.tsx';
 import { RadioGroup, RadioGroupItem } from '../ui/radio-group.tsx';
@@ -237,7 +238,7 @@ export default function AccountMenu({ variant = 'avatar' }: { variant?: 'avatar'
             <Menu.LinkItem className="account-menu-item" closeOnClick href={PAPERTOK_REPO_URL} target="_blank" rel="noreferrer">
               <GithubMark size={17} /> PaperTok is open source
               <ExternalLinkIcon size={13} className="account-menu-external" aria-hidden="true" />
-              <span className="visually-hidden">(opens in a new tab)</span>
+              <span className="visually-hidden">{`(opens ${externalLinkDestination()})`}</span>
             </Menu.LinkItem>
 
             <Menu.Separator className="account-menu-separator" />

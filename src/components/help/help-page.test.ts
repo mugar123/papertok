@@ -32,6 +32,21 @@ test('desktop Help describes the controls in the feed, reader, explorer and side
   assert.match(what('viewer-notes'), /Notes.*Undo/);
   assert.match(sections.find(section => section.id === 'viewer')?.intro ?? '', /My version/);
   assert.match(sections.find(section => section.id === 'settings')?.intro ?? '', /bottom of the sidebar/);
+  assert.equal(entries.find(entry => entry.id === 'viewer-new-tab')?.name, 'Open in your browser');
+  assert.equal(HELP_SECTIONS.flatMap(section => section.entries).find(entry => entry.id === 'viewer-new-tab')?.name, 'Open in a new tab');
+  assert.equal(what('analytics'), 'Privacy page. Saves your preference on this device. The desktop app does not send usage events to PostHog or Vercel Web Analytics.');
+  assert.equal(HELP_SECTIONS.flatMap(section => section.entries).find(entry => entry.id === 'analytics')?.what, 'Privacy page. A switch for usage measurement. It is on until you turn it off.');
+  for (const section of sections) {
+    assert.doesNotMatch(section.title, /new tab|browser tab/i, section.id);
+    assert.doesNotMatch(section.intro, /new tab|browser tab/i, section.id);
+  }
+  for (const entry of entries) {
+    assert.doesNotMatch(entry.name, /new tab|browser tab/i, entry.id);
+    assert.doesNotMatch(entry.what, /new tab|browser tab/i, entry.id);
+  }
+  for (const id of ['read', 'publisher', 'trial-number', 'citations', 'viewer-new-tab']) {
+    assert.match(what(id), /your browser/, id);
+  }
 });
 
 // A visitor with no session opens /help: the route is public, so the app does

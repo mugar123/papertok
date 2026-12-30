@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
 import { loadInstitutionLink } from '../../../tests/dom/component-modules.ts';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
 
 let app: Awaited<ReturnType<typeof loadInstitutionLink>>;
 before(async () => { app = await loadInstitutionLink(); });
@@ -98,4 +99,29 @@ test('uncertain delivery keeps the next step beside the locked field without ann
   assert.ok(screen.getByRole('button', { name: 'Cancel verification' }));
   assert.ok(field.hasAttribute('readonly'));
   assert.equal(field.getAttribute('aria-invalid'), null);
+});
+
+test('library source links announce a new tab on web and your browser on desktop', async t => {
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    services: [{
+      id: 'springer',
+      name: 'Springer Nature',
+      url: 'https://link.springer.com',
+      publisher: 'Springer',
+      ownPlatform: true,
+    }],
+  }));
+
+  for (const desktop of [false, true]) {
+    if (desktop) mockDesktop(() => null);
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    universityForm({ institution: { name: 'Example University', domain: desktop ? 'desktop-lib.edu' : 'web-lib.edu' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Springer Nature/ }));
+    const link = await screen.findByRole('link', {
+      name: desktop ? /Springer Nature.*\(opens in your browser\)/ : /Springer Nature.*\(opens in a new tab\)/,
+    });
+    assert.equal(link.querySelector('.sr-only')?.textContent, desktop ? ' (opens in your browser)' : ' (opens in a new tab)');
+    cleanup();
+  }
 });

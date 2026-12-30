@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { externalLinkDestination } from '../../services/desktop.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip.tsx';
 
 export default function OrcidStamp({ orcid }: { orcid: string }) {
@@ -8,7 +9,7 @@ export default function OrcidStamp({ orcid }: { orcid: string }) {
       <TooltipTrigger
         render={<a href={`https://orcid.org/${orcid}`} target="_blank" rel="noopener noreferrer" />}
         className="ehc-orcid-stamp"
-        aria-label={`Verified ORCID profile ${orcid}, opens orcid.org in a new tab`}
+        aria-label={`Verified ORCID profile ${orcid}, opens orcid.org ${externalLinkDestination()}`}
       >
         <svg viewBox="0 0 80 80" aria-hidden="true" focusable="false">
           <defs>

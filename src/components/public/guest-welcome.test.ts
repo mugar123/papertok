@@ -5,6 +5,7 @@ import { renderApp } from '../../../tests/dom/render-app.ts';
 import { act, createEvent, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderErrors, translatePage } from '../../../tests/dom/browser-translation.ts';
 import { clearGuestInterests, readGuestInterests } from '../../utils/guest-interests.ts';
+import { mockDesktop } from '../../../tests/dom/desktop.ts';
 
 test('a step takes focus immediately and a double press only moves one step in either direction', async () => {
   const app = await renderApp('/onboarding');
@@ -169,6 +170,72 @@ test('on a translated welcome, pressing Continue with GitHub swaps its icon with
     assert.match(github.textContent ?? '', /\[es\] Continue with GitHub/, 'the label stays translated');
   } finally {
     console.error = logError;
+    await app.stop();
+  }
+});
+
+test('desktop welcome and privacy controls say your browser and this device instead of browser tabs', async t => {
+  mockDesktop(() => null);
+  Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); Reflect.deleteProperty(document, 'fonts'); });
+  const app = await renderApp('/onboarding');
+  try {
+    const help = await screen.findByRole('link', { name: 'Help (opens in your browser)' });
+    assert.equal(help.getAttribute('title'), 'Help (opens in your browser)');
+    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    assert.ok(await screen.findByText('The desktop app does not send usage events to PostHog or Vercel Web Analytics. This switch saves your preference for this app only. It does not change your browser settings, feed personalization or author statistics.'));
+    assert.equal(screen.queryByText(/persistent browser identifier/i), null);
+    assert.ok(screen.getByText('Your choice is kept on this device.'));
+    const policy = screen.getByRole('link', { name: /Privacy policy\s*\(opens in your browser\)/ });
+    assert.equal(policy.textContent, 'Privacy policy (opens in your browser)');
+
+    const blockStorage = t.mock.method(window.Storage.prototype, 'setItem', () => { throw new Error('blocked'); });
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => { throw new Error('blocked'); },
+    });
+    try {
+      fireEvent.click(screen.getByRole('switch', { name: 'Allow usage analytics' }));
+      const failure = await screen.findByText('Could not save your preference on this device. Your previous setting is unchanged.');
+      assert.equal(failure.getAttribute('role'), 'status');
+      assert.equal(screen.queryByText('Your choice is kept on this device.'), null);
+    } finally {
+      blockStorage.mock.restore();
+      Reflect.deleteProperty(document, 'cookie');
+    }
+  } finally {
+    await app.stop();
+  }
+});
+
+test('web privacy popover keeps the browser wording for measurement, storage, failures and policy links', async t => {
+  Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+  t.after(() => Reflect.deleteProperty(document, 'fonts'));
+  const app = await renderApp('/onboarding');
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'Privacy' }));
+    assert.ok(await screen.findByText('PaperTok measures repeat visits, papers viewed and opened, and reading time. A persistent browser identifier connects visits across days and is linked to your account when you sign in.'));
+    assert.ok(screen.getByText('Your choice is kept in this browser.'));
+    const policy = screen.getByRole('link', { name: /Privacy policy\s*\(opens in a new tab\)/ });
+    assert.equal(policy.textContent, 'Privacy policy (opens in a new tab)');
+
+    const blockStorage = t.mock.method(window.Storage.prototype, 'setItem', () => { throw new Error('blocked'); });
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => { throw new Error('blocked'); },
+    });
+    try {
+      fireEvent.click(screen.getByRole('switch', { name: 'Allow usage analytics' }));
+      const failure = await screen.findByText('Not saved: this browser is blocking site storage, so analytics is unchanged.');
+      assert.equal(failure.getAttribute('role'), 'status');
+      assert.equal(screen.queryByText('Your choice is kept in this browser.'), null);
+    } finally {
+      blockStorage.mock.restore();
+      Reflect.deleteProperty(document, 'cookie');
+    }
+  } finally {
     await app.stop();
   }
 });
