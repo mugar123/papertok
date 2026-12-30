@@ -2666,3 +2666,22 @@ test('when Reader text replaces a PDF-only view, focus leaves zoom for My versio
   await screen.findByText(native.text);
   await waitFor(() => assert.ok(document.activeElement === screen.getByRole('button', { name: 'My version' })));
 });
+
+for (const desktop of [false, true]) {
+  test(`DOI-only fallback link names ${desktop ? 'your browser on desktop' : 'a new tab on web'}`, async t => {
+    if (desktop) setupMacReader(t);
+    const paper = paperLegacyAdapter({
+      id: desktop ? 'W99011' : 'W99010',
+      title: 'Closed paper',
+      doi: '10.1234/closed-example',
+      authors: ['Ada Example'],
+      abstract: 'An abstract.',
+    });
+    await renderOriginalPaper(t, undefined, undefined, { paper, fullText: '' });
+    assert.ok(await screen.findByText('No open-access PDF is available.'));
+    const link = screen.getByRole('link', {
+      name: desktop ? 'Open original source in your browser →' : 'Open original source in a new tab →',
+    });
+    assert.equal(link.getAttribute('href'), 'https://doi.org/10.1234/closed-example');
+  });
+}

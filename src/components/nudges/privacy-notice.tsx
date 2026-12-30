@@ -3,6 +3,7 @@ import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { Button } from '../ui/button.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog.tsx';
 import { PRIVACY_POLICY_CHANGE } from '../../legal/privacy-policy.ts';
+import { externalLinkDestination } from '../../services/desktop.ts';
 import './privacy-notice.css';
 
 const COPY = {
@@ -10,7 +11,6 @@ const COPY = {
   // The bullets are a selection (privacy-policy.ts); the policy says the rest.
   summary: 'The main changes:',
   policy: 'Read the policy',
-  newTab: ' (opens in a new tab)',
   done: 'Got it',
   close: 'Close',
 };
@@ -43,7 +43,7 @@ export default function PrivacyNotice({ open, onClose }: { open: boolean; onClos
         <p className="privacy-notice-policy">
           <a href="/privacy.html" target="_blank" rel="noopener noreferrer">
             {COPY.policy}
-            <span className="visually-hidden">{COPY.newTab}</span>
+            <span className="visually-hidden">{` (opens ${externalLinkDestination()})`}</span>
           </a>
         </p>
         <div className="privacy-notice-actions">

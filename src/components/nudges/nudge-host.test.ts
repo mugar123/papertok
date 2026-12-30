@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
+import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadNudgeHost } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
 import { readAgentIntroShown } from '../../utils/agent-intro.ts';
@@ -225,4 +226,26 @@ test('a reminder waits for each new action receipt without being answered', asyn
   toast.dismiss(next);
   await notifications.findByText('Email updates are paused');
   assert.deepEqual(readDismissedNudges(), []);
+});
+
+test('privacy policy updated modal announces a new tab on web and your browser on desktop', async t => {
+  const modules = await startAppModules();
+  t.after(async () => {
+    cleanup();
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await modules.close();
+  });
+  const { default: PrivacyNotice } = await modules.load<typeof import('./privacy-notice.tsx')>('/src/components/nudges/privacy-notice');
+
+  for (const desktop of [false, true]) {
+    if (desktop) mockDesktop(() => null);
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    render(createElement(PrivacyNotice, { open: true, onClose: () => {} }));
+    const link = screen.getByRole('link', {
+      name: desktop ? /Read the policy\s*\(opens in your browser\)/ : /Read the policy\s*\(opens in a new tab\)/,
+    });
+    assert.equal(link.textContent, desktop ? 'Read the policy (opens in your browser)' : 'Read the policy (opens in a new tab)');
+    assert.equal(link.querySelector('.visually-hidden')?.textContent, desktop ? ' (opens in your browser)' : ' (opens in a new tab)');
+    cleanup();
+  }
 });

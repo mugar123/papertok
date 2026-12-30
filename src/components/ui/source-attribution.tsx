@@ -1,4 +1,5 @@
 import type { MouseEventHandler } from 'react';
+import { externalLinkDestination } from '../../services/desktop.ts';
 
 import './source-attribution.css';
 
@@ -27,7 +28,7 @@ export function SourceAttribution({ lead, name, href, className = '', as: Tag = 
       {lead}{' '}
       {href ? (
         <a href={href} target="_blank" rel="noopener noreferrer" onClick={onLinkClick}>
-          {name}<span className="visually-hidden"> (opens in a new tab)</span>
+          {name}<span className="visually-hidden">{` (opens ${externalLinkDestination()})`}</span>
         </a>
       ) : name}
     </Tag>

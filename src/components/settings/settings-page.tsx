@@ -91,9 +91,13 @@ const SETTINGS_COPY = {
   configure: 'Configure',
   configureEmail: 'Configure email updates',
   usageAnalytics: 'Usage analytics',
-  usageAnalyticsDescription: 'Control what PaperTok measures to improve the app.',
+  usageAnalyticsDescription: (desktop: boolean) => (desktop
+    ? 'Manage your analytics preference for this app.'
+    : 'Control what PaperTok measures to improve the app.'),
   analyticsToggleLabel: 'Allow usage analytics',
-  analyticsHint: 'Measures repeat visits, papers viewed and opened, and reading time. Uses a persistent browser identifier linked to your account when signed in. Saved in this browser.',
+  analyticsHint: (desktop: boolean) => (desktop
+    ? 'The desktop app does not send usage events to PostHog or Vercel Web Analytics. This switch saves your preference for this app only. It does not change your browser settings, feed personalization or author statistics.'
+    : 'Measures repeat visits, papers viewed and opened, and reading time. Uses a persistent browser identifier linked to your account when signed in. Saved in this browser.'),
   institution: 'University',
   institutionDescription: 'Verify your university email to link your library.',
   institutionLinked: (name: string) => `Verified with ${name}.`,
@@ -394,15 +398,16 @@ function ProfileAccountPage() {
 function PrivacyPage() {
   const { consent: analyticsConsent, updateConsent: updateAnalyticsConsent } = useAnalyticsConsent();
   const { user } = useAuth();
+  const desktop = isDesktop();
 
   return (
     <>
       <section className="settings-section" aria-labelledby="settings-analytics-heading">
-        <SectionHeading id="settings-analytics-heading" title={copy.usageAnalytics} description={copy.usageAnalyticsDescription} />
+        <SectionHeading id="settings-analytics-heading" title={copy.usageAnalytics} description={copy.usageAnalyticsDescription(desktop)} />
         <div className="profile-fields">
           <SettingsSwitch
             label={copy.analyticsToggleLabel}
-            hint={copy.analyticsHint}
+            hint={copy.analyticsHint(desktop)}
             checked={analyticsConsent !== ANALYTICS_CONSENT.DENIED}
             onCheckedChange={checked => { void updateAnalyticsConsent(
               checked ? ANALYTICS_CONSENT.ENABLED : ANALYTICS_CONSENT.DENIED,
@@ -624,7 +629,7 @@ function ReaderSection() {
       <div className="profile-fields">
         <SettingsSwitch
           label="Show the abstract"
-          hint="Start each paper with its abstract, above the first section. Saved in this browser."
+          hint={`Start each paper with its abstract, above the first section. Saved ${isDesktop() ? 'on this device' : 'in this browser'}.`}
           checked={showAbstract}
           onCheckedChange={saveShowAbstract}
         />

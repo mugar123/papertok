@@ -8,6 +8,7 @@ import { groupInstitutionServices } from './institution-service-groups.ts';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { useHeightSettle } from '../../hooks/use-height-settle.ts';
+import { externalLinkDestination } from '../../services/desktop.ts';
 import { findInstitutionServices, knownInstitutionServices } from '../../services/institution-access-service.ts';
 import { Button } from '../ui/button.tsx';
 import { publisherLogoFor } from './publisher-logos.ts';
@@ -24,7 +25,6 @@ const COPY = {
   unsupported: 'PaperTok cannot check this library yet.',
   error: 'Your library could not be checked.',
   retry: 'Retry',
-  newTab: ' (opens in a new tab)',
   coverage: 'Access varies by journal, year and article. Open a source to see the access found; this is not a full subscription list.',
 };
 
@@ -109,7 +109,7 @@ function ServiceGroup({ group }: { group: ReturnType<typeof groupInstitutionServ
                       </span>
                     </span>
                     <ExternalLinkIcon diagonal size={16} aria-hidden="true" />
-                    <span className="sr-only">{COPY.newTab}</span>
+                    <span className="sr-only">{` (opens ${externalLinkDestination()})`}</span>
                   </a>
                 ) : (
                   <span className="institution-service-title-link">

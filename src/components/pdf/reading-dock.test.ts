@@ -365,7 +365,9 @@ test('shared reading tools: the Listen tab opens the podcast and prepares the vo
     await zoteroSend.requested();
     fireEvent.click(view.getByRole('button', { name: 'Notes 2' }));
     assert.equal(notesOpened, true);
-    assert.equal(view.getByRole('link', { name: 'Open in a new tab' }).getAttribute('href'), 'https://doi.org/10.1234/paper');
+    const originalLink = view.getByRole('link', { name: 'Open in a new tab' });
+    assert.equal(originalLink.getAttribute('href'), 'https://doi.org/10.1234/paper');
+    assert.equal(originalLink.getAttribute('title'), 'Open in a new tab');
     assert.equal(view.queryByRole('button', { name: 'Voice, read aloud' }), null, 'the dock has no Voice of its own');
     act(() => view.rerender(tree(true, true)));
     assert.ok(screen.getByRole('region', { name: 'Paper' }), 'the podcast tab opens');
@@ -587,5 +589,167 @@ test('the Zotero button says nothing about the connection until it is known, and
     frame.remove();
     worker.stop();
     await close();
+  }
+});
+
+test('on desktop, the reading dock labels the original link for the user’s browser', async t => {
+  mockDesktop(() => null);
+  const frame = viewerFrame();
+  const { ReadingDock, AuthContext, AnalyticsContext, close } = await loadReadingDock();
+  t.after(async () => {
+    cleanup();
+    frame.remove();
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await close();
+  });
+  render(createElement(AuthContext.Provider, { value: { user: null, readingPreferences: { readAloudFromPosition: false } } },
+    createElement(AnalyticsContext.Provider, { value: { trackEvent: () => Promise.resolve() } },
+      createElement(ReadingDock, {
+        title: 'Paper', scroll: frame.scroll, topbar: frame.topbar, contents: null, spoken: null,
+        canListen: false, originalUrl: 'https://doi.org/10.1234/paper', notes: null,
+      }))));
+  const link = screen.getByRole('link', { name: 'Open in your browser' });
+  assert.equal(link.getAttribute('href'), 'https://doi.org/10.1234/paper');
+  assert.equal(link.getAttribute('title'), 'Open in your browser');
+  assert.equal(screen.queryByRole('link', { name: 'Open in a new tab' }), null);
+});
+
+test('on desktop, a blocked paper offers this device’s voice instead of this browser’s voice', async t => {
+  mockDesktop(() => null);
+  const { ReadingDock, AuthContext, AnalyticsContext, firebase, close } = await loadReadingDock();
+  const worker = stubWorker();
+  const audioRoute = worker.hold('/tts/paragraph');
+  const usageRoute = worker.hold('/tts/papers');
+  worker.hold('/zotero/status');
+  const frame = viewerFrame();
+  t.after(async () => {
+    cleanup();
+    frame.remove();
+    worker.stop();
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    await close();
+  });
+  firebase.auth.currentUser = { uid: 'listener', getIdToken: async () => 'test-token' };
+  const spoken = {
+    queue: [{ passage: 'b0', utterances: ['1. Method.', 'We fit the model.'], heading: '1. Method.' }],
+    chapters: [{ number: '1', title: 'Method', first: 0 }],
+  };
+  const paper = paperLegacyAdapter({ id: '2611.00001', title: 'Paper', abstract: 'An abstract.' });
+  const view = render(createElement(AuthContext.Provider, { value: { user: { uid: 'listener' }, readingPreferences: { readAloudFromPosition: false } } },
+    createElement(AnalyticsContext.Provider, { value: { trackEvent: () => Promise.resolve() } },
+      createElement(ReadingDock, {
+        title: 'Paper', paper, scroll: frame.scroll, topbar: frame.topbar, contents: null, spoken, canListen: true, listening: true, originalUrl: '', notes: null,
+      }))));
+  const tab = view.getByRole('region', { name: 'Paper' });
+  await usageRoute.requested();
+  usageRoute.answer({ papersLeft: 0, dailyPapers: 2, paperOpen: false });
+  const button = await within(tab).findByRole('button', { name: 'Listen with this device’s voice' });
+  assert.equal(within(tab).queryByRole('button', { name: 'Listen with this browser’s voice' }), null);
+  fireEvent.click(button);
+  await audioRoute.requested();
+});
+
+test('read-aloud fallback and error toasts say this browser on web and this device on desktop', async t => {
+  const { ReadingDock, AuthContext, AnalyticsContext, firebase, close } = await loadReadingDock();
+  const frame = viewerFrame();
+  class Utterance {
+    text: string;
+    lang = '';
+    voice: SpeechSynthesisVoice | null = null;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) { this.text = text; }
+  }
+  const spokenUtterances: Utterance[] = [];
+  restorePropertiesAfterTest(t, window, ['speechSynthesis']);
+  restorePropertiesAfterTest(t, globalThis, ['Audio', 'SpeechSynthesisUtterance']);
+  const synthesis = new window.EventTarget();
+  Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: Object.assign(synthesis, {
+    getVoices: () => [{ lang: 'en-US', localService: true, default: true, name: 'English', voiceURI: 'local:en' }],
+    speak: (item: Utterance) => { spokenUtterances.push(item); },
+    cancel: () => {},
+  }) });
+  Object.defineProperty(globalThis, 'Audio', { configurable: true, value: Clip });
+  Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', { configurable: true, value: Utterance });
+  let audioError: { status: number; body: Record<string, unknown> } = { status: 503, body: { code: 'AI_UNAVAILABLE' } };
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const pathname = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (pathname === '/tts/paragraph') return Response.json(audioError.body, { status: audioError.status });
+    if (pathname === '/tts/papers') return Response.json({ papersLeft: 2, dailyPapers: 2, paperOpen: true });
+    return Response.json({ connected: false });
+  });
+  firebase.auth.currentUser = { uid: 'listener', getIdToken: async () => 'test-token' };
+  t.after(async () => {
+    cleanup();
+    toast.dismiss();
+    frame.remove();
+    Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    Clip.instances = [];
+    await close();
+  });
+
+  const titles = () => toast.getToasts().flatMap(item => 'title' in item && typeof item.title === 'string' ? [item.title] : []);
+
+  for (const desktop of [false, true]) {
+    if (desktop) mockDesktop(() => null);
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    const voice = desktop ? 'this device’s voice' : 'this browser’s voice';
+    const cases: Array<{ id: string; error: { status: number; body: Record<string, unknown> }; expected: string }> = [
+      {
+        id: `quota-user-${desktop}`,
+        error: { status: 429, body: { code: 'AI_QUOTA_EXHAUSTED', quota: { scope: 'user' } } },
+        expected: `You have used today’s papers with PaperTok’s voice, so ${voice} reads the parts without it. More tomorrow.`,
+      },
+      {
+        id: `not-stored-${desktop}`,
+        error: { status: 404, body: { code: 'AI_AUDIO_NOT_STORED' } },
+        expected: `Parts of this paper have no PaperTok audio yet, so ${voice} reads them.`,
+      },
+      {
+        id: `unavailable-${desktop}`,
+        error: { status: 503, body: { code: 'AI_UNAVAILABLE' } },
+        expected: `PaperTok’s voice is not available right now, so ${voice} reads instead.`,
+      },
+    ];
+
+    for (const scenario of cases) {
+      toast.dismiss();
+      spokenUtterances.length = 0;
+      audioError = scenario.error;
+      const paper = paperLegacyAdapter({ id: scenario.id, title: 'Paper' });
+      render(createElement(AuthContext.Provider, { value: { user: { uid: 'listener' }, readingPreferences: { readAloudFromPosition: false } } },
+        createElement(AnalyticsContext.Provider, { value: { trackEvent: () => Promise.resolve() } },
+          createElement(ReadingDock, {
+            title: 'Paper', paper, scroll: frame.scroll, topbar: frame.topbar, contents: null,
+            spoken: { queue: [{ passage: 'b0', utterances: [`Passage for ${scenario.id}.`] }], chapters: [] },
+            document: { key: scenario.id, lang: 'en', localOnly: false },
+            canListen: true, listening: true, originalUrl: '', notes: null,
+          }))));
+      const play = await screen.findByRole('button', { name: 'Play' });
+      fireEvent.click(play);
+      await waitFor(() => assert.ok(titles().includes(scenario.expected), `expected "${scenario.expected}", got ${JSON.stringify(titles())}`));
+      cleanup();
+    }
+
+    toast.dismiss();
+    spokenUtterances.length = 0;
+    const errorPaper = paperLegacyAdapter({ id: `speech-error-${desktop}`, title: 'Paper' });
+    render(createElement(AuthContext.Provider, { value: { user: { uid: 'listener' }, readingPreferences: { readAloudFromPosition: false } } },
+      createElement(AnalyticsContext.Provider, { value: { trackEvent: () => Promise.resolve() } },
+        createElement(ReadingDock, {
+          title: 'Paper', paper: errorPaper, scroll: frame.scroll, topbar: frame.topbar, contents: null,
+          spoken: { queue: [{ passage: 'b0', utterances: ['Broken local voice.'] }], chapters: [] },
+          document: { key: `speech-error-${desktop}`, lang: 'en', localOnly: true },
+          canListen: true, listening: true, originalUrl: '', notes: null,
+        }))));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play' }));
+    await waitFor(() => assert.ok(spokenUtterances.length > 0));
+    act(() => { spokenUtterances[0]?.onerror?.(); });
+    const expectedError = desktop
+      ? 'Reading aloud stopped. This device could not play the voice.'
+      : 'Reading aloud stopped. This browser could not play the voice.';
+    await waitFor(() => assert.ok(titles().includes(expectedError), `expected "${expectedError}", got ${JSON.stringify(titles())}`));
+    cleanup();
   }
 });

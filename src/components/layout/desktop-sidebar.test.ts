@@ -245,3 +245,29 @@ test('sidebar menus target the current feed, quick search and built-in lists wit
   assert.ok(fireEvent.keyDown(window, { key: 'k', metaKey: true }), 'Search still receives the shortcut');
   assert.equal(document.documentElement.dataset.sidebar, 'collapsed');
 });
+
+test('account menu labels the open-source link for a new tab on web and your browser on desktop', async t => {
+  Object.assign(globalThis, { DOMRect: window.DOMRect, HTMLAnchorElement: window.HTMLAnchorElement });
+  Object.defineProperty(document, 'fonts', { configurable: true, value: new window.EventTarget() });
+  const app = await loadDesktopSidebar();
+  t.after(async () => {
+    cleanup();
+    localStorage.removeItem('papertok_sidebar_collapsed');
+    for (const name of ['paperTokDesktop', 'DOMRect', 'HTMLAnchorElement']) Reflect.deleteProperty(globalThis, name);
+    Reflect.deleteProperty(document, 'fonts');
+    await app.close();
+  });
+
+  for (const desktop of [false, true]) {
+    if (desktop) mockDesktop(() => {});
+    else Reflect.deleteProperty(globalThis, 'paperTokDesktop');
+    localStorage.setItem('papertok_sidebar_collapsed', '0');
+    render(createElement(app.CustomFeedsContext, { value: { feeds: [], status: 'ready' } }, sidebar(app)));
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    const openSource = await screen.findByRole('menuitem', {
+      name: desktop ? /PaperTok is open source\s*\(opens in your browser\)/ : /PaperTok is open source\s*\(opens in a new tab\)/,
+    });
+    assert.equal(openSource.querySelector('.visually-hidden')?.textContent, desktop ? '(opens in your browser)' : '(opens in a new tab)');
+    cleanup();
+  }
+});

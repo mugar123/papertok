@@ -1,5 +1,5 @@
 import type { Icon } from '@phosphor-icons/react/lib';
-import { desktopShortcut, isDesktop } from '../../services/desktop.ts';
+import { desktopShortcut, externalLinkDestination, isDesktop } from '../../services/desktop.ts';
 import { ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
@@ -46,6 +46,7 @@ import type { AIUses } from '../../services/paper-rewrite-service.ts';
 // The desktop app draws a paper's options as a menu and a pane (feed/paper-menu.tsx), so the guide says so there.
 const macApp = isDesktop();
 const externalIcon = macApp ? LinkSimple : ArrowSquareOut;
+const externalPlace = externalLinkDestination();
 const key = desktopShortcut;
 
 /**
@@ -110,9 +111,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       : 'A card is one paper in your feed. On a phone the buttons sit at the foot of the card and in the column on its right edge.',
     entries: [
       entry('read', 'Read article', FileText,
-        'Opens the paper by trying these in turn and stopping at the first that opens. First, your university’s library, if you linked one and it has the paper: a new tab. Then full text PaperTok finds for the paper, shown in PaperTok’s viewer; it looks for this, waiting a moment, when the paper has an arXiv, PubMed Central or DOI identifier and the first copy would not open in the viewer. Then, from this list in order: an open copy found for the paper (its PDF, then its page), the paper’s open-access PDF, its arXiv PDF, its own PDF link, a ChemRxiv page, and its landing page. Only a link on arxiv.org opens in PaperTok’s viewer; every other one, a repository PDF included, opens in a new tab. If none opens, PaperTok looks for an open copy by DOI, if the paper has one, and as a last resort opens the DOI page in a new tab. The label says what was found: Read full text, Read open version, Via followed by your university’s name, or Source.'),
+        `Opens the paper by trying these in turn and stopping at the first that opens. First, your university’s library, if you linked one and it has the paper: ${macApp ? 'your browser' : 'a new tab'}. Then full text PaperTok finds for the paper, shown in PaperTok’s viewer; it looks for this, waiting a moment, when the paper has an arXiv, PubMed Central or DOI identifier and the first copy would not open in the viewer. Then, from this list in order: an open copy found for the paper (its PDF, then its page), the paper’s open-access PDF, its arXiv PDF, its own PDF link, a ChemRxiv page, and its landing page. Only a link on arxiv.org opens in PaperTok’s viewer; every other one, a repository PDF included, opens ${externalPlace}. If none opens, PaperTok looks for an open copy by DOI, if the paper has one, and as a last resort opens the DOI page ${externalPlace}. The label says what was found: Read full text, Read open version, Via followed by your university’s name, or Source.`),
       entry('publisher', 'Publisher’s page', externalIcon,
-        'Shows on a card with no abstract when the paper has a DOI. Opens the publisher’s page in a new tab.'),
+        `Shows on a card with no abstract when the paper has a DOI. Opens the publisher’s page ${externalPlace}.`),
       ...(macApp ? [
         entry('cite', 'Cite', Quotes, 'Shows the paper’s citation in BibTeX or RIS. Copy it, download it or send it to Zotero.'),
         entry('figures', 'Pause figures / Play figures', Pause,
@@ -156,9 +157,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('study-type', 'Study-type label', undefined,
         `Randomized controlled trial, Systematic review, Meta-analysis or Practice guideline, ${macApp ? 'among the facts' : 'in the line above the title'} when the paper’s record says so. It is information only: not a button and not a link.`),
       entry('trial-number', 'Trial registration number (NCT…)', undefined,
-        `Shows ${macApp ? 'among the facts' : 'in the same line'} when the paper has a ClinicalTrials.gov number. It is a link: it opens that study on ClinicalTrials.gov in a new tab.`),
+        `Shows ${macApp ? 'among the facts' : 'in the same line'} when the paper has a ClinicalTrials.gov number. It is a link: it opens that study on ClinicalTrials.gov ${externalPlace}.`),
       entry('citations', 'Citation count labelled “on Scopus”', undefined,
-        'Links to the paper’s record on Scopus in a new tab. A plain count without “on Scopus” is not a link.'),
+        `Links to the paper’s record on Scopus ${externalPlace}. A plain count without “on Scopus” is not a link.`),
     ],
   },
   {
@@ -253,8 +254,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('zotero-send', 'Send to Zotero', 'zotero',
         'Sends the paper and your highlights to your Zotero library. If Zotero is not connected, the button offers to connect it.',
         { needsAccount: true }),
-      entry('viewer-new-tab', 'Open in a new tab', externalIcon,
-        'Opens the PDF or the source page in a new browser tab.'),
+      entry('viewer-new-tab', `Open ${externalPlace}`, externalIcon,
+        macApp ? 'Opens the PDF or the source page in your browser.' : 'Opens the PDF or the source page in a new browser tab.'),
       entry('viewer-more', 'More actions', DotsThree,
         macApp ? 'About this paper, Cite and Copy link, as on the card. Marking the paper read and hiding it stay on the card.' : 'The same menu as on the card.'),
       entry('viewer-close', 'Close paper', X,
@@ -371,7 +372,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       entry('email-updates', 'Configure email updates', GearSix,
         'Notifications page. Turns the Monday email on or off, and sets how many papers it holds.'),
       entry('analytics', 'Allow usage analytics', ShieldCheck,
-        'Privacy page. A switch for usage measurement. It is on until you turn it off.'),
+        macApp
+          ? 'Privacy page. Saves your preference on this device. The desktop app does not send usage events to PostHog or Vercel Web Analytics.'
+          : 'Privacy page. A switch for usage measurement. It is on until you turn it off.'),
       entry('author-statistics', 'Count my saves in weekly paper totals', ShieldCheck,
         'Privacy page. A switch for whether your saves are counted in weekly paper totals. On by default once your email is verified.'),
     ],

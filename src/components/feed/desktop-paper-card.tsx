@@ -157,9 +157,9 @@ export function DesktopPaperCard({
   const trialUrl = trialRegistrationUrl(paper.trialRegistration);
   const trial = trialUrl && (
     <a href={trialUrl} target="_blank" rel="noopener noreferrer"
-      aria-label={`${paper.trialRegistration} on ClinicalTrials.gov (opens in a new tab)`}>{paper.trialRegistration}</a>
+      aria-label={`${paper.trialRegistration} on ClinicalTrials.gov (opens in your browser)`}>{paper.trialRegistration}</a>
   );
-  const scopusName = `${count} ${cited} on Scopus (opens in a new tab)`;
+  const scopusName = `${count} ${cited} on Scopus (opens in your browser)`;
   // On a card without the Overview box: beside the authors, or in the facts
   // of one too narrow for both.
   const venueLine = venue && (

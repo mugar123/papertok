@@ -17,7 +17,7 @@ import { X } from '@phosphor-icons/react/dist/csr/X';
 import { ExternalLinkIcon } from '../ui/external-link-icon.tsx';
 import { toast } from 'sonner';
 import { useAuth } from '../../context/auth-context.tsx';
-import { isDesktop } from '../../services/desktop.ts';
+import { externalLinkDestination, isDesktop } from '../../services/desktop.ts';
 import AccountAvatar from '../layout/account-avatar.tsx';
 import { useDesktopMenu } from '../../context/desktop-menu-context.ts';
 import { FollowMenuItem } from '../explorer/entity-menu-items.tsx';
@@ -61,7 +61,7 @@ const COPY = {
   connect: 'Connect ORCID',
   disconnect: 'Disconnect',
   disconnectLabel: 'Disconnect ORCID',
-  newTab: ' (opens in a new tab)',
+  newTab: () => ` (opens ${externalLinkDestination()})`,
   disconnectTitle: 'Disconnect ORCID?',
   disconnectSentence: 'PaperTok forgets your ORCID iD, your name and which suggested works you marked as yours or not, and this page stops listing your publications. PaperTok stays among the trusted organizations in your ORCID account settings until you remove it there.',
   cancel: 'Cancel',
@@ -184,7 +184,7 @@ function OrcidWorkRow({ work }: { work: OrcidWork }) {
           {doiUrl ? (
             <a {...actions} href={doiUrl} target="_blank" rel="noopener noreferrer">
               {title}
-              <span className="visually-hidden">{COPY.newTab}</span>
+              <span className="visually-hidden">{COPY.newTab()}</span>
             </a>
           ) : title}
         </p>
@@ -219,7 +219,7 @@ function AddedWorkRow({ itemKey, actions, menuItems }: {
           {url ? (
             <a {...commands} href={url} target="_blank" rel="noopener noreferrer">
               {isDoi ? `doi:${identifier}` : identifier}
-              <span className="visually-hidden">{COPY.newTab}</span>
+              <span className="visually-hidden">{COPY.newTab()}</span>
             </a>
           ) : identifier}
         </p>
@@ -229,7 +229,7 @@ function AddedWorkRow({ itemKey, actions, menuItems }: {
   );
 }
 
-/** Opens a paper of a list row: its paper page, or its DOI in a new tab. */
+/** Opens a paper of a list row: its paper page, or its DOI externally. */
 function useOpenPaper() {
   const navigate = useNavigate();
   return (paper: Paper) => {
@@ -943,7 +943,7 @@ function OrcidSection() {
                 <p>
                   <a {...recordMenu} className="orcid-record-link" href={recordUrl} target="_blank" rel="noopener noreferrer">
                     {recordUrl}
-                    <span className="visually-hidden">{COPY.newTab}</span>
+                    <span className="visually-hidden">{COPY.newTab()}</span>
                   </a>
                 </p>
               </>
