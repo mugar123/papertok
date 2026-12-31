@@ -50,3 +50,28 @@ test('documentation needs an explicit update or no-impact explanation in its own
     '## Other section\nNot needed: only a test changed.',
   ]) assert.equal(prBodyProblems(`## Documentation\n${documentation}${rest}`).length, 1);
 });
+
+test('a pull request that changes agent instructions, skills, subagents, hooks or settings must list an authorized decision', () => {
+  const rest = '## Documentation\nNot needed: no documented behavior changes.\n## Verification\nNode tests passed.\n## Review\nFresh context: no findings.';
+  const problem = (files: string) => [`"## Authorized decisions" must say what changes for agents and who authorized it: this pull request changes ${files}. See "Decisions that need authorization" in AGENTS.md.`];
+  for (const decisions of ['', '## Authorized decisions\n', '## Authorized decisions\n<!-- List each decision. -->\n', '## Authorized decisions\nNone\n', '## Authorized decisions\nnone.\n', '## Authorized decisions\nN/A\n',
+    '## Authorized decisions\n- None\n', '## Authorized decisions\n**None**\n', '## Authorized decisions\nNo decisions.\n', '## Authorized decisions\nNone required\n',
+    '## Authorized decisions\nN/A (docs only)\n', '## Authorized decisions\nNot applicable\n', '## Authorized decisions\n-\n']) {
+    assert.deepEqual(prBodyProblems(`${decisions}${rest}`, ['src/app.ts', 'worker/AGENTS.md', '.claude/settings.json']), problem('"worker/AGENTS.md", ".claude/settings.json"'), decisions);
+  }
+  for (const file of [
+    'AGENTS.md', 'CLAUDE.md', 'src/CLAUDE.md', '.agents/skills/review/SKILL.md', '.claude/agents/reviewer.md', '.claude/skills/x/SKILL.md', '.claude/commands/x.md',
+    '.claude/hooks/x.sh', '.mcp.json', 'scripts/agent-hooks.ts', '.agents/skills/x\n::notice::injected',
+  ]) {
+    assert.deepEqual(prBodyProblems(rest, [file]), problem(JSON.stringify(file)));
+  }
+  assert.deepEqual(prBodyProblems(`## Authorized decisions\nThe reviewer can no longer write to the checkout. Authorized by Samuel.\n${rest}`, ['.claude/agents/reviewer.md']), []);
+  assert.deepEqual(prBodyProblems(`## Authorized decisions\n- No reviewer write access to the checkout any more. Authorized by Samuel.\n${rest}`, ['.claude/agents/reviewer.md']), []);
+});
+
+test('a pull request that changes no agent file needs no authorized decision', () => {
+  const rest = '## Documentation\nNot needed: no documented behavior changes.\n## Verification\nNode tests passed.\n## Review\nFresh context: no findings.';
+  assert.deepEqual(prBodyProblems(`## Authorized decisions\nNone\n${rest}`, ['src/app.ts', 'docs/agents/papercuts.md', 'scripts/agent-hooks.test.ts']), []);
+  assert.deepEqual(prBodyProblems(rest, ['privacy.html', 'src/services/analytics-service.ts']), []);
+  assert.deepEqual(prBodyProblems(rest), []);
+});

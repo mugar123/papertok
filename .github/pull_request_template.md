@@ -5,7 +5,9 @@
 ## Authorized decisions
 
 <!-- List each decision from "Decisions that need authorization" in AGENTS.md: what
-changed, its impact and who authorized it. Write "None" when there is no such decision. -->
+changed, its impact and who authorized it. Write "None" when there is no such decision.
+A pr-body check fails on "None" or an empty section when the pull request changes an
+AGENTS.md, a skill, a subagent, the agent hooks or .claude/settings.json. -->
 
 ## Documentation
 

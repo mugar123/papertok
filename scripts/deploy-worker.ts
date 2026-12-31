@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { createRequire } from 'node:module';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { deployBaseProblem, readDeployBase, withoutMainVariable } from './deploy-base.ts';
 
 // PaperTok > Default in PostHog EU. Maps uploaded to another project leave the
 // Worker's error reports without source locations.
@@ -396,6 +397,8 @@ async function deploy() {
   // which follow the arguments it was given, would have no effect.
   if (wranglerArgs.includes('--')) fail('remove "--" from the arguments for wrangler. Nothing was built or deployed.');
   const expectedSource = credentialMode();
+  const baseProblem = deployBaseProblem(readDeployBase(), env[withoutMainVariable]);
+  if (baseProblem) fail(baseProblem);
 
   // npm installs these tools as .cmd shims on Windows, which spawning without a
   // shell cannot run, so each package's own entry point, found from the

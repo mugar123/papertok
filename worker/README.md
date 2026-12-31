@@ -54,6 +54,19 @@ names which of the four variables above are set, without their values.
 `POSTHOG_CLI_HOST` has no effect: every call that reaches PostHog passes
 `--host https://eu.i.posthog.com`.
 
+Before it builds anything, the command runs `git fetch origin main` and refuses
+to start unless that commit is `HEAD` or one of its ancestors. `wrangler deploy`
+uploads the working tree, so a deploy from a branch without the latest main
+takes out of production what main's newer commits changed. Rebase onto
+`origin/main`, or deploy from a worktree at `origin/main`, and run it again. To
+deploy without those commits on purpose, such as returning production to an
+earlier commit, set `DEPLOY_WORKER_WITHOUT_MAIN` to the full `origin/main`
+commit that the refusal prints; the value stops working when main moves. A
+failed fetch is refused too, and the same variable, set to the `origin/main`
+this checkout last fetched, lets the deploy start. The check compares commits:
+it does not see uncommitted changes, or what production runs when someone
+deployed a commit that never reached main.
+
 The command then runs these steps. A failed step or check stops it, and no
 later step runs:
 

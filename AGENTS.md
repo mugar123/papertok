@@ -73,9 +73,8 @@ the PR's `## Authorized decisions` section.
 - Validate untrusted input at ingestion and normalize provider data into the existing paper
   contract. Do not create competing paper shapes or repeatedly repair the same payload in
   components. A missing internal invariant needs a fix at its owner, not guards at callers.
-- Keep one owner for a fact. Derive values from existing route, query or application state
-  unless they have an independent interaction or lifetime. Do not maintain synchronized
-  copies, speculative registries, compatibility bridges or unused configuration.
+- Keep one owner for a fact. Do not maintain synchronized copies, speculative registries,
+  compatibility bridges or unused configuration.
 - A fallback must represent an expected unavailable source or optional field. Do not turn
   invalid credentials, malformed required data or unexpected errors into success, invented
   metadata or unexplained empty results. Preserve useful degraded states and retry paths.
@@ -101,7 +100,9 @@ the PR's `## Authorized decisions` section.
 | Overlays come from `src/components/ui`; patterned buttons appear only where design.md allows | [lint: no-restricted-syntax], [lint: papertok/patterned-buttons] |
 | A context is created in a component-free `.ts` module, never beside a component | [lint: no-restricted-syntax] in `.tsx` files |
 | No unused files, exports or dependencies | knip in `npm run check` |
-| Generated bindings and local secrets are not hand-edited; editing a gate file asks first | `.claude/settings.json` permission rules |
+| Generated bindings and local secrets are not hand-edited, and local secrets are not read; editing a gate file or an agent instruction asks first | `.claude/settings.json` permission rules |
+| A commit that includes agent instructions, skills, subagents, hooks, settings, the privacy page or the analytics switch asks the person first | `scripts/agent-hooks.ts` in Claude Code |
+| A PR that changes agent instructions, skills, subagents, hooks or settings names an authorized decision | `pr-body` check |
 
 Everything else in these files is enforced by review. Classes of mistakes that keep recurring
 without a check are listed in [the papercuts ledger](docs/agents/papercuts.md).
@@ -122,6 +123,19 @@ without a check are listed in [the papercuts ledger](docs/agents/papercuts.md).
 - The interface, generated explanations, emails and share pages are English-only. Comments,
   documentation, commits and PR text are English too. Preserve original paper content and
   mark its language when known. Legacy `language: 'es'` requests remain accepted and ignored.
+- The app does not translate paper titles or abstracts with AI. That feature was removed
+  on purpose: it was not a priority, and it sent paper text to a provider. Reintroducing it
+  in any form is a product decision that needs authorization (see above). Translating a
+  whole paper (`/ai/translate-paper`) is a separate feature, and so is the protection
+  against the browser's own page translation.
+- Judge a feed or product change by its effect on every reader: measure it over the whole
+  taxonomy or the accounts it reaches. One person's feed, a maintainer's included, is an
+  observation that can open an issue, not a reason to prioritize.
+- When closing a security hole costs a product limit, such as fewer pinned lists, measure
+  the cost with and without the fix in the same run, close the hole by default and report
+  the measured number with it. Stop and show the numbers first only when the cost is higher
+  than one the person already accepted. A limit users can see still needs authorization
+  before it is committed (see above).
 
 ## Identity, secrets and costs
 
@@ -134,9 +148,9 @@ without a check are listed in [the papercuts ledger](docs/agents/papercuts.md).
   neither grants authorization.
   Verify Firebase identity for protected user-specific operations and enforce ownership
   in Firestore rules or the Worker, not just by hiding UI.
-- Personal responses must not share global cache keys. Canonicalize keys from the parameters
-  actually sent upstream. Reserve paid-provider budgets atomically; do not replace shared
-  ledgers with process memory or non-atomic read-then-write counters.
+- Personal responses must not share global cache keys, and paid-provider budgets are
+  reserved atomically; [the Worker decisions](worker/AGENTS.md#caches-quotas-and-delivery)
+  hold the rules for both.
 - Analytics is on by default and has one switch (`src/services/analytics-service.ts`): the
   consent is `enabled` or `denied`, and a browser with no stored choice counts as `enabled`.
   Browser analytics (PostHog) runs only on papertok.app; it keeps a persistent browser
@@ -158,11 +172,8 @@ without a check are listed in [the papercuts ledger](docs/agents/papercuts.md).
 ## Accessibility and interface
 
 WCAG 2.2 AA is an acceptance criterion for every UI task. Read [the design system](design.md)
-and the applicable frontend instructions before designing, implementing or reviewing UI.
-Keep native semantics, keyboard operation,
-visible focus, accessible names, labeled errors and announced status changes. Reuse the
-existing Base UI components for focus, dismissal and nesting; do not hand-roll overlays.
-Preserve reduced-motion support, contrast and target sizes. Automatic checks alone do not
+and [the frontend accessibility rules](src/AGENTS.md#accessibility) before designing,
+implementing or reviewing UI, wherever the UI lives. Automatic checks alone do not
 establish conformance; report manual evidence and anything not verified.
 
 ## Verification and delivery

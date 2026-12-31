@@ -590,6 +590,16 @@ solid plate, never on the pattern (`.btn-engraved` / `.btn-halftone` in
 - **Ruled rows:** a list is hairline-separated rows on paper, each with a short
   `3px` field rule down the inner edge, a mono meta line and a serif title
   (Explorer's `.explorer-grid`).
+- **A row or pill that leads somewhere** is one control over its whole
+  surface, with the hand, the hover and the caret; the label alone is too
+  small a target. One whose destination already has a link beside it stays
+  plain text, with no hand, hover or caret, because it would promise a page
+  that does not exist. Published in (About this paper) is the worked example.
+- **A paper shown beside another view** (a panel or a row next to a graph)
+  carries what identifies it and no more: the title, the first two authors,
+  the year and the citation count. The journal and the full author list stay
+  on the paper's own page, one press away. Selecting the paper adds actions,
+  not metadata. This does not cover the feed card or the reader.
 - **Field rule:** a `34px × 3px` bar of `var(--area-accent)` above a headline
   (`.pc-body::before`, `.ehc-info::before`).
 - **Stat block:** mono tabular-nums value over a mono uppercase label, in a
@@ -2043,6 +2053,10 @@ An error, a not-found or an empty result is a glyph on a `56px` tinted square
 (`--tint-red-*` when a request failed, `--tint-neutral-*` when nothing did), a
 serif heading, one sentence saying what to do, and the way out as labelled
 `Button`s. Never an emoji, never a bare icon button as the only exit.
+Build one from `EmptyState` (`src/components/ui/empty-state.tsx`) with a glyph
+or one of Petri's poses (`src/components/onboarding/`). A redesigned screen
+gets its character from pieces the app already has, such as a pose or a
+component another screen uses, not from a visual language of its own.
 
 Most recent (`recent/recent-feed-page.tsx`) has three states of its own. A
 reader with no topics gets Petri with the flask, "No topics yet" and an `Open
@@ -2098,6 +2112,10 @@ Petri looks thoughtful for a long wait or the native fallback and upset on failu
 - **Do** group actions by intent, utility icons behind a `1px` rule (rule 6).
 - **Do** respect `prefers-reduced-motion`, and keep hover effects behind
   `@media (hover: hover) and (pointer: fine)`.
+- **Do** show the hand cursor over everything that answers a click, in the
+  browser and in the Mac app alike; `global.css` gives it to buttons and the
+  interactive roles. A disabled control may show `default` or `not-allowed`,
+  and a handle that is dragged keeps its own cursor.
 - **Do** look at the screen in a browser at `1280px` and at `375px` before
   calling it done.
 
@@ -2109,6 +2127,8 @@ Petri looks thoughtful for a long wait or the native fallback and upset on failu
   or more than one engraved button on any screen.
 - **Don't** frame an overlay at rest in ink; ink is for focus and state.
 - **Don't** use an emoji or a Unicode glyph as an icon; icons are Phosphor.
+- **Don't** set `cursor: default` on an active control to make the Mac app
+  feel native; it reads as if nothing could be pressed.
 
 ---
 

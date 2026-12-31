@@ -12,13 +12,26 @@
       "Edit(/.claude/settings.local.json)",
       "Edit(/scripts/agent-hooks.ts)",
       "Edit(/scripts/check-pr-body.ts)",
-      "Edit(/scripts/run-full-check.ts)"
+      "Edit(/scripts/run-full-check.ts)",
+      "Edit(/AGENTS.md)",
+      "Edit(/**/AGENTS.md)",
+      "Edit(/CLAUDE.md)",
+      "Edit(/**/CLAUDE.md)",
+      "Edit(/.mcp.json)",
+      "Edit(/.agents/skills/**)",
+      "Edit(/.claude/agents/**)",
+      "Edit(/.claude/skills/**)",
+      "Edit(/.claude/commands/**)",
+      "Edit(/.claude/hooks/**)"
     ],
     "deny": [
       "Edit(/worker-configuration.d.ts)",
       "Edit(/.dev.vars*)",
       "Edit(/.env.local)",
-      "Edit(/.env.posthog-cli)"
+      "Edit(/.env.posthog-cli)",
+      "Read(/.dev.vars*)",
+      "Read(/.env.local)",
+      "Read(/.env.posthog-cli)"
     ]
   },
   "hooks": {
