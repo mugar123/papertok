@@ -12,7 +12,8 @@
 - Feature styles use the established component CSS; Tailwind utilities serve the shared
   UI primitives. A polish change does not authorize spreading a second styling approach.
 - Shared state needs a genuinely shared lifetime. Local interactions do not need a context,
-  and values derivable from the route or existing state do not need a synchronized copy.
+  and values derivable from the route, query or existing state do not need a synchronized
+  copy unless they have an independent interaction or lifetime.
 - When asynchronous work outlives a route, query or account, cancel it or discard its stale
   result before it can overwrite the new state. A user-scoped storage key alone is not
   enough to prevent an old account's in-flight response from appearing.
@@ -24,8 +25,9 @@
 - Use semantic controls, not clickable `div` or `span` elements. Every function must work
   with keyboard alone, including alternatives to dragging and gestures. Use ARIA only
   where native semantics cannot express the behavior.
-- Use the existing Dialog, AlertDialog, Sheet and Drawer primitives for focus trapping,
-  Escape, restoration and nesting. Preserve visible focus and ensure fixed chrome cannot
+- Use the existing Dialog, AlertDialog, Sheet and Drawer primitives, and the other Base UI
+  components in `src/components/ui` (popovers, menus, tooltips), for focus trapping, Escape
+  and other dismissal, restoration and nesting; do not hand-roll overlays. Preserve visible focus and ensure fixed chrome cannot
   obscure it. Route changes need predictable focus and an announced heading or title.
 - Give fields programmatic labels and associate and announce their errors. Give icon-only
   controls accessible names. Announce results, confirmations and failures with live regions.
@@ -34,16 +36,16 @@
   text resizing and reduced-motion behavior usable.
 - Informative images need useful alternative text; decorative images use `alt=""`.
   Mark non-English paper content with `lang` when its language is known.
-- Report the affected flows, states, accessibility criteria, keyboard checks and
-  screen-reader coverage in the handoff or PR, including anything not verified.
-  Do not claim untested states.
+- Check and report UI changes as [Repo QA](../.agents/skills/repo-qa/SKILL.md) describes
+  under "UI evidence". Do not claim untested states.
 
 ## Scientific data and recommendations
 
 - Normalize provider payloads before rendering. Use the existing paper builder and model
   contract rather than a component-specific interpretation of each provider.
-- Preserve missing values and metadata provenance. Category and citation enrichment must
-  use the same merge rules in every batch; liking or saving cannot select a different merge.
+- Preserve missing values and metadata provenance. Merge card metadata before display, or
+  expose enrichment explicitly. Category and citation enrichment must use the same merge
+  rules in every batch; liking or saving cannot select a different merge.
 - Recommendation signals must stay bounded and independently inspectable: explicit
   preferences, learned affinities, follows, recency, impact, exploration and diversity.
   Do not collapse them into an unexplained score or let one signal grow without a ceiling.

@@ -607,6 +607,10 @@ function createTemplate() {
   git('-c', 'init.defaultBranch=main', 'init', '-q');
   git('add', '.');
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+  // The remote every project fetches main from, at the commit they have checked out.
+  git('init', '-q', '--bare', join(root, 'origin.git'));
+  git('remote', 'add', 'origin', join(root, 'origin.git'));
+  git('push', '-q', 'origin', 'main');
   return { root, dir, release: git('rev-parse', 'HEAD') };
 }
 
@@ -620,6 +624,13 @@ function createProject(t: { after(fn: () => void): void }): Project {
   cpSync(template.dir, dir, { recursive: true });
   const log = join(root, 'calls.jsonl');
   return { root, dir, log, release: template.release, env: { ...isolatedEnv(root), DEPLOY_WORKER_TEST_LOG: log } };
+}
+
+// Runs git in a project and returns HEAD afterwards.
+function projectGit(p: Project, ...args: string[]) {
+  const git = (...command: string[]) => execFileSync('git', command, { cwd: p.dir, env: p.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args);
+  return git('rev-parse', 'HEAD');
 }
 
 // Each call writes one record when it starts, then adds what it read and the requests it made.
@@ -1053,6 +1064,37 @@ describe('scripts/deploy-worker.ts', { concurrency: availableParallelism() }, ()
       assert.match(wrapperMessage(run), /remove "--" from the arguments for wrangler\. Nothing was built or deployed\./);
     });
   }
+
+  test('refuses a commit without the latest origin/main before starting any process, unless that commit is named', async (t) => {
+    const p = createProject(t);
+    const mainMovedOn = projectGit(p, 'commit', '--allow-empty', '-qm', 'deployed by another branch');
+    projectGit(p, 'init', '-q', '--bare', join(p.root, 'origin.git'));
+    projectGit(p, 'remote', 'set-url', 'origin', join(p.root, 'origin.git'));
+    projectGit(p, 'push', '-q', 'origin', 'main');
+    projectGit(p, 'reset', '-q', '--hard', p.release);
+
+    const refused = await deploy(p, ci);
+    assertFailed(refused);
+    assert.deepEqual(refused.steps, [], `no tool may run, ${describeRun(refused)}`);
+    assert.match(wrapperMessage(refused), /HEAD does not contain origin\/main .*git rebase origin\/main.* Nothing was built or deployed\./);
+
+    const stale = await deploy(p, { ...ci, DEPLOY_WORKER_WITHOUT_MAIN: p.release });
+    assertFailed(stale);
+    assert.deepEqual(stale.steps, [], `no tool may run, ${describeRun(stale)}`);
+
+    const named = await deploy(p, { ...ci, DEPLOY_WORKER_WITHOUT_MAIN: mainMovedOn });
+    assert.equal(named.status, 0, describeRun(named));
+    assertPipeline(p, named);
+  });
+
+  test('refuses when origin/main cannot be fetched', async (t) => {
+    const p = createProject(t);
+    projectGit(p, 'remote', 'set-url', 'origin', join(p.root, 'missing.git'));
+    const run = await deploy(p, ci);
+    assertFailed(run);
+    assert.deepEqual(run.steps, [], `no tool may run, ${describeRun(run)}`);
+    assert.match(wrapperMessage(run), /git fetch origin main failed .* Nothing was built or deployed\./);
+  });
 
   test('two deploys from one checkout each deploy the bundle whose maps they uploaded', async (t) => {
     const p = createProject(t);

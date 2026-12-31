@@ -336,10 +336,17 @@ Agent instructions live in [`AGENTS.md`](AGENTS.md) and the skills in `.agents/s
 `.claude/settings.json` applies to every Claude Code session in the repository: it blocks
 recording ESLint suppressions, asks before an edit to a file that defines a check
 (`eslint.config.ts`, `eslint-rules/`, `knip.jsonc`, `package.json`, tsconfig files,
-workflows, the full check launcher and the hook scripts), refuses edits to generated bindings
-and local secrets, and lints the files changed on the branch and in the working tree before
-the session can finish.
-`.claude/agents/reviewer.md` reviews a diff in a context that did not write it.
+workflows, the full check launcher and the hook scripts) or that instructs agents (an
+`AGENTS.md` or `CLAUDE.md`, a skill, a subagent, a command, a hook, `.mcp.json`), refuses edits to generated bindings and reads or edits
+of local secrets, asks before a commit that includes agent instructions, skills, subagents,
+hooks, settings, `privacy.html` or the analytics switch, and lints the files changed on the
+branch and in the working tree before the session can finish.
+`.claude/agents/reviewer.md` reviews a diff in a context that did not write it; its own
+hook denies the usual Bash commands that write to that checkout (git commands that change it,
+`rm`, `mv`, `cp`, `sed -i`, `--fix`, redirections into it) and leaves scratch work outside it
+alone; it does not see a program that writes from its own code.
+[`.github/CODEOWNERS`](.github/CODEOWNERS) requests a maintainer's review for a change to
+these files.
 
 ## Pull Request Scope
 
@@ -469,7 +476,11 @@ git ls-files --cached --others --exclude-standard '*.md' ':!:.agents/skills/impe
 ```
 
 The PR check also runs when its description is edited. It reads the event JSON
-as data, without executing PR text, and needs no provider credentials.
+as data, without executing PR text, and needs no provider credentials. It asks
+GitHub for the paths the PR changes and, when one is an agent instruction, skill,
+subagent, command, hook or setting (`AGENT_PATHS` in `scripts/agent-hooks.ts`), requires an
+`## Authorized decisions` section that names a decision: an empty one, "None" or "N/A" fails.
+When GitHub does not list the paths, the check warns and judges the other sections only.
 `npm run check` also tests the PR-body checker; CI runs link validation as a step
 in the `check` job. The repository ruleset already requires `check` and `pr-body`,
 so both gates block merging without adding a separate required status. Local

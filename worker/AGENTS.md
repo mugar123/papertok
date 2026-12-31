@@ -41,5 +41,6 @@
 - A route change includes method and CORS handling, normalized input, stable error mapping,
   focused behavior tests and compatible callers. Update its public contract and environment
   documentation when those change, then verify the Worker dry-run as well as frontend callers.
-- Worker dry-run proves packaging, not production secrets, origin configuration, live quota
-  behavior or delivery. Mark those separately in verification evidence.
+- Worker dry-run proves packaging, not a production deployment, production secrets, origin
+  configuration, live quota behavior or delivery. Mark those separately in verification
+  evidence.

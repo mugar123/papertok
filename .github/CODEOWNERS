@@ -1,0 +1,18 @@
+# Who is asked to review a change to the files that say what agents do and
+# what the checks enforce. The "Protect main" ruleset does not require a code
+# owner's approval, so this requests the review and does not block a merge.
+
+/.github/ @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/.claude/ @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/.agents/ @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+AGENTS.md @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+CLAUDE.md @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/.mcp.json @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/eslint.config.ts @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/eslint-rules/ @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/knip.jsonc @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/package.json @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+tsconfig*.json @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/scripts/agent-hooks.ts @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/scripts/check-pr-body.ts @mugar123 @pablopresa-dev @bipo38 @samuelcorsan
+/scripts/run-full-check.ts @mugar123 @pablopresa-dev @bipo38 @samuelcorsan

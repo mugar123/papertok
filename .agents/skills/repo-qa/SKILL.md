@@ -27,8 +27,9 @@ instructions-only handoff can use the documentation checks below.
 | UI behavior or styling | Check relevant states in the browser and manual keyboard behavior as described below, plus the applicable code checks. |
 
 `npm run check` runs the secret scan, ESLint (including the type-aware rules), knip,
-TypeScript checks, Node tests, Vite build and `npm run worker:deploy:dry-run`. A dry-run
-packages the Worker without deploying. Do not report it as a live API or production check.
+TypeScript checks, Node tests, Vite build and `npm run worker:deploy:dry-run`. Report the
+dry-run as [the Worker decisions](../../../worker/AGENTS.md#contracts-and-ai) say: it
+proves packaging only.
 In Claude Code, a Stop hook also lints the files changed on the branch and in the working
 tree; it does not replace the full check.
 
@@ -41,8 +42,8 @@ through the `.ts` module that owns it, never by matching the component's source.
 
 ## UI evidence
 
-Read the accessibility rules in the root and frontend instructions, and the
-design system. Walk the affected loading, empty, success, degraded, error and
+Read the accessibility rules in the frontend instructions, and the design
+system. Walk the affected loading, empty, success, degraded, error and
 retry states where applicable. Check desktop and mobile layouts when impacted.
 Use Tab, Shift+Tab, activation keys and Escape where relevant; check focus
 order, visibility, dialog restoration, labels and announced status changes.

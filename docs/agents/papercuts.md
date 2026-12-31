@@ -84,10 +84,17 @@ comparison against display copy.
 The `pr-body` check requires a Review section, but cannot tell whether a review ran or what it
 covered.
 
-## Authorized decisions are not checked
+## Authorized decisions are partly checked
 
-Nothing checks that a PR containing a decision that needs authorization lists it, or that the
-named person approved it. The `pr-body` check does not require the section.
+The `pr-body` check requires the section when a PR changes an `AGENTS.md`, a skill, a
+subagent, the agent hooks or `.claude/settings.json`, and in Claude Code a hook asks the
+person before a commit that includes one of those files, `privacy.html` or the analytics
+switch. Nothing checks the decisions a path cannot identify: feed ranking, a paid provider
+or limit, personal data and a removed feature. Nothing checks that the named person
+approved what the section says, and the `pr-body` check skips the section, with a warning,
+when GitHub does not list the PR's files. The checker runs from the base commit, so the
+first PR after this check reached main is the first one it judged: a warning there means the
+token cannot list the files and the section is not being checked at all.
 
 ## Workflow actions pinned to a commit
 

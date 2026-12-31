@@ -1,9 +1,13 @@
 name: PR description
 
 # The description must report documentation impact, verification and review
-# (.github/pull_request_template.md). The checker is checked out from the base
-# commit, not from the pull request; only the description text is read from
-# the event.
+# (.github/pull_request_template.md), and an authorized decision when the pull
+# request changes agent instructions, skills, subagents, hooks or settings.
+# The checker is checked out from the base commit, not from the pull request;
+# the description text is read from the event and the changed paths from
+# GitHub's API. That list is public for a public repository, so the token
+# needs no permission beyond the one below; it keeps the request off the
+# runner's shared rate limit.
 #
 # This runs on `pull_request`, not `pull_request_target`. GitHub now refuses
 # `pull_request_target` on public repositories unless an Actions policy
@@ -46,4 +50,6 @@ jobs:
           node-version: '22'
 
       - name: Check the description
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-pr-body.ts
