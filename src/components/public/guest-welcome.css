@@ -9,10 +9,29 @@
   height: 100vh;
   height: 100dvh;
   isolation: isolate;
+  -webkit-user-select: none;
+  user-select: none;
 
   background: transparent;
 }
 
+.gw :is(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']),
+  [role='alert'],
+  .institution-link-copy,
+  .institution-link-feedback,
+  .institution-service-details
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.gw :is(input, textarea)::placeholder {
+  -webkit-user-select: none;
+  user-select: none;
+}
 
 .gw::before,
 .gw-bar::before,
