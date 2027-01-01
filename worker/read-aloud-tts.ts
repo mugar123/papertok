@@ -81,13 +81,30 @@ function dailyLimit(value: string | undefined, fallback: number) {
   return Number.isInteger(parsed) && parsed > 0 && parsed <= 1_000_000 ? parsed : fallback;
 }
 
+/**
+ * A failure treated as not charged: the provider answered with a status outside 2xx before any
+ * audio, or the call never left the Worker. Any other failure (a timeout, a cut-off or unreadable
+ * answer, no answer at all) may have been charged, and the provider's day keeps the characters.
+ */
+class UnchargedFailure extends AIExplanationError {}
+
+/** A provider call's headers; a key that cannot be sent in one (a line break inside it) stops the call before it leaves. */
+function providerHeaders(init: Record<string, string>) {
+  try {
+    return new Headers(init);
+  } catch {
+    // The error's message may hold the header's value, the key, so it is neither logged nor passed on.
+    throw new UnchargedFailure('AI_UNAVAILABLE', 502);
+  }
+}
+
 function failure(response: Response, quotaExhausted: boolean) {
   if (quotaExhausted || response.status === 402) {
-    return new AIExplanationError('AI_QUOTA_EXHAUSTED', 429, 'AI_QUOTA_EXHAUSTED', { ...getDailyQuotaReset(), scope: 'provider' });
+    return new UnchargedFailure('AI_QUOTA_EXHAUSTED', 429, 'AI_QUOTA_EXHAUSTED', { ...getDailyQuotaReset(), scope: 'provider' });
   }
-  if (response.status === 429) return new AIExplanationError('AI_BUSY', 429);
-  if (response.status === 401 || response.status === 403) return new AIExplanationError('AI_NOT_CONFIGURED', 503);
-  return new AIExplanationError('AI_UNAVAILABLE', 502);
+  if (response.status === 429) return new UnchargedFailure('AI_BUSY', 429);
+  if (response.status === 401 || response.status === 403) return new UnchargedFailure('AI_NOT_CONFIGURED', 503);
+  return new UnchargedFailure('AI_UNAVAILABLE', 502);
 }
 
 function alignmentOf(value: unknown) {
@@ -112,7 +129,7 @@ const elevenLabs: Provider = {
   async synthesize(text, apiKey, signal) {
     const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${ELEVENLABS_VOICE}/with-timestamps?output_format=${ELEVENLABS_FORMAT}`, {
       method: 'POST',
-      headers: { 'xi-api-key': apiKey, 'content-type': 'application/json' },
+      headers: providerHeaders({ 'xi-api-key': apiKey, 'content-type': 'application/json' }),
       body: JSON.stringify({ text, model_id: ELEVENLABS_MODEL, language_code: 'en' }),
       signal,
     });
@@ -144,7 +161,7 @@ const cartesia: Provider = {
   async synthesize(text, apiKey, signal) {
     const response = await fetch('https://api.cartesia.ai/tts/bytes', {
       method: 'POST',
-      headers: { authorization: `Bearer ${apiKey}`, 'cartesia-version': '2026-08-14', 'content-type': 'application/json' },
+      headers: providerHeaders({ authorization: `Bearer ${apiKey}`, 'cartesia-version': '2026-08-14', 'content-type': 'application/json' }),
       body: JSON.stringify({
         model_id: CARTESIA_MODEL,
         transcript: text,
@@ -807,11 +824,14 @@ async function synthesize(env: WorkerEnv, uid: string, text: string, keys: strin
       const clip = await provider.synthesize(text, apiKey, AbortSignal.timeout(Math.min(SYNTHESIS_TIMEOUT_MS, left)));
       return { ...clip, key: keys[index] };
     } catch (error) {
-      await askLedger(env, releaseRequestQuota, ledgerRequest);
+      // The reader always gets their characters back; the provider's day only for an uncharged failure.
+      const uncharged = error instanceof UnchargedFailure;
+      const release = await askLedger(env, releaseRequestQuota, uncharged ? ledgerRequest : { ...ledgerRequest, globalAmount: 0 });
       refusal = error instanceof AIExplanationError
         ? error
         : new AIExplanationError((error as Error)?.name === 'TimeoutError' ? 'AI_TIMEOUT' : 'AI_UNAVAILABLE', 502);
-      console.warn('Read-aloud provider failed', { provider: provider.name, code: refusal.code });
+      const refunded = !release.released ? 'unconfirmed' : uncharged ? 'all' : 'reader';
+      console.warn('Read-aloud provider failed', { provider: provider.name, code: refusal.code, refunded });
     }
   }
   throw refusal;

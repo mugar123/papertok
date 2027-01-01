@@ -46,7 +46,7 @@ function ledgerObject() {
  * (`tts:making:`) are answered by the ledger's own objects, one per period.
  */
 function recordingLedger({ accepted = true, scope = '', refused = {} }: { accepted?: boolean; scope?: string; refused?: Record<string, string> } = {}) {
-  const calls: Array<{ period: string; action: string; amount: number; subjectLimit: number; globalLimit: number }> = [];
+  const calls: Array<{ period: string; action: string; amount: number; globalAmount?: number; subjectLimit: number; globalLimit: number }> = [];
   const peeks: typeof calls = [];
   const markers: Array<{ period: string; action: string }> = [];
   const objects = new Map<string, ReturnType<typeof ledgerObject>>();
@@ -69,7 +69,7 @@ function recordingLedger({ accepted = true, scope = '', refused = {} }: { accept
           return Response.json({ accepted: true, remaining: (refusal ?? (accepted ? '' : scope)) === 'user' ? 0 : 100_000 });
         }
         calls.push(call);
-        const answer = refusal ? { accepted: false, scope: refusal } : { accepted, ...(scope ? { scope } : {}) };
+        const answer = refusal ? { accepted: false, scope: refusal } : { accepted, ...(scope ? { scope } : {}), ...(call.action === 'release' ? { released: true } : {}) };
         return new Response(JSON.stringify({ remaining: 100, ...answer }));
       },
     }),
@@ -430,6 +430,137 @@ test('a busy Cartesia is reported as busy when ElevenLabs\' day is spent, so the
   assert.equal(response.status, 429);
   assert.equal((await response.json<{ code: string }>()).code, 'AI_BUSY');
   assert.deepEqual(calls.map(call => call.provider), ['cartesia']);
+});
+
+/** A response whose body fails while it is read, with `error`. */
+const failingBody = (error: Error, status = 200) => new Response(new ReadableStream({ start(controller) { controller.error(error); } }), { status });
+const timedOut = () => new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+
+/**
+ * One paragraph asked of `provider` alone, answered by `reply`: what the reader is told, how often
+ * the provider was called, and the characters reserved and given back (`globalAmount` 0 keeps them
+ * in the provider's day).
+ */
+async function askAlone(provider: 'cartesia' | 'elevenlabs', reply: Reply, overrides: Record<string, unknown> = {}) {
+  const ledger = recordingLedger();
+  const other = provider === 'cartesia' ? 'ELEVENLABS_API_KEY' : 'CARTESIA_API_KEY';
+  const { response, calls } = await withProviders(
+    { [provider]: reply },
+    () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, memoryBucket(), { [other]: undefined, ...overrides }))),
+  );
+  return {
+    status: response.status,
+    code: (await response.json<{ code: string }>()).code,
+    asked: calls.length,
+    ledger: ledger.calls.map(call => [call.period.split(':')[1], call.action, call.amount, call.globalAmount]),
+  };
+}
+
+test('a provider that answers with a status outside 2xx gives back all the characters, its day\'s too', async () => {
+  const statuses: Array<[number, number, string]> = [
+    [302, 502, 'AI_UNAVAILABLE'],
+    [307, 502, 'AI_UNAVAILABLE'],
+    [500, 502, 'AI_UNAVAILABLE'],
+    [502, 502, 'AI_UNAVAILABLE'],
+    [503, 502, 'AI_UNAVAILABLE'],
+    [504, 502, 'AI_UNAVAILABLE'],
+    [400, 502, 'AI_UNAVAILABLE'],
+    [401, 503, 'AI_NOT_CONFIGURED'],
+    [402, 429, 'AI_QUOTA_EXHAUSTED'],
+    [403, 503, 'AI_NOT_CONFIGURED'],
+    [429, 429, 'AI_BUSY'],
+  ];
+  for (const provider of ['cartesia', 'elevenlabs'] as const) {
+    for (const [providerStatus, status, code] of statuses) {
+      const replies: Reply[] = [
+        () => new Response('', { status: providerStatus }),
+        // The status came, so a body that fails or times out while read changes nothing.
+        () => failingBody(timedOut(), providerStatus),
+        () => failingBody(new TypeError('terminated'), providerStatus),
+      ];
+      for (const reply of replies) {
+        assert.deepEqual(await askAlone(provider, reply), {
+          status,
+          code,
+          asked: 1,
+          ledger: [[provider, 'reserve', TEXT.length, undefined], [provider, 'release', TEXT.length, undefined]],
+        }, `${provider} ${providerStatus}`);
+      }
+    }
+  }
+});
+
+test('a provider that may have charged for the paragraph keeps its characters, and the reader gets theirs back', async t => {
+  const kept = (provider: string) => [[provider, 'reserve', TEXT.length, undefined], [provider, 'release', TEXT.length, 0]];
+  const cases: Array<[string, 'cartesia' | 'elevenlabs', Reply, string]> = [
+    ['timed out before answering', 'cartesia', () => { throw timedOut(); }, 'AI_TIMEOUT'],
+    ['timed out before answering', 'elevenlabs', () => { throw timedOut(); }, 'AI_TIMEOUT'],
+    ['timed out sending the audio', 'cartesia', () => failingBody(timedOut()), 'AI_TIMEOUT'],
+    ['timed out sending the audio', 'elevenlabs', () => failingBody(timedOut()), 'AI_TIMEOUT'],
+    ['cut off sending the audio', 'cartesia', () => failingBody(new TypeError('terminated')), 'AI_UNAVAILABLE'],
+    ['cut off sending the audio', 'elevenlabs', () => failingBody(new TypeError('terminated')), 'AI_UNAVAILABLE'],
+    ['sent no audio', 'cartesia', () => new Response(new Uint8Array(0), { headers: { 'content-type': 'audio/mpeg' } }), 'AI_EMPTY_RESPONSE'],
+    ['sent no audio', 'elevenlabs', () => Response.json({ audio_base64: '', alignment: ALIGNMENT }), 'AI_EMPTY_RESPONSE'],
+    ['sent invalid JSON', 'elevenlabs', () => new Response('{"audio_base64": "//uQ', { headers: { 'content-type': 'application/json' } }), 'AI_UNAVAILABLE'],
+    ['sent null', 'elevenlabs', () => Response.json(null), 'AI_UNAVAILABLE'],
+    ['sent invalid base64', 'elevenlabs', () => Response.json({ audio_base64: 'not base64!', alignment: ALIGNMENT }), 'AI_UNAVAILABLE'],
+    ['was not reached', 'cartesia', () => { throw new TypeError('fetch failed'); }, 'AI_UNAVAILABLE'],
+    ['was not reached', 'elevenlabs', () => { throw new TypeError('fetch failed'); }, 'AI_UNAVAILABLE'],
+  ];
+  for (const [what, provider, reply, code] of cases) {
+    await t.test(`${provider} ${what}`, async () => {
+      assert.deepEqual(await askAlone(provider, reply), { status: 502, code, asked: 1, ledger: kept(provider) });
+    });
+  }
+});
+
+test('a call whose key cannot be sent never leaves the Worker and gives back all the characters', async () => {
+  const keys = { cartesia: 'CARTESIA_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' };
+  for (const provider of ['cartesia', 'elevenlabs'] as const) {
+    assert.deepEqual(await askAlone(provider, provider === 'cartesia' ? cartesiaAudio : elevenLabsAudio, { [keys[provider]]: 'key\nbroken' }), {
+      status: 502,
+      code: 'AI_UNAVAILABLE',
+      asked: 0,
+      ledger: [[provider, 'reserve', TEXT.length, undefined], [provider, 'release', TEXT.length, undefined]],
+    }, provider);
+  }
+});
+
+test('the failure warning says what the ledger confirmed it gave back', async t => {
+  const warn = t.mock.method(console, 'warn', () => undefined);
+  const warned = async (reply: Reply, ledger = recordingLedger()) => {
+    warn.mock.resetCalls();
+    await withProviders(
+      { cartesia: reply },
+      () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, memoryBucket(), { ELEVENLABS_API_KEY: undefined }))),
+    );
+    return warn.mock.calls.map(call => call.arguments).filter(([message]) => message === 'Read-aloud provider failed');
+  };
+  const failed = (code: string, refunded: string) => [['Read-aloud provider failed', { provider: 'cartesia', code, refunded }]];
+
+  assert.deepEqual(await warned(() => new Response('', { status: 503 })), failed('AI_UNAVAILABLE', 'all'));
+  assert.deepEqual(await warned(() => { throw timedOut(); }), failed('AI_TIMEOUT', 'reader'));
+  const refusing = recordingLedger();
+  interceptLedger(refusing, (period, action) => (period.startsWith('tts:cartesia:') && action === 'release'
+    ? Promise.resolve(new Response('unavailable', { status: 503 }))
+    : undefined));
+  assert.deepEqual(await warned(() => new Response('', { status: 503 }), refusing), failed('AI_UNAVAILABLE', 'unconfirmed'));
+});
+
+test('when Cartesia times out and ElevenLabs reads the paragraph, Cartesia\'s day keeps the characters and ElevenLabs\' are spent', async () => {
+  const ledger = recordingLedger();
+  const { response, calls } = await withProviders(
+    { cartesia: () => { throw timedOut(); }, elevenlabs: elevenLabsAudio },
+    () => signedIn(() => reportApi.fetch(paragraphRequest(), env(ledger, memoryBucket()))),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), MP3);
+  assert.deepEqual(calls.map(call => call.provider), ['cartesia', 'elevenlabs']);
+  assert.deepEqual(ledger.calls.map(call => [call.period.split(':')[1], call.action, call.amount, call.globalAmount]), [
+    ['cartesia', 'reserve', TEXT.length, undefined],
+    ['cartesia', 'release', TEXT.length, 0],
+    ['elevenlabs', 'reserve', TEXT.length, undefined],
+  ]);
 });
 
 test('asked for timings, a paragraph returns ElevenLabs\' stored timings only when its audio is the one served, without calling a provider', async () => {
