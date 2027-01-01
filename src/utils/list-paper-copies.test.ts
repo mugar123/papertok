@@ -9,6 +9,7 @@ import { reviewTagForPaper } from './paper-status.ts';
 import { sourceAttribution } from './source-attribution.ts';
 import { getCategoryLabel } from '../data/categories.ts';
 import { listAbstractText } from '../components/lists/list-abstract-text.ts';
+import { readInteractionPaper } from '../context/library-entry.ts';
 import { listPaper, listPaperFromCopies, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies } from './list-paper-copies.ts';
 
 const recovered = 'The abstract Semantic Scholar holds for this journal article, in full.';
@@ -319,4 +320,16 @@ test('a list never guesses which of two identically named authors owns an id', (
   for (const author of paper.authors!) {
     assert.equal(authorExplorerPath(author, paper), '/explorer/author/Yi%20Ling?arxivId=1807.10247');
   }
+});
+
+// The OpenAlex mappers stored a journal's DOI page as the PDF of many copies.
+test("a list shows a fresh copy's PDF over the DOI page a stored copy kept as its PDF", () => {
+  const id = 'openalex:W4408525151';
+  const copy = serializeLibraryPaper({ id, title: 'Sausage', doi: '10.3390/foods14061019', pdfUrl: 'https://doi.org/10.3390/foods14061019' });
+  const libraryCopy = readInteractionPaper(id, { read: true, paper: copy });
+  const fresh = { id, title: 'Sausage', pdfUrl: 'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' };
+  assert.equal(listPaperFromCopies(libraryCopy, fresh).pdfUrl, fresh.pdfUrl);
+  assert.equal(listPaperFromCopies(libraryCopy, { id, title: 'Sausage' }).pdfUrl, undefined);
+  const http = readInteractionPaper(id, { read: true, paper: { ...copy, pdfUrl: 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' } });
+  assert.equal(listPaperFromCopies(http, fresh).pdfUrl, 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf');
 });

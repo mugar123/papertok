@@ -3,7 +3,7 @@ import type { Paper } from '../models/paper.ts';
 import { isPlaceholderPaperTitle } from '../utils/paper-display-title.ts';
 import type { InteractionDocument, InteractionDocumentData } from '../utils/interaction-profile.ts';
 
-import { readStoredClassification, withJournalOf, withPublicationEvidenceOf } from '../models/paper.ts';
+import { readStoredClassification, readStoredPdfUrl, withJournalOf, withPublicationEvidenceOf } from '../models/paper.ts';
 import { readStoredStudyType } from '../models/paper-evidence.ts';
 import { copyOfRecordWithoutCopy, serializeLibraryPaper } from '../utils/reading-library.ts';
 import { readLaterStamp, restoreReadLater } from './read-later-rollback.ts';
@@ -194,7 +194,7 @@ export function serializeInteractionPaper(paper: Paper, state: LibraryState) {
 export function readInteractionPaper(id: string, record: InteractionDocumentData) {
   const copy = record.paper;
   return copy
-    ? { ...copy, studyType: readStoredStudyType(copy), ...readStoredClassification({ ...copy, id }) }
+    ? { ...copy, pdfUrl: readStoredPdfUrl(copy.pdfUrl), studyType: readStoredStudyType(copy), ...readStoredClassification({ ...copy, id }) }
     : copyOfRecordWithoutCopy(id, record);
 }
 

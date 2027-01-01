@@ -617,6 +617,36 @@ test('get_paper builds the paper as the paper page does, with citationCount and 
   });
 });
 
+// W4408525151 (OpenAlex, cut down): the journal has no PDF, so `oa_url` is its
+// DOI page; a repository has the PDF.
+test('search_papers and get_paper give an open PDF, never the DOI page OpenAlex names as oa_url', async () => {
+  const journal = { is_oa: true, landing_page_url: 'https://doi.org/10.3390/foods14061019', pdf_url: null, source: { display_name: 'Foods', type: 'journal' } };
+  const pdf = 'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf';
+  const foods = {
+    ...OPENALEX_WORK,
+    id: 'https://openalex.org/W4408525151',
+    doi: 'https://doi.org/10.3390/foods14061019',
+    ids: {},
+    title: 'Sausage made with graphene sheets',
+    primary_location: journal,
+    locations: [journal, { is_oa: true, landing_page_url: 'http://hdl.handle.net/10261/391008', pdf_url: pdf, source: { display_name: 'DIGITAL.CSIC', type: 'repository' } }],
+    open_access: { is_oa: true, oa_status: 'gold', oa_url: 'https://doi.org/10.3390/foods14061019' },
+  };
+  await withUpstream(url => {
+    if (url.startsWith('https://api.openalex.org/works/W4408525151')) return Response.json(foods);
+    if (url.startsWith('https://api.openalex.org/works?')) return Response.json({ results: [foods] });
+    throw new Error(`unexpected upstream ${url}`);
+  }, async () => {
+    const env = routeEnv();
+    const searched = await callTool(env, 'search_papers', { query: 'sausage graphene', sources: ['openalex'] });
+    const [listed] = searched.answer.result?.structuredContent?.papers as Array<Record<string, unknown>>;
+    const looked = await callTool(env, 'get_paper', { id: 'W4408525151' });
+    const paper = looked.answer.result?.structuredContent?.paper as Record<string, unknown>;
+    assert.equal(listed.pdfUrl, pdf);
+    assert.equal(paper.pdfUrl, pdf);
+  });
+});
+
 test('a field the source did not give stays absent, in a search and in get_paper', async () => {
   // OpenAlex knows nothing of this work's abstract, access, citations, venue or
   // subjects, nor the names of two of its authors: one it knows by id, one not at all.

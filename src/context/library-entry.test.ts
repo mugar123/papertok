@@ -8,7 +8,7 @@ import { buildSavedPaperPayload } from '../utils/saved-paper-payload.ts';
 import { reviewTagForPaper } from '../utils/paper-status.ts';
 import { hydrateSeededPaper } from '../utils/paper-seed.ts';
 import { listPaperFromCopies } from '../utils/list-paper-copies.ts';
-import { mergeLibraryRecords, serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
+import { mergeLibraryRecords, readInteractionPaper, serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
 
 const throughFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const wakefield = { id: 'pmid:9500320', title: 'Ileal-lymphoid-nodular hyperplasia', journal: 'Lancet', publicationType: 'article' as const };
@@ -305,4 +305,15 @@ test('the full Read later answer replaces sampled membership and keeps a concurr
     assert.equal(state.personalLibrary.added.readAt, 1);
     assert.equal(state.personalLibrary.added.updatedAt, '2026-12-13');
   }
+});
+
+// The OpenAlex mappers stored a journal's DOI page as the PDF of many copies.
+test('a stored copy whose PDF is a doi.org link is read without it, before any merge', () => {
+  const id = 'openalex:W4408525151';
+  const stored = (pdfUrl: string) => ({ liked: true, paper: { id, title: 'Sausage', pdfUrl, arxivId: '', doi: '10.3390/foods14061019' } });
+  assert.equal(readInteractionPaper(id, stored('https://doi.org/10.3390/foods14061019')).pdfUrl, '');
+  const fresh = { id, title: 'Sausage', pdfUrl: 'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' };
+  assert.equal(listPaperFromCopies(readInteractionPaper(id, stored('https://doi.org/10.3390/foods14061019')), fresh).pdfUrl, fresh.pdfUrl);
+  const kept = 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf';
+  assert.equal(readInteractionPaper(id, stored(kept)).pdfUrl, kept);
 });

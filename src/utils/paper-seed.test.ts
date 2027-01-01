@@ -194,3 +194,13 @@ test('a copy cut at 500 characters gives way to the provider\'s whole abstract',
     assert.equal(hydrateSeededPaper(seeded, provider)?.abstract, whole, label);
   }
 });
+
+// The OpenAlex mappers stored a journal's DOI page as the PDF of many copies.
+test("the paper page shows the provider's PDF over the DOI page a stored copy kept as its PDF", () => {
+  const id = 'openalex:W4408525151';
+  const copy = { title: 'Sausage', doi: '10.3390/foods14061019', arxivId: '', pdfUrl: 'https://doi.org/10.3390/foods14061019' };
+  const loaded = { id, title: 'Sausage', pdfUrl: 'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' };
+  assert.equal(hydrateSeededPaper(paperLegacyAdapter({ ...copy, id }), loaded)?.pdfUrl, loaded.pdfUrl);
+  const other = { ...copy, pdfUrl: 'http://example.org/sausage.pdf' };
+  assert.equal(hydrateSeededPaper(paperLegacyAdapter({ ...other, id }), loaded)?.pdfUrl, 'http://example.org/sausage.pdf');
+});

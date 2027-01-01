@@ -20,6 +20,7 @@ import {
   toRewriteError,
 } from './paper-rewrite-service.ts';
 import { WorkerApiAuthError } from './worker-api-client.ts';
+import { formatOpenAlexWorkAsPaper } from '../utils/open-alex-work.ts';
 
 test('assembles events only once their line closes', () => {
   const parser = createNdjsonParser<Record<string, unknown>>();
@@ -184,6 +185,22 @@ test('a paper with only a PMCID reads through Europe PMC, which serves the PDF b
     'https://europepmc.org/articles/PMC10000000?pdf=render',
   );
   assert.equal(canRewritePaper({ pmcid: 'PMC10000000' }), true);
+});
+
+// W4408796528 (OpenAlex, cut down): the journal has no PDF, so `oa_url` is its
+// DOI page, and PMC has the only PDF, which the Worker cannot download.
+test('a work whose only PDF is on PMC offers no rewrite without its PMCID, and Europe PMC with it', () => {
+  const journal = { is_oa: true, landing_page_url: 'https://doi.org/10.1186/s12967-025-06384-8', pdf_url: null, source: { display_name: 'Journal of Translational Medicine', type: 'journal' } };
+  const paper = formatOpenAlexWorkAsPaper({
+    id: 'https://openalex.org/W4408796528',
+    doi: 'https://doi.org/10.1186/s12967-025-06384-8',
+    open_access: { is_oa: true, oa_url: 'https://doi.org/10.1186/s12967-025-06384-8' },
+    primary_location: journal,
+    locations: [journal, { is_oa: true, landing_page_url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC11934582/', pdf_url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC11934582/pdf/', source: { display_name: 'PubMed Central', type: 'repository' } }],
+  });
+  assert.equal(paper.pdfUrl, undefined);
+  assert.equal(getRewritablePdfUrl(paper), '');
+  assert.equal(getRewritablePdfUrl({ ...paper, pmcid: 'PMC11934582' }), 'https://europepmc.org/articles/PMC11934582?pdf=render');
 });
 
 test('an arXiv copy still wins over the PubMed one', () => {
