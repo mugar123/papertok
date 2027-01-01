@@ -1,6 +1,7 @@
 import type { WorkerEnv } from './env.ts';
 
-import { fetchPaperPdfBytes } from './ai-explanation.ts';
+import { fetchPaperPdfResponse } from './ai-explanation.ts';
+import { readBoundedBytes } from './bounded-body.ts';
 import { isAIReadablePdfUrl } from '../src/utils/ai-explanation-access.ts';
 import { allowedOrigins, corsHeaders, json } from './http.ts';
 import { callerSubject } from './caller-quota.ts';
@@ -14,11 +15,23 @@ const DEFAULT_PDF_GLOBAL_MINUTE_LIMIT = 120;
 // no CORS headers, so the browser cannot read them directly: this route
 // relays them. It is not an open proxy. Only the hosts the AI routes already
 // read (`isAIReadablePdfUrl`) are accepted, every redirect is checked against
-// the same list, the body must be a PDF and is capped at the AI routes' 8 MB
-// (`fetchPaperPdfBytes`), the caller must be the app (Origin required, not
-// optional), and an atomic per-IP and shared per-minute ceiling bounds what misses can cost the
-// upstream hosts. A hit costs nothing upstream: the edge keeps a PDF for a day.
+// the same list (`fetchPaperPdfResponse`), the body must be a PDF, the caller
+// must be the app (Origin required, not optional), and an atomic per-IP and
+// shared per-minute ceiling bounds what misses can cost the upstream hosts.
+//
+// Size decides how the body travels. Up to 8 MiB, or with no usable
+// `content-length`, it is read into memory against that cap and kept at the
+// edge for a day, so a hit costs nothing upstream. Between 8 and 32 MiB with a
+// declared length it is streamed through and not cached: holding it in memory
+// is what the cap is for. Over 32 MiB it is refused as too large. Only a
+// declared length lets a response start before its size is known to be
+// acceptable, and the stream fails rather than ends if the source sends more or
+// fewer bytes than it declared, so a reader never gets a truncated PDF that
+// looks whole.
 const PDF_PROXY_FETCH_BUDGET_MS = 20_000;
+const PDF_PROXY_IDLE_MS = 10_000;
+const PDF_PROXY_MEMORY_MAX_BYTES = 8 * 1024 * 1024;
+const PDF_PROXY_STREAM_MAX_BYTES = 32 * 1024 * 1024;
 const PDF_PROXY_CACHE_SECONDS = 24 * 60 * 60;
 const PDF_PROXY_FAILURE_STATUS = Object.freeze({ not_pdf: 415, too_large: 413, unreachable: 502 });
 
@@ -66,20 +79,92 @@ export async function handlePdfProxy(request: Request, env: WorkerEnv) {
   }
   if (cached) return serveCached(cached, origin, env);
 
-  const { bytes, reason } = await fetchPaperPdfBytes(target, PDF_PROXY_FETCH_BUDGET_MS);
-  if (!bytes) {
-    return json({ code: 'PDF_UNAVAILABLE', reason }, PDF_PROXY_FAILURE_STATUS[reason] || 502, noStore);
+  const unavailable = (reason: keyof typeof PDF_PROXY_FAILURE_STATUS) => (
+    json({ code: 'PDF_UNAVAILABLE', reason }, PDF_PROXY_FAILURE_STATUS[reason], noStore)
+  );
+  const headers = {
+    ...corsHeaders(origin, env),
+    'content-type': 'application/pdf',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'cache-control': `public, max-age=3600, s-maxage=${PDF_PROXY_CACHE_SECONDS}`,
+  };
+  // The budget covers the headers, and the whole body when it is read into
+  // memory. A streamed body is bounded by its idle limit instead, so a healthy
+  // download is not cut halfway.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), PDF_PROXY_FETCH_BUDGET_MS);
+  let bytes;
+  try {
+    const { response, reason } = await fetchPaperPdfResponse(target, controller.signal);
+    if (!response) return unavailable(reason);
+    const declared = declaredLength(response.headers);
+    if (declared !== null && declared > PDF_PROXY_STREAM_MAX_BYTES) {
+      await response.body?.cancel();
+      return unavailable('too_large');
+    }
+    if (declared !== null && declared > PDF_PROXY_MEMORY_MAX_BYTES) {
+      clearTimeout(deadline);
+      if (!response.body) return unavailable('unreachable');
+      return new Response(relayExactly(response.body, declared), { status: 200, headers });
+    }
+    bytes = await readBoundedBytes(response, PDF_PROXY_MEMORY_MAX_BYTES);
+  } catch {
+    return unavailable('unreachable');
+  } finally {
+    clearTimeout(deadline);
   }
-  const response = new Response(bytes, {
-    status: 200,
-    headers: {
-      ...corsHeaders(origin, env),
-      'content-type': 'application/pdf',
-      'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
-      'cache-control': `public, max-age=3600, s-maxage=${PDF_PROXY_CACHE_SECONDS}`,
-    },
-  });
+  if (!bytes) return unavailable('too_large');
+  if (!bytes.length) return unavailable('unreachable');
+  const response = new Response(bytes, { status: 200, headers });
   await caches.default.put(cacheKey, response.clone());
   return response;
+}
+
+/**
+ * The body length the source declares, or null when it gives none to trust: a
+ * `content-length` that is not plain digits, or one of a compressed response,
+ * which counts the bytes on the wire rather than the ones read here.
+ */
+function declaredLength(headers: Headers) {
+  const length = headers.get('content-length') || '';
+  return /^\d+$/.test(length) && !headers.has('content-encoding') ? Number(length) : null;
+}
+
+/**
+ * The source's body, passed on as the reader asks for it, that errors instead
+ * of closing unless exactly `declared` bytes arrived, and errors when the source
+ * sends nothing for PDF_PROXY_IDLE_MS while the reader waits. The idle clock
+ * runs only during a read from the source, so a reader that pauses is not
+ * mistaken for a source that stalled. An error or a cancelled read cancels the
+ * source.
+ */
+function relayExactly(source: ReadableStream<Uint8Array>, declared: number) {
+  const reader = source.getReader();
+  let received = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const stalled = new Promise<never>((_, reject) => {
+          idle = setTimeout(() => reject(new Error('The PDF source stopped sending')), PDF_PROXY_IDLE_MS);
+        });
+        const { done, value } = await Promise.race([reader.read(), stalled]);
+        if (done) {
+          if (received !== declared) throw new Error('The PDF source ended before its declared length');
+          controller.close();
+          return;
+        }
+        received += value.byteLength;
+        if (received > declared) throw new Error('The PDF source sent more than its declared length');
+        controller.enqueue(value);
+      } catch (error) {
+        await reader.cancel(error).catch(() => undefined);
+        throw error;
+      } finally {
+        clearTimeout(idle);
+      }
+    },
+    cancel: reason => reader.cancel(reason),
+  }, { highWaterMark: 0 });
 }

@@ -399,11 +399,13 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
   const [pdfOpened, setPdfOpened] = useState(false);
   if (desktop && showsPdf && !pdfOpened) setPdfOpened(true);
   const relayUrl = usePageRenderer && (showsPdf || pdfOpened) ? pdfRelayUrl(relaySourceUrl, PAPER_API_BASE_URL) : '';
-  const [relayFailed, setRelayFailed] = useState(false);
+  // Why the relay's PDF could not be read: `too_large` when the relay refused it for its size.
+  const [relayFailure, setRelayFailure] = useState<'failed' | 'too_large' | null>(null);
+  const relayFailed = relayFailure !== null;
   // The relay delivered a PDF, but this device could draw no page of it.
   const [drawFailed, setDrawFailed] = useState(false);
   const drawsPages = Boolean(relayUrl) && !relayFailed && !drawFailed;
-  const handleRelayUnavailable = useCallback(() => setRelayFailed(true), []);
+  const handleRelayUnavailable = useCallback((reason?: 'too_large') => setRelayFailure(reason ?? 'failed'), []);
   const handlePagesUndrawable = useCallback(() => setDrawFailed(true), []);
   const [pagesDrawn, setPagesDrawn] = useState(false);
   const handlePagesDrawn = useCallback(() => setPagesDrawn(true), []);
@@ -2255,9 +2257,11 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
               {usePageRenderer && showsPdf && !drawsPages && fullTextUrl && (
                 <div className="pdf-fallback pdf-handoff" tabIndex={citedSummary ? 0 : undefined}>
                   {citedSummary}
-                  <p role="status">{relayFailed || drawFailed
-                    ? 'The PDF could not be loaded in the app.'
-                    : 'This PDF can be opened in your browser.'}</p>
+                  <p role="status">{relayFailure === 'too_large'
+                    ? 'This PDF is too large to open in the app.'
+                    : relayFailed || drawFailed
+                      ? 'The PDF could not be loaded in the app.'
+                      : 'This PDF can be opened in your browser.'}</p>
                   <a href={fullTextUrl} target="_blank" rel="noopener noreferrer" className="pdf-fallback-link">
                     {'Open the full PDF →'}
                     <NewTabHint />

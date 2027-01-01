@@ -4,18 +4,23 @@ import type { WorkerEnv } from './env.ts';
 import type { LedgerTransaction } from './ledger-storage.ts';
 import type { TestGlobals, TestNamespace } from './test-types.ts';
 import { RequestQuotaLedger } from './request-quota-ledger.ts';
+import { fetchPaperPdfBytes } from './ai-explanation.ts';
 import reportApi from './index.ts';
 
 const PDF = '%PDF-1.7\n%test\n';
 const SECRET = 'test-only-pdf-rate-limit-key-32-bytes';
 const NATIVE = 'papertok-report-api.papertok-mugar123.workers.dev';
 
-function harness(t: TestContext) {
-  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-24T12:00:00Z') });
+const MiB = 1024 * 1024;
+
+function harness(t: TestContext, apis: Array<'Date' | 'setTimeout'> = ['Date']) {
+  t.mock.timers.enable({ apis, now: new Date('2026-10-24T12:00:00Z') });
   const objects = new Map<string, ReturnType<typeof object>>();
   const requests: string[] = [];
   const upstream: string[] = [];
   let cached = false;
+  let puts = 0;
+  let respond = () => new Response(PDF, { headers: { 'content-type': 'application/pdf' } });
   function object() {
     const values = new Map<string, unknown>();
     let alarm: number | null = null;
@@ -56,7 +61,7 @@ function harness(t: TestContext) {
   const previousCaches = globals.caches;
   globals.caches = { default: {
     match: async () => cached ? new Response(PDF, { headers: { 'content-type': 'application/pdf' } }) : undefined,
-    put: async () => undefined,
+    put: async () => { puts += 1; },
   } };
   t.after(() => {
     if (previousCaches) globals.caches = previousCaches;
@@ -64,14 +69,19 @@ function harness(t: TestContext) {
   });
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     upstream.push(String(input));
-    return new Response(PDF, { headers: { 'content-type': 'application/pdf' } });
+    return respond();
   });
   const ask = (ip = '192.0.2.1', host = 'api.papertok.app', options: RequestInit = {}) => reportApi.fetch(
     new Request(`https://${host}/pdf?url=${encodeURIComponent('https://arxiv.org/pdf/2601.00001')}`, {
       ...options, headers: { origin: 'https://papertok.app', 'cf-connecting-ip': ip, ...options.headers },
     }), env,
   );
-  return { env, ask, objects, requests, upstream, cache: (value: boolean) => { cached = value; } };
+  return {
+    env, ask, objects, requests, upstream,
+    cache: (value: boolean) => { cached = value; },
+    source: (next: () => Response) => { respond = next; },
+    puts: () => puts,
+  };
 }
 
 test('a concurrent burst shares the IP allowance across domains and leaves quota for another reader', async t => {
@@ -179,4 +189,174 @@ test('preflight, rejected methods, bad origins and disallowed PDFs spend no quot
   }), h.env)).status, 400);
   assert.equal(h.requests.length, 0);
   assert.equal(h.upstream.length, 0);
+});
+
+/**
+ * A PDF body of `size` bytes, produced a mebibyte at a time as it is read, that
+ * stops sending (without closing) once `stallAfter` bytes have gone out.
+ */
+function pdfBody(size: number, { stallAfter = Infinity } = {}) {
+  const state = { cancelled: false, pulls: 0 };
+  const chunk = new Uint8Array(MiB).fill(0x25);
+  let sent = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      state.pulls += 1;
+      if (sent >= stallAfter) return new Promise<void>(() => {});
+      if (sent >= size) {
+        controller.close();
+        return;
+      }
+      const next = chunk.subarray(0, Math.min(MiB, size - sent));
+      sent += next.byteLength;
+      controller.enqueue(next);
+    },
+    cancel() { state.cancelled = true; },
+  }, { highWaterMark: 0 });
+  return { stream, state };
+}
+
+function pdfResponse(stream: ReadableStream<Uint8Array>, headers: Record<string, string> = {}) {
+  return new Response(stream, { headers: { 'content-type': 'application/pdf', ...headers } });
+}
+
+/** A source that declares `declared` bytes and sends `size`. */
+function declaring(declared: number, size = declared, options: { stallAfter?: number } = {}) {
+  const body = pdfBody(size, options);
+  return { ...body, response: () => pdfResponse(body.stream, { 'content-length': String(declared) }) };
+}
+
+async function byteLength(response: Response) {
+  const reader = response.body!.getReader();
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return total;
+    total += value.byteLength;
+  }
+}
+
+test('a PDF declared over 32 MiB is refused without reading it or caching the refusal', async t => {
+  const h = harness(t);
+  const source = declaring(40 * MiB);
+  h.source(source.response);
+  const response = await h.ask();
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'too_large' });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(source.state.cancelled, true);
+  assert.equal(h.puts(), 0);
+});
+
+test('up to 8 MiB is cached, over it streams uncached up to 32 MiB, and past that is refused', async t => {
+  const h = harness(t);
+  const cases = [
+    { size: 8 * MiB, status: 200, puts: 1 },
+    { size: 8 * MiB + 1, status: 200, puts: 1 },
+    { size: 32 * MiB, status: 200, puts: 1 },
+    { size: 32 * MiB + 1, status: 413, puts: 1 },
+  ];
+  for (const { size, status, puts } of cases) {
+    h.source(declaring(size).response);
+    const response = await h.ask();
+    assert.equal(response.status, status, `${size} bytes`);
+    if (status === 200) assert.equal(await byteLength(response), size);
+    assert.equal(h.puts(), puts, `${size} bytes`);
+  }
+});
+
+test('a 20 MiB PDF arrives whole, with the usual headers, and is not cached', async t => {
+  const h = harness(t);
+  h.source(declaring(20 * MiB).response);
+  const response = await h.ask();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/pdf');
+  assert.equal(response.headers.get('access-control-allow-origin'), 'https://papertok.app');
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=3600, s-maxage=86400');
+  assert.equal(await byteLength(response), 20 * MiB);
+  assert.equal(h.puts(), 0);
+});
+
+test('a streamed PDF with more or fewer bytes than declared fails the read instead of ending', async t => {
+  const h = harness(t);
+  const longer = declaring(9 * MiB, 10 * MiB);
+  h.source(longer.response);
+  await assert.rejects(byteLength(await h.ask()));
+  assert.equal(longer.state.cancelled, true);
+  h.source(declaring(9 * MiB, 8.5 * MiB).response);
+  await assert.rejects(byteLength(await h.ask()));
+  assert.equal(h.puts(), 0);
+});
+
+test('a streamed PDF whose source stops sending fails the read once the idle limit passes', async t => {
+  const h = harness(t, ['Date', 'setTimeout']);
+  const source = declaring(20 * MiB, 20 * MiB, { stallAfter: MiB });
+  h.source(source.response);
+  const response = await h.ask();
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  assert.equal((await reader.read()).value?.byteLength, MiB);
+  let settled = false;
+  const next = reader.read().finally(() => { settled = true; });
+  // The second pull is the one that stalls; the idle clock is running once it is asked.
+  while (source.state.pulls < 2) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(9_999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(next);
+  assert.equal(source.state.cancelled, true);
+  assert.equal(h.puts(), 0);
+});
+
+test('a reader that cancels a streamed PDF cancels the source', async t => {
+  const h = harness(t);
+  const source = declaring(20 * MiB);
+  h.source(source.response);
+  const reader = (await h.ask()).body!.getReader();
+  await reader.read();
+  await reader.cancel();
+  assert.equal(source.state.cancelled, true);
+});
+
+test('without a usable content-length the PDF is read into memory against the 8 MiB cap', async t => {
+  const h = harness(t);
+  const undeclared = pdfBody(9 * MiB);
+  h.source(() => pdfResponse(undeclared.stream));
+  let response = await h.ask();
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'too_large' });
+  assert.equal(undeclared.state.cancelled, true);
+
+  h.source(() => pdfResponse(pdfBody(MiB).stream));
+  response = await h.ask();
+  assert.equal(response.status, 200);
+  assert.equal(await byteLength(response), MiB);
+  assert.equal(h.puts(), 1);
+
+  // A compressed response's length counts the bytes on the wire, not the PDF's.
+  h.source(() => pdfResponse(pdfBody(9 * MiB).stream, { 'content-length': String(9 * MiB), 'content-encoding': 'gzip' }));
+  response = await h.ask();
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'too_large' });
+  assert.equal(h.puts(), 1);
+});
+
+test('a refusing source is unreachable and an HTML page is not a PDF', async t => {
+  const h = harness(t);
+  h.source(() => new Response('forbidden', { status: 403 }));
+  let response = await h.ask();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'unreachable' });
+  h.source(() => new Response('<html>Preparing to download', { headers: { 'content-type': 'text/html' } }));
+  response = await h.ask();
+  assert.equal(response.status, 415);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'not_pdf' });
+  assert.equal(h.puts(), 0);
+});
+
+test('the AI routes still refuse a PDF declared over 8 MiB', async t => {
+  const h = harness(t);
+  h.source(declaring(8 * MiB + 1).response);
+  assert.deepEqual(await fetchPaperPdfBytes('https://arxiv.org/pdf/2601.00001', 20_000), { bytes: null, reason: 'too_large' });
 });
