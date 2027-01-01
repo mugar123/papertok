@@ -172,6 +172,20 @@ test('a sentence longer than one request is read in full, cut between words', ()
   assert.equal(queue.map(item => item.utterances.join(' ')).join(' '), sentence);
 });
 
+test('a sentence cut without a space keeps an emoji whole in the next request', () => {
+  const sentence = 'a'.repeat(2_499) + '🧪' + 'b'.repeat(501);
+  const { queue } = fullTextListen(doc([p(text(sentence))]), { withAbstract: false });
+  const lines = queue.flatMap(item => item.utterances);
+  assert.deepEqual(lines, ['a'.repeat(2_499), '🧪' + 'b'.repeat(501)]);
+  assert.equal(lines.join(''), sentence);
+});
+
+test('a lone high surrogate before a space does not move a cut at that space', () => {
+  const sentence = 'a'.repeat(100) + '\uD83E' + ' ' + 'b'.repeat(3_000);
+  const { queue } = fullTextListen(doc([p(text(sentence))]), { withAbstract: false });
+  assert.deepEqual(queue.flatMap(item => item.utterances), ['a'.repeat(100) + '\uD83E', 'b'.repeat(2_500), 'b'.repeat(500)]);
+});
+
 test('a hidden abstract is not read, and a paragraph longer than one request is split in parts', () => {
   const long = Array.from({ length: 60 }, (_, index) => `Sentence number ${index} says something about the method.`).join(' ');
   const { queue, chapters } = fullTextListen(doc([p(text(long))], [p(text('Hidden.'))]), { withAbstract: false });
