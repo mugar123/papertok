@@ -458,9 +458,11 @@ export function readStoredClassification(copy: Omit<StoredPaperInput, 'sources'>
 
 /**
  * A stored copy's PDF link, or '' for a doi.org link. The OpenAlex mappers
- * used to store a journal's DOI page as the PDF (`openAlexPdfUrl`); read as
- * one, it won every merge over a fresh copy's real PDF or its arXiv PDF. A
- * later like, save or mark writes the copy again without it.
+ * used to store a journal's DOI page as the PDF; read as one, it won every
+ * merge over a fresh copy's real PDF or its arXiv PDF. The next like, save or
+ * mark rewrites the copy from the paper on screen, which may still carry the
+ * DOI page (a feed row or a cached enrichment from before the fix): this read
+ * drops it again.
  */
 export function readStoredPdfUrl(value: string | null | undefined) {
   return value && !linkedDoi(value) ? value : '';

@@ -227,4 +227,7 @@ test('a PDF on doi.org, outside http and https, or first found on PMC is never t
   assert.equal(mappedPdfUrl({ ...FOODS, locations: [{ ...csicLocation, pdf_url: 'ftp://digital.csic.es/usesausage.pdf' }] }), undefined);
   // W4408796528: the DOI page is oa_url and PMC has the only PDF.
   assert.equal(mappedPdfUrl(TRANSLATIONAL), undefined);
+  // PMC's older address, over http, is skipped too.
+  const oldPmc = { ...TRANSLATIONAL.locations![1], landing_page_url: 'http://www.ncbi.nlm.nih.gov/pmc/articles/PMC11941666/', pdf_url: 'http://www.ncbi.nlm.nih.gov/pmc/articles/PMC11941666/pdf/' };
+  assert.equal(mappedPdfUrl({ ...FOODS, locations: [FOODS.locations![0], oldPmc, csicLocation] }), CSIC_PDF);
 });
