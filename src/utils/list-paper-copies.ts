@@ -61,8 +61,9 @@ const filledFrom = (copy: Partial<Paper>, other: Partial<Paper> | undefined) => 
  * (`libraryCopy`: a read mark, Read later, a note or tags) and another
  * (`otherCopy`: the `savedPapers` document read back, or the interaction's
  * copy as the library read it on load, which a write in this session can
- * have replaced since). The interaction's copy fills the links and the text,
- * author identities, missing names and the field when the other has none.
+ * have replaced since). The interaction's copy fills the links, the access
+ * and the text, author identities, missing names and the field when the other
+ * has none.
  *
  * The credit for the text (ENG-109) is the one the copy holding that text
  * gives it. The two copies can hold different texts, and taking the other
@@ -78,6 +79,7 @@ export function listPaperFromCopies(libraryCopy: Partial<Paper>, otherCopy: Part
     openUrl: libraryCopy.openUrl || otherCopy.openUrl,
     landingPageUrl: libraryCopy.landingPageUrl || otherCopy.landingPageUrl,
     pdfUrl: libraryCopy.pdfUrl || otherCopy.pdfUrl,
+    openAccess: libraryCopy.openAccess ?? otherCopy.openAccess,
     abstract: libraryCopy.abstract || otherCopy.abstract,
     summary: libraryCopy.summary || otherCopy.summary,
     concepts: libraryCopy.concepts?.length ? libraryCopy.concepts : otherCopy.concepts,

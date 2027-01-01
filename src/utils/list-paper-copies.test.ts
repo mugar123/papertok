@@ -5,12 +5,12 @@ import { paperLegacyAdapter, readStoredClassification } from '../models/paper.ts
 import { copyOfRecordWithoutCopy, serializeLibraryPaper } from './reading-library.ts';
 import { buildSavedPaperPayload } from './saved-paper-payload.ts';
 import { authorExplorerPath, journalExplorerLink } from './explorer-paths.ts';
-import { reviewTagForPaper } from './paper-status.ts';
+import { accessTagForPaper, reviewTagForPaper } from './paper-status.ts';
 import { sourceAttribution } from './source-attribution.ts';
 import { getCategoryLabel } from '../data/categories.ts';
 import { listAbstractText } from '../components/lists/list-abstract-text.ts';
 import { readInteractionPaper } from '../context/library-entry.ts';
-import { listPaper, listPaperFromCopies, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies } from './list-paper-copies.ts';
+import { listPaper, listPaperFromCopies, listPaperNeedsFieldRead, listPaperNeedsRead, mergeListPaperCopies, paperFromMetadataDoc } from './list-paper-copies.ts';
 
 const recovered = 'The abstract Semantic Scholar holds for this journal article, in full.';
 const own = 'The abstract OpenAlex now lists for this journal article itself.';
@@ -332,4 +332,19 @@ test("a list shows a fresh copy's PDF over the DOI page a stored copy kept as it
   assert.equal(listPaperFromCopies(libraryCopy, { id, title: 'Sausage' }).pdfUrl, undefined);
   const http = readInteractionPaper(id, { read: true, paper: { ...copy, pdfUrl: 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' } });
   assert.equal(listPaperFromCopies(http, fresh).pdfUrl, 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf');
+});
+
+// A `savedPapers` document stores no access. Read back as a paper, it stated
+// `openAccess` as undefined, which a merge laid over the library copy's.
+test('a list keeps the access of the library copy over a savedPapers document', () => {
+  const id = 'openalex:W4410755294';
+  const through = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+  for (const [openAccess, expected] of [[true, 'Open access'], [false, 'Closed access']] as const) {
+    const paper = { id, title: 'An open article without a PDF', doi: '10.5555/oa.2025.001', openAccess };
+    const entryCopy = readInteractionPaper(id, through({ readLater: true, paper: serializeLibraryPaper(paper) }));
+    const saved = paperFromMetadataDoc('saved', id, through(buildSavedPaperPayload(paper, '2026-12-31T12:00:00.000Z')));
+    const fetched = mergeListPaperCopies({}, { [id]: saved }, 'saved')[id];
+    assert.equal(accessTagForPaper(listPaper(entryCopy, fetched, entryCopy))?.label, expected);
+    assert.equal(accessTagForPaper(listPaperFromCopies(entryCopy, saved))?.label, expected);
+  }
 });

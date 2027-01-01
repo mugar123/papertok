@@ -2153,7 +2153,8 @@ test('custom feeds: the owner keeps up to eight feeds in one document, and nobod
 test('likes and saves accept older corpus revisions and changes at the same revision', async () => {
   await reset();
   const id = '2611.26060';
-  const paper = { id, title: 'A conference paper' };
+  // The interaction's copy keeps the access the card stated; `savedPapers` keeps none.
+  const paper = { id, title: 'A conference paper', openAccess: true };
   const dated = { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' as const };
   const undated = { id: 'S4306419637', label: 'ICLR', evidence: 'openreview' as const };
   for (const collection of ['interactions', 'savedPapers']) {

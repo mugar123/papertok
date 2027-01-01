@@ -211,14 +211,15 @@ test('an arXiv copy still wins over the PubMed one', () => {
 });
 
 // PAP-92. A list copy (`serializeLibraryPaper`) keeps the open copy's PDF as
-// `pdfUrl` and no access field. Read back, it showed "Open access" while the
-// rewrite, which asked `openAccess`, refused the same PDF.
+// `pdfUrl`, and an older one no access field. Read back, it showed "Open
+// access" while the rewrite, which asked `openAccess`, refused the same PDF.
 test('a paper is rewritable from its PDF exactly when its card reads as open', () => {
   const pmcPdf = 'https://europepmc.org/articles/PMC7759461?pdf=render';
   const stored = (paper: Partial<Paper>) => paperLegacyAdapter(JSON.parse(JSON.stringify(serializeLibraryPaper(paper))));
   const cases: Array<[Partial<Paper>, string | null, string]> = [
     [stored({ id: 'openalex:W1', title: 'Stored open copy', openAccess: true, pdfUrl: pmcPdf }), 'Open access', pmcPdf],
-    [stored({ id: 'openalex:W2', title: 'Stored closed copy', openAccess: false }), null, ''],
+    [paperLegacyAdapter({ id: 'openalex:W4', title: 'Older open copy', pdfUrl: pmcPdf }), 'Open access', pmcPdf],
+    [stored({ id: 'openalex:W2', title: 'Stored closed copy', openAccess: false }), 'Closed access', ''],
     [{ id: 'openalex:W3', title: 'Closed record', openAccess: false, pdfUrl: pmcPdf }, 'Closed access', ''],
   ];
   for (const [paper, label, pdfUrl] of cases) {
