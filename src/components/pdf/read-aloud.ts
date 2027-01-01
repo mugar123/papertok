@@ -32,8 +32,8 @@ const FORMULA_OMITTED = 'Formula omitted.';
 /**
  * Announce a display formula at the end of the last request, or in a new request
  * for the same passage when the notice would take the last one past the Worker's
- * limit. The cap is the Worker's, not `MAX_PART_CHARS`, so requests it accepts
- * today keep their cached audio, which is keyed by the request's text.
+ * limit. The cap is the Worker's, not `MAX_PART_CHARS`, so a request the Worker
+ * accepts is never split, and keeps its cached audio, which is keyed by its text.
  */
 function omitFormula(queue: SpokenPassage[]) {
   const last = queue.at(-1);

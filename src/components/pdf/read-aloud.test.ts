@@ -174,6 +174,20 @@ test('formula notices that would take a request past the Worker’s 3,000 charac
   ]);
 });
 
+test('formula notices fill a request to exactly 3,000 characters, counting the space before each one, and no further', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const omitted = (count: number) => Array<string>(count).fill('Formula omitted.');
+  const full = fullTextListen(doc([p(text('a'.repeat(2_490))), ...Array<Block>(30).fill(eq)]), { withAbstract: false }).queue;
+  assert.deepEqual(full, [{ passage: 'b0', utterances: ['a'.repeat(2_490), ...omitted(30)] }]);
+  assert.deepEqual(full.map(item => item.utterances.join(' ').length), [3_000]);
+  const over = fullTextListen(doc([p(text('a'.repeat(2_491))), ...Array<Block>(30).fill(eq)]), { withAbstract: false }).queue;
+  assert.deepEqual(over, [
+    { passage: 'b0', utterances: ['a'.repeat(2_491), ...omitted(29)] },
+    { passage: 'b0', utterances: omitted(1) },
+  ]);
+  assert.deepEqual(over.map(item => item.utterances.join(' ').length), [2_984, 16]);
+});
+
 test('the request a formula notice starts keeps the paragraph’s language, and the next paragraph is unchanged', () => {
   const eq: Block = { t: 'equation', tex: 'x = 1' };
   const { queue } = fullTextListen(doc([
