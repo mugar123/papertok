@@ -111,7 +111,7 @@ test('a desktop notification returns focus as its action starts leaving, before 
   }
 });
 
-test('desktop Toaster keeps one fixed top-right offset across Explorer, Feed, Reader and dialog states', async t => {
+test('desktop Toaster keeps one fixed top-right offset, and the account reminders bottom right, across Explorer, Feed, Reader and dialog states', async t => {
   const { ThemeContext, Toaster } = app;
   mockDesktop(() => {});
   document.documentElement.dataset.platform = 'macos';
@@ -149,9 +149,16 @@ test('desktop Toaster keeps one fixed top-right offset across Explorer, Feed, Re
     view,
   );
   const rendered = render(tree(views[0]));
-  act(() => { toast.success('Unfollowed Gang Li'); });
-  const notices = within(screen.getByRole('region', { name: /Notifications/ }));
+  act(() => {
+    toast.success('Unfollowed Gang Li');
+    toast('Connect your ORCID iD', { toasterId: 'reminders', className: 'pt-reminder', duration: Infinity, closeButton: true });
+  });
+  const notices = within(screen.getByRole('region', { name: 'Notifications alt+T' }));
+  const reminders = within(screen.getByRole('region', { name: 'Reminders alt+T' }));
   await notices.findByText('Unfollowed Gang Li');
+  await reminders.findByText('Connect your ORCID iD');
+  assert.equal(notices.queryByText('Connect your ORCID iD'), null);
+  assert.equal(reminders.queryByText('Unfollowed Gang Li'), null);
   const expectedTop = 'calc(max(var(--title-height), var(--inset-top)) + var(--space-2))';
   for (const view of views) {
     rendered.rerender(tree(view));
@@ -163,15 +170,27 @@ test('desktop Toaster keeps one fixed top-right offset across Explorer, Feed, Re
     assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), expectedTop);
     assert.equal(stack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
     assert.equal(computed.top, '48px');
+    const reminderStack = reminders.getByRole('list');
+    const reminderComputed = window.getComputedStyle(reminderStack);
+    assert.equal(reminderStack.getAttribute('data-x-position'), 'right');
+    assert.equal(reminderStack.getAttribute('data-y-position'), 'bottom');
+    assert.equal(reminderStack.style.getPropertyValue('--offset-bottom'), 'var(--space-4)');
+    assert.equal(reminderStack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
+    assert.equal(reminderComputed.top, 'auto');
+    assert.equal(reminderComputed.bottom, '16px');
+    assert.equal(reminderComputed.right, computed.right);
+    assert.equal(reminderComputed.width, computed.width);
   }
 });
 
-test('web Toaster keeps the navbar top-right offset', async () => {
+test('web Toaster keeps one stack at the navbar top-right offset', async () => {
   const { ThemeContext, Toaster } = app;
   render(createElement(ThemeContext.Provider, { value: { theme: 'light' } }, createElement(Toaster)));
   act(() => { toast.success('Saved to Read later'); });
   const notices = within(screen.getByRole('region', { name: /Notifications/ }));
   await notices.findByText('Saved to Read later');
+  assert.equal(screen.getAllByRole('region').length, 1);
+  assert.equal(screen.getAllByRole('list').length, 1);
   const stack = notices.getByRole('list');
   assert.equal(stack.style.getPropertyValue('--offset-top'), 'calc(var(--nav-total) + var(--space-2))');
   assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), 'calc(var(--nav-total) + var(--space-2))');

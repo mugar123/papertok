@@ -50,8 +50,9 @@
   transition-timing-function: var(--ease-out-expo);
 }
 
-:root .toaster [data-sonner-toast][data-y-position='top']:not([data-mounted='true']) {
-  --y: translateY(-6px);
+/* A notice enters 6px from its stack's edge: from above at the top, from below at the bottom. */
+:root .toaster [data-sonner-toast][data-y-position]:not([data-mounted='true']) {
+  --y: translateY(calc(var(--lift, 1) * -6px));
 }
 
 :root .toaster [data-sonner-toast] [data-icon] {
@@ -256,29 +257,52 @@
       transition: transform 400ms ease, opacity 400ms ease;
     }
     &[data-removed='true'][data-swipe-out='false'] {
-      --y: translateY(calc(var(--offset, 0px) - 6px));
+      --y: translateY(calc(var(--lift, 1) * (var(--offset, 0px) - 6px)));
       transition-duration: 140ms;
     }
     @media (prefers-reduced-motion: reduce) {
       /* Sonner disables every transition with !important. Keep the fade only. */
       transition: opacity 140ms ease !important;
-      &[data-removed='true'][data-swipe-out='false'] { --y: translateY(var(--offset, 0px)); }
+      &[data-removed='true'][data-swipe-out='false'] { --y: translateY(calc(var(--lift, 1) * var(--offset, 0px))); }
       [data-icon] > svg { animation: none; }
     }
   }
 }
 
 /* One fixed top-right anchor on every desktop view, clear of the window
-   title bar and independent of route, toolbar, card size or overlay. */
+   title bar and independent of route, toolbar, card size or overlay. The
+   account reminders stack at the bottom right and grow up to the same line. */
 :root[data-platform] .toaster[data-sonner-toaster][data-x-position='right'] {
   --notice-top: calc(max(var(--title-height), var(--inset-top)) + var(--space-2));
   --notice-room: calc(100dvh - var(--notice-top));
-  top: var(--notice-top);
   right: var(--offset-right, var(--space-4));
   left: auto;
   width: min(var(--width, 20rem), 100vw - 2 * var(--space-4));
   app-region: no-drag;
   [data-sonner-toast] { app-region: no-drag; }
+
+  &[data-y-position='top'] { top: var(--notice-top); }
+
+  &[data-y-position='bottom'] {
+    top: auto;
+    bottom: var(--offset-bottom, var(--space-4));
+
+    /* Sonner lifts these cards above the list's foot, where a scroll box
+       cannot reach. A stack taller than the window sits in the list's flow
+       instead, so it overflows downward and scrolls from its first card. */
+    &[data-scrollable] {
+      display: grid;
+      grid-template-columns: 100%;
+      align-items: end;
+
+      [data-sonner-toast][data-expanded='true']:not([data-removed='true']) {
+        position: relative;
+        grid-area: 1 / 1;
+        bottom: calc(-1 * var(--offset, 0px));
+        margin-bottom: var(--offset, 0px);
+      }
+    }
+  }
 }
 
 @media (hover: hover) {
@@ -295,7 +319,7 @@
     transition-duration: 0s;
   }
 
-  :root .toaster [data-sonner-toast][data-y-position='top']:not([data-mounted='true']) {
+  :root .toaster [data-sonner-toast][data-y-position]:not([data-mounted='true']) {
     --y: translateY(0);
   }
 }

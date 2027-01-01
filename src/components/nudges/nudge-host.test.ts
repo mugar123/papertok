@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadNudgeHost } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
-import { readAgentIntroShown } from '../../utils/agent-intro.ts';
+import { AGENT_INTRO_VERSION, readAgentIntroShown, rememberAgentIntro } from '../../utils/agent-intro.ts';
 import { orcidNudgeAnswered, readDismissedNudges } from '../../utils/nudges.ts';
 
 let app: Awaited<ReturnType<typeof loadNudgeHost>>;
@@ -134,14 +134,14 @@ function visit(t: TestContext, emailDown: boolean) {
 test('a minute spent waiting for the agent introduction does not add an email or ORCID reminder', async t => {
   mockDesktop(() => null);
   t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
-  const { notifications } = visit(t, true);
+  visit(t, true);
   await waitForIntroModule();
   const dialog = await screen.findByRole('dialog', { name: 'Connect your agent' });
   assert.equal(toast.getToasts().length, 0);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Not now' }));
   await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
-  assert.equal(notifications.queryByText('Email updates are paused'), null);
-  assert.equal(notifications.queryByText('Connect your ORCID iD'), null);
+  assert.equal(screen.queryByText('Email updates are paused'), null);
+  assert.equal(screen.queryByText('Connect your ORCID iD'), null);
 });
 
 test('the email outage appears in Notifications after a minute and Settings answers it', t => {
@@ -204,6 +204,8 @@ test('the reminder leaves page focus alone, Alt+T reaches it and Escape dismisse
   t.after(() => trigger.remove());
   trigger.focus();
   const { notifications } = visit(t, false);
+  assert.deepEqual(toast.getToasts().map(shown => 'toasterId' in shown ? shown.toasterId : null), [undefined]);
+  assert.equal(screen.getAllByRole('region').length, 1);
   assert.ok(document.activeElement === trigger);
   fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
   const list = notifications.getByRole('list');
@@ -213,6 +215,53 @@ test('the reminder leaves page focus alone, Alt+T reaches it and Escape dismisse
   assert.equal(location.pathname, '/feed');
   await waitFor(() => assert.ok(document.activeElement === trigger));
 });
+
+for (const emailDown of [false, true]) {
+  const title = emailDown ? 'Email updates are paused' : 'Connect your ORCID iD';
+  test(`on the desktop "${title}" sits in the bottom-right reminders stack, Alt+T reaches it and Escape dismisses it`, async t => {
+    mockDesktop(() => null);
+    t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+    rememberAgentIntro('reader', AGENT_INTRO_VERSION);
+    const trigger = document.createElement('button');
+    document.body.append(trigger);
+    t.after(() => trigger.remove());
+    trigger.focus();
+    const { notifications } = visit(t, emailDown);
+    const reminders = within(screen.getByRole('region', { name: 'Reminders alt+T' }));
+    assert.ok(reminders.getByText(title));
+    assert.equal(notifications.queryByText(title), null);
+    assert.deepEqual(toast.getToasts().map(shown => 'toasterId' in shown ? shown.toasterId : null), ['reminders']);
+    const list = reminders.getByRole('list');
+    assert.equal(list.getAttribute('data-x-position'), 'right');
+    assert.equal(list.getAttribute('data-y-position'), 'bottom');
+    // Another notification at the top, or the reader, still hides it without answering it.
+    const receipt = toast.success('Saved to Read later');
+    await notifications.findByText('Saved to Read later');
+    await waitFor(() => assert.ok(!reminders.queryByText(title)));
+    toast.dismiss(receipt);
+    await reminders.findByText(title);
+    await waitFor(() => assert.equal(notifications.queryByRole('list'), null));
+    const reader = document.createElement('div');
+    reader.className = 'pdf-overlay';
+    reader.setAttribute('data-open', '');
+    document.body.append(reader);
+    await waitFor(() => assert.ok(!reminders.queryByText(title)));
+    reader.remove();
+    await reminders.findByText(title);
+    assert.equal(orcidNudgeAnswered('reader'), false);
+    assert.deepEqual(readDismissedNudges(), []);
+    assert.ok(document.activeElement === trigger);
+    fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+    const shown = reminders.getByRole('list');
+    assert.ok(document.activeElement === shown);
+    fireEvent.keyDown(shown, { key: 'Escape', code: 'Escape' });
+    assert.equal(orcidNudgeAnswered('reader'), !emailDown);
+    assert.deepEqual(readDismissedNudges(), emailDown ? ['email-down'] : []);
+    assert.equal(location.pathname, '/feed');
+    await waitFor(() => assert.ok(document.activeElement === trigger));
+    await waitFor(() => assert.ok(!reminders.queryByText(title)));
+  });
+}
 
 test('a reminder waits for each new action receipt without being answered', async t => {
   const { notifications } = visit(t, true);
