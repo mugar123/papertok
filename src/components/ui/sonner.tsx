@@ -18,6 +18,12 @@ import { listenForToastEscape } from './toast.ts';
 // Sonner rebinds its document listener whenever the hotkey array changes.
 // Keep it ahead of our Escape handler as notifications arrive and leave.
 const notificationHotkey = ['altKey', 'KeyT'];
+const modifiers = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const;
+
+/** Sonner's own test of its hotkey: each key is a held modifier or the key's code. */
+function pressedHotkey(event: KeyboardEvent) {
+  return notificationHotkey.every(key => modifiers.some(modifier => modifier === key && event[modifier]) || event.code === key);
+}
 
 /**
  * Sonner (2.0.8) gives Alt+T the list it drew last, the reminders' at the
@@ -28,7 +34,7 @@ const notificationHotkey = ['altKey', 'KeyT'];
  * render is done, unless focus has gone somewhere else meanwhile.
  */
 function focusToastsOnHotkey(event: KeyboardEvent) {
-  if (!event.altKey || event.code !== 'KeyT') return;
+  if (!pressedHotkey(event)) return;
   const lists = () => Array.from(document.querySelectorAll<HTMLElement>('[data-sonner-toaster]'));
   const focused = document.activeElement;
   if (lists().some(list => list.contains(focused))) return;

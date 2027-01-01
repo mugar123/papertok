@@ -297,6 +297,16 @@ test('on the desktop Alt+T reaches the notices at the top once the reminder has 
   await waitFor(() => assert.ok(document.activeElement === trigger));
   await waitFor(() => assert.equal(item.dataset.expanded, 'false'));
   assert.ok(notifications.getByText('Removed from Read later'));
+  // Another control that takes focus on the same Alt+T keeps it.
+  const other = document.createElement('button');
+  document.body.append(other);
+  t.after(() => other.remove());
+  const takeFocus = (event: KeyboardEvent) => { if (event.altKey && event.code === 'KeyT') other.focus(); };
+  window.addEventListener('keydown', takeFocus);
+  t.after(() => window.removeEventListener('keydown', takeFocus));
+  fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  assert.ok(document.activeElement === other, `focus on ${document.activeElement?.outerHTML.slice(0, 60)}`);
   assert.equal(orcidNudgeAnswered('reader'), false);
 });
 
