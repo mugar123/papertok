@@ -23,9 +23,24 @@ export interface ReadAloudDocument {
 
 export const passageText = (item: SpokenPassage) => item.utterances.join(' ');
 
-/** Below the Worker's 3,000 characters a request, so a long paragraph is sent in parts. */
+/** The most characters the Worker accepts in one request: `MAX_PARAGRAPH_CHARS` in `worker/read-aloud-tts.ts`. */
+const MAX_REQUEST_CHARS = 3_000;
+/** Below `MAX_REQUEST_CHARS`, so a long paragraph is sent in parts. */
 const MAX_PART_CHARS = 2_500;
 const FORMULA_OMITTED = 'Formula omitted.';
+
+/**
+ * Announce a display formula at the end of the last request, or in a new request
+ * for the same passage when the notice would take the last one past the Worker's
+ * limit. The cap is the Worker's, not `MAX_PART_CHARS`, so requests it accepts
+ * today keep their cached audio, which is keyed by the request's text.
+ */
+function omitFormula(queue: SpokenPassage[]) {
+  const last = queue.at(-1);
+  if (!last) return;
+  if (passageText(last).length + 1 + FORMULA_OMITTED.length <= MAX_REQUEST_CHARS) last.utterances.push(FORMULA_OMITTED);
+  else queue.push({ passage: last.passage, utterances: [FORMULA_OMITTED], ...(last.lang !== undefined ? { lang: last.lang } : {}) });
+}
 
 /** The words of a run of inline content, without citation marks or pictured formulas. */
 export function spokenInlines(content: Inline[]): string {
@@ -168,7 +183,7 @@ export function fullTextListen(doc: Pick<FullText, 'abstract' | 'body' | 'leftOu
     }
     if (block.t === 'equation') {
       if (headings.length || queue.length === 0) formulas += 1;
-      else queue[queue.length - 1].utterances.push(FORMULA_OMITTED);
+      else omitFormula(queue);
       return;
     }
     if (block.t !== 'p' && block.t !== 'list') return;
@@ -193,7 +208,7 @@ export function fullTextListen(doc: Pick<FullText, 'abstract' | 'body' | 'leftOu
   }
   read(doc.body, index => bodyPassage(doc, index));
   speakHeadings();
-  queue[queue.length - 1]?.utterances.push(...Array<string>(formulas).fill(FORMULA_OMITTED));
+  for (let count = 0; count < formulas; count += 1) omitFormula(queue);
   return { queue, chapters: chapters.filter((chapter, index) => chapter.first < queue.length && chapter.first !== chapters[index + 1]?.first) };
 }
 
