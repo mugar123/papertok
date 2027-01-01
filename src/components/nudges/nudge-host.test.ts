@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { startAppModules } from '../../../tests/dom/app-modules.ts';
 import { loadNudgeHost } from '../../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../../tests/dom/desktop.ts';
-import { readAgentIntroShown } from '../../utils/agent-intro.ts';
+import { AGENT_INTRO_VERSION, readAgentIntroShown, rememberAgentIntro } from '../../utils/agent-intro.ts';
 import { orcidNudgeAnswered, readDismissedNudges } from '../../utils/nudges.ts';
 
 let app: Awaited<ReturnType<typeof loadNudgeHost>>;
@@ -134,14 +134,14 @@ function visit(t: TestContext, emailDown: boolean) {
 test('a minute spent waiting for the agent introduction does not add an email or ORCID reminder', async t => {
   mockDesktop(() => null);
   t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
-  const { notifications } = visit(t, true);
+  visit(t, true);
   await waitForIntroModule();
   const dialog = await screen.findByRole('dialog', { name: 'Connect your agent' });
   assert.equal(toast.getToasts().length, 0);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Not now' }));
   await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
-  assert.equal(notifications.queryByText('Email updates are paused'), null);
-  assert.equal(notifications.queryByText('Connect your ORCID iD'), null);
+  assert.equal(screen.queryByText('Email updates are paused'), null);
+  assert.equal(screen.queryByText('Connect your ORCID iD'), null);
 });
 
 test('the email outage appears in Notifications after a minute and Settings answers it', t => {
@@ -204,14 +204,135 @@ test('the reminder leaves page focus alone, Alt+T reaches it and Escape dismisse
   t.after(() => trigger.remove());
   trigger.focus();
   const { notifications } = visit(t, false);
+  // On the web the reminder shares the one stack at the top.
+  assert.equal(toast.getToasts().length, 1);
+  assert.ok(toast.getToasts().every(shown => !('position' in shown) || (shown.position ?? null) === null));
+  assert.equal(screen.getAllByRole('region').length, 1);
+  assert.equal(screen.getAllByRole('list').length, 1);
   assert.ok(document.activeElement === trigger);
   fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
   const list = notifications.getByRole('list');
+  assert.equal(list.getAttribute('data-y-position'), 'top');
   assert.ok(document.activeElement === list);
   fireEvent.keyDown(list, { key: 'Escape', code: 'Escape' });
   assert.equal(orcidNudgeAnswered('reader'), true);
   assert.equal(location.pathname, '/feed');
   await waitFor(() => assert.ok(document.activeElement === trigger));
+});
+
+/** A desktop visit whose reminder is on screen, with focus on a page control. */
+function desktopVisit(t: TestContext, emailDown: boolean) {
+  mockDesktop(() => null);
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  rememberAgentIntro('reader', AGENT_INTRO_VERSION);
+  const trigger = document.createElement('button');
+  document.body.append(trigger);
+  t.after(() => trigger.remove());
+  trigger.focus();
+  const { notifications } = visit(t, emailDown);
+  // Sonner draws one list per position in the one region.
+  const stackAt = (y: 'top' | 'bottom') => document.querySelector<HTMLElement>(`section[aria-label="Notifications alt+T"] > [data-sonner-toaster][data-y-position="${y}"]`);
+  const stackOf = (text: string) => notifications.queryByText(text)?.closest('[data-sonner-toaster]')?.getAttribute('data-y-position') ?? null;
+  return { notifications, trigger, stackAt, stackOf };
+}
+
+function openReader(t: TestContext) {
+  const reader = document.createElement('div');
+  reader.className = 'pdf-overlay';
+  reader.setAttribute('data-open', '');
+  document.body.append(reader);
+  t.after(() => reader.remove());
+  return reader;
+}
+
+for (const emailDown of [false, true]) {
+  const title = emailDown ? 'Email updates are paused' : 'Connect your ORCID iD';
+  test(`on the desktop "${title}" sits in the bottom-right list, Alt+T reaches it and Escape dismisses it`, async t => {
+    const { notifications, trigger, stackAt, stackOf } = desktopVisit(t, emailDown);
+    assert.equal(screen.getAllByRole('region').length, 1);
+    assert.equal(stackOf(title), 'bottom');
+    assert.equal(stackAt('bottom')?.getAttribute('data-x-position'), 'right');
+    // Another notification at the top, or the reader, still hides it without answering it.
+    const receipt = toast.success('Saved to Read later');
+    await notifications.findByText('Saved to Read later');
+    assert.equal(stackOf('Saved to Read later'), 'top');
+    await waitFor(() => assert.ok(!notifications.queryByText(title)));
+    toast.dismiss(receipt);
+    await notifications.findByText(title);
+    await waitFor(() => assert.ok(!notifications.queryByText('Saved to Read later'), 'the receipt is still there'));
+    const reader = openReader(t);
+    await waitFor(() => assert.ok(!notifications.queryByText(title)));
+    reader.remove();
+    await notifications.findByText(title);
+    assert.equal(orcidNudgeAnswered('reader'), false);
+    assert.deepEqual(readDismissedNudges(), []);
+    assert.ok(document.activeElement === trigger);
+    fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+    const shown = stackAt('bottom')!;
+    assert.ok(document.activeElement === shown);
+    fireEvent.keyDown(shown, { key: 'Escape', code: 'Escape' });
+    assert.equal(orcidNudgeAnswered('reader'), !emailDown);
+    assert.deepEqual(readDismissedNudges(), emailDown ? ['email-down'] : []);
+    assert.equal(location.pathname, '/feed');
+    await waitFor(() => assert.ok(document.activeElement === trigger));
+    await waitFor(() => assert.ok(!notifications.queryByText(title)));
+  });
+}
+
+test('on the desktop Alt+T reaches the notices at the top once the reminder has left for them, and Escape collapses them and returns focus', async t => {
+  const { notifications, trigger, stackAt, stackOf } = desktopVisit(t, false);
+  assert.equal(stackOf('Connect your ORCID iD'), 'bottom');
+  act(() => { toast('Removed from Read later', { action: { label: 'Undo', onClick: () => {} } }); });
+  await notifications.findByText('Removed from Read later');
+  await waitFor(() => assert.ok(!stackAt('bottom'), 'the reminder list is still there'));
+  fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+  const top = stackAt('top')!;
+  await waitFor(() => assert.ok(document.activeElement === top, `focus on ${document.activeElement?.outerHTML.slice(0, 60)}`));
+  // It stays there once Sonner has drawn the expanded stack.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  assert.ok(document.activeElement === top, `focus on ${document.activeElement?.outerHTML.slice(0, 60)}`);
+  const item = within(top).getByText('Removed from Read later').closest('li')!;
+  assert.equal(item.dataset.expanded, 'true');
+  fireEvent.keyDown(top, { key: 'Escape', code: 'Escape' });
+  await waitFor(() => assert.ok(document.activeElement === trigger));
+  await waitFor(() => assert.equal(item.dataset.expanded, 'false'));
+  assert.ok(notifications.getByText('Removed from Read later'));
+  // Another control that takes focus on the same Alt+T keeps it.
+  const other = document.createElement('button');
+  document.body.append(other);
+  t.after(() => other.remove());
+  const takeFocus = (event: KeyboardEvent) => { if (event.altKey && event.code === 'KeyT') other.focus(); };
+  window.addEventListener('keydown', takeFocus);
+  t.after(() => window.removeEventListener('keydown', takeFocus));
+  fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  assert.ok(document.activeElement === other, `focus on ${document.activeElement?.outerHTML.slice(0, 60)}`);
+  assert.equal(orcidNudgeAnswered('reader'), false);
+});
+
+test('on the desktop notices still expire after the reminder was hidden twice and Alt+T was pressed with nothing on screen', async t => {
+  const title = 'Connect your ORCID iD';
+  const { trigger, stackOf } = desktopVisit(t, false);
+  await screen.findByText(title);
+  // Each time the reminder comes back it is a new notification.
+  let reader = openReader(t);
+  await waitFor(() => assert.ok(!screen.queryByText(title)));
+  reader.remove();
+  await screen.findByText(title);
+  reader = openReader(t);
+  await waitFor(() => assert.ok(!document.querySelector('[data-sonner-toast]'), 'a notification is still on screen'));
+  fireEvent.keyDown(trigger, { key: 't', code: 'KeyT', altKey: true });
+  act(() => {
+    toast.success('Saved to Read later', { duration: 300 });
+    toast.success('Link copied', { duration: 300 });
+  });
+  await screen.findByText('Link copied');
+  const onScreen = () => ['Saved to Read later', 'Link copied'].filter(text => screen.queryByText(text));
+  await waitFor(() => assert.deepEqual(onScreen(), []), { timeout: 3000 });
+  reader.remove();
+  await screen.findByText(title);
+  assert.equal(stackOf(title), 'bottom');
+  assert.equal(orcidNudgeAnswered('reader'), false);
 });
 
 test('a reminder waits for each new action receipt without being answered', async t => {

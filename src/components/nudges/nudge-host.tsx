@@ -480,6 +480,8 @@ export default function NudgeHost() {
     };
     const Icon = emailNotice ? EnvelopeSimple : IdentificationBadge;
     const id = toastForAccount(uid, title, {
+      // The desktop app keeps reminders at the bottom right, clear of the bar and header controls.
+      position: isDesktop() ? 'bottom-right' : undefined,
       className: 'pt-reminder',
       description: <>{body} <span className="visually-hidden">{COPY.en.dismissHint}</span></>,
       icon: <Icon size={16} aria-hidden="true" />,

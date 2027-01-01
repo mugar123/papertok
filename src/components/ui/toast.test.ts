@@ -61,6 +61,13 @@ class PageElement extends EventTarget {
     return null;
   }
 
+  // Only the toast list is looked up around focus.
+  closest(selector: string): PageElement | null {
+    assert.equal(selector, '[data-sonner-toaster]');
+    const list = this.ownerDocument.querySelector(selector);
+    return list?.contains(this) ? list : null;
+  }
+
   get isConnected(): boolean {
     return !this.removed && (this.parent?.isConnected ?? true);
   }
