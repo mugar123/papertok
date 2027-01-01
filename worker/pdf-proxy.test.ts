@@ -416,6 +416,58 @@ test('a refusing source is unreachable and an HTML page is not a PDF', async t =
   assert.equal(h.puts(), 0);
 });
 
+test('a partial answer is refused uncached, whatever length it declares', async t => {
+  const h = harness(t);
+  const part = pdfBody(9 * MiB);
+  h.source(() => new Response(part.stream, { status: 206, headers: {
+    'content-type': 'application/pdf',
+    'content-length': String(9 * MiB),
+    'content-range': `bytes 0-${9 * MiB - 1}/15000000`,
+  } }));
+  let response = await h.ask();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'unreachable' });
+  assert.equal(part.state.cancelled, true);
+
+  h.source(() => new Response(new Uint8Array(100), { status: 206, headers: {
+    'content-type': 'application/pdf',
+    'content-length': '100',
+    'content-range': 'bytes 0-99/500',
+  } }));
+  response = await h.ask();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'unreachable' });
+  assert.equal(h.puts(), 0);
+});
+
+test('a body read into memory that ends short of its declared length is not cached', async t => {
+  const h = harness(t);
+  h.source(() => pdfResponse(pdfBody(100).stream, { 'content-length': '200' }));
+  const response = await h.ask();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'unreachable' });
+  assert.equal(h.puts(), 0);
+});
+
+test('a PDF declared over 32 MiB is still refused as too large when cancelling its body fails', async t => {
+  const h = harness(t);
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull() {},
+    cancel() {
+      cancelled = true;
+      throw new Error('cancel failed');
+    },
+  });
+  h.source(() => pdfResponse(stream, { 'content-length': String(33 * MiB) }));
+  const response = await h.ask();
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'too_large' });
+  assert.equal(cancelled, true);
+  // A rejected cancel left unhandled would surface here, under --unhandled-rejections=strict.
+  await new Promise(resolve => setImmediate(resolve));
+});
+
 test('the AI routes still refuse a PDF declared over 8 MiB', async t => {
   const h = harness(t);
   h.source(declaring(8 * MiB + 1).response);

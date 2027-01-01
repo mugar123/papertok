@@ -97,12 +97,21 @@ export async function handlePdfProxy(request: Request, env: WorkerEnv) {
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), PDF_PROXY_FETCH_BUDGET_MS);
   let bytes;
+  let declared: number | null;
   try {
     const { response, reason } = await fetchPaperPdfResponse(target, controller.signal);
     if (!response) return unavailable(reason);
-    const declared = declaredLength(response.headers);
+    // Cleanup only: a cancel that fails or never settles must not change or hold the answer.
+    const discard = () => { void response.body?.cancel().catch(() => undefined); };
+    // Only a whole PDF is relayed. The request asks for no range, so a 206 or any
+    // other success but 200 is a part of the file, whatever its length says.
+    if (response.status !== 200) {
+      discard();
+      return unavailable('unreachable');
+    }
+    declared = declaredLength(response.headers);
     if (declared !== null && declared > PDF_PROXY_STREAM_MAX_BYTES) {
-      await response.body?.cancel();
+      discard();
       return unavailable('too_large');
     }
     if (declared !== null && declared > PDF_PROXY_MEMORY_MAX_BYTES) {
@@ -120,6 +129,9 @@ export async function handlePdfProxy(request: Request, env: WorkerEnv) {
   }
   if (!bytes) return unavailable('too_large');
   if (!bytes.length) return unavailable('unreachable');
+  // A body that ended short of the length it declared is not the PDF, and the
+  // edge would keep it for a day.
+  if (declared !== null && bytes.length !== declared) return unavailable('unreachable');
   const response = new Response(bytes, { status: 200, headers });
   await caches.default.put(cacheKey, response.clone());
   return response;
