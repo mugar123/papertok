@@ -362,8 +362,12 @@ test('a reader that cancels a streamed PDF cancels the source and logs nothing',
   h.source(source.response);
   const reader = (await h.ask()).body!.getReader();
   await reader.read();
+  // The reader asks for more itself, so the source is asked again however far
+  // ahead anything between them reads.
+  const pending = reader.read();
   while (source.state.pulls < 2) await new Promise(resolve => setImmediate(resolve));
   await reader.cancel();
+  assert.deepEqual(await pending, { done: true, value: undefined });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(source.state.cancelled, true);
   assert.deepEqual(warned, []);
