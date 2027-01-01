@@ -164,6 +164,63 @@ test('a formula right after a heading, or before any text, is announced after th
   ]);
 });
 
+test('formula notices that would take a request past the Worker’s 3,000 characters start another request for the same passage', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const omitted = (count: number) => Array<string>(count).fill('Formula omitted.');
+  const { queue } = fullTextListen(doc([p(text('a'.repeat(2_500))), ...Array<Block>(30).fill(eq)]), { withAbstract: false });
+  assert.deepEqual(queue, [
+    { passage: 'b0', utterances: ['a'.repeat(2_500), ...omitted(29)] },
+    { passage: 'b0', utterances: omitted(1) },
+  ]);
+});
+
+test('formula notices fill a request to exactly 3,000 characters, counting the space before each one, and no further', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const omitted = (count: number) => Array<string>(count).fill('Formula omitted.');
+  const full = fullTextListen(doc([p(text('a'.repeat(2_490))), ...Array<Block>(30).fill(eq)]), { withAbstract: false }).queue;
+  assert.deepEqual(full, [{ passage: 'b0', utterances: ['a'.repeat(2_490), ...omitted(30)] }]);
+  assert.deepEqual(full.map(item => item.utterances.join(' ').length), [3_000]);
+  const over = fullTextListen(doc([p(text('a'.repeat(2_491))), ...Array<Block>(30).fill(eq)]), { withAbstract: false }).queue;
+  assert.deepEqual(over, [
+    { passage: 'b0', utterances: ['a'.repeat(2_491), ...omitted(29)] },
+    { passage: 'b0', utterances: omitted(1) },
+  ]);
+  assert.deepEqual(over.map(item => item.utterances.join(' ').length), [2_984, 16]);
+});
+
+test('the request a formula notice starts keeps the paragraph’s language, and the next paragraph is unchanged', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const { queue } = fullTextListen(doc([
+    { ...p(text('a'.repeat(2_500))), lang: 'es' }, ...Array<Block>(30).fill(eq), p(text('Next.')),
+  ]), { withAbstract: false });
+  assert.deepEqual(queue, [
+    { passage: 'b0', utterances: ['a'.repeat(2_500), ...Array<string>(29).fill('Formula omitted.')], lang: 'es' },
+    { passage: 'b0', utterances: ['Formula omitted.'], lang: 'es' },
+    { passage: 'b31', utterances: ['Next.'] },
+  ]);
+});
+
+test('formulas at the end of the paper, after a final heading, stay within the Worker’s limit and are all announced', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const omitted = (count: number) => Array<string>(count).fill('Formula omitted.');
+  const { queue, chapters } = fullTextListen(doc([p(text('Short.')), heading('2', 'Appendix'), ...Array<Block>(200).fill(eq)]), { withAbstract: false });
+  assert.deepEqual(queue, [
+    { passage: 'b0', utterances: ['Short.'] },
+    { passage: 'b1', utterances: ['2. Appendix.', ...omitted(175)], heading: '2. Appendix.' },
+    { passage: 'b1', utterances: omitted(25) },
+  ]);
+  assert.deepEqual(queue.map(item => item.utterances.join(' ').length), [6, 2_987, 424]);
+  assert.deepEqual(chapters, [{ number: '2', title: 'Appendix', first: 1 }]);
+});
+
+test('a request the Worker already accepts keeps every formula notice, even past the 2,500 characters a paragraph part holds', () => {
+  const eq: Block = { t: 'equation', tex: 'x = 1' };
+  const { queue } = fullTextListen(doc([p(text('a'.repeat(2_000))), ...Array<Block>(30).fill(eq)]), { withAbstract: false });
+  assert.deepEqual(queue, [
+    { passage: 'b0', utterances: ['a'.repeat(2_000), ...Array<string>(30).fill('Formula omitted.')] },
+  ]);
+});
+
 test('a sentence longer than one request is read in full, cut between words', () => {
   const sentence = Array.from({ length: 700 }, (_, index) => `w${index}`).join(' ') + '.';
   const { queue } = fullTextListen(doc([p(text(sentence))]), { withAbstract: false });
