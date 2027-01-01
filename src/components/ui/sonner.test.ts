@@ -149,20 +149,26 @@ test('desktop Toaster keeps one fixed top-right offset, and the account reminder
     view,
   );
   const rendered = render(tree(views[0]));
-  act(() => {
-    toast.success('Unfollowed Gang Li');
-    toast('Connect your ORCID iD', { toasterId: 'reminders', className: 'pt-reminder', duration: Infinity, closeButton: true });
-  });
-  const notices = within(screen.getByRole('region', { name: 'Notifications alt+T' }));
-  const reminders = within(screen.getByRole('region', { name: 'Reminders alt+T' }));
-  await notices.findByText('Unfollowed Gang Li');
-  await reminders.findByText('Connect your ORCID iD');
-  assert.equal(notices.queryByText('Connect your ORCID iD'), null);
-  assert.equal(reminders.queryByText('Unfollowed Gang Li'), null);
+  const reminder = () => toast('Connect your ORCID iD', { position: 'bottom-right', className: 'pt-reminder', duration: Infinity, closeButton: true });
+  act(() => { reminder(); });
+  const region = within(screen.getByRole('region', { name: 'Notifications alt+T' }));
+  await region.findByText('Connect your ORCID iD');
+  // Sonner keeps the list of its default position mounted. Empty, it must not cover the controls under it.
+  const [emptyTop, alone] = region.getAllByRole('list', { hidden: true });
+  assert.equal(emptyTop.getAttribute('data-y-position'), 'top');
+  assert.equal(emptyTop.childElementCount, 0);
+  assert.equal(window.getComputedStyle(emptyTop).display, 'none');
+  assert.equal(alone.getAttribute('data-y-position'), 'bottom');
+  act(() => { toast.success('Unfollowed Gang Li'); });
+  await region.findByText('Unfollowed Gang Li');
+  assert.equal(screen.getAllByRole('region').length, 1);
+  const stackAt = (y: string) => region.getAllByRole('list').find(list => list.getAttribute('data-y-position') === y)!;
+  assert.ok(within(stackAt('top')).getByText('Unfollowed Gang Li'));
+  assert.ok(within(stackAt('bottom')).getByText('Connect your ORCID iD'));
   const expectedTop = 'calc(max(var(--title-height), var(--inset-top)) + var(--space-2))';
   for (const view of views) {
     rendered.rerender(tree(view));
-    const stack = notices.getByRole('list');
+    const stack = stackAt('top');
     const computed = window.getComputedStyle(stack);
     assert.equal(stack.getAttribute('data-x-position'), 'right');
     assert.equal(stack.getAttribute('data-y-position'), 'top');
@@ -170,11 +176,13 @@ test('desktop Toaster keeps one fixed top-right offset, and the account reminder
     assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), expectedTop);
     assert.equal(stack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
     assert.equal(computed.top, '48px');
-    const reminderStack = reminders.getByRole('list');
+    assert.notEqual(computed.display, 'none');
+    const reminderStack = stackAt('bottom');
     const reminderComputed = window.getComputedStyle(reminderStack);
     assert.equal(reminderStack.getAttribute('data-x-position'), 'right');
     assert.equal(reminderStack.getAttribute('data-y-position'), 'bottom');
     assert.equal(reminderStack.style.getPropertyValue('--offset-bottom'), 'var(--space-4)');
+    assert.equal(reminderStack.style.getPropertyValue('--mobile-offset-bottom'), 'var(--space-4)');
     assert.equal(reminderStack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
     assert.equal(reminderComputed.top, 'auto');
     assert.equal(reminderComputed.bottom, '16px');
@@ -195,6 +203,39 @@ test('web Toaster keeps one stack at the navbar top-right offset', async () => {
   assert.equal(stack.style.getPropertyValue('--offset-top'), 'calc(var(--nav-total) + var(--space-2))');
   assert.equal(stack.style.getPropertyValue('--mobile-offset-top'), 'calc(var(--nav-total) + var(--space-2))');
   assert.equal(stack.style.getPropertyValue('--offset-right'), 'var(--space-4)');
+});
+
+test('a dialog opened while a desktop reminder has focus keeps focus, and returns it to the control used before the reminders', async t => {
+  const { Dialog, DialogContent, DialogTitle, ThemeContext, Toaster } = app;
+  mockDesktop(() => {});
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  const tree = (open: boolean) => createElement(ThemeContext.Provider, { value: { theme: 'dark' } },
+    createElement('button', { type: 'button' }, 'Refresh'),
+    createElement(Toaster),
+    createElement(Dialog, { open, onOpenChange: () => {} },
+      createElement(DialogContent, null, createElement(DialogTitle, null, 'Search'), createElement('input', { 'aria-label': 'Search papers' }))));
+  const view = render(tree(false));
+  const page = screen.getByRole('button', { name: 'Refresh' });
+  page.focus();
+  act(() => {
+    toast('Connect your ORCID iD', {
+      position: 'bottom-right', className: 'pt-reminder', duration: Infinity, closeButton: true,
+      action: { label: 'Open My profile', onClick: () => {} },
+    });
+  });
+  const region = within(screen.getByRole('region', { name: /Notifications/ }));
+  const action = await region.findByRole('button', { name: 'Open My profile' });
+  assert.equal(action.closest('ol')?.getAttribute('data-y-position'), 'bottom');
+  fireEvent.keyDown(page, { key: 't', code: 'KeyT', altKey: true });
+  action.focus();
+  assert.ok(document.activeElement === action);
+  view.rerender(tree(true));
+  const dialog = await screen.findByRole('dialog', { name: 'Search' });
+  await waitFor(() => assert.ok(dialog.contains(document.activeElement), `focus on ${document.activeElement?.outerHTML.slice(0, 80)}`));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  assert.ok(dialog.contains(document.activeElement), `focus on ${document.activeElement?.outerHTML.slice(0, 80)}`);
+  view.rerender(tree(false));
+  await waitFor(() => assert.ok(document.activeElement === page, `focus on ${document.activeElement?.outerHTML.slice(0, 80)}`));
 });
 
 test('hovering a desktop follow/unfollow stack expands previous notifications and computes stack height', async t => {
@@ -238,6 +279,36 @@ test('hovering a desktop follow/unfollow stack expands previous notifications an
     assert.equal(newest.dataset.expanded, 'false');
     assert.equal(previous.dataset.expanded, 'false');
   });
+});
+
+test('a collapsed desktop reminder taller than the window scrolls, while the collapsed notices at the top keep their size', async t => {
+  const { ThemeContext, Toaster } = app;
+  mockDesktop(() => {});
+  t.after(() => Reflect.deleteProperty(globalThis, 'paperTokDesktop'));
+  t.mock.method(HTMLElement.prototype, 'offsetHeight', function (this: HTMLElement) {
+    return this.matches('.pt-reminder') ? 400 : this.matches('[data-sonner-toast]') ? 36 : 0;
+  }, { getter: true });
+  // The room between the title bar and the window's foot.
+  t.mock.method(HTMLElement.prototype, 'clientHeight', function (this: HTMLElement) {
+    return this.matches('[data-sonner-toaster]') ? 300 : 0;
+  }, { getter: true });
+  render(createElement(ThemeContext.Provider, { value: { theme: 'dark' } }, createElement(Toaster)));
+  act(() => {
+    toast('Connect your ORCID iD', { position: 'bottom-right', className: 'pt-reminder', duration: Infinity, closeButton: true });
+    toast.success('Saved to Read later');
+  });
+  const region = within(screen.getByRole('region', { name: /Notifications/ }));
+  const reminder = (await region.findByText('Connect your ORCID iD')).closest('li')!;
+  const notice = (await region.findByText('Saved to Read later')).closest('li')!;
+  const reminders = reminder.closest('ol')!;
+  const notices = notice.closest('ol')!;
+  assert.equal(reminders.getAttribute('data-y-position'), 'bottom');
+  assert.equal(reminder.dataset.expanded, 'false');
+  assert.equal(notice.dataset.expanded, 'false');
+  await waitFor(() => assert.ok(reminders.hasAttribute('data-scrollable')));
+  assert.equal(reminders.style.getPropertyValue('--stack-height'), '400px');
+  assert.ok(!notices.hasAttribute('data-scrollable'));
+  assert.equal(notices.style.getPropertyValue('--stack-height'), '');
 });
 
 test('hovering stacked copy confirmations expands earlier distinct copies', async t => {

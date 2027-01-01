@@ -283,9 +283,18 @@
 
   &[data-y-position='top'] { top: var(--notice-top); }
 
+  /* Sonner keeps the list of its default position while the reminders have
+     one of their own, sized as their card. Empty, it would cover the controls
+     under the title bar. */
+  &:empty { display: none; }
+
   &[data-y-position='bottom'] {
     top: auto;
     bottom: var(--offset-bottom, var(--space-4));
+    /* Collapsed, the reminder still grows up toward the title bar: measured
+       (observeToasts), and held below it like an expanded stack. */
+    height: var(--stack-height, var(--front-toast-height, 0px));
+    max-height: max(2.375rem, calc(var(--notice-room) - var(--space-4)));
 
     /* Sonner lifts these cards above the list's foot, where a scroll box
        cannot reach. A stack taller than the window sits in the list's flow
@@ -295,7 +304,7 @@
       grid-template-columns: 100%;
       align-items: end;
 
-      [data-sonner-toast][data-expanded='true']:not([data-removed='true']) {
+      [data-sonner-toast]:is([data-expanded='true'], [data-front='true']):not([data-removed='true']) {
         position: relative;
         grid-area: 1 / 1;
         bottom: calc(-1 * var(--offset, 0px));

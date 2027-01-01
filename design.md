@@ -1344,18 +1344,26 @@ triple click in a feed card's abstract selects the whole abstract.
   either side. A short notice fits in 36px. Longer messages and actions wrap. A
   check identifies success. Email and ORCID reminders wait while a dialog or
   another notification needs attention. On the web they share the top stack.
-  In the desktop app they go in a second stack at the bottom right
-  (`--space-4` from the right and bottom edges, the region named "Reminders"),
-  because at the top they covered controls in the toolbar and page headers.
-  Every other notification stays at the top. Their icons and close buttons
-  align with the title. A short description spans the text column and the
+  In the desktop app the one "Notifications" region holds two lists: the
+  notifications at the top right, and these two reminders at the bottom right
+  (`--space-4` from the right and bottom edges), because at the top they
+  covered controls in the toolbar and page headers. At the bottom right of
+  `/feed` a reminder can still cover the last rows of a card's authors, down to
+  "Show all N", whenever the content is narrower than 88rem; this is to be
+  checked in Preview. A reminder grows up to the same line below the title
+  bar and scrolls, collapsed too, when the window is shorter than it. Their
+  icons and close buttons align with the title. A short description spans the text column and the
   link to Settings or My profile sits below it, aligned with the title.
   An expanded stack stops above the web feed's rail.
   Repeated confirmations — saves, follows and unfollows, and distinct copy
   actions — enter the stack as separate notifications, keeping up to two
   earlier confirmations for the same paper or followed entity behind the latest
-  with stale actions removed. Alt+T focuses and expands the stack, whichever
-  of the two holds a notification. Hover also
+  with stale actions removed. Alt+T focuses and expands the stack. In the
+  desktop app it reaches the list that holds notifications: the reminder's
+  when it is alone, the top one otherwise. Both hold one only while a
+  reminder leaves for a new notification; then Alt+T lands on the leaving
+  reminder, focus returns to the control used before once it has gone, and
+  Alt+T again reaches the top list. Hover also
   expands it to reveal previous notifications. A long stack scrolls within the
   window. Tab reaches only visible actions, and leaving the stack resumes the
   timers. A persistent error has a close button. Escape

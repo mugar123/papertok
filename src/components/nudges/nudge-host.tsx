@@ -56,7 +56,6 @@ import {
 import { adoptAccountPmfSurvey, pmfSurveyAreas, pmfSurveyDue, pmfSurveyOffered, pmfSurveyVersionCovers, recordPmfSurveyDay, recordPmfSurveyShown, syncLocalPmfSurvey, type PmfSurveyAnswer, type PmfSurveyShown } from '../../utils/pmf-survey.ts';
 import { setCardsCovered } from '../../utils/visible-time.ts';
 import { pinAnalyticsContext } from '../pdf/viewer-outcome.ts';
-import { REMINDER_TOASTER } from '../ui/sonner.tsx';
 import { actionStart, sameAccount, toastForAccount } from '../ui/toast.ts';
 import PmfSurvey from './pmf-survey.tsx';
 import PrivacyNotice from './privacy-notice.tsx';
@@ -482,7 +481,7 @@ export default function NudgeHost() {
     const Icon = emailNotice ? EnvelopeSimple : IdentificationBadge;
     const id = toastForAccount(uid, title, {
       // The desktop app keeps reminders at the bottom right, clear of the bar and header controls.
-      toasterId: isDesktop() ? REMINDER_TOASTER : undefined,
+      position: isDesktop() ? 'bottom-right' : undefined,
       className: 'pt-reminder',
       description: <>{body} <span className="visually-hidden">{COPY.en.dismissHint}</span></>,
       icon: <Icon size={16} aria-hidden="true" />,

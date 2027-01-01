@@ -191,12 +191,14 @@ function dismissPersistentToasts(escape = false) {
  * So, as an overlay opens and before it takes focus, Sonner hears that focus
  * has left the toasts. Focus in them, or lost with a toast, goes back to that
  * control now; the overlay takes it from there and returns it there on close.
- * Focus on any other control stays where it is.
+ * Focus on any other control stays where it is. The desktop app draws the
+ * reminders in a second list of the same Toaster, which shares that memory:
+ * the list that holds focus is the one focus leaves, not the first one.
  */
 function returnFocusFromToasts(doc: Document) {
-  const toasts = doc.querySelector('[data-sonner-toaster]');
-  if (!toasts) return;
   const focused = doc.activeElement;
+  const toasts = focused?.closest('[data-sonner-toaster]') ?? doc.querySelector('[data-sonner-toaster]');
+  if (!toasts) return;
   toasts.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   if (focused instanceof HTMLElement && focused !== doc.body && !toasts.contains(focused)) focused.focus({ preventScroll: true });
 }
