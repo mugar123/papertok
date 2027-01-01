@@ -129,8 +129,8 @@ export async function handlePdfProxy(request: Request, env: WorkerEnv) {
   }
   if (!bytes) return unavailable('too_large');
   if (!bytes.length) return unavailable('unreachable');
-  // A body that ended short of the length it declared is not the PDF, and the
-  // edge would keep it for a day.
+  // A body whose length differs from the one it declared is not the PDF, and
+  // the edge would keep it for a day.
   if (declared !== null && bytes.length !== declared) return unavailable('unreachable');
   const response = new Response(bytes, { status: 200, headers });
   await caches.default.put(cacheKey, response.clone());

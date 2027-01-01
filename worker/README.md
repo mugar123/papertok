@@ -1911,8 +1911,8 @@ The PDF's size decides how it is relayed:
   413 below once the first 8 MiB have been read. Without a usable
   `content-length`, a PDF over 8 MiB is therefore refused even when it is
   smaller than 32 MiB. When there is a usable `content-length`, only a body of
-  exactly that length is kept; any other is refused with HTTP 502
-  `unreachable` and not cached.
+  exactly that length is kept; any other is refused and not cached (HTTP 502
+  `unreachable`, or the 413 below once it passes 8 MiB).
 - Over 8 MiB and up to 32 MiB, with a usable `content-length`: streamed through
   and not stored in the Worker's cache (`caches.default`). The response carries
   the same `Cache-Control` as a PDF read into memory, so a browser can keep it.
@@ -1927,7 +1927,7 @@ The PDF's size decides how it is relayed:
   `Cache-Control: no-store`, without reading the body. Without a usable
   `content-length`, the 8 MiB cap of the first case applies instead.
 
-A source answer with any status other than 200, a 206 partial answer among
+A PDF answer with any status other than 200, a 206 partial answer among
 them, is refused with HTTP 502 `unreachable` and not cached.
 
 The 20-second deadline covers the response headers, and the whole body when it
