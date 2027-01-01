@@ -59,6 +59,13 @@ function harness(t: TestContext, apis: Array<'Date' | 'setTimeout'> = ['Date']) 
   };
   const globals = globalThis as TestGlobals;
   const previousCaches = globals.caches;
+  // workerd's FixedLengthStream, which Node lacks: a pass-through, so a relay
+  // failure still reaches the reader's read.
+  const fixedLength = Object.getOwnPropertyDescriptor(globalThis, 'FixedLengthStream');
+  class TestFixedLengthStream extends TransformStream {
+    constructor() { super(); }
+  }
+  Object.defineProperty(globalThis, 'FixedLengthStream', { configurable: true, value: TestFixedLengthStream });
   globals.caches = { default: {
     match: async () => cached ? new Response(PDF, { headers: { 'content-type': 'application/pdf' } }) : undefined,
     put: async () => { puts += 1; },
@@ -66,6 +73,8 @@ function harness(t: TestContext, apis: Array<'Date' | 'setTimeout'> = ['Date']) 
   t.after(() => {
     if (previousCaches) globals.caches = previousCaches;
     else delete globals.caches;
+    if (fixedLength) Object.defineProperty(globalThis, 'FixedLengthStream', fixedLength);
+    else Reflect.deleteProperty(globalThis, 'FixedLengthStream');
   });
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     upstream.push(String(input));
@@ -277,19 +286,52 @@ test('a 20 MiB PDF arrives whole, with the usual headers, and is not cached', as
   assert.equal(h.puts(), 0);
 });
 
-test('a streamed PDF with more or fewer bytes than declared fails the read instead of ending', async t => {
+function warnings(t: TestContext) {
+  const lines: string[] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+  return lines;
+}
+
+/** The bytes a reader gets before its read fails, or null if the body ends. */
+async function bytesBeforeFailure(response: Response) {
+  const reader = response.body!.getReader();
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return null;
+      total += value.byteLength;
+    }
+  } catch {
+    return total;
+  }
+}
+
+test('a streamed PDF with more or fewer bytes than declared fails the read and logs why', async t => {
   const h = harness(t);
+  const warned = warnings(t);
   const longer = declaring(9 * MiB, 10 * MiB);
   h.source(longer.response);
-  await assert.rejects(byteLength(await h.ask()));
+  // The declared length completes the download, so a reader must not get all of
+  // it from a source that goes on sending.
+  const delivered = await bytesBeforeFailure(await h.ask());
+  assert.notEqual(delivered, null);
+  assert.ok(delivered! < 9 * MiB, `${delivered} bytes delivered`);
   assert.equal(longer.state.cancelled, true);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /\blong\b/);
   h.source(declaring(9 * MiB, 8.5 * MiB).response);
   await assert.rejects(byteLength(await h.ask()));
+  assert.equal(warned.length, 2);
+  assert.match(warned[1], /\bshort\b/);
+  // The line names the failure only: nothing about the paper or the reader.
+  for (const line of warned) assert.doesNotMatch(line, /arxiv|192\.0\.2|papertok\.app/);
   assert.equal(h.puts(), 0);
 });
 
 test('a streamed PDF whose source stops sending fails the read once the idle limit passes', async t => {
   const h = harness(t, ['Date', 'setTimeout']);
+  const warned = warnings(t);
   const source = declaring(20 * MiB, 20 * MiB, { stallAfter: MiB });
   h.source(source.response);
   const response = await h.ask();
@@ -306,17 +348,25 @@ test('a streamed PDF whose source stops sending fails the read once the idle lim
   t.mock.timers.tick(1);
   await assert.rejects(next);
   assert.equal(source.state.cancelled, true);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /\bstalled\b/);
   assert.equal(h.puts(), 0);
 });
 
-test('a reader that cancels a streamed PDF cancels the source', async t => {
+test('a reader that cancels a streamed PDF cancels the source and logs nothing', async t => {
   const h = harness(t);
-  const source = declaring(20 * MiB);
+  const warned = warnings(t);
+  // The source is waiting to send when the reader leaves, so the pending read
+  // ends early: that is the reader going away, not a short body.
+  const source = declaring(20 * MiB, 20 * MiB, { stallAfter: MiB });
   h.source(source.response);
   const reader = (await h.ask()).body!.getReader();
   await reader.read();
+  while (source.state.pulls < 2) await new Promise(resolve => setImmediate(resolve));
   await reader.cancel();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(source.state.cancelled, true);
+  assert.deepEqual(warned, []);
 });
 
 test('without a usable content-length the PDF is read into memory against the 8 MiB cap', async t => {
@@ -332,6 +382,13 @@ test('without a usable content-length the PDF is read into memory against the 8 
   response = await h.ask();
   assert.equal(response.status, 200);
   assert.equal(await byteLength(response), MiB);
+  assert.equal(h.puts(), 1);
+
+  // A repeated header joins into a value that is not plain digits.
+  h.source(() => pdfResponse(pdfBody(9 * MiB).stream, { 'content-length': `${9 * MiB}, ${9 * MiB}` }));
+  response = await h.ask();
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { code: 'PDF_UNAVAILABLE', reason: 'too_large' });
   assert.equal(h.puts(), 1);
 
   // A compressed response's length counts the bytes on the wire, not the PDF's.

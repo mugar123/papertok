@@ -21,13 +21,15 @@ const DEFAULT_PDF_GLOBAL_MINUTE_LIMIT = 120;
 //
 // Size decides how the body travels. Up to 8 MiB, or with no usable
 // `content-length`, it is read into memory against that cap and kept at the
-// edge for a day, so a hit costs nothing upstream. Between 8 and 32 MiB with a
-// declared length it is streamed through and not cached: holding it in memory
-// is what the cap is for. Over 32 MiB it is refused as too large. Only a
-// declared length lets a response start before its size is known to be
-// acceptable, and the stream fails rather than ends if the source sends more or
-// fewer bytes than it declared, so a reader never gets a truncated PDF that
-// looks whole.
+// edge for a day, so a hit costs nothing upstream; past the cap it is refused as
+// too large. Between 8 and 32 MiB with a declared length it is streamed through
+// and not cached: holding it in memory is what the cap is for. Over 32 MiB it is
+// refused as too large. Only a declared length lets a response start before its
+// size is known to be acceptable, and the streamed response declares that same
+// length (`FixedLengthStream`): in workerd a body stream that fails ends a
+// chunked response as if it were complete, and a declared length is what turns
+// a source that sends more or fewer bytes, or stops, into an aborted download
+// instead of a truncated PDF that looks whole.
 const PDF_PROXY_FETCH_BUDGET_MS = 20_000;
 const PDF_PROXY_IDLE_MS = 10_000;
 const PDF_PROXY_MEMORY_MAX_BYTES = 8 * 1024 * 1024;
@@ -104,9 +106,11 @@ export async function handlePdfProxy(request: Request, env: WorkerEnv) {
       return unavailable('too_large');
     }
     if (declared !== null && declared > PDF_PROXY_MEMORY_MAX_BYTES) {
-      clearTimeout(deadline);
       if (!response.body) return unavailable('unreachable');
-      return new Response(relayExactly(response.body, declared), { status: 200, headers });
+      const { readable, writable } = new FixedLengthStream(declared);
+      // pipeTo carries a failure of the relay to the readable side, which aborts the download.
+      void relayExactly(response.body, declared).pipeTo(writable).catch(() => undefined);
+      return new Response(readable, { status: 200, headers });
     }
     bytes = await readBoundedBytes(response, PDF_PROXY_MEMORY_MAX_BYTES);
   } catch {
@@ -137,34 +141,67 @@ function declaredLength(headers: Headers) {
  * sends nothing for PDF_PROXY_IDLE_MS while the reader waits. The idle clock
  * runs only during a read from the source, so a reader that pauses is not
  * mistaken for a source that stalled. An error or a cancelled read cancels the
- * source.
+ * source. The error alone would not reach the reader: in workerd a failing
+ * stream ends a chunked response cleanly, so the caller sends this through a
+ * `FixedLengthStream` of the declared length, which aborts the download instead.
+ * For the same reason the bytes that complete the declared length wait until
+ * the source has ended: once they are out, the download is complete, and a
+ * source that goes on sending could no longer be refused.
+ * Each failure leaves one log line with its reason, since the response has
+ * already gone out as a 200; a reader that goes away is not a failure and
+ * leaves none.
  */
 function relayExactly(source: ReadableStream<Uint8Array>, declared: number) {
   const reader = source.getReader();
   let received = 0;
+  let cancelled = false;
+  let failure: 'stalled' | 'short' | 'long' | 'source' = 'source';
+  const read = async () => {
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([reader.read(), new Promise<never>((_, reject) => {
+        idle = setTimeout(() => {
+          failure = 'stalled';
+          reject(new Error('The PDF source stopped sending'));
+        }, PDF_PROXY_IDLE_MS);
+      })]);
+    } finally {
+      clearTimeout(idle);
+    }
+  };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      let idle: ReturnType<typeof setTimeout> | undefined;
       try {
-        const stalled = new Promise<never>((_, reject) => {
-          idle = setTimeout(() => reject(new Error('The PDF source stopped sending')), PDF_PROXY_IDLE_MS);
-        });
-        const { done, value } = await Promise.race([reader.read(), stalled]);
+        const { done, value } = await read();
+        // A cancelled reader ends the pending read as if the body were done.
+        if (cancelled) return;
         if (done) {
-          if (received !== declared) throw new Error('The PDF source ended before its declared length');
+          failure = 'short';
+          throw new Error('The PDF source ended before its declared length');
+        }
+        received += value.byteLength;
+        if (received < declared) {
+          controller.enqueue(value);
+          return;
+        }
+        if (received === declared && (await read()).done) {
+          if (cancelled) return;
+          controller.enqueue(value);
           controller.close();
           return;
         }
-        received += value.byteLength;
-        if (received > declared) throw new Error('The PDF source sent more than its declared length');
-        controller.enqueue(value);
+        if (cancelled) return;
+        failure = 'long';
+        throw new Error('The PDF source sent more than its declared length');
       } catch (error) {
+        if (!cancelled) console.warn(`PDF relay stream failed (${failure})`);
         await reader.cancel(error).catch(() => undefined);
         throw error;
-      } finally {
-        clearTimeout(idle);
       }
     },
-    cancel: reason => reader.cancel(reason),
+    cancel: (reason) => {
+      cancelled = true;
+      return reader.cancel(reason);
+    },
   }, { highWaterMark: 0 });
 }
