@@ -207,7 +207,9 @@ function relayExactly(source: ReadableStream<Uint8Array>, declared: number) {
         throw new Error('The PDF source sent more than its declared length');
       } catch (error) {
         if (!cancelled) console.warn(`PDF relay stream failed (${failure})`);
-        await reader.cancel(error).catch(() => undefined);
+        // Not awaited: a source whose cancel never settles would hold the
+        // error back, and nothing else ends the download.
+        void reader.cancel(error).catch(() => undefined);
         throw error;
       }
     },

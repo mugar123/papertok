@@ -202,9 +202,10 @@ test('preflight, rejected methods, bad origins and disallowed PDFs spend no quot
 
 /**
  * A PDF body of `size` bytes, produced a mebibyte at a time as it is read, that
- * stops sending (without closing) once `stallAfter` bytes have gone out.
+ * stops sending (without closing) once `stallAfter` bytes have gone out. With
+ * `cancelNeverSettles`, a cancel is recorded but its promise never settles.
  */
-function pdfBody(size: number, { stallAfter = Infinity } = {}) {
+function pdfBody(size: number, { stallAfter = Infinity, cancelNeverSettles = false } = {}) {
   const state = { cancelled: false, pulls: 0 };
   const chunk = new Uint8Array(MiB).fill(0x25);
   let sent = 0;
@@ -220,7 +221,10 @@ function pdfBody(size: number, { stallAfter = Infinity } = {}) {
       sent += next.byteLength;
       controller.enqueue(next);
     },
-    cancel() { state.cancelled = true; },
+    cancel() {
+      state.cancelled = true;
+      if (cancelNeverSettles) return new Promise<void>(() => {});
+    },
   }, { highWaterMark: 0 });
   return { stream, state };
 }
@@ -230,7 +234,7 @@ function pdfResponse(stream: ReadableStream<Uint8Array>, headers: Record<string,
 }
 
 /** A source that declares `declared` bytes and sends `size`. */
-function declaring(declared: number, size = declared, options: { stallAfter?: number } = {}) {
+function declaring(declared: number, size = declared, options: { stallAfter?: number; cancelNeverSettles?: boolean } = {}) {
   const body = pdfBody(size, options);
   return { ...body, response: () => pdfResponse(body.stream, { 'content-length': String(declared) }) };
 }
@@ -347,6 +351,27 @@ test('a streamed PDF whose source stops sending fails the read once the idle lim
   assert.equal(settled, false);
   t.mock.timers.tick(1);
   await assert.rejects(next);
+  assert.equal(source.state.cancelled, true);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /\bstalled\b/);
+  assert.equal(h.puts(), 0);
+});
+
+test('a stalled source whose cancel never settles still fails the read once the idle limit passes', async t => {
+  const h = harness(t, ['Date', 'setTimeout']);
+  const warned = warnings(t);
+  const source = declaring(20 * MiB, 20 * MiB, { stallAfter: MiB, cancelNeverSettles: true });
+  h.source(source.response);
+  const reader = (await h.ask()).body!.getReader();
+  assert.equal((await reader.read()).value?.byteLength, MiB);
+  let outcome: 'value' | 'failed' | undefined;
+  void reader.read().then(() => { outcome = 'value'; }, () => { outcome = 'failed'; });
+  while (source.state.pulls < 2) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  for (let turn = 0; turn < 10 && !outcome; turn++) await new Promise(resolve => setImmediate(resolve));
+  // Nothing else ends this response, so a read left waiting on the source's
+  // cancel would keep pdf.js loading instead of showing the unavailable PDF.
+  assert.equal(outcome, 'failed');
   assert.equal(source.state.cancelled, true);
   assert.equal(warned.length, 1);
   assert.match(warned[0], /\bstalled\b/);
