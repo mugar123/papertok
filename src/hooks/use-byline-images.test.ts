@@ -73,10 +73,11 @@ async function setup(t: TestContext, homepage?: string) {
 
 test('a text waits for the author photo and the institution logo of its byline, which then shows both from its first render', async t => {
   const { PaperByline, open, images } = await setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const view = open(paper, undefined);
   assert.equal(view.result.current, false, 'no text yet');
-  view.rerender({ text: {}, identified: true });
-  await waitFor(() => assert.deepEqual(images.map(image => image.source).sort(), [portrait.imageUrl, logo].sort()));
+  await act(async () => view.rerender({ text: {}, identified: true }));
+  assert.deepEqual(images.map(image => image.source).sort(), [portrait.imageUrl, logo].sort());
   assert.equal(view.result.current, false, 'both images are still downloading');
   assert.equal(open(paper, null, false).result.current, true, 'a paper without text holds nothing back');
   const retried = open(paper, null);
@@ -86,7 +87,7 @@ test('a text waits for the author photo and the institution logo of its byline, 
   await act(async () => { images[0].onload?.(); });
   assert.equal(view.result.current, false, 'one image is not all of them');
   await act(async () => { images[1].onload?.(); });
-  await waitFor(() => assert.equal(view.result.current, true));
+  assert.equal(view.result.current, true);
   assert.equal(retried.result.current, true);
   const byline = render(createElement(PaperByline, { paper }));
   assert.equal(byline.getByRole('link', { name: /Ada Example/ }).querySelector('img')?.getAttribute('src'), portrait.imageUrl);
@@ -120,15 +121,19 @@ test('the Mac reader waits for the third visible author while portraits four to 
   try {
     await waitFor(() => assert.equal(answers.length, 3));
     held.portrait = false;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const first = open(record, {});
-    await waitFor(() => assert.deepEqual(images.map(image => image.source), [portrait.imageUrl]));
+    await act(async () => {});
+    assert.deepEqual(images.map(image => image.source), [portrait.imageUrl]);
     assert.equal(first.result.current, false, 'the unnamed entry does not count towards the three visible authors');
     await act(async () => { images[0].onload?.(); });
-    await waitFor(() => assert.equal(first.result.current, true));
+    assert.equal(first.result.current, true);
     first.unmount();
     assert.equal(open(record, {}).result.current, true, 'the visible portraits are cached on reopening');
   } finally {
     held.images = false;
+    // The remaining portraits share the same image even if an assertion failed before its load.
+    images.forEach(image => image.onload?.());
     answers.splice(0).forEach(answer => answer());
     await pending;
   }
@@ -153,39 +158,45 @@ test('an upload past its minute is waited for again, whether its text is there a
   const { open, held, answers, warmAuthorPortraits } = await setup(t);
   held.images = false;
   held.upload = true;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = open(paper, {});
-  await waitFor(() => assert.equal(first.result.current, true));
+  await act(async () => {});
+  assert.equal(first.result.current, true);
   first.unmount();
   const later = Date.now() + 61_000;
   t.mock.method(Date, 'now', () => later);
   held.portrait = true;
   const atOnce = open(paper, {});
   assert.equal(atOnce.result.current, false, 'the upload is withdrawn until the permission is read again');
-  await waitFor(() => assert.equal(answers.length, 1));
+  await act(async () => {});
+  assert.equal(answers.length, 1);
   atOnce.unmount();
   void warmAuthorPortraits(paper);
   const fetched = open(paper, undefined);
   fetched.rerender({ text: {}, identified: true });
   assert.equal(fetched.result.current, false, 'the reading started by the opening is still pending when the text arrives');
   await act(async () => { answers.splice(0).forEach(answer => answer()); });
-  await waitFor(() => assert.equal(fetched.result.current, true));
+  assert.equal(fetched.result.current, true);
 });
 
 test('a portrait whose image does not load, or that is not found, is decided at once', async t => {
   const { open, images, held } = await setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const view = open(paper, {});
-  await waitFor(() => assert.equal(images.length, 2));
+  await act(async () => {});
+  assert.equal(images.length, 2);
   // The Worker can answer with an upload replaced less than a minute ago, whose image is gone.
   await act(async () => {
     images.find(image => image.source === portrait.imageUrl)?.onerror?.();
     images.find(image => image.source === logo)?.onload?.();
   });
-  await waitFor(() => assert.equal(view.result.current, true), { timeout: 1000 });
+  assert.equal(view.result.current, true);
   held.images = false;
   held.unverified = true;
   const unverified = { ...paper, id: 'unverified', authors: [{ name: 'Grace Example', id: 'https://openalex.org/A99011' }] };
   const other = open(unverified, {});
-  await waitFor(() => assert.equal(other.result.current, true), { timeout: 1000 });
+  await act(async () => {});
+  assert.equal(other.result.current, true);
 });
 
 test('records that cannot be read are waited for once', async t => {
