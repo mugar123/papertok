@@ -1537,6 +1537,7 @@ test('verified owners can create immutable save receipts only after launch and b
   });
   await assertFails(setDoc(first, { ...values, savedAt: new Date() }));
   await assertFails(setDoc(first, { ...values, expiresAt: new Date() }));
+  await assertFails(setDoc(doc(db, path, 'slot-00'), values));
   await assertSucceeds(setDoc(first, values));
   const consent = doc(db, 'users', ALICE, 'authorMetricConsent', 'saves');
   await assertSucceeds(setDoc(consent, { enabled: false, changedAt: serverTimestamp() }));

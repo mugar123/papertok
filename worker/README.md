@@ -1010,8 +1010,9 @@ are loaded by the browser straight from arXiv, PubMed Central's CDN or Europe PM
 
 `POST /author-metrics/save` accepts `{ paperId, receipt }` from an allowed browser origin after
 the save succeeds. It verifies the Firebase ID token and the account's verified email.
-`receipt` must be one of `slot-00` through `slot-49`. A verified account submitting
-a former UUID receipt gets a 400 response.
+`receipt` is the lowercase UUID the browser wrote to Firestore. The route also
+accepts `slot-00` through `slot-49` from older clients during rollout. It rejects
+other formats with a 400 response.
 It returns an empty 204 for a recorded, duplicate or ineligible save. An eligible
 account can submit 20 requests per UTC minute before receiving a 429. The
 existing quota ledger reserves each eligible request atomically and expires its
@@ -1035,33 +1036,28 @@ A transaction stores verified mappings in
 The first verified mapping stays stable. If new evidence would join two
 previously assigned canonical IDs, collection skips the conflicting save.
 
-A browser tab creates and submits a receipt in the background after the save
-succeeds. It tries one of 50 slots under `users/{uid}/authorMetricReceipts` per
-save, cycling through them from a random starting point. A slot taken by another
-save skips the contribution. Firestore rules allow slot creation only. Keeping
-each slot occupied until server cleanup caps storage and prevents repeated
-client deletes and creates from bypassing the write cap. Clients can still
-delete their own legacy UUID receipts while old tabs drain.
+After a save, the browser creates a receipt under
+`users/{uid}/authorMetricReceipts` with `crypto.randomUUID()`, sets `expiresAt`
+five minutes ahead and submits the ID in the background. The rules allow the
+owner to create a UUID receipt and delete it. They reject updates and new slot
+IDs. The browser tries to delete its own receipt after the request succeeds or
+fails, provided the same user is still signed in. A closed tab, a change of
+account or a failed delete can leave the receipt for the daily cleanup.
 
-The browser sets `expiresAt` five minutes ahead. The daily 02:30 UTC cron
-deletes expired receipts even if they were already submitted
-(`runAuthorReceiptCleanup` in `worker/author-metrics.ts`). Each slot delete
-checks the version the cron queried, so overlapping cleanup runs cannot delete
-a new receipt written into a slot already cleared by another run. If a slot has
-changed or is gone (account deletion removes slots without a version check),
-Firestore rejects that page's atomic delete, which deletes nothing; on
-`FAILED_PRECONDITION`, `NOT_FOUND` or `ABORTED` the run queries again and goes
-on, and that page still counts toward the cap (`ALREADY_EXISTS`, impossible for
-deletes, fails the run). A run that stops at its cap after refused pages logs
+At 02:30 UTC, `runAuthorReceiptCleanup` in `worker/author-metrics.ts` queries
+expired receipts. It deletes only the versions it read. If a receipt changed
+or disappeared, Firestore rejects the entire page of deletes. On
+`FAILED_PRECONDITION`, `NOT_FOUND` or `ABORTED`, the run queries again and counts
+the refused page toward its cap. Other errors fail the run. A run that stops at its cap after refused pages logs
 their statuses, so contention is not read as a backlog.
 Firestore TTL would need billing, and the project
 stays on the free Spark plan. The cron queries the `authorMetricReceipts`
 collection group, up to 25 pages of 200, and logs a warning when it stops at
-that cap. A run frees at most 5,000 slots. Every receipt keeps its slot until
-this cleanup, so with more receipts than that a day a backlog builds, slots
-reopen later and more saves are skipped. Before raising the cap, check the
-Spark plan's 50,000 daily reads: each accepted save already costs the Worker
-about 11 reads, so 5,000 accepted saves a day would pass it on their own. A
+that cap. More than 5,000 leftover receipts a day can build up a backlog.
+The rules do not cap how many UUIDs an account can create. The Worker limits
+submissions per minute, but those limits do not cover direct Firestore writes.
+Check the Spark plan's 50,000 daily reads before raising any limits. At about
+11 Worker reads per accepted save, 5,000 such saves alone would exceed it. A
 query costs one Firestore read per receipt it returns, and one read when it
 returns none. An idle day costs one read; a day with receipts costs one read
 and one delete per receipt, plus one read when the last page comes back empty,

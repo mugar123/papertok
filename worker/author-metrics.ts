@@ -18,12 +18,12 @@ const CONFIG = ['authorMetricConfig', METRIC];
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const RECEIPT_MAX_AGE_MS = 120_000;
+const RECEIPT_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const WEEKLY_LIMIT = 100;
 const MINUTE_LIMIT = 20;
 
-// Each page is one query and one commit. 25 pages free at most 5,000 slots a
-// run (every receipt keeps its slot until this cleanup), a quarter of the
-// Spark plan's 20,000 daily deletes, leaving the rest for account deletion.
+// Limit each run to a quarter of the Spark plan's 20,000 daily deletes
+// so account deletion still has room.
 const RECEIPT_CLEANUP_PAGE = 200;
 const RECEIPT_CLEANUP_MAX_PAGES = 25;
 
@@ -167,7 +167,8 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   const paperId = payload?.paperId;
   const receipt = payload?.receipt;
   if (typeof paperId !== 'string' || !paperId.trim() || paperId.length > 300
-    || typeof receipt !== 'string' || !AUTHOR_METRIC_RECEIPT_SLOTS.includes(receipt)) throw invalid();
+    || typeof receipt !== 'string'
+    || !(RECEIPT_UUID.test(receipt) || AUTHOR_METRIC_RECEIPT_SLOTS.includes(receipt))) throw invalid();
   const id = normalizedId(paperId) || paperId.match(/^pmid:[1-9]\d{0,11}$/)?.[0];
   if (!id) return 204;
   const event = { paperId, receipt, now };
@@ -199,16 +200,16 @@ export async function handleAuthorSave(request: Request, env: WorkerEnv) {
   return 204;
 }
 
-// Commit refusals that a fresh query can get past: a slot changed or deleted
+// Commit refusals that a fresh query can get past: a receipt changed or deleted
 // since the query, or a commit Firestore aborted under contention (retryable
 // outside a transaction). ALREADY_EXISTS, also a 409, cannot come from a
 // delete-only batch and fails the run.
 const RETRIED_REFUSALS = new Set(['FAILED_PRECONDITION', 'NOT_FOUND', 'ABORTED']);
 
 /**
- * Release expired slots in the daily harvest cron because Firestore TTL needs
- * billing. Deletes pin the queried slot version so overlapping runs cannot
- * delete a new receipt. Legacy UUIDs cannot be created again.
+ * Clean up expired receipts in the daily harvest because Firestore TTL needs
+ * billing. An owner may delete a receipt and reuse its ID after the query.
+ * Delete only the version the query returned.
  */
 export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: number) {
   let deleted = 0;
@@ -225,13 +226,11 @@ export async function deleteExpiredAuthorReceipts(admin: CleanupAdmin, now: numb
       try {
         await admin.commit(rows.map(row => {
           const name = admin.name(row.path);
-          if (!AUTHOR_METRIC_RECEIPT_SLOTS.includes(row.id)) return deleteWrite(name);
           if (!row.updateTime) throw new FirestoreAdminError('AUTHOR_RECEIPT_UPDATE_TIME_MISSING', 502);
           return deleteWrite(name, { updateTime: row.updateTime });
         }));
       } catch (error) {
-        // A slot deleted or re-created since the query (account deletion
-        // removes slots without a precondition) fails the page's commit and
+        // A receipt deleted or re-created since the query fails the page's commit and
         // deletes nothing. The next page re-queries, so the run goes on
         // instead of losing the day; the page still counts toward the cap.
         if (error instanceof FirestoreAdminError && error.status === 409 && RETRIED_REFUSALS.has(error.detail)) {

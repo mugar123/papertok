@@ -250,7 +250,9 @@ function receiptStore(expiries: number[]) {
       const cutoff = options.where?.value;
       assert.ok(cutoff instanceof Date);
       return [...documents].filter(([, ms]) => ms < cutoff.getTime()).sort(([, a], [, b]) => a - b).slice(0, options.limit)
-        .map(([name]) => ({ id: name.split('/').at(-1)!, data: {} as T, path: name.split('/') }));
+        .map(([name, time]) => ({
+          id: name.split('/').at(-1)!, data: {} as T, path: name.split('/'), updateTime: new Date(time).toISOString(),
+        }));
     },
     async commit(writes: FirestoreWrite[]) {
       if (failCommits > 0) {
@@ -260,7 +262,8 @@ function receiptStore(expiries: number[]) {
       const conflict = conflictCommits.shift();
       if (conflict) throw new FirestoreAdminError('FIRESTORE_PRECONDITION_FAILED', 409, conflict);
       for (const write of writes) {
-        assert.ok(write.delete && !write.update && !write.currentDocument);
+        assert.ok(write.delete && !write.update);
+        assert.deepEqual(write.currentDocument, { updateTime: new Date(documents.get(write.delete)!).toISOString() });
         documents.delete(write.delete);
       }
       return {};
@@ -345,7 +348,7 @@ ${btoa(String.fromCharCode(...servicePkcs8))}
   FIREBASE_PROJECT_ID: 'papertok-test',
 };
 
-test('the save route accepts slot IDs and rejects former UUIDs and IDs outside the cap', async t => {
+test('the save route accepts browser receipt IDs and existing slots, and rejects malformed IDs', async t => {
   resetAccessTokenCache();
   let configReads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -363,14 +366,16 @@ test('the save route accepts slot IDs and rejects former UUIDs and IDs outside t
     body: JSON.stringify({ paperId: 'openalex:W42', receipt }),
   }), { ...serviceEnv, FIREBASE_WEB_API_KEY: 'test-key' });
 
-  for (const id of ['00000000-1111-2222-3333-444444444444', 'slot-50', 'slot-0', 'slot-00/anything']) {
+  const receipt = crypto.randomUUID();
+  for (const id of [`${receipt}/more`, 'aaaaaaaa-bbbb-cccc-DDDD-eeeeeeeeeeee', receipt.slice(1), 'slot-50', 'slot-0', 'slot-00/anything']) {
     const response = await submit(id);
     assert.equal(response.status, 400, id);
   }
   assert.equal(configReads, 0);
   assert.equal((await submit('slot-00')).status, 204);
   assert.equal((await submit('slot-49')).status, 204);
-  assert.equal(configReads, 2);
+  assert.equal((await submit(receipt)).status, 204);
+  assert.equal(configReads, 3);
 });
 
 async function runHarvestCron(scheduledTime: number) {
@@ -383,6 +388,7 @@ test('the daily cron logs a refused receipt query without account data and delet
   resetAccessTokenCache();
   const now = Date.parse('2026-11-23T02:30:00Z');
   const expired = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/00000000-1111-2222-3333-444444444444';
+  const version = '2026-11-23T01:00:00.654321Z';
   const slot = 'projects/papertok-test/databases/(default)/documents/users/alice/authorMetricReceipts/slot-00';
   const updateTime = '2026-11-23T01:00:00.123456Z';
   let indexReady = false;
@@ -394,7 +400,7 @@ test('the daily cron logs a refused receipt query without account data and delet
       assert.deepEqual(structuredQuery.from, [{ collectionId: 'authorMetricReceipts', allDescendants: true }]);
       assert.equal(structuredQuery.where.fieldFilter.value.timestampValue, new Date(now).toISOString());
       if (!indexReady) return Response.json({ error: { status: 'FAILED_PRECONDITION' } }, { status: 400 });
-      return Response.json([{ document: { name: expired } }, { document: { name: slot, updateTime } }]);
+      return Response.json([{ document: { name: expired, updateTime: version } }, { document: { name: slot, updateTime } }]);
     }
     if (input.endsWith('/documents:commit')) {
       deleted.push(...JSON.parse(String(init.body)).writes);
@@ -412,6 +418,6 @@ test('the daily cron logs a refused receipt query without account data and delet
 
   indexReady = true;
   await runHarvestCron(now);
-  assert.deepEqual(deleted, [{ delete: expired }, { delete: slot, currentDocument: { updateTime } }]);
+  assert.deepEqual(deleted, [{ delete: expired, currentDocument: { updateTime: version } }, { delete: slot, currentDocument: { updateTime } }]);
   assert.equal(cleanupErrors().length, 1);
 });
