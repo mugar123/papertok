@@ -30,7 +30,12 @@ interface FeedView {
   error: string | null;
   papers: Array<{ id: string }>;
   refreshFeed: () => Promise<void>;
+  desktopNotes: import('../../src/services/desktop-paper-notes.ts').DesktopNotes;
+  ensurePersonalLibrary: () => Promise<void>;
+  notInterestedIds: ReadonlySet<string>;
+  getInterestRunSignals: () => import('../../src/utils/recent-feed-pages.ts').InterestRunSignals;
   markNotInterested: (paper: Paper) => Promise<void>;
+  undoNotInterested: (paper: Paper, atIndex?: number) => Promise<void>;
   savedMarksPending: boolean;
 }
 
