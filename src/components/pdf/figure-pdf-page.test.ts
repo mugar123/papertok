@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { loadFigurePdfPage } from '../../../tests/dom/component-modules.ts';
 import { pdfLayout } from '../../../tests/dom/pdf-layout.ts';
+import { deferred } from '../../test-support/deferred.ts';
 import { paperLegacyAdapter } from '../../models/paper.ts';
 
 const sourceUrl = 'https://arxiv.org/html/2611.37168v1';
@@ -14,15 +15,13 @@ const localSourceUrl = 'blob:https://tauri.localhost/734570b9-b653-49fb-9a7f-d89
 
 const response = () => new Response('%PDF-1.7\nbody', { headers: { 'content-type': 'application/pdf' } });
 
-test('local figures wait until near the reader and keep a completed canvas when scrolled away', async () => {
-  const originalFetch = globalThis.fetch;
+test('local figures wait until near the reader and keep a completed canvas when scrolled away', async t => {
   const originalObserver = globalThis.IntersectionObserver;
   const originalTimer = window.setTimeout;
-  const requested: string[] = [];
   const observed = new Map<Element, { callback: IntersectionObserverCallback; observer: IntersectionObserver }>();
   const roots: (Element | Document | null | undefined)[] = [];
   let timeouts = 0;
-  globalThis.fetch = async input => { requested.push(String(input)); return response(); };
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   globalThis.IntersectionObserver = class extends originalObserver {
     private callback: IntersectionObserverCallback;
     constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
@@ -44,7 +43,7 @@ test('local figures wait until near the reader and keep a completed canvas when 
       key: index, sourceUrl: `${localSourceUrl}-${index}`, caption: `Measured curve ${index}`, label: `Figure ${index + 1}`,
       width: 800, height: 300, localAsset: true,
     }))));
-    assert.deepEqual(requested, [], 'Offscreen figures must not compete with the document transition.');
+    assert.equal(requests.mock.callCount(), 0, 'Offscreen figures must not compete with the document transition.');
     assert.equal(pdf.state.started, 0);
     assert.equal(timeouts, 0, 'Waiting below the viewport must not consume the load timeout.');
     assert.equal(observed.size, 10);
@@ -55,10 +54,10 @@ test('local figures wait until near the reader and keep a completed canvas when 
     const rect = target.getBoundingClientRect();
     const entry = { target, time: 0, boundingClientRect: rect, rootBounds: rect, intersectionRect: rect, intersectionRatio: 0, isIntersecting: false };
     await act(async () => callback([entry], observer));
-    assert.equal(requested.length, 0);
+    assert.equal(requests.mock.callCount(), 0);
     await act(async () => callback([{ ...entry, intersectionRatio: 1, isIntersecting: true }], observer));
     await waitFor(() => assert.equal(pdf.state.started, 1));
-    assert.deepEqual(requested, [`${localSourceUrl}-0`]);
+    assert.deepEqual(requests.mock.calls.map(call => String(call.arguments[0])), [`${localSourceUrl}-0`]);
     assert.equal(timeouts, 1);
     await act(async () => pdf.openDocument());
     await waitFor(() => assert.equal(pdf.state.rendering, 1));
@@ -71,22 +70,21 @@ test('local figures wait until near the reader and keep a completed canvas when 
     assert.equal(pdf.state.started, 1);
     view.unmount();
     assert.equal(observed.size, 0);
-    assert.equal(requested.length, 1, 'Closing the document must not start its remaining figures.');
+    assert.equal(requests.mock.callCount(), 1, 'Closing the document must not start its remaining figures.');
   } finally {
-    cleanup(); globalThis.fetch = originalFetch; globalThis.IntersectionObserver = originalObserver;
+    cleanup(); globalThis.IntersectionObserver = originalObserver;
     Object.defineProperty(window, 'setTimeout', { configurable: true, value: originalTimer });
     await close();
   }
 });
 
-test('an explicitly requested original PDF recovery starts immediately inside the reader', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => response();
+test('an explicitly requested original PDF recovery starts immediately inside the reader', async t => {
+  t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   try {
     render(createElement('div', { className: 'ft-scroll' }, createElement(Page, { sourceUrl, caption, label })));
     await waitFor(() => assert.equal(pdf.state.started, 1));
-  } finally { cleanup(); globalThis.fetch = originalFetch; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
 test('a distant Mac figure releases the canvas only after its lossless image loads, without another download', async t => {
@@ -171,17 +169,16 @@ test('a failed image keeps the Mac drawing and closing the figure discards a pen
   assert.equal(revoke.mock.callCount(), 1);
 });
 
-test('marks a figure recovered only after its verified PDF page finishes drawing', async () => {
-  const original = globalThis.fetch;
-  let request: RequestInit | undefined;
-  let requested = '';
-  globalThis.fetch = async (input, options) => { requested = String(input); request = options; return response(); };
+test('marks a figure recovered only after its verified PDF page finishes drawing', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   let recovered = 0;
   try {
     const view = render(createElement(Page, { sourceUrl, caption, label, onRecovered: () => { recovered += 1; } }));
     await waitFor(() => assert.equal(pdf.state.started, 1));
-    assert.equal(requested, 'https://arxiv.org/pdf/2611.37168v1');
+    assert.equal(requests.mock.callCount(), 1);
+    const [url, request] = requests.mock.calls[0].arguments;
+    assert.equal(String(url), 'https://arxiv.org/pdf/2611.37168v1');
     assert.equal(request?.redirect, 'error');
     assert.equal(request?.credentials, 'omit');
     assert.equal(request?.referrerPolicy, 'no-referrer');
@@ -199,15 +196,14 @@ test('marks a figure recovered only after its verified PDF page finishes drawing
     view.unmount();
     assert.equal(canvas.width, 0);
     assert.equal(pdf.state.destroyed, 1);
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
 test('a missing image can show its original page, close in place and cancel a second lookup', async t => {
   const { loadArticle, pdf, close: dispose } = await loadFigurePdfPage();
-  const original = globalThis.fetch;
-  t.after(async () => { cleanup(); globalThis.fetch = original; await dispose(); });
+  t.after(async () => { cleanup(); await dispose(); });
   const { Article, LanguageContext } = await loadArticle();
-  globalThis.fetch = async () => response();
+  t.mock.method(globalThis, 'fetch', async () => response());
   render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
     createElement(Article, {
       paper: paperLegacyAdapter({ id: '2611.37168', title: 'Methods', abstract: '' }),
@@ -242,27 +238,26 @@ test('a missing image can show its original page, close in place and cancel a se
 for (const localAsset of [false, true]) {
   const source = { sourceUrl: localAsset ? localSourceUrl : sourceUrl, localAsset };
 
-  test(`${localAsset ? 'local figure' : 'original PDF'} unmount aborts a pending fetch and ignores a late response`, async () => {
-    const original = globalThis.fetch;
-    let signal: AbortSignal | undefined | null;
-    let resolve: (value: Response) => void = () => {};
-    globalThis.fetch = (_input, options) => { signal = options?.signal; return new Promise<Response>(done => { resolve = done; }); };
+  test(`${localAsset ? 'local figure' : 'original PDF'} unmount aborts a pending fetch and ignores a late response`, async t => {
+    const download = deferred<Response>();
+    const requests = t.mock.method(globalThis, 'fetch', () => download.promise);
     const { pdf, Page, close } = await loadFigurePdfPage();
     let recovered = 0;
     try {
       const view = render(createElement(Page, { ...source, caption, label, onRecovered: () => { recovered += 1; } }));
+      assert.equal(requests.mock.callCount(), 1);
+      const signal = requests.mock.calls[0].arguments[1]?.signal;
       assert.ok(signal);
       view.unmount();
       assert.equal(signal.aborted, true);
-      await act(async () => resolve(response()));
+      await act(async () => download.resolve(response()));
       assert.equal(pdf.state.started, 0);
       assert.equal(recovered, 0);
-    } finally { cleanup(); globalThis.fetch = original; await close(); }
+    } finally { cleanup(); await close(); }
   });
 
-  test(`${localAsset ? 'local figure' : 'original PDF'} timeout destroys a stalled PDF task without recovery`, async () => {
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async () => response();
+  test(`${localAsset ? 'local figure' : 'original PDF'} timeout destroys a stalled PDF task without recovery`, async t => {
+    t.mock.method(globalThis, 'fetch', async () => response());
     const { pdf, Page, close } = await loadFigurePdfPage();
     const originalTimer = window.setTimeout;
     let expire: (() => void) | null = null;
@@ -281,12 +276,11 @@ for (const localAsset of [false, true]) {
       assert.equal(recovered, 0);
       view.unmount();
       assert.equal(pdf.state.destroyed, 1);
-    } finally { cleanup(); Object.defineProperty(window, 'setTimeout', { configurable: true, value: originalTimer }); globalThis.fetch = originalFetch; await close(); }
+    } finally { cleanup(); Object.defineProperty(window, 'setTimeout', { configurable: true, value: originalTimer }); await close(); }
   });
 
-  test(`${localAsset ? 'local figure' : 'original PDF'} unmount cancels drawing and ignores its eventual completion`, async () => {
-    const original = globalThis.fetch;
-    globalThis.fetch = async () => response();
+  test(`${localAsset ? 'local figure' : 'original PDF'} unmount cancels drawing and ignores its eventual completion`, async t => {
+    t.mock.method(globalThis, 'fetch', async () => response());
     const { pdf, Page, close } = await loadFigurePdfPage();
     if (localAsset) pdf.documentOptions.numPages = 1;
     let recovered = 0;
@@ -300,14 +294,12 @@ for (const localAsset of [false, true]) {
       assert.equal(pdf.state.cancelled, 1);
       assert.equal(pdf.state.destroyed, 1);
       assert.equal(recovered, 0);
-    } finally { cleanup(); globalThis.fetch = original; await close(); }
+    } finally { cleanup(); await close(); }
   });
 }
 
-test('a local single-page figure reserves its known aspect and renders without caption matching', async () => {
-  const original = globalThis.fetch;
-  const requested: string[] = [];
-  globalThis.fetch = async input => { requested.push(String(input)); return response(); };
+test('a local single-page figure reserves its known aspect and renders without caption matching', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   Object.assign(pdf.documentOptions, { numPages: 1, width: 800, height: 300 });
   let recovered = 0;
@@ -318,7 +310,7 @@ test('a local single-page figure reserves its known aspect and renders without c
     assert.equal(frame?.style.aspectRatio, '800 / 300');
     assert.equal(view.container.firstElementChild?.getAttribute('aria-busy'), 'true');
     await waitFor(() => assert.equal(pdf.state.started, 1));
-    assert.deepEqual(requested, [localSourceUrl]);
+    assert.deepEqual(requests.mock.calls.map(call => String(call.arguments[0])), [localSourceUrl]);
     await act(async () => pdf.openDocument());
     await waitFor(() => assert.equal(pdf.state.rendering, 1));
     assert.deepEqual(pdf.state.pages, [1]);
@@ -334,18 +326,17 @@ test('a local single-page figure reserves its known aspect and renders without c
     assert.equal(screen.queryByText(/Original PDF/), null);
     assert.equal(recovered, 1);
     assert.equal(pdf.state.destroyed, 1);
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
 for (const app of [true, false]) {
   test(app
     ? 'in the Mac app a PDF figure loads its fonts, and is drawn with them, in a document that is not the page\'s'
     : 'in a browser a PDF figure keeps its fonts and its drawing in the page\'s document', async t => {
-    const original = globalThis.fetch;
-    globalThis.fetch = async () => response();
+    t.mock.method(globalThis, 'fetch', async () => response());
     if (app) Object.assign(globalThis, { paperTokDesktop: {} });
     const { pdf, Page, close } = await loadFigurePdfPage();
-    t.after(async () => { cleanup(); globalThis.fetch = original; Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
+    t.after(async () => { cleanup(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
     pdf.documentOptions.numPages = 1;
     // Each copy between canvases: where it was drawn, from what, and the width that still had.
     const copies: { onto: HTMLCanvasElement; from: unknown; width: number }[] = [];
@@ -376,11 +367,10 @@ for (const app of [true, false]) {
 }
 
 test('in the Mac app a figure whose drawing cannot be copied onto its canvas reports an error, not a recovery', async t => {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => response();
+  t.mock.method(globalThis, 'fetch', async () => response());
   Object.assign(globalThis, { paperTokDesktop: {} });
   const { pdf, Page, close } = await loadFigurePdfPage();
-  t.after(async () => { cleanup(); globalThis.fetch = original; Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
+  t.after(async () => { cleanup(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
   pdf.documentOptions.numPages = 1;
   // The engine gives no context to a canvas past its memory limit.
   t.mock.method(window.HTMLCanvasElement.prototype, 'getContext', () => null);
@@ -395,9 +385,8 @@ test('in the Mac app a figure whose drawing cannot be copied onto its canvas rep
   assert.equal(recovered, 0);
 });
 
-test('local figures with incomplete or invalid dimensions do not invent an aspect ratio', async () => {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => response();
+test('local figures with incomplete or invalid dimensions do not invent an aspect ratio', async t => {
+  t.mock.method(globalThis, 'fetch', async () => response());
   const { Page, close } = await loadFigurePdfPage();
   try {
     for (const dimensions of [{}, { width: 800 }, { height: 300 }, { width: 800, height: 0 }, { width: -800, height: 300 }]) {
@@ -405,13 +394,11 @@ test('local figures with incomplete or invalid dimensions do not invent an aspec
       assert.equal(view.container.querySelector<HTMLElement>('.ft-pdf-figure-preview')?.style.aspectRatio, '');
       view.unmount();
     }
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
-test('local figures reject remote and embedded URLs before fetching', async () => {
-  const original = globalThis.fetch;
-  let requests = 0;
-  globalThis.fetch = async () => { requests += 1; return response(); };
+test('local figures reject remote and embedded URLs before fetching', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   try {
     for (const url of ['https://example.test/figure.pdf', 'data:application/pdf;base64,JVBERi0=', 'file:///tmp/figure.pdf']) {
@@ -421,15 +408,13 @@ test('local figures reject remote and embedded URLs before fetching', async () =
       assert.equal(screen.queryByRole('link'), null);
       view.unmount();
     }
-    assert.equal(requests, 0);
+    assert.equal(requests.mock.callCount(), 0);
     assert.equal(pdf.state.started, 0);
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
-test('a figure file served by the desktop app is read from its own address and drawn', async () => {
-  const original = globalThis.fetch;
-  const requested: string[] = [];
-  globalThis.fetch = async input => { requested.push(String(input)); return response(); };
+test('a figure file served by the desktop app is read from its own address and drawn', async t => {
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   pdf.documentOptions.numPages = 1;
   const url = `tauri://localhost/reader-assets/${'0'.repeat(32)}/${'a'.repeat(64)}/${'b'.repeat(64)}.pdf`;
@@ -440,13 +425,12 @@ test('a figure file served by the desktop app is read from its own address and d
     await waitFor(() => assert.equal(pdf.state.rendering, 1));
     await act(async () => pdf.finishDrawing());
     assert.ok(screen.getByRole('img', { name: `${label}: ${caption}` }));
-    assert.deepEqual(requested, [url]);
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+    assert.deepEqual(requests.mock.calls.map(call => String(call.arguments[0])), [url]);
+  } finally { cleanup(); await close(); }
 });
 
-test('a local PDF with multiple pages reports the unsupported file without choosing a page', async () => {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => response();
+test('a local PDF with multiple pages reports the unsupported file without choosing a page', async t => {
+  t.mock.method(globalThis, 'fetch', async () => response());
   const { pdf, Page, close } = await loadFigurePdfPage();
   let recovered = 0;
   try {
@@ -460,27 +444,25 @@ test('a local PDF with multiple pages reports the unsupported file without choos
     assert.equal(recovered, 0);
     assert.equal(screen.queryByRole('img'), null);
     assert.equal(screen.queryByRole('link'), null);
-  } finally { cleanup(); globalThis.fetch = original; await close(); }
+  } finally { cleanup(); await close(); }
 });
 
 for (const [kind, body, contentType] of [['wrong media type', '%PDF-1.7\nbody', 'image/png'], ['malformed content', 'not a PDF', 'application/pdf']]) {
-  test(`local figures reject ${kind} before opening PDF.js`, async () => {
-    const original = globalThis.fetch;
-    globalThis.fetch = async () => new Response(body, { headers: { 'content-type': contentType } });
+  test(`local figures reject ${kind} before opening PDF.js`, async t => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(body, { headers: { 'content-type': contentType } }));
     const { pdf, Page, close } = await loadFigurePdfPage();
     try {
       render(createElement(Page, { sourceUrl: localSourceUrl, caption, label, localAsset: true }));
       assert.ok(await screen.findByText('The source did not return a PDF.'));
       assert.equal(pdf.state.started, 0);
       assert.equal(screen.queryByRole('img'), null);
-    } finally { cleanup(); globalThis.fetch = original; await close(); }
+    } finally { cleanup(); await close(); }
   });
 }
 
 for (const stage of ['fetch', 'document', 'drawing']) {
-  test(`a local figure ${stage} failure reports an error without recovery`, async () => {
-    const original = globalThis.fetch;
-    globalThis.fetch = async () => { if (stage === 'fetch') throw new TypeError('Blob has been revoked'); return response(); };
+  test(`a local figure ${stage} failure reports an error without recovery`, async t => {
+    t.mock.method(globalThis, 'fetch', async () => { if (stage === 'fetch') throw new TypeError('Blob has been revoked'); return response(); });
     const { pdf, Page, close } = await loadFigurePdfPage();
     pdf.documentOptions.numPages = 1;
     let recovered = 0;
@@ -500,18 +482,16 @@ for (const stage of ['fetch', 'document', 'drawing']) {
       assert.equal(recovered, 0);
       assert.equal(pdf.state.destroyed, stage === 'fetch' ? 0 : 1);
       assert.equal(view.container.firstElementChild?.getAttribute('aria-busy'), 'false');
-    } finally { cleanup(); globalThis.fetch = original; await close(); }
+    } finally { cleanup(); await close(); }
   });
 }
 
 test('the Mac reader automatically recovers a missing figure from the verified PDF, keeping the caption and full page access', async t => {
   const { loadArticle, pdf, close } = await loadFigurePdfPage();
-  const original = globalThis.fetch;
   Object.assign(globalThis, { paperTokDesktop: {} });
-  const requested: string[] = [];
-  globalThis.fetch = async input => { requested.push(String(input)); return response(); };
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   t.mock.method(window.HTMLCanvasElement.prototype, 'getContext', () => ({ drawImage() {} }));
-  t.after(async () => { cleanup(); globalThis.fetch = original; Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
+  t.after(async () => { cleanup(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
   const { Article, LanguageContext } = await loadArticle();
   render(createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
     createElement(Article, {
@@ -520,7 +500,7 @@ test('the Mac reader automatically recovers a missing figure from the verified P
         body: [{ t: 'figure', label, images: [], caption: [{ t: 'text', text: caption }] }] },
     })));
   await waitFor(() => assert.equal(pdf.state.started, 1));
-  assert.deepEqual(requested, ['https://arxiv.org/pdf/2611.37168v1']);
+  assert.deepEqual(requests.mock.calls.map(call => String(call.arguments[0])), ['https://arxiv.org/pdf/2611.37168v1']);
   await act(async () => pdf.openDocument());
   await waitFor(() => assert.equal(pdf.state.rendering, 1));
   await act(async () => pdf.finishDrawing());
@@ -531,7 +511,7 @@ test('the Mac reader automatically recovers a missing figure from the verified P
   assert.equal(document.activeElement, show);
   fireEvent.click(show);
   await waitFor(() => assert.equal(pdf.state.started, 2));
-  assert.equal(requested.length, 1);
+  assert.equal(requests.mock.callCount(), 1);
   await act(async () => pdf.openDocument());
   await waitFor(() => assert.equal(pdf.state.rendering, 2));
   assert.equal(pdf.state.textReads, 3, 'two pages searched once and the matching page checked for a crop');
@@ -539,12 +519,10 @@ test('the Mac reader automatically recovers a missing figure from the verified P
 
 test('figures in one open article share their download and page search but have separate render deadlines', async t => {
   const { loadArticle, pdf, close } = await loadFigurePdfPage();
-  const original = globalThis.fetch;
   Object.assign(globalThis, { paperTokDesktop: {} });
-  let requests = 0;
-  globalThis.fetch = async () => { requests++; return response(); };
+  const requests = t.mock.method(globalThis, 'fetch', async () => response());
   t.mock.method(window.HTMLCanvasElement.prototype, 'getContext', () => ({ drawImage() {} }));
-  t.after(async () => { cleanup(); globalThis.fetch = original; Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
+  t.after(async () => { cleanup(); Reflect.deleteProperty(globalThis, 'paperTokDesktop'); await close(); });
   const { Article, LanguageContext } = await loadArticle();
   const article = createElement(LanguageContext.Provider, { value: { language: 'en', locale: 'en-US' } },
     createElement(Article, {
@@ -562,12 +540,12 @@ test('figures in one open article share their download and page search but have 
   await act(async () => pdf.openDocument());
   assert.ok(await screen.findByText('We couldn’t identify the PDF page.'));
   assert.equal(pdf.state.textReads, 3);
-  assert.equal(requests, 1);
+  assert.equal(requests.mock.callCount(), 1);
   view.unmount();
   t.mock.timers.enable({ apis: ['setTimeout'] });
   render(article);
   await t.waitFor(() => assert.equal(pdf.state.started, 3));
-  assert.equal(requests, 2, 'The same cached article must not keep the previous reader’s PDF.');
+  assert.equal(requests.mock.callCount(), 2, 'The same cached article must not keep the previous reader’s PDF.');
   await act(async () => pdf.openDocument());
   await t.waitFor(() => assert.equal(pdf.state.rendering, 2));
   assert.equal(pdf.state.textReads, 5);
@@ -577,7 +555,7 @@ test('figures in one open article share their download and page search but have 
   assert.equal(pdf.state.started, 4, 'the waiting figure gets its turn even if the first one times out');
   await act(async () => t.mock.timers.runAll());
   assert.equal(timedOut(), 2, 'the second figure can also time out once it starts');
-  assert.equal(requests, 2);
+  assert.equal(requests.mock.callCount(), 2);
 });
 
 /** Local PDF figures `0` to `count` in one reader, none of them near the view yet, with timers the test moves. */
