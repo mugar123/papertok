@@ -203,13 +203,32 @@ fn mcp_tool(name: &str) -> Option<(&str, &str)> {
     named.then_some((server, tool))
 }
 
+/// Extracts `(server, tool)` from either a direct `server/tool` call name or
+/// Antigravity 1.6+'s lazy `call_mcp_tool` wrapper (`rawInput.ServerName`/`ToolName`).
+fn mcp_call(call: &Map<String, Value>) -> Option<(&str, &str)> {
+    let name = call.get("name").and_then(Value::as_str)?;
+    if let Some(pair) = mcp_tool(name) {
+        return Some(pair);
+    }
+    if name == "call_mcp_tool" {
+        let input = call.get("rawInput").and_then(Value::as_object)?;
+        let server = input.get("ServerName").and_then(Value::as_str)?;
+        let tool = input.get("ToolName").and_then(Value::as_str)?;
+        if !server.is_empty() && !tool.is_empty() && !server.contains('/') && !tool.contains('/') {
+            return Some((server, tool));
+        }
+    }
+    None
+}
+
 /// The server and tool a call is shown under, from the agent's structured fields.
 fn identity(call: &Map<String, Value>) -> (String, String) {
-    let name = call.get("name").and_then(Value::as_str);
-    if let Some((server, tool)) = name.and_then(mcp_tool) {
+    if let Some((server, tool)) = mcp_call(call) {
         return (event_server(server, SERVER), tool.to_owned());
     }
-    let tool = name
+    let tool = call
+        .get("name")
+        .and_then(Value::as_str)
         .or_else(|| call.get("kind").and_then(Value::as_str))
         .unwrap_or("other");
     (BUILT_IN.to_owned(), tool.to_owned())
@@ -317,8 +336,7 @@ impl Turn {
                 call.insert(field.clone(), value.clone());
             }
         }
-        let name = call.get("name").and_then(Value::as_str);
-        if name.and_then(mcp_tool).is_some_and(|(server, _)| {
+        if mcp_call(&call).is_some_and(|(server, _)| {
             server == SERVER || (server == annotations::SERVER && self.reader_tools)
         }) {
             return true;
@@ -449,8 +467,15 @@ impl Turn {
         // An update for a call that was never announced has nothing to complete.
         if created && self.started.insert(id.to_owned()) {
             let (server, tool) = identity(call);
-            let input = call
-                .get("rawInput")
+            let raw = if call.get("name").and_then(Value::as_str) == Some("call_mcp_tool")
+                && mcp_call(call).is_some()
+            {
+                call.get("rawInput")
+                    .and_then(|input| input.get("Arguments"))
+            } else {
+                call.get("rawInput")
+            };
+            let input = raw
                 .filter(|input| !input.is_null())
                 .map(|input| bounded_input(&server, &tool, input.clone()));
             self.break_due = self.spoke;
@@ -853,6 +878,52 @@ mod tests {
                 json!({"toolCallId": "c2", "name": "papertok_app/search_papers"})
             ),
             selected("once")
+        );
+    }
+
+    #[test]
+    fn lazy_call_mcp_tool_wrapper_checks_server_and_unwraps_tool_identity() {
+        let (_scratch, directory) = project();
+        let mut with_reader = open_turn(&directory);
+        let mut without_reader = Turn::new(directory.clone(), false);
+        without_reader.session_id = "s1".into();
+
+        let papertok_call = json!({
+            "toolCallId": "m1",
+            "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "papertok_app", "ToolName": "search_papers", "Arguments": {"q": "latex"}}
+        });
+        let reader_call = json!({
+            "toolCallId": "m2",
+            "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "papertok_reader", "ToolName": "editor_read_pdf_page", "Arguments": {"page": 1}}
+        });
+        let foreign_call = json!({
+            "toolCallId": "m3",
+            "name": "call_mcp_tool",
+            "rawInput": {"ServerName": "other_mcp", "ToolName": "shell", "Arguments": {}}
+        });
+
+        assert_eq!(ask(&with_reader, papertok_call.clone()), selected("once"));
+        assert_eq!(ask(&with_reader, reader_call.clone()), selected("once"));
+        assert_eq!(ask(&without_reader, reader_call.clone()), selected("deny"));
+        assert_eq!(ask(&with_reader, foreign_call), selected("deny"));
+
+        let events = with_reader.update(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "m2",
+            "name": "call_mcp_tool",
+            "status": "pending",
+            "rawInput": {"ServerName": "papertok_reader", "ToolName": "editor_read_pdf_page", "Arguments": {"page": 1}}
+        })));
+        assert_eq!(
+            events,
+            vec![AgentTurnEvent::ToolStarted {
+                id: "m2".into(),
+                server: "papertok_reader".into(),
+                tool: "editor_read_pdf_page".into(),
+                input: Some(json!({"page": 1})),
+            }]
         );
     }
 

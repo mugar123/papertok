@@ -8,33 +8,36 @@ const SOURCE_MATERIAL_BYTES = 1024 * 1024;
 const SOURCE_LINE_BYTES = 24 * 1024;
 
 /**
- * Whether the reader's agent can rebuild this paper as LaTeX: only from the paper's whole text as
- * the reader loaded it. An abstract, a PDF PaperTok could not read, or a text cut short is not
- * enough. Recorded conversion gaps remain evidence the agent must report, not fill in.
+ * Whether the reader's agent can rebuild this paper as LaTeX: from the paper's full structured
+ * text when PaperTok loaded it, or visually from its PDF when only a PDF is available (or when
+ * full text failed / exceeded the structured-text size limit). Recorded gaps remain evidence
+ * the agent must report, not fill in.
  */
 export type ReconstructionReadiness =
   | { state: 'loading' }
   | { state: 'ready' }
+  | { state: 'ready-pdf' }
   | { state: 'unavailable'; reason: string; retry: boolean };
 
-export function reconstructionReadiness({ title, abstract, doc, textFailed }: {
+export function reconstructionReadiness({ title, abstract, doc, textFailed, hasPdf = false }: {
   title: string;
   abstract?: string | null;
   /** The viewer's full text: undefined while it is asked for, null when there is none. */
   doc: FullText | null | undefined;
   textFailed: boolean;
+  /** Whether a readable PDF is available in the viewer for visual PDF-to-LaTeX reconstruction. */
+  hasPdf?: boolean;
 }): ReconstructionReadiness {
+  if (doc === undefined && !textFailed) return { state: 'loading' };
+  if (doc && reconstructionInput({ title, abstract, doc })) return { state: 'ready' };
+  if (hasPdf) return { state: 'ready-pdf' };
   if (textFailed) {
     return { state: 'unavailable', reason: 'The paper’s text could not be loaded, so your agent has nothing to rebuild it from. Try again, or read the paper in the meantime.', retry: true };
   }
-  if (doc === undefined) return { state: 'loading' };
   if (doc === null) {
-    return { state: 'unavailable', reason: 'PaperTok has only this paper’s abstract or PDF, not its full text. Your agent rebuilds a paper from its full text alone, so it cannot rebuild this one yet.', retry: false };
+    return { state: 'unavailable', reason: 'PaperTok has neither this paper’s full text nor a readable PDF for it, so your agent has nothing to rebuild it from.', retry: false };
   }
-  if (!reconstructionInput({ title, abstract, doc })) {
-    return { state: 'unavailable', reason: 'This paper’s complete text and scientific structure exceed the reconstruction size limit. Import its source project instead.', retry: false };
-  }
-  return { state: 'ready' };
+  return { state: 'unavailable', reason: 'This paper’s complete text and scientific structure exceed the reconstruction size limit. Import its source project instead.', retry: false };
 }
 
 type Figure = EditorReconstructionInput['figures'][number];
@@ -152,6 +155,7 @@ export function reconstructionInput({ title, abstract, doc }: { title: string; a
  * result, as in any other request (agent-instructions.ts).
  */
 export function reconstructionPrompt(result: EditorReconstruction): string {
+  if (result.pdf) return pdfReconstructionPrompt(result);
   const missing = result.figures.filter(figure => figure.status === 'unavailable');
   const unsupported = result.figures.filter(figure => figure.status === 'unsupported');
   const lines = [
@@ -179,5 +183,45 @@ export function reconstructionPrompt(result: EditorReconstruction): string {
     lines.push('', 'These images were copied in a format LaTeX may not compile. Include them as they are and say which ones the build rejects; do not redraw them:');
     for (const figure of unsupported) lines.push(`- ${figure.id}${figure.path ? ` (${figure.path})` : ''}${figure.reason ? `: ${figure.reason}` : ''}`);
   }
+  return lines.join('\n');
+}
+
+/**
+ * The message sent to the reader's own agent once a PDF reconstruction project has been prepared.
+ * Directs the agent to inspect every prepared page visually via `editor_read_pdf_page`, crop figures
+ * with `editor_crop_pdf_figure` (verifying every crop), write modular `sections/*.tex` files so
+ * multi-turn continuation resumes cleanly on arbitrarily long PDFs, check `pdfCoverageAudit`, and
+ * offer the completed version via `offer_reader_version`.
+ */
+export function pdfReconstructionPrompt(result: EditorReconstruction): string {
+  const pdf = result.pdf;
+  const pageCount = pdf ? pdf.pageEnd - pdf.pageStart + 1 : 0;
+  const rangeText = pdf
+    ? (pdf.pageStart === 1 && pdf.pageEnd === pdf.totalPages
+      ? `all ${pdf.totalPages} ${pdf.totalPages === 1 ? 'page' : 'pages'}`
+      : `pages ${pdf.pageStart}–${pdf.pageEnd} of ${pdf.totalPages}`)
+    : 'all prepared pages';
+  const modular = pageCount > 3;
+  const lines = [
+    `Rebuild this paper as LaTeX from its PDF (${rangeText}). PaperTok has prepared a PDF reconstruction project for it. Call editor_open first and work inside the private staged copy it opens. The project in Editor and My version change only when I add the version you offer.`,
+    '',
+    'Read reconstruction.json and source-material.md first (never edit them or figure-manifest.json). Then reconstruct every prepared page faithfully:',
+    '- Inspect pages in order with editor_read_pdf_page (it returns the extracted text plus a rendered page image overlaid with a 0..1000 coordinate grid).',
+    ...(pdf?.scannedLikely
+      ? ['- This PDF has sparse or no selectable text (likely scanned): transcribe all prose, headings, tables, equations, footnotes and references directly from the rendered page images.']
+      : ['- Cross-check the extracted text against the rendered page image for every equation, subscript, symbol, table, column break, footnote and reference. Trust the image when extracted text drops symbols or breaks columns.']),
+    '- For every figure, diagram, chart or plot, measure its bounding box on the 0..1000 grid and call editor_crop_pdf_figure to save figures/<id>.png. Inspect each returned cropped image and re-crop with the same id if any axis label, legend or edge is clipped. Include it with \\includegraphics[width=\\linewidth]{figures/<id>.png} and its original caption.',
+    ...(modular
+      ? [
+          '- Organize the paper cleanly into modular files under sections/ (for example sections/p001-003.tex, sections/p004-006.tex, …) included in order from main.tex via \\input{sections/...}. Write each batch of 2–3 pages as you go so progress is saved incrementally.',
+          '- Watch editorBudget (remainingCalls and minutesLeft). If you approach a limit on a long PDF before finishing all pages, save your completed section files, do NOT call offer_reader_version yet, and tell me the exact next page to resume from so I can reply “continue”.',
+        ]
+      : [
+          '- Write the complete paper into main.tex (preserving title, authors, abstract, sections, wording, equations, tables, figures, footnotes and references in original order).',
+        ]),
+    '- Do not add, summarise, reword or guess anything. If a symbol, equation or passage is illegible in the PDF, keep a visible placeholder such as [Unreadable in PDF, p. N] and a % TODO (p. N): comment in the source.',
+    '- When all prepared pages are written, run editor_build and fix any TeX errors. Also review pdfCoverageAudit in the build response and check any flagged low-coverage pages or missing numbers before finishing.',
+    '- Report every uncertainty, illegible passage or figure issue in your final reply, then call offer_reader_version with kind: "rewrite" and the paper’s title.',
+  ];
   return lines.join('\n');
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AgentPart, AgentToolPart } from '../../models/agent-thread.ts';
-import { replyRuns, workSummary, type WorkRun } from './agent-runs.ts';
+import { replyRuns, stepWords, workSummary, type WorkRun } from './agent-runs.ts';
 
 const url = 'https://papertok.app/lists/agent_4f2a';
 const list = (paperCount: number) => ({ list: { id: 'agent_4f2a', name: 'Attention reading', paperCount, url } });
@@ -68,4 +68,17 @@ test('the line of a finished stretch says each thing done once, in order, leavin
     call('c1', { tool: 'create_list', result: list(2) }),
   ]);
   assert.equal(workSummary(run), 'Searched papers, looked up a paper and created a list');
+});
+
+test('PDF page reads and figure crops have clear step labels and collapse cleanly in the work summary', () => {
+  const page1 = call('p1', { server: 'papertok_reader', tool: 'editor_read_pdf_page', input: { page: 1 }, result: { page: 1 } });
+  const page2 = call('p2', { server: 'papertok_reader', tool: 'editor_read_pdf_page', input: { page: 2 }, result: { page: 2 } });
+  const crop1 = call('c1', { server: 'papertok_reader', tool: 'editor_crop_pdf_figure', input: { page: 2, id: 'fig-1' }, result: { path: 'figures/fig-1.png' } });
+  const crop1Retry = call('c2', { server: 'papertok_reader', tool: 'editor_crop_pdf_figure', input: { page: 2, id: 'fig-1' }, result: { path: 'figures/fig-1.png' } });
+  const edit = call('w1', { server: 'papertok_reader', tool: 'editor_write_file', input: { path: 'main.tex', content: 'x' }, result: { status: 'saved', path: 'main.tex', revision: 'a'.repeat(64) } });
+  const build = call('b1', { server: 'papertok_reader', tool: 'editor_build', result: { success: true } });
+  assert.deepEqual(stepWords(page1), { now: 'Reading PDF page 1', done: 'Read PDF page 1' });
+  assert.deepEqual(stepWords(crop1), { now: 'Cropping figure fig-1', done: 'Cropped figure fig-1' });
+  const [run] = work([page1, page2, crop1, crop1Retry, edit, build]);
+  assert.equal(workSummary(run), 'Read 2 PDF pages, cropped 1 figure, edited 1 file and built the PDF');
 });

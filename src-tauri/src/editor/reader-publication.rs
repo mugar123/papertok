@@ -312,9 +312,14 @@ fn unchanged(root: &Path, prepared: &Prepared) -> Publication<()> {
 // source::copy_folder deliberately excludes all hidden paths; a promotion must
 // retain current private metadata and history. Never use compiler output here.
 pub(super) fn copy_project(from: &Path, to: &Path) -> Result<()> {
+    copy_project_with_limit(from, to, 16 * PROJECT_LIMIT)
+}
+
+fn copy_project_with_limit(from: &Path, to: &Path, byte_limit: u64) -> Result<()> {
     files::validate_tree(from)?;
     let mut bytes = 0u64;
     let mut entries = 0usize;
+    let pdf_pages_prefix = Path::new(".research/papertok-reconstruction/pages");
     for entry in walkdir::WalkDir::new(from).follow_links(false) {
         let entry = entry.map_err(|error| error.to_string())?;
         let relative = entry
@@ -324,22 +329,32 @@ pub(super) fn copy_project(from: &Path, to: &Path) -> Result<()> {
         if relative.as_os_str().is_empty() {
             continue;
         }
-        entries += 1;
         if entry.file_type().is_symlink()
             || (!entry.file_type().is_dir() && !entry.file_type().is_file())
         {
             return Err("The editor project contains a symbolic link or special file.".into());
         }
-        if entries > 250_000 {
-            return Err("The editor project's private history contains too many files to publish this version.".into());
+        let is_pdf_page_asset = relative.starts_with(pdf_pages_prefix);
+        if !is_pdf_page_asset {
+            entries += 1;
+            if entries > 250_000 {
+                return Err("The editor project's private history contains too many files to publish this version.".into());
+            }
         }
         let target = to.join(relative);
         if entry.file_type().is_dir() {
             files::private_dir(&target)?;
+        } else if is_pdf_page_asset {
+            // Immutable PDF reference rasters/text have no page limit and never mutate during
+            // publication; hard-linking on the same volume avoids copying gigabytes and keeps
+            // them outside the 2 GB history cap.
+            if fs::hard_link(entry.path(), &target).is_err() {
+                fs::copy(entry.path(), &target).map_err(|error| error.to_string())?;
+            }
         } else {
             bytes =
                 bytes.saturating_add(entry.metadata().map_err(|error| error.to_string())?.len());
-            if bytes > 16 * PROJECT_LIMIT {
+            if bytes > byte_limit {
                 return Err(
                     "The editor project and its private history exceed the 2 GB publication limit."
                         .into(),
@@ -2483,5 +2498,39 @@ mod tests {
             Some(newer.build_id)
         );
         set_account(None).unwrap();
+    }
+
+    #[test]
+    fn copy_project_hard_links_pdf_reference_pages_outside_the_publication_byte_limit() {
+        let parent = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let from = parent.path().join("from");
+        let to = parent.path().join("to");
+        let pages = from.join(".research/papertok-reconstruction/pages");
+        fs::create_dir_all(&pages).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(from.join("main.tex"), "\\documentclass{article}\n").unwrap();
+        // Reference page exceeds the test byte limit, while normal history stays under it.
+        fs::write(pages.join("page-0001.png"), vec![0xABu8; 4096]).unwrap();
+
+        copy_project_with_limit(&from, &to, 512).unwrap();
+        let src_page = pages.join("page-0001.png");
+        let dst_page = to.join(".research/papertok-reconstruction/pages/page-0001.png");
+        assert_eq!(fs::read(&dst_page).unwrap().len(), 4096);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                fs::metadata(&src_page).unwrap().ino(),
+                fs::metadata(&dst_page).unwrap().ino()
+            );
+        }
+
+        // Non-page files inside .research/ remain bounded by the publication byte limit.
+        fs::write(from.join(".research/other-history.bin"), vec![0u8; 1024]).unwrap();
+        let to_over = parent.path().join("to-over");
+        fs::create_dir_all(&to_over).unwrap();
+        assert!(copy_project_with_limit(&from, &to_over, 512)
+            .unwrap_err()
+            .contains("publication limit"));
     }
 }

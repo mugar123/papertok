@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { ArrowUUpLeft } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
 import { BookOpenText } from '@phosphor-icons/react/dist/csr/BookOpenText';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { Crop } from '@phosphor-icons/react/dist/csr/Crop';
 import { FileText } from '@phosphor-icons/react/dist/csr/FileText';
 import { FolderPlus } from '@phosphor-icons/react/dist/csr/FolderPlus';
 import { GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
@@ -24,7 +25,8 @@ const GLYPHS: Record<string, typeof Wrench> = {
   search_papers: MagnifyingGlass, find_similar_papers: MagnifyingGlass, get_paper: FileText, get_citation_graph: GitBranch,
   find_open_access: LockSimpleOpen, list_my_lists: ListBullets, get_list: ListBullets, list_my_feeds: Stack, create_feed: Stack,
   create_list: FolderPlus, add_papers_to_list: FolderPlus, highlight_passage: Highlighter, add_note: NotePencil,
-  editor_open: FileText, editor_read_file: FileText, editor_write_file: PencilSimple, editor_replace_text: PencilSimple, editor_replace_lines: PencilSimple,
+  editor_open: FileText, editor_read_file: FileText, editor_read_pdf_page: FileText, editor_crop_pdf_figure: Crop,
+  editor_write_file: PencilSimple, editor_replace_text: PencilSimple, editor_replace_lines: PencilSimple,
   editor_build: Wrench, editor_show_in_reader: BookOpenText, offer_reader_version: BookOpenText,
 };
 const MAX_ARGS_CHARS = 4000;

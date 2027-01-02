@@ -1153,7 +1153,8 @@ export async function loadOverleafAccount() {
 /** The editor's offer to rebuild a paper with the reader's agent (`reconstruct-action.tsx`) and its service, from one module runner. */
 export async function loadReconstructAction() {
   type Source = {
-    title: string; abstract?: string | null; doc: import('../../src/utils/full-text.ts').FullText | null | undefined; textFailed: boolean;
+    title: string; abstract?: string | null; doc: import('../../src/utils/full-text.ts').FullText | null | undefined; license?: string | null; textFailed: boolean;
+    pdf?: { existingDoc?: import('../../src/components/editor/pdf-reconstruction.ts').PdfDocumentLike | null; pdfUrl?: string | null; sourceUrl?: string | null; pageCount?: number | null } | null;
     blocked: string | null; agentName: string; send: (prompt: string) => void; onRetryText: () => void; onReadPaper: () => void;
   };
   const { modules: [action, service], close } = await loadModules<[

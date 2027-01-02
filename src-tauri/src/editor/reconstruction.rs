@@ -8,14 +8,19 @@ use std::{
 };
 
 const MARKDOWN_LIMIT: usize = 1024 * 1024;
+const PDF_PAGE_TEXT_LIMIT: usize = 512 * 1024;
 const FIGURE_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const TOTAL_FIGURE_LIMIT: usize = 64 * 1024 * 1024;
 const NOTICE: &str = "This is a reconstruction from the full text loaded in PaperTok, not the authors' original LaTeX. Review the text, equations, references and figures against the paper before using it.";
+const PDF_NOTICE: &str = "This is a reconstruction from the paper's PDF, not the authors' original LaTeX. Review every equation, number, table, reference and figure against the original PDF before relying on it.";
 const PROTECTED: [&str; 3] = [
     "reconstruction.json",
     "source-material.md",
     "figure-manifest.json",
 ];
+const PDF_PAGES_MANIFEST: &str = "pdf-pages.json";
+const PDF_PREP_PREFIX: &str = ".pdf-recon-";
+const SCANNED_CHAR_THRESHOLD: usize = 80;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -51,11 +56,89 @@ pub(crate) struct Figure {
     #[serde(skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PdfPreparedSummary {
+    pub(crate) total_pages: u32,
+    pub(crate) page_start: u32,
+    pub(crate) page_end: u32,
+    pub(crate) scanned_likely: bool,
+}
 #[derive(Serialize)]
 pub(crate) struct Prepared {
     project: EditorProject,
     figures: Vec<Figure>,
     notice: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf: Option<PdfPreparedSummary>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PdfBeginInput {
+    title: String,
+    total_pages: u32,
+    page_start: u32,
+    page_end: u32,
+    source_url: Option<String>,
+    license: Option<String>,
+    pdf_sha256: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PdfPrepSession {
+    pub(crate) session_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PdfPageInput {
+    page_number: u32,
+    text: String,
+    png_base64: String,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PdfPageEntry {
+    pub(super) page: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) sha256: String,
+    pub(super) char_count: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PdfPagesInfo {
+    pub(super) total_pages: u32,
+    pub(super) page_start: u32,
+    pub(super) page_end: u32,
+    pub(super) scanned_likely: bool,
+    pub(super) pdf_sha256: String,
+    pub(super) pages: Vec<PdfPageEntry>,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct PdfPageRead {
+    pub(crate) page: u32,
+    pub(crate) page_start: u32,
+    pub(crate) page_end: u32,
+    pub(crate) total_pages: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scanned_likely: bool,
+    pub(crate) text: String,
+    pub(crate) preview_png_base64: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfPrepRecord {
+    paper_key: String,
+    title: String,
+    total_pages: u32,
+    page_start: u32,
+    page_end: u32,
+    source_url: Option<String>,
+    license: Option<String>,
+    pdf_sha256: String,
 }
 
 enum Source {
@@ -818,6 +901,17 @@ pub(super) fn restore_material(root: &Path) -> Result<Vec<String>> {
     {
         return Err("The original reconstruction evidence does not match its saved hashes.".into());
     }
+    if let Some(expected_pdf_pages) = provenance["pdfPagesSha256"].as_str() {
+        let pages_manifest = files::read_bytes(
+            &files::safe_file(&directory, PDF_PAGES_MANIFEST)?,
+            TEXT_LIMIT as u64,
+        )?;
+        if digest(&pages_manifest) != expected_pdf_pages {
+            return Err(
+                "The original PDF reconstruction page index does not match its saved hash.".into(),
+            );
+        }
+    }
     let figures: Vec<Figure> = serde_json::from_slice(&material[2].1)
         .map_err(|_| "The original figure manifest is damaged.")?;
     material.extend(original_figures(root, &directory, &figures)?);
@@ -884,7 +978,544 @@ pub(super) fn prepare(
         project,
         figures,
         notice: NOTICE,
+        pdf: None,
     })
+}
+
+fn valid_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn validate_pdf_begin(input: &PdfBeginInput) -> Result<Option<String>> {
+    if input.title.trim().is_empty() || input.title.len() > 4096 || input.title.contains('\0') {
+        return Err("The PDF reconstruction title is missing or exceeds its limit.".into());
+    }
+    if input.total_pages == 0
+        || input.page_start == 0
+        || input.page_start > input.page_end
+        || input.page_end > input.total_pages
+    {
+        return Err("The PDF page range is invalid.".into());
+    }
+    if input
+        .license
+        .as_ref()
+        .is_some_and(|license| license.len() > 4096 || license.contains('\0'))
+    {
+        return Err("The PDF reconstruction license exceeds its limit.".into());
+    }
+    if !input.pdf_sha256.bytes().all(|b| b.is_ascii_hexdigit()) || input.pdf_sha256.len() != 64 {
+        return Err("The PDF SHA-256 fingerprint must be 64 hexadecimal characters.".into());
+    }
+    let source_url = match input
+        .source_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(value) => {
+            if value.len() > 4096 || value.chars().any(char::is_control) {
+                return Err("The PDF source URL is invalid.".into());
+            }
+            let parsed = Url::parse(value).map_err(|_| "The PDF source URL is invalid.")?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err("The PDF source URL must use HTTP or HTTPS.".into());
+            }
+            Some(value.to_owned())
+        }
+    };
+    Ok(source_url)
+}
+
+fn pdf_prep_dir(account: &Path, session_id: &str) -> Result<PathBuf> {
+    if !valid_hex64(session_id) {
+        return Err("The PDF preparation session identifier is invalid.".into());
+    }
+    let dir = account.join(format!("{PDF_PREP_PREFIX}{session_id}"));
+    if fs::symlink_metadata(&dir)
+        .map_err(|_| "The PDF preparation session was cancelled or expired.")?
+        .file_type()
+        .is_symlink()
+        || !dir.is_dir()
+    {
+        return Err("The PDF preparation session folder is invalid.".into());
+    }
+    Ok(dir)
+}
+
+fn page_stem(page: u32) -> String {
+    format!("page-{page:04}")
+}
+
+fn read_prep_record(dir: &Path, paper_key: &str) -> Result<PdfPrepRecord> {
+    let bytes = files::read_bytes(&files::safe_file(dir, "session.json")?, 64 * 1024)?;
+    let record: PdfPrepRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "The PDF preparation session is damaged.")?;
+    if record.paper_key != paper_key {
+        return Err("This PDF preparation session belongs to a different paper.".into());
+    }
+    Ok(record)
+}
+
+fn begin_pdf_at(
+    account_dir: &Path,
+    destination: &Path,
+    paper_key: &str,
+    input: PdfBeginInput,
+    lease: &Session,
+) -> Result<PdfPrepSession> {
+    let source_url = validate_pdf_begin(&input)?;
+    let _guard = lock()?;
+    lease.check()?;
+    absent(destination)?;
+    files::private_dir(account_dir)?;
+    let _ = source::sweep_staging(account_dir, Duration::from_secs(6 * 3600));
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let session_id = digest(&random);
+    let dir = account_dir.join(format!("{PDF_PREP_PREFIX}{session_id}"));
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    files::private_dir(&dir)?;
+    files::private_dir(&dir.join("pages"))?;
+    let record = PdfPrepRecord {
+        paper_key: paper_key.to_owned(),
+        title: input.title,
+        total_pages: input.total_pages,
+        page_start: input.page_start,
+        page_end: input.page_end,
+        source_url,
+        license: input.license,
+        pdf_sha256: input.pdf_sha256.to_ascii_lowercase(),
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    history::atomic_write(&dir.join("session.json"), &bytes)?;
+    Ok(PdfPrepSession { session_id })
+}
+
+pub(super) fn begin_pdf(
+    app: &AppHandle,
+    uid: &str,
+    paper_key: &str,
+    input: PdfBeginInput,
+    lease: Session,
+) -> Result<PdfPrepSession> {
+    let destination = root(app, uid, paper_key)?;
+    let account_dir = destination.parent().ok_or("Missing account folder")?;
+    begin_pdf_at(account_dir, &destination, paper_key, input, &lease)
+}
+
+fn add_pdf_page_at(
+    account_dir: &Path,
+    paper_key: &str,
+    session_id: &str,
+    page: PdfPageInput,
+    lease: &Session,
+) -> Result<()> {
+    if page.text.len() > PDF_PAGE_TEXT_LIMIT || page.text.contains('\0') {
+        return Err("The extracted text for this PDF page exceeds its limit.".into());
+    }
+    let png_bytes = STANDARD
+        .decode(page.png_base64.trim())
+        .map_err(|_| "The rendered PDF page is not valid base64.")?;
+    if png_bytes.len() > pdf_raster::MAX_PAGE_PNG_BYTES {
+        return Err("The rendered PDF page exceeds the 16 MB limit.".into());
+    }
+    // Validate and decode outside OPERATIONS so CPU work never blocks other editor calls.
+    let decoded = pdf_raster::decode_png(&png_bytes)?;
+    if page.width.is_some_and(|w| w != decoded.width)
+        || page.height.is_some_and(|h| h != decoded.height)
+    {
+        return Err("The rendered PDF page dimensions do not match its PNG header.".into());
+    }
+    let sha = digest(&png_bytes);
+    let char_count = page.text.chars().filter(|ch| !ch.is_whitespace()).count();
+
+    let _guard = lock()?;
+    lease.check()?;
+    let dir = pdf_prep_dir(account_dir, session_id)?;
+    let record = read_prep_record(&dir, paper_key)?;
+    if page.page_number < record.page_start || page.page_number > record.page_end {
+        return Err(format!(
+            "Page {} is outside the prepared range {}–{}.",
+            page.page_number, record.page_start, record.page_end
+        ));
+    }
+    let pages_dir = dir.join("pages");
+    let stem = page_stem(page.page_number);
+    history::atomic_write(&pages_dir.join(format!("{stem}.png")), &png_bytes)?;
+    history::atomic_write(&pages_dir.join(format!("{stem}.txt")), page.text.as_bytes())?;
+    let entry = PdfPageEntry {
+        page: page.page_number,
+        width: decoded.width,
+        height: decoded.height,
+        sha256: sha,
+        char_count,
+    };
+    let meta = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
+    history::atomic_write(&pages_dir.join(format!("{stem}.meta.json")), &meta)?;
+    Ok(())
+}
+
+pub(super) fn add_pdf_page(
+    app: &AppHandle,
+    uid: &str,
+    paper_key: &str,
+    session_id: &str,
+    page: PdfPageInput,
+    lease: Session,
+) -> Result<()> {
+    let account_dir = account(app, uid)?;
+    add_pdf_page_at(&account_dir, paper_key, session_id, page, &lease)
+}
+
+fn cancel_pdf_at(account_dir: &Path, session_id: &str, lease: &Session) -> Result<()> {
+    let _guard = lock()?;
+    lease.check()?;
+    if !valid_hex64(session_id) {
+        return Err("The PDF preparation session identifier is invalid.".into());
+    }
+    let dir = account_dir.join(format!("{PDF_PREP_PREFIX}{session_id}"));
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+pub(super) fn cancel_pdf(
+    app: &AppHandle,
+    uid: &str,
+    session_id: &str,
+    lease: Session,
+) -> Result<()> {
+    let account_dir = account(app, uid)?;
+    cancel_pdf_at(&account_dir, session_id, &lease)
+}
+
+fn build_pdf_source_material(
+    record: &PdfPrepRecord,
+    pages: &[(PdfPageEntry, String)],
+    scanned_likely: bool,
+) -> String {
+    let mut out = String::new();
+    out.push_str("# PDF reconstruction source material\n\n");
+    out.push_str(&format!("- Title: {}\n", record.title));
+    out.push_str(&format!(
+        "- Pages prepared: {}–{} of {}\n",
+        record.page_start, record.page_end, record.total_pages
+    ));
+    out.push_str(&format!(
+        "- Source URL: {}\n",
+        record
+            .source_url
+            .as_deref()
+            .unwrap_or("Local or direct PDF")
+    ));
+    out.push_str(&format!(
+        "- License: {}\n",
+        record.license.as_deref().unwrap_or("License not supplied")
+    ));
+    out.push_str(&format!("- PDF SHA-256: {}\n", record.pdf_sha256));
+    out.push_str(&format!(
+        "- Text layer: {}\n",
+        if scanned_likely {
+            "sparse or scanned (read pages visually with editor_read_pdf_page)"
+        } else {
+            "extracted text available alongside rendered page images"
+        }
+    ));
+    out.push_str("\nUse `editor_read_pdf_page` to inspect each page's complete extracted text and rendered image, and `editor_crop_pdf_figure` to crop figures into `figures/<id>.png`.\n\n");
+    out.push_str("## Page index\n\n");
+    for (entry, text) in pages {
+        let preview: String = text
+            .split_whitespace()
+            .take(18)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let preview = if preview.is_empty() {
+            "(no selectable text)".to_owned()
+        } else {
+            preview.chars().take(160).collect()
+        };
+        let line = format!(
+            "- Page {} ({}x{} px, {} chars): {}\n",
+            entry.page, entry.width, entry.height, entry.char_count, preview
+        );
+        if out.len() + line.len() > MARKDOWN_LIMIT - 256 {
+            out.push_str("- _(Remaining pages omitted from index; use `editor_read_pdf_page`.)_\n");
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+fn finish_pdf_at(
+    account_dir: &Path,
+    destination: &Path,
+    paper_key: &str,
+    session_id: &str,
+    lease: &Session,
+) -> Result<Prepared> {
+    let _guard = lock()?;
+    lease.check()?;
+    absent(destination)?;
+    let prep_dir = pdf_prep_dir(account_dir, session_id)?;
+    let record = read_prep_record(&prep_dir, paper_key)?;
+    let pages_dir = prep_dir.join("pages");
+
+    let mut page_entries = Vec::new();
+    let mut page_texts = Vec::new();
+    let mut total_chars = 0usize;
+    for page in record.page_start..=record.page_end {
+        let stem = page_stem(page);
+        let meta_path = files::safe_file(&pages_dir, &format!("{stem}.meta.json"))
+            .map_err(|_| format!("Page {page} was not uploaded before finishing."))?;
+        let png_path = files::safe_file(&pages_dir, &format!("{stem}.png"))
+            .map_err(|_| format!("Page {page} image is missing."))?;
+        let txt_path = files::safe_file(&pages_dir, &format!("{stem}.txt"))
+            .map_err(|_| format!("Page {page} text is missing."))?;
+        let entry: PdfPageEntry =
+            serde_json::from_slice(&files::read_bytes(&meta_path, 16 * 1024)?)
+                .map_err(|_| format!("Page {page} metadata is damaged."))?;
+        if entry.page != page || !png_path.is_file() {
+            return Err(format!("Page {page} metadata does not match."));
+        }
+        let text_bytes = files::read_bytes(&txt_path, PDF_PAGE_TEXT_LIMIT as u64)?;
+        let text = String::from_utf8(text_bytes)
+            .map_err(|_| format!("Page {page} extracted text is not valid UTF-8."))?;
+        total_chars = total_chars.saturating_add(entry.char_count);
+        page_entries.push(entry.clone());
+        page_texts.push((entry, text));
+    }
+
+    let prepared_count = page_entries.len().max(1);
+    let scanned_likely = (total_chars / prepared_count) < SCANNED_CHAR_THRESHOLD;
+    let info = PdfPagesInfo {
+        total_pages: record.total_pages,
+        page_start: record.page_start,
+        page_end: record.page_end,
+        scanned_likely,
+        pdf_sha256: record.pdf_sha256.clone(),
+        pages: page_entries,
+    };
+
+    let markdown = build_pdf_source_material(&record, &page_texts, scanned_likely);
+    let manifest_bytes = b"[]".to_vec();
+    let pdf_pages_bytes = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
+    let provenance = serde_json::to_vec_pretty(&serde_json::json!({
+        "schemaVersion": 2,
+        "source": "reconstruction",
+        "kind": "pdf",
+        "title": record.title,
+        "sourceUrl": record.source_url,
+        "license": record.license,
+        "pdfSha256": record.pdf_sha256,
+        "totalPages": record.total_pages,
+        "pageStart": record.page_start,
+        "pageEnd": record.page_end,
+        "scannedLikely": scanned_likely,
+        "createdAt": crate::agent::now_iso(),
+        "notice": PDF_NOTICE,
+        "sourceMaterialSha256": digest(markdown.as_bytes()),
+        "figureManifestSha256": digest(&manifest_bytes),
+        "pdfPagesSha256": digest(&pdf_pages_bytes),
+    }))
+    .map_err(|e| e.to_string())?;
+
+    let staged = source::Staging::new(account_dir)?;
+    let private = staged.path().join(".research/papertok-reconstruction");
+    files::private_dir(&private)?;
+    for (name, bytes) in [
+        ("reconstruction.json", provenance.as_slice()),
+        ("source-material.md", markdown.as_bytes()),
+        ("figure-manifest.json", manifest_bytes.as_slice()),
+    ] {
+        fs::write(staged.path().join(name), bytes).map_err(|e| e.to_string())?;
+        fs::write(private.join(name), bytes).map_err(|e| e.to_string())?;
+    }
+    fs::write(private.join(PDF_PAGES_MANIFEST), &pdf_pages_bytes).map_err(|e| e.to_string())?;
+    fs::create_dir_all(staged.path().join("figures")).map_err(|e| e.to_string())?;
+    for entry in &info.pages {
+        let _ = fs::remove_file(pages_dir.join(format!("{}.meta.json", page_stem(entry.page))));
+    }
+    // Move prepared page rasters into private .research/ (zero duplicate copy on disk,
+    // kept out of Overleaf sync, ZIP exports, and validate_tree's 128 MB project cap).
+    fs::rename(&pages_dir, private.join("pages")).map_err(|e| e.to_string())?;
+
+    let scaffold = format!(
+        "% PDF reconstruction scaffold. Read reconstruction.json and inspect pages with editor_read_pdf_page.\n\
+         \\documentclass{{article}}\n\
+         \\usepackage[T1]{{fontenc}}\n\
+         \\usepackage[utf8]{{inputenc}}\n\
+         \\usepackage{{amsmath,amssymb,graphicx}}\n\
+         \\title{{{}}}\n\
+         \\author{{}}\n\
+         \\date{{}}\n\
+         \\begin{{document}}\n\
+         \\maketitle\n\
+         \\noindent This is an unfinished reconstruction from the paper's PDF in PaperTok.\n\
+         % Reconstruct the paper faithfully from the PDF pages using editor_read_pdf_page and editor_crop_pdf_figure.\n\
+         \\end{{document}}\n",
+        tex_title(&record.title)
+    );
+    fs::write(staged.path().join("main.tex"), scaffold).map_err(|e| e.to_string())?;
+
+    lease.check()?;
+    absent(destination)?;
+    finish_import(staged.path(), destination, "reconstruction", lease)?;
+    let _ = fs::remove_dir_all(&prep_dir);
+    let project = lease.commit(|| snapshot(destination, paper_key))?;
+    lease.check()?;
+    Ok(Prepared {
+        project,
+        figures: Vec::new(),
+        notice: PDF_NOTICE,
+        pdf: Some(PdfPreparedSummary {
+            total_pages: record.total_pages,
+            page_start: record.page_start,
+            page_end: record.page_end,
+            scanned_likely,
+        }),
+    })
+}
+
+pub(super) fn finish_pdf(
+    app: &AppHandle,
+    uid: &str,
+    paper_key: &str,
+    session_id: &str,
+    lease: Session,
+) -> Result<Prepared> {
+    let destination = root(app, uid, paper_key)?;
+    let account_dir = destination.parent().ok_or("Missing account folder")?;
+    let prepared = finish_pdf_at(account_dir, &destination, paper_key, session_id, &lease)?;
+    library::record_activity(app, &lease, paper_key);
+    changed(app, uid, paper_key);
+    Ok(prepared)
+}
+
+/// Whether `root` holds a PDF-backed reconstruction project.
+pub(super) fn is_pdf_reconstruction(root: &Path) -> bool {
+    let manifest = root
+        .join(".research/papertok-reconstruction")
+        .join(PDF_PAGES_MANIFEST);
+    fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// Metadata for a PDF reconstruction project, or `None` if this project is not PDF-backed.
+pub(super) fn pdf_pages_info(root: &Path) -> Result<Option<PdfPagesInfo>> {
+    if !is_pdf_reconstruction(root) {
+        return Ok(None);
+    }
+    let private = root.join(".research/papertok-reconstruction");
+    let path = files::safe_file(&private, PDF_PAGES_MANIFEST)?;
+    let bytes = files::read_bytes(&path, TEXT_LIMIT as u64)?;
+    let info: PdfPagesInfo = serde_json::from_slice(&bytes)
+        .map_err(|_| "The PDF reconstruction page index is damaged.")?;
+    Ok(Some(info))
+}
+
+fn pdf_page_entry(info: &PdfPagesInfo, page: u32) -> Result<&PdfPageEntry> {
+    if page < info.page_start || page > info.page_end {
+        return Err(format!(
+            "Page {page} is outside the prepared PDF pages ({}–{}).",
+            info.page_start, info.page_end
+        ));
+    }
+    info.pages
+        .iter()
+        .find(|entry| entry.page == page)
+        .ok_or_else(|| format!("Page {page} is not available in this PDF reconstruction."))
+}
+
+/// Reads one prepared PDF page's extracted text and a token-efficient preview PNG
+/// (with an optional 0..1000 normalized coordinate grid for accurate figure cropping).
+pub(super) fn read_pdf_page(root: &Path, page: u32, with_grid: bool) -> Result<PdfPageRead> {
+    let info = pdf_pages_info(root)?.ok_or("This paper is not a PDF reconstruction project.")?;
+    let entry = pdf_page_entry(&info, page)?;
+    let pages_dir = root.join(".research/papertok-reconstruction/pages");
+    let stem = page_stem(page);
+    let png_path = files::safe_file(&pages_dir, &format!("{stem}.png"))?;
+    let txt_path = files::safe_file(&pages_dir, &format!("{stem}.txt"))?;
+    let png_bytes = files::read_bytes(&png_path, pdf_raster::MAX_PAGE_PNG_BYTES as u64)?;
+    if digest(&png_bytes) != entry.sha256 {
+        return Err(format!("Page {page} image failed its integrity check."));
+    }
+    let text_bytes = files::read_bytes(&txt_path, PDF_PAGE_TEXT_LIMIT as u64)?;
+    let text = String::from_utf8(text_bytes)
+        .map_err(|_| format!("Page {page} extracted text is damaged."))?;
+
+    let decoded = pdf_raster::decode_png(&png_bytes)?;
+    let scaled = pdf_raster::downscale_width(&decoded, pdf_raster::PREVIEW_MAX_WIDTH);
+    let preview = if with_grid {
+        pdf_raster::annotate_grid(&scaled)
+    } else {
+        scaled
+    };
+    let preview_png = pdf_raster::encode_png(&preview)?;
+    Ok(PdfPageRead {
+        page,
+        page_start: info.page_start,
+        page_end: info.page_end,
+        total_pages: info.total_pages,
+        width: decoded.width,
+        height: decoded.height,
+        scanned_likely: info.scanned_likely,
+        text,
+        preview_png_base64: STANDARD.encode(&preview_png),
+    })
+}
+
+/// Crops a normalized `[x1..x2, y1..y2]` (`0..1000`) rectangle from the full-resolution
+/// master PNG of `page`, returning encoded RGB PNG bytes and dimensions.
+pub(super) fn crop_pdf_figure_bytes(
+    root: &Path,
+    page: u32,
+    x1: u32,
+    y1: u32,
+    x2: u32,
+    y2: u32,
+) -> Result<(Vec<u8>, u32, u32)> {
+    let info = pdf_pages_info(root)?.ok_or("This paper is not a PDF reconstruction project.")?;
+    let entry = pdf_page_entry(&info, page)?;
+    let pages_dir = root.join(".research/papertok-reconstruction/pages");
+    let stem = page_stem(page);
+    let png_path = files::safe_file(&pages_dir, &format!("{stem}.png"))?;
+    let png_bytes = files::read_bytes(&png_path, pdf_raster::MAX_PAGE_PNG_BYTES as u64)?;
+    if digest(&png_bytes) != entry.sha256 {
+        return Err(format!("Page {page} image failed its integrity check."));
+    }
+    let decoded = pdf_raster::decode_png(&png_bytes)?;
+    let cropped = pdf_raster::crop_normalized(&decoded, x1, y1, x2, y2)?;
+    let encoded = pdf_raster::encode_png(&cropped)?;
+    if encoded.len() > FIGURE_LIMIT {
+        return Err("The cropped figure exceeds the 8 MB limit. Crop a tighter region.".into());
+    }
+    Ok((encoded, cropped.width, cropped.height))
+}
+
+/// Loads per-page extracted text for deterministic coverage auditing.
+pub(super) fn load_pdf_page_texts(root: &Path) -> Result<Vec<(u32, String)>> {
+    let Some(info) = pdf_pages_info(root)? else {
+        return Ok(Vec::new());
+    };
+    if info.scanned_likely {
+        return Ok(Vec::new());
+    }
+    let pages_dir = root.join(".research/papertok-reconstruction/pages");
+    let mut out = Vec::with_capacity(info.pages.len());
+    for entry in &info.pages {
+        let txt_path = files::safe_file(&pages_dir, &format!("{}.txt", page_stem(entry.page)))?;
+        let text_bytes = files::read_bytes(&txt_path, PDF_PAGE_TEXT_LIMIT as u64)?;
+        if let Ok(text) = String::from_utf8(text_bytes) {
+            out.push((entry.page, text));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1409,5 +2040,226 @@ mod tests {
             tex_title("a \\input{secret} 50% & x_y\n"),
             "a \\textbackslash{}input\\{secret\\} 50\\% \\& x\\_y "
         );
+    }
+
+    fn test_page_png(width: u32, height: u32, fill: [u8; 3]) -> String {
+        let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+        for _ in 0..(width * height) {
+            pixels.extend_from_slice(&fill);
+        }
+        let img = pdf_raster::RgbImage {
+            width,
+            height,
+            pixels,
+        };
+        STANDARD.encode(pdf_raster::encode_png(&img).unwrap())
+    }
+
+    #[test]
+    fn pdf_reconstruction_prepares_reads_crops_and_protects_provenance() {
+        let _accounts = session_tests::ACCOUNTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let account_dir = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let uid = "pdf-recon-test-user";
+        set_account(Some(uid.into())).unwrap();
+        let lease = session(uid).unwrap();
+        let paper_key = "pdf-paper-1";
+        let project_root = account_dir.path().join(digest(paper_key.as_bytes()));
+
+        let prep = begin_pdf_at(
+            account_dir.path(),
+            &project_root,
+            paper_key,
+            PdfBeginInput {
+                title: "Quantum PDF Paper".into(),
+                total_pages: 5,
+                page_start: 2,
+                page_end: 3,
+                source_url: Some("https://publisher.example.org/papers/quantum.pdf".into()),
+                license: Some("CC-BY-4.0".into()),
+                pdf_sha256: "a".repeat(64),
+            },
+            &lease,
+        )
+        .unwrap();
+
+        let page2_png = test_page_png(400, 300, [240, 240, 240]);
+        let page3_png = test_page_png(400, 300, [30, 120, 210]);
+        add_pdf_page_at(
+            account_dir.path(),
+            paper_key,
+            &prep.session_id,
+            PdfPageInput {
+                page_number: 2,
+                text: "Section 2 describes the experimental apparatus and calibration constants 0.043 and 2026 in detail with sufficient words to avoid scanned classification.".into(),
+                png_base64: page2_png,
+                width: Some(400),
+                height: Some(300),
+            },
+            &lease,
+        )
+        .unwrap();
+        // Finishing before page 3 arrives is refused.
+        assert!(finish_pdf_at(
+            account_dir.path(),
+            &project_root,
+            paper_key,
+            &prep.session_id,
+            &lease
+        )
+        .is_err());
+
+        add_pdf_page_at(
+            account_dir.path(),
+            paper_key,
+            &prep.session_id,
+            PdfPageInput {
+                page_number: 3,
+                text: "Section 3 shows Figure 1 with measured throughput 1024 and temperature 298.15 across every trial in the benchmark suite.".into(),
+                png_base64: page3_png,
+                width: Some(400),
+                height: Some(300),
+            },
+            &lease,
+        )
+        .unwrap();
+
+        let prepared = finish_pdf_at(
+            account_dir.path(),
+            &project_root,
+            paper_key,
+            &prep.session_id,
+            &lease,
+        )
+        .unwrap();
+        assert_eq!(prepared.project.source, "reconstruction");
+        assert_eq!(prepared.project.reconstruction_kind.as_deref(), Some("pdf"));
+        let summary = prepared.pdf.expect("pdf summary");
+        assert_eq!(summary.total_pages, 5);
+        assert_eq!((summary.page_start, summary.page_end), (2, 3));
+        assert!(!summary.scanned_likely);
+
+        assert!(is_pdf_reconstruction(&project_root));
+        // source-material.md carries a compact page index rather than duplicating every page's body.
+        let source_material = fs::read_to_string(project_root.join("source-material.md")).unwrap();
+        assert!(source_material.contains("## Page index"));
+        assert!(!source_material.contains("## Extracted page text"));
+        // Page rasters stay inside private .research/ and never appear in the project file list.
+        assert!(!prepared
+            .project
+            .files
+            .iter()
+            .any(|f| f.path.contains("page-0002")));
+
+        // Reading page 3 with and without grid succeeds; out-of-range page 1 fails.
+        assert!(read_pdf_page(&project_root, 1, true).is_err());
+        let read_grid = read_pdf_page(&project_root, 3, true).unwrap();
+        let read_plain = read_pdf_page(&project_root, 3, false).unwrap();
+        assert_eq!(read_grid.page, 3);
+        assert!(read_grid.text.contains("1024"));
+        assert_ne!(read_grid.preview_png_base64, read_plain.preview_png_base64);
+
+        // Cropping page 3 returns valid PNG pixels from the master raster.
+        let (crop_bytes, cw, ch) =
+            crop_pdf_figure_bytes(&project_root, 3, 100, 100, 600, 500).unwrap();
+        assert_eq!((cw, ch), (200, 120));
+        let decoded_crop = pdf_raster::decode_png(&crop_bytes).unwrap();
+        assert_eq!(&decoded_crop.pixels[0..3], &[30, 120, 210]);
+
+        // Writing a cropped figure into the project tree still passes restore_material cleanly.
+        fs::write(project_root.join("figures/fig-1.png"), &crop_bytes).unwrap();
+        assert!(restore_material(&project_root).unwrap().is_empty());
+
+        // Corrupting pdf-pages.json is detected by restore_material.
+        let pages_manifest = project_root.join(".research/papertok-reconstruction/pdf-pages.json");
+        fs::write(&pages_manifest, b"{}").unwrap();
+        assert!(restore_material(&project_root)
+            .unwrap_err()
+            .contains("saved hash"));
+
+        set_account(None).unwrap();
+    }
+
+    #[test]
+    fn pdf_reconstruction_cancel_removes_temp_session_and_detects_scanned_pages() {
+        let _accounts = session_tests::ACCOUNTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let account_dir = source::Staging::new(&std::env::temp_dir()).unwrap();
+        let uid = "pdf-recon-cancel-user";
+        set_account(Some(uid.into())).unwrap();
+        let lease = session(uid).unwrap();
+
+        let cancel_root = account_dir.path().join(digest(b"paper-cancel"));
+        let cancelled = begin_pdf_at(
+            account_dir.path(),
+            &cancel_root,
+            "paper-cancel",
+            PdfBeginInput {
+                title: "Cancelled Paper".into(),
+                total_pages: 1,
+                page_start: 1,
+                page_end: 1,
+                source_url: None,
+                license: None,
+                pdf_sha256: "b".repeat(64),
+            },
+            &lease,
+        )
+        .unwrap();
+        cancel_pdf_at(account_dir.path(), &cancelled.session_id, &lease).unwrap();
+        assert!(finish_pdf_at(
+            account_dir.path(),
+            &cancel_root,
+            "paper-cancel",
+            &cancelled.session_id,
+            &lease
+        )
+        .is_err());
+
+        // Scanned page (near-empty text) marks scanned_likely = true and load_pdf_page_texts stays empty.
+        let scanned_root = account_dir.path().join(digest(b"paper-scanned"));
+        let scanned = begin_pdf_at(
+            account_dir.path(),
+            &scanned_root,
+            "paper-scanned",
+            PdfBeginInput {
+                title: "Scanned Classic".into(),
+                total_pages: 1,
+                page_start: 1,
+                page_end: 1,
+                source_url: None,
+                license: None,
+                pdf_sha256: "c".repeat(64),
+            },
+            &lease,
+        )
+        .unwrap();
+        add_pdf_page_at(
+            account_dir.path(),
+            "paper-scanned",
+            &scanned.session_id,
+            PdfPageInput {
+                page_number: 1,
+                text: "   ".into(),
+                png_base64: test_page_png(120, 120, [255, 255, 255]),
+                width: None,
+                height: None,
+            },
+            &lease,
+        )
+        .unwrap();
+        let prepared = finish_pdf_at(
+            account_dir.path(),
+            &scanned_root,
+            "paper-scanned",
+            &scanned.session_id,
+            &lease,
+        )
+        .unwrap();
+        assert!(prepared.pdf.unwrap().scanned_likely);
+        assert!(load_pdf_page_texts(&scanned_root).unwrap().is_empty());
+        set_account(None).unwrap();
     }
 }

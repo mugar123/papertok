@@ -390,16 +390,19 @@ Editor tab. Search the list by title or author and sort by newest or oldest edit
 The list is local to your account on this Mac. Opening a paper to read
 does not add it.
 
-When original source is unavailable but the full reader text has loaded, the
-editor can prepare a **reconstruction** for the agent you already connected.
-It copies that text, its parsed structure and the available figures into a new local project,
-then asks the agent to create LaTeX from those materials. The project remains
-labeled as a reconstruction, with provenance and missing-figure warnings;
-it is not the author's original source. MathML, table spans and known conversion
-gaps are retained for the agent to inspect. Missing author information or other
-content must stay unknown. Review the result, including equations and references,
-and the paper's license before sharing an adaptation. An
-abstract or a PDF-only view does not provide the extracted full text this needs.
+When original source is unavailable, the editor can prepare a **reconstruction**
+for the agent you already connected. When the full reader text has loaded, it
+copies that text, its parsed structure and the available figures into a new
+local project, then asks the agent to create LaTeX from those materials. When
+only a PDF is available (or the full text could not be loaded), you can start
+an explicit **PDF reconstruction** (for the whole PDF or a chosen page range,
+with no page-count limit): PaperTok renders the selected pages locally, lets
+your agent inspect each page visually and crop figures into the project, and
+runs a text and number coverage check against non-scanned PDFs. In both cases
+the project remains labeled as a reconstruction, with provenance warnings; it
+is not the author's original source. Review equations, numbers, tables,
+figures, references and the paper's license before relying on or sharing an
+adaptation. An abstract alone cannot be reconstructed.
 
 An agent editing a paper can work for up to one hour while
 it makes progress. Ten minutes without new text or tool activity stops it; ordinary

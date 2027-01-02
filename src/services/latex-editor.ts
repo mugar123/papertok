@@ -2,7 +2,7 @@ import { invoke, isDesktop, listen } from './desktop.ts';
 import type { EditorPublicationCode, EditorPublicationFailure, EditorReaderPdfBuild, EditorReaderPublicationEvent, EditorStagedPublication, EditorReaderPublicationProgress, EditorReaderSource, EditorReaderUndo, StoredEditorPaper, StoredEditorProjectEntry } from '../models/latex-editor.ts';
 import { isEditorPublicationCode } from '../models/latex-editor.ts';
 import type { EditorReaderAnnotationPlacement, EditorReaderAnnotations, EditorReaderAnnotationSnapshot, EditorReaderDocument, EditorDetectedLanguages, EditorSourceState } from '../models/latex-editor.ts';
-import type { EditorHistory, EditorReaderBuild, EditorReaderPdf, EditorReaderPublished, EditorReconstruction, EditorReconstructionInput, EditorOverleafThread, EditorLiveStatus, EditorAnnotations, EditorAnnotation, EditorAsset, EditorBuild, EditorExport, EditorFile, EditorOverleafProject, EditorOverleafSession, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../models/latex-editor.ts';
+import type { EditorHistory, EditorPdfBeginInput, EditorPdfPageInput, EditorPdfPrepSession, EditorReaderBuild, EditorReaderPdf, EditorReaderPublished, EditorReconstruction, EditorReconstructionInput, EditorOverleafThread, EditorLiveStatus, EditorAnnotations, EditorAnnotation, EditorAsset, EditorBuild, EditorExport, EditorFile, EditorOverleafProject, EditorOverleafSession, EditorOverleafStatus, EditorProject, EditorScope, EditorSync } from '../models/latex-editor.ts';
 
 let account: string | null = null;
 let accountReady: Promise<void> = Promise.resolve();
@@ -75,6 +75,10 @@ export const latexEditor = {
     if (payload.uid === uid) changed();
   }),
   prepareReconstruction: (scope: EditorScope, input: EditorReconstructionInput) => command<EditorReconstruction>('editor_prepare_reconstruction', { ...scope, input }),
+  beginPdfReconstruction: (scope: EditorScope, input: EditorPdfBeginInput) => command<EditorPdfPrepSession>('editor_begin_pdf_reconstruction', { ...scope, input }),
+  addPdfReconstructionPage: (scope: EditorScope, sessionId: string, page: EditorPdfPageInput) => command<void>('editor_add_pdf_reconstruction_page', { ...scope, sessionId, page }),
+  finishPdfReconstruction: (scope: EditorScope, sessionId: string) => command<EditorReconstruction>('editor_finish_pdf_reconstruction', { ...scope, sessionId }),
+  cancelPdfReconstruction: ({ uid }: EditorScope, sessionId: string) => command<void>('editor_cancel_pdf_reconstruction', { uid, sessionId }),
   import: (scope: EditorScope, kind: 'folder' | 'zip') => command<EditorProject | null>('editor_import', { ...scope, kind }),
   read: (scope: EditorScope, path: string) => command<EditorFile>('editor_read', { ...scope, path }),
   write: (scope: EditorScope, file: EditorFile) => command<EditorFile>('editor_write', { ...scope, path: file.path, content: file.content, expectedRevision: file.revision }),

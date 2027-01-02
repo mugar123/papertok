@@ -51,6 +51,8 @@ type Project = {
   missingFigures?: string[]; refusals?: string[];
   /** The paper has no source on this Mac or on arXiv: the project comes from an import. */
   absent?: boolean;
+  /** The project was rebuilt by the reader's agent, from the paper's PDF or from its text. */
+  rebuiltFrom?: 'pdf' | 'text';
   /** Signed in to Overleaf, with this paper linked to a project or to none; without it nobody is signed in. */
   overleaf?: { projectId: string | null; unlisted?: true; sync?: () => Promise<{ message: string; conflicts: string[] }> };
 };
@@ -71,7 +73,7 @@ async function macEditor(t: TestContext, disk: Disk, write: (request: Write) => 
   const writes: Write[] = [];
   const readerChoices: string[] = [];
   const main = project.sourceId ? 'my-version.tex' : 'main.tex';
-  const opened = () => ({ id: project.sourceId ?? 'p1', rootFile: main, files: [...[[main, disk] as const, ...Object.entries(project.more)].map(([path, file]) => ({ path, size: file.content.length, kind: 'text' })), ...(project.assets ?? [])], source: project.sourceId ? 'version' : 'import', ...(project.missingFigures && { missingFigures: project.missingFigures }) });
+  const opened = () => ({ id: project.sourceId ?? 'p1', rootFile: main, files: [...[[main, disk] as const, ...Object.entries(project.more)].map(([path, file]) => ({ path, size: file.content.length, kind: 'text' })), ...(project.assets ?? [])], source: project.sourceId ? 'version' : project.rebuiltFrom ? 'reconstruction' : 'import', ...(project.rebuiltFrom === 'pdf' && { reconstructionKind: 'pdf' }), ...(project.missingFigures && { missingFigures: project.missingFigures }) });
   // CodeMirror checks `instanceof Window` while it measures; the DOM environment does not install it.
   Object.assign(globalThis, { Window: window.Window });
   const desktop = mockDesktop(async (command: string, args: Record<string, unknown>) => {
@@ -2327,4 +2329,13 @@ test('a version whose figures could not be downloaded for now offers Try again, 
   assert.equal(editor.state.doc.toString(), 'base');
   assert.equal(footSays(view.container), '');
   assert.equal(mac.calls.opens, 2);
+});
+
+test('a source rebuilt from the PDF says so over the source, and no other source does', async t => {
+  for (const [rebuiltFrom, notes] of [['pdf', 1], ['text', 0], [undefined, 0]] as const) {
+    const mac = await macEditor(t, { content: 'base', revision: 'r0' }, keeps, noHighlights, 'ready', { more: {}, rebuiltFrom });
+    const { view } = await mac.open();
+    assert.equal(within(view.container).queryAllByText(/^Rebuilt from the PDF/).length, notes, rebuiltFrom ?? 'imported');
+    view.unmount();
+  }
 });
