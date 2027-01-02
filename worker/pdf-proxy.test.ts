@@ -333,6 +333,30 @@ test('a streamed PDF with more or fewer bytes than declared fails the read and l
   assert.equal(h.puts(), 0);
 });
 
+test('a source that fails midway fails the read and logs why, its rejected cancel handled', async t => {
+  const h = harness(t);
+  const warned = warnings(t);
+  let sent = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent) {
+        controller.error(new Error('connection reset'));
+        return;
+      }
+      sent = true;
+      controller.enqueue(new Uint8Array(MiB));
+    },
+  }, { highWaterMark: 0 });
+  h.source(() => pdfResponse(stream, { 'content-length': String(9 * MiB) }));
+  await assert.rejects(byteLength(await h.ask()), /connection reset/);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /\bsource\b/);
+  assert.equal(h.puts(), 0);
+  // Cancelling a stream that has errored rejects. Node reports a rejection
+  // left unhandled once the microtasks drain, so wait a turn for it here.
+  await new Promise(resolve => setImmediate(resolve));
+});
+
 test('a streamed PDF whose source stops sending fails the read once the idle limit passes', async t => {
   const h = harness(t, ['Date', 'setTimeout']);
   const warned = warnings(t);
