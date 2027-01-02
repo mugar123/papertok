@@ -5,7 +5,17 @@ import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { loadInstitutionImages } from '../../tests/dom/component-modules.ts';
 import { mockDesktop } from '../../tests/dom/desktop.ts';
+import { restorePropertiesAfterTest } from '../../tests/dom/restore-properties.ts';
 import { paperLegacyAdapter } from '../models/paper.ts';
+
+const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
+
+function retinaDisplay(t: TestContext) {
+  restorePropertiesAfterTest(t, globalThis, ['devicePixelRatio']);
+  const setDensity = (value: number) => Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, value });
+  setDensity(2);
+  return setDensity;
+}
 
 // Synthetic institution records and controllable image decoding; no provider calls.
 async function setup(t: TestContext) {
@@ -111,10 +121,7 @@ test('desktop rejects tiny favicons (<48px) everywhere and keeps >=48px compact 
 
 test('desktop draws a low-resolution logo at the size its pixels allow on the current display', async t => {
   const { api, entity, records, icon, outcomes } = await desktopLogos(t);
-  const density = Object.getOwnPropertyDescriptor(globalThis, 'devicePixelRatio');
-  const setDensity = (value: number) => Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, value });
-  t.after(() => { if (density) Object.defineProperty(globalThis, 'devicePixelRatio', density); else Reflect.deleteProperty(globalThis, 'devicePixelRatio'); });
-  setDensity(2);
+  const setDensity = retinaDisplay(t);
   records.set('www.wikidata.org', { claims: {} });
 
   // Berkeley College's only icon is a 48px favicon: 48 CSS pixels on a Retina display doubled every source pixel.
@@ -137,7 +144,6 @@ test('desktop draws a low-resolution logo at the size its pixels allow on the cu
 test('desktop prefers a sharp square site icon over a wide Wikidata wordmark, and keeps the wordmark when the icon is tiny', async t => {
   const { api, records, outcomes } = await desktopLogos(t);
   const wordmark = 'https://upload.wikimedia.org/wikipedia/commons/WideWordmark.png';
-  const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
   records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('WideWordmark.svg') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': {
     title: 'File:WideWordmark.svg', imageinfo: [{ thumburl: wordmark, thumbwidth: 480, thumbheight: 96 }],
@@ -158,7 +164,6 @@ test('desktop prefers a sharp square site icon over a wide Wikidata wordmark, an
 test('desktop keeps a compact 48px icon for small slots and a wide Wikidata wordmark for hero slots in either open order', async t => {
   const { api, records, outcomes } = await desktopLogos(t);
   const wordmark = 'https://upload.wikimedia.org/wikipedia/commons/CMUWordmark.png';
-  const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
   records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('CMUWordmark.svg') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': {
     title: 'File:CMUWordmark.svg', imageinfo: [{ thumburl: wordmark, thumbwidth: 480, thumbheight: 43 }],
@@ -186,12 +191,7 @@ test('desktop keeps a compact 48px icon for small slots and a wide Wikidata word
 
 test('desktop reader keeps crisp 48px icons at 2x Retina while rejecting sub-48px icons', async t => {
   const { api, records, outcomes } = await desktopLogos(t);
-  const previousRatio = Object.getOwnPropertyDescriptor(globalThis, 'devicePixelRatio');
-  Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, value: 2 });
-  t.after(() => {
-    if (previousRatio) Object.defineProperty(globalThis, 'devicePixelRatio', previousRatio);
-    else Reflect.deleteProperty(globalThis, 'devicePixelRatio');
-  });
+  retinaDisplay(t);
   records.set('www.wikidata.org', { claims: {} });
   records.set('I98001055', { id: 'https://openalex.org/I98001055', homepage_url: 'https://reader48.example.edu', works_count: 1 });
   records.set('I98001056', { id: 'https://openalex.org/I98001056', homepage_url: 'https://reader32.example.edu', works_count: 1 });
@@ -219,7 +219,6 @@ test('desktop retries an incomplete wide wordmark after a transient Commons embl
   localStorage.clear();
   const wordmark = 'https://upload.wikimedia.org/wikipedia/commons/RetryWordmark.png';
   const seal = 'https://upload.wikimedia.org/wikipedia/commons/RetrySeal.png';
-  const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
   let sealUnavailable = true;
   let sealRequests = 0;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
@@ -327,7 +326,6 @@ test('desktop clears incomplete on a 2.4:1 compact Wikidata logo once retry conf
   t.after(() => { Reflect.deleteProperty(globalThis, 'paperTokDesktop'); });
   localStorage.clear();
   const logo = 'https://upload.wikimedia.org/wikipedia/commons/Aspect24.png';
-  const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
   let sealFailing = true;
   let wikidataRequests = 0;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
@@ -406,7 +404,6 @@ test('desktop re-decodes an undersized site icon under a fresh retry URL so a br
 
 test('desktop waits for the current logo before publishing it to the cache, regardless of render size', async t => {
   const { api, records, entity, holdImages, images, requests } = await desktopLogos(t);
-  const file = (name: string) => ({ snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: name } });
   const date = (year: number) => [{ datavalue: { value: { time: '+' + year + '-01-01T00:00:00Z' } } }];
   const url = 'https://upload.wikimedia.org/wikipedia/commons/Current.svg';
   records.set('www.wikidata.org', { claims: { P154: [
@@ -451,9 +448,7 @@ test('a saved desktop profile cannot bypass the current ROR identity in a reader
 
 test('desktop retains the neutral fallback if only a photograph or a different Commons file is available', async t => {
   const { api, entity, records, decoded } = await desktopLogos(t);
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'preferred', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'Institution.svg' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'preferred', mainsnak: file('Institution.svg') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': {
     title: 'File:Other.svg', imageinfo: [{ thumburl: 'https://upload.wikimedia.org/wikipedia/commons/Other.svg' }],
   } } } });
@@ -539,9 +534,7 @@ for (const withIcon of [false, true]) test(`mounting during a pending ${withIcon
     ...(withIcon && { homepage_url: 'https://example.edu' }),
     ids: { wikidata: 'https://www.wikidata.org/entity/Q98000999' },
   });
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'Example.png' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('Example.png') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': { imageinfo: [{ thumburl: thumbnail }] } } } });
   holdImages(true);
   const paper = { ...paperLegacyAdapter({ id: '2611.00001', title: 'Paper', authors: [] }),
@@ -574,9 +567,7 @@ test('a reader follows cached-only warming into its full Wikidata fallback inste
     id: 'https://openalex.org/I98000998', works_count: 1, homepage_url: 'https://example.edu',
     ids: { wikidata: 'https://www.wikidata.org/entity/Q98000998' },
   });
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'Example.png' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('Example.png') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': { imageinfo: [{ thumburl: thumbnail }] } } } });
   await api.getEntityById('institution', 'I98000998');
   holdImages(true);
@@ -603,12 +594,7 @@ test('a reader follows cached-only warming into its full Wikidata fallback inste
 
 test('reader warming uses its 88 CSS pixel target to select a larger linked image on a Retina display', async t => {
   const { api, records, images, outcomes } = await setup(t);
-  const previousRatio = Object.getOwnPropertyDescriptor(globalThis, 'devicePixelRatio');
-  Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, value: 2 });
-  t.after(() => {
-    if (previousRatio) Object.defineProperty(globalThis, 'devicePixelRatio', previousRatio);
-    else Reflect.deleteProperty(globalThis, 'devicePixelRatio');
-  });
+  retinaDisplay(t);
   const linked = 'https://upload.wikimedia.org/wikipedia/commons/Retina.png';
   records.set('I98001001', { id: 'https://openalex.org/I98001001', works_count: 1,
     homepage_url: 'https://retina.example.edu', image_thumbnail_url: linked });
@@ -645,9 +631,7 @@ test('a failed linked image advances to Wikidata P154 after an undersized favico
   const entity = { homepage_url: 'https://fallback.example.edu', image_thumbnail_url: linked, ids: { wikidata: 'Q98001002' } };
   outcomes.set(api.institutionImageSources(entity).icon, { width: 48, height: 48 });
   outcomes.set(linked, { width: 0, height: 0, fail: true });
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'Logo.png' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('Logo.png') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': { imageinfo: [{ thumburl: logo }] } } } });
   const result = await api.resolveInstitutionImage(entity, 144);
   assert.equal(result?.url, logo);
@@ -687,9 +671,7 @@ test('reusing a small Wikidata image does not look it up or decode it a second t
   const { api, records, requests, images, outcomes } = await setup(t);
   const entity = { ids: { wikidata: 'Q98001005' } };
   const logo = 'https://upload.wikimedia.org/wikipedia/commons/SmallLogo.png';
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'SmallLogo.png' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('SmallLogo.png') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': { imageinfo: [{ thumburl: logo }] } } } });
   outcomes.set(logo, { width: 48, height: 48 });
   assert.equal((await api.resolveInstitutionImage(entity, 88))?.width, 48);
@@ -716,9 +698,7 @@ test('exhausting undersized sources keeps the largest decoded image rather than 
   const last = 'https://upload.wikimedia.org/wikipedia/commons/SmallerP154.png';
   const entity = { homepage_url: 'https://largest.example.edu', image_thumbnail_url: linked, ids: { wikidata: 'Q98001007' } };
   const icon = api.institutionImageSources(entity).icon;
-  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: {
-    snaktype: 'value', datatype: 'commonsMedia', datavalue: { value: 'SmallerP154.png' },
-  } }] } });
+  records.set('www.wikidata.org', { claims: { P154: [{ rank: 'normal', mainsnak: file('SmallerP154.png') }] } });
   records.set('commons.wikimedia.org', { query: { pages: { '1': { imageinfo: [{ thumburl: last }] } } } });
   outcomes.set(icon, { width: 48, height: 48 });
   outcomes.set(linked, { width: 96, height: 72 });
