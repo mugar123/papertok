@@ -12,6 +12,7 @@ interface CrossrefFilters { peerReviewed?: boolean; dateRange?: string; searchQu
 
 import { providerCitationCount } from '../models/paper.ts';
 import { openLicenseFromCrossref } from '../utils/crossref-license.ts';
+import { normalizeSearchText } from '../utils/search-relevance.ts';
 
 const CROSSREF_WORKS_LIMIT = 30;
 const CROSSREF_AUTHORS_WORKS_LIMIT = 100;
@@ -138,7 +139,8 @@ export async function getInstitutionWorksFromCrossref(institutionName: string, p
   return { papers, total, source: 'crossref' };
 }
 
-function normalizeAuthorSearchValue(value: string) {
+// Keep the keys already used in Explorer links. A name with no ASCII key uses its original spelling as the ID.
+function authorLinkKey(value: string) {
   return String(value || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -161,7 +163,7 @@ export async function getInstitutionAuthorsFromCrossref(institutionName: string,
   const response = await request(url.toString());
   if (!response.ok) throw new Error(`Crossref API error: ${response.status}`);
   const payload = await response.json() as { message?: { items?: CrossrefWork[] } };
-  const normalizedQuery = normalizeAuthorSearchValue(searchQuery);
+  const normalizedQuery = normalizeSearchText(searchQuery);
   const authorsByIdentity = new Map<string, OpenAlexAuthor & { works_count: number; cited_by_count: number; source: string }>();
 
   (payload.message?.items || []).forEach((work) => {
@@ -169,13 +171,14 @@ export async function getInstitutionAuthorsFromCrossref(institutionName: string,
     (work.author || []).forEach((author) => {
       const displayName = [author.given, author.family].filter(Boolean).join(' ').trim()
         || String(author.name || '').trim();
-      const normalizedName = normalizeAuthorSearchValue(displayName);
+      const normalizedName = normalizeSearchText(displayName);
       if (!normalizedName || (normalizedQuery && !normalizedName.includes(normalizedQuery))) return;
 
       const orcid = String(author.ORCID || '').replace(/^https?:\/\/orcid\.org\//i, '');
-      const identity = orcid || normalizedName;
+      const key = authorLinkKey(displayName);
+      const identity = orcid || key || displayName.normalize().toLowerCase();
       const existing = authorsByIdentity.get(identity) || {
-        id: orcid ? `https://orcid.org/${orcid}` : `crossref-author:${encodeURIComponent(normalizedName)}`,
+        id: orcid ? `https://orcid.org/${orcid}` : key ? `crossref-author:${encodeURIComponent(key)}` : displayName,
         display_name: displayName,
         works_count: 0,
         cited_by_count: 0,

@@ -363,12 +363,7 @@ export async function enrichPapersBatch(arxivIds: string[], options: EnrichmentO
   return result;
 }
 
-/**
- * Fetch author profile from OpenAlex by name.
- * @param {string} authorName 
- * @returns {Promise<Object|null>}
- */
-export async function getAuthorProfile(authorName: string): Promise<OpenAlexAuthor | null> {
+async function getAuthorProfile(authorName: string, nameOnlyLink = false): Promise<OpenAlexAuthor | null> {
   if (!authorName) return null;
   const cleanName = encodeURIComponent(authorName.trim());
   const url = `https://api.openalex.org/authors?search=${cleanName}`;
@@ -379,15 +374,15 @@ export async function getAuthorProfile(authorName: string): Promise<OpenAlexAuth
     
     const data = await response.json() as OpenAlexPage<OpenAlexAuthor>;
     if (data && data.results && data.results.length > 0) {
-      // Find the first result that actually matches the name reasonably well
-      let bestAuthor = null;
-      for (const author of data.results) {
-        if (matchesAuthorName(authorName, author.display_name)) {
-          bestAuthor = author;
-          break;
-        }
+      let bestAuthor = data.results.find(author => matchesAuthorName(authorName, author.display_name));
+      // A name-only link can use a unique full spelling outside the Latin matcher.
+      // Keep paper links on their existing authorship and byline search paths.
+      if (!bestAuthor && nameOnlyLink && /\p{L}/u.test(authorName)) {
+        const name = authorName.trim().normalize().toLowerCase();
+        const matches = data.results.filter(author => author.display_name?.normalize().toLowerCase() === name);
+        if (matches.length === 1) bestAuthor = matches[0];
       }
-      
+
       if (!bestAuthor) return null;
       
       return {
@@ -457,7 +452,7 @@ export async function getAuthorProfileExact(authorName: string, paperRef: string
 
   const reference = paperReferenceFor(paperRef);
   // Without a paper, the name search is all there is.
-  if (!reference) return getAuthorProfile(authorName);
+  if (!reference) return getAuthorProfile(authorName, true);
 
   // The name search starts NOW rather than third in line. For a paper OpenAlex
   // has not indexed -- 51 of 56 slow author links on a feed page measured

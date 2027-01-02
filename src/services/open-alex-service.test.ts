@@ -1408,6 +1408,33 @@ test('a journal DOI with parentheses reaches the author lookup through the relay
   assert.equal(profile?.verified, true);
 });
 
+test('an exact name in a non-Latin script can open a profile without verifying the author', async t => {
+  stubOpenAlexFetch(t, async () => Response.json({ results: [
+    { id: 'A101', display_name: 'Иван Попов' },
+    { id: 'A102', display_name: 'Иван Петров' },
+    { id: 'A103', display_name: '张伟' },
+    { id: 'A104', display_name: 'Андрей Петров' },
+    { id: 'A105', display_name: '王明' },
+    { id: 'A106', display_name: '王明' },
+  ] }));
+  const profile = await getAuthorProfileExact('Иван Петров', null);
+  assert.equal(profile?.id, 'A102');
+  assert.ok(!profile?.verified);
+  assert.equal((await getAuthorProfileExact('张伟', null))?.id, 'A103');
+  assert.equal(await getAuthorProfileExact('张', null), null);
+  assert.equal((await getAuthorProfileExact('АНДРЕЙ ПЕТРОВ'.normalize('NFD'), null))?.id, 'A104');
+  assert.equal(await getAuthorProfileExact('王明', null), null);
+});
+
+test('a name-only homonym does not take over a paper link in a non-Latin script', async t => {
+  stubOpenAlexFetch(t, async url => new URL(String(url)).pathname.includes('/works/')
+    ? Response.json({ authorships: [{ author: { id: 'A110', display_name: '李芳' } }] })
+    : Response.json({ results: [{ id: 'A111', display_name: '李芳' }] }));
+  const profile = await getAuthorProfileExact('李芳', 'openalex:W321');
+  assert.equal(profile?.id, 'stub-李芳');
+  assert.ok(!profile?.verified);
+});
+
 test('an OpenAlex work identifies its author without a DOI or a name-only fallback', async t => {
   const { urls, impl } = recordingFetch([
     ['works/W9000000011', () => Response.json({
