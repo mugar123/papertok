@@ -1673,6 +1673,20 @@ test('a later save or read without a credit removes the abstract credit an earli
   assert.deepEqual([copy.summary, 'abstractSource' in copy], [own.abstract, false], 'interaction copy');
 });
 
+// A later card open by its PDF alone, with no access of its own, deletes the
+// closed access an earlier copy stored (`copyForMergeWrite`).
+test('a copy with a PDF and no access removes the access an earlier copy stored', async () => {
+  await reset();
+  const id = 'openalex:W4410000004';
+  const card = { id, title: 'A journal article' };
+  const interaction = doc(asAlice(), 'users', ALICE, 'interactions', id);
+  await assertSucceeds(setDoc(interaction, { liked: true, paper: copyForMergeWrite(serializeLibraryPaper({ ...card, openAccess: false })) }, { merge: true }));
+  assert.equal((await getDoc(interaction)).data()?.paper.openAccess, false);
+  const pdf = { ...card, pdfUrl: 'https://repository.example.org/a.pdf' };
+  await assertSucceeds(setDoc(interaction, { saved: true, paper: copyForMergeWrite(serializeLibraryPaper(pdf)) }, { merge: true }));
+  assert.equal('openAccess' in (await getDoc(interaction)).data()!.paper, false);
+});
+
 /* --- Plain-words summaries (PAP-59) ---------------------------------------- */
 
 /**

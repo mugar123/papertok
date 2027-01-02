@@ -1,7 +1,7 @@
 import type { DocumentData } from 'firebase/firestore';
 import type { Paper } from '../models/paper.ts';
 import type { MetadataRequest } from './list-paper-metadata-plan.ts';
-import { knownCitationCount, paperLegacyAdapter, readStoredClassification, storedAbstractSource, storedClassification, withJournalOf, withPublicationEvidenceOf, withRetractionOf } from '../models/paper.ts';
+import { knownCitationCount, paperLegacyAdapter, readStoredClassification, readStoredPdfUrl, storedAbstractSource, storedClassification, withJournalOf, withPublicationEvidenceOf, withRetractionOf } from '../models/paper.ts';
 import { mergedPaperEvidence } from '../models/paper-evidence.ts';
 import { mergeAuthorIdentities } from './paper-author-identities.ts';
 import { copyOfRecordWithoutCopy } from './reading-library.ts';
@@ -79,7 +79,8 @@ export function listPaperFromCopies(libraryCopy: Partial<Paper>, otherCopy: Part
     openUrl: libraryCopy.openUrl || otherCopy.openUrl,
     landingPageUrl: libraryCopy.landingPageUrl || otherCopy.landingPageUrl,
     pdfUrl: libraryCopy.pdfUrl || otherCopy.pdfUrl,
-    openAccess: libraryCopy.openAccess ?? otherCopy.openAccess,
+    // A library copy open by its PDF alone does not take the other's access.
+    openAccess: libraryCopy.openAccess ?? (readStoredPdfUrl(libraryCopy.pdfUrl) ? undefined : otherCopy.openAccess),
     abstract: libraryCopy.abstract || otherCopy.abstract,
     summary: libraryCopy.summary || otherCopy.summary,
     concepts: libraryCopy.concepts?.length ? libraryCopy.concepts : otherCopy.concepts,
