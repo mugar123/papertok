@@ -40,6 +40,8 @@ export interface EditorProject {
   source: 'arxiv' | 'import' | 'overleaf' | 'reconstruction' | 'version';
   /** The remote images (`figure-N`) a version's LaTeX has a placeholder for, as they could not be downloaded. Absent when there are none. */
   missingFigures?: string[];
+  /** When `source` is `'reconstruction'`, `'pdf'` identifies a PDF-backed reconstruction. */
+  reconstructionKind?: 'pdf';
 }
 export interface EditorReconstructionInput {
   title: string;
@@ -49,10 +51,34 @@ export interface EditorReconstructionInput {
   license?: string;
   figures: { id: string; url?: string; caption?: string; unavailableReason?: string }[];
 }
+export interface EditorPdfReconstructionSummary {
+  totalPages: number;
+  pageStart: number;
+  pageEnd: number;
+  scannedLikely: boolean;
+}
+export interface EditorPdfBeginInput {
+  title: string;
+  totalPages: number;
+  pageStart: number;
+  pageEnd: number;
+  sourceUrl?: string;
+  license?: string;
+  pdfSha256: string;
+}
+export interface EditorPdfPrepSession { sessionId: string }
+export interface EditorPdfPageInput {
+  pageNumber: number;
+  text: string;
+  pngBase64: string;
+  width?: number;
+  height?: number;
+}
 export interface EditorReconstruction {
   project: EditorProject;
   figures: { id: string; sourceUrl?: string; path?: string; status: 'saved' | 'unavailable' | 'unsupported'; reason?: string }[];
   notice: string;
+  pdf?: EditorPdfReconstructionSummary;
 }
 export interface EditorFile { path: string; content: string; revision: string }
 /**

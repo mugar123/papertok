@@ -742,6 +742,10 @@
         has marked passages as available only in the PDF, the message can include
         that count. Sending a follow-up instead of answering the offer withdraws
         it, and that message tells the agent the version was not added.
+        When you explicitly start a PDF-to-LaTeX reconstruction, rendered images
+        of the selected PDF pages, their extracted text, and cropped figures are
+        also sent to that local agent (and through it to its provider under your
+        own account); PaperTok's servers never receive those page images.
         The agent works in the project's folder on that
         Mac, so it can also read the other chats, notes, paper copies and added files kept
         there; Codex can also read other files on the Mac, as it can when you use it on its own.
@@ -817,7 +821,11 @@
         the paper identifier and your IP address to arXiv. Imported projects are copied;
         the originals stay where you selected them. Preparing a reconstruction keeps the
         full reader text, its parsed structure, known conversion gaps, available figures
-        and a record of their sources in that local project. Downloading its figures sends
+        and a record of their sources in that local project. Preparing a PDF
+        reconstruction keeps the selected pages' rendered images and extracted text in
+        that project's private metadata (excluded from exports and Overleaf), while
+        figures cropped by the agent into <code>figures/</code> become part of the
+        project. Downloading its figures sends
         the requested image URL and your IP address to the image host. PaperTok makes the same
         downloads when it prepares the LaTeX of My version or of your agent's private copy
         from the Reader text. Signing out leaves

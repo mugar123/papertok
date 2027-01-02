@@ -236,13 +236,18 @@ fail without leaving a partially restored project.
 For reconstruction, use a paper with full reader text and parsed figures but
 no available original source. Check the preserved text and figure files, missing
 asset warnings, immutable provenance, and dispatch to the existing agent. Check
-that abstract-only, cut text and PDF-only views cannot start reconstruction.
-Include MathML fractions, merged table cells and recorded conversion errors;
-check that the structured supplement preserves them and the agent reports gaps.
-Reject complete material over the native UTF-8 limit or the agent's line-read
-limit instead of shortening it. Missing author information must remain unknown.
-Review equations, citations and figures in the generated result; do not count
-creating the scaffold as a completed reconstruction.
+that abstract-only and cut-text views without a readable PDF cannot start
+reconstruction. Include MathML fractions, merged table cells and recorded
+conversion errors; check that the structured supplement preserves them and the
+agent reports gaps. Reject complete structured material over the native UTF-8
+limit or the agent's line-read limit instead of shortening it. Missing author
+information must remain unknown. For a paper without usable full text whose PDF
+is readable, check the explicit PDF reconstruction dialog (all pages by default
+with no page-count limit, optional page range, live cancel cleanup, and fixed
+provenance notice above the source), `editor_read_pdf_page`,
+`editor_crop_pdf_figure` and `pdfCoverageAudit`. Review equations, citations,
+cropped figures and references in the generated result; do not count creating
+the scaffold as a completed reconstruction.
 
 Overleaf verification needs an account and a disposable shared project. Check
 clone and adoption separately, then sync edits in both directions. With live

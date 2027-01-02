@@ -151,3 +151,45 @@ test('a picture drawn in the page is listed as having no file and stays out of t
   assert.equal(input.markdown.includes('data:image'), false);
   assert.match(input.markdown, /"src": "drawn in the page"/);
 });
+
+test('a paper without full text becomes ready-pdf when a PDF is available, and uses the PDF prompt', () => {
+  assert.deepEqual(
+    reconstructionReadiness({ title: 'PDF Paper', doc: null, textFailed: false, hasPdf: true }),
+    { state: 'ready-pdf' },
+  );
+  assert.deepEqual(
+    reconstructionReadiness({ title: 'PDF Paper', doc: undefined, textFailed: true, hasPdf: true }),
+    { state: 'ready-pdf' },
+  );
+  // While full text is still loading, wait for it before falling back to PDF.
+  assert.deepEqual(
+    reconstructionReadiness({ title: 'PDF Paper', doc: undefined, textFailed: false, hasPdf: true }),
+    { state: 'loading' },
+  );
+
+  const prompt = reconstructionPrompt({
+    project: { id: 'p1', rootFile: 'main.tex', files: [], source: 'reconstruction', reconstructionKind: 'pdf' },
+    figures: [],
+    notice: '',
+    pdf: { totalPages: 12, pageStart: 1, pageEnd: 12, scannedLikely: false },
+  });
+  const named = new Set(prompt.match(/\b(?:editor|offer|transform)_[a-z_]+/g) ?? []);
+  assert.deepEqual(named, new Set([
+    'editor_open',
+    'editor_read_pdf_page',
+    'editor_crop_pdf_figure',
+    'editor_build',
+    'offer_reader_version',
+  ]));
+  assert.match(prompt, /sections\//);
+  assert.match(prompt, /pdfCoverageAudit/);
+  assert.match(prompt, /reply “continue”/);
+
+  const instructions = buildAgentInstructions({
+    paper: { title: 'PDF Paper', file: 'a.md', scope: 'abstract' },
+    account: { state: 'unavailable' },
+    recentThreads: [],
+    editor: { author: 'Claude Code', transforms: true },
+  });
+  for (const tool of named) assert.ok(instructions.includes(tool), tool);
+});

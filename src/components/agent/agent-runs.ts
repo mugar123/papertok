@@ -96,6 +96,10 @@ export function replyRuns(parts: AgentPart[], status: AgentReplyMessage['status'
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 const file = (part: AgentToolPart) => field(part.input, 'path').split('/').at(-1) ?? '';
+const pageNumber = (part: AgentToolPart) => {
+  const value = part.input && typeof part.input === 'object' ? (part.input as Record<string, unknown>).page : undefined;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null;
+};
 
 /** What one call does, in the reader's words: while it runs, once it is done, and what it was about. */
 export function stepWords(part: AgentToolPart): { now: string; done: string; about?: string } {
@@ -107,6 +111,14 @@ export function stepWords(part: AgentToolPart): { now: string; done: string; abo
     case 'add_note': return { now: 'Writing a note', done: 'Added a note', about: agentAnnotation(part)?.quote };
     case 'editor_open': return { now: 'Opening the source', done: 'Opened the source' };
     case 'editor_read_file': return { now: `Reading ${file(part)}`, done: `Read ${file(part)}` };
+    case 'editor_read_pdf_page': {
+      const page = pageNumber(part);
+      return { now: page ? `Reading PDF page ${page}` : 'Reading a PDF page', done: page ? `Read PDF page ${page}` : 'Read a PDF page' };
+    }
+    case 'editor_crop_pdf_figure': {
+      const id = field(part.input, 'id');
+      return { now: id ? `Cropping figure ${id}` : 'Cropping a figure', done: id ? `Cropped figure ${id}` : 'Cropped a figure' };
+    }
     case 'editor_write_file':
     case 'editor_replace_text':
     case 'editor_replace_lines': return { now: `Editing ${file(part)}`, done: `Edited ${file(part)}` };
@@ -137,14 +149,22 @@ export const stepResult = (part: AgentToolPart) => /^\d+ papers?(?= · |$)/.exec
 export function workSummary({ parts, marks, transform }: WorkRun): string {
   const said: string[] = [];
   const edited = new Set(parts.filter(part => isSourceEdit(part) && part.state !== 'failed').map(part => field(part.input, 'path')));
+  const pdfPages = new Set(parts
+    .filter(part => part.server === AGENT_READER_SERVER && bareToolName(part.tool) === 'editor_read_pdf_page' && part.state !== 'failed')
+    .map(part => String(pageNumber(part) ?? part.id)));
+  const croppedFigures = new Set(parts
+    .filter(part => part.server === AGENT_READER_SERVER && bareToolName(part.tool) === 'editor_crop_pdf_figure' && part.state !== 'failed')
+    .map(part => field(part.input, 'id') || part.id));
   for (const part of parts) {
     if (part.state === 'failed') continue;
     const tool = bareToolName(part.tool);
     const words = marks.includes(part) ? 'highlighted the paper'
       : isSourceEdit(part) ? `edited ${plural(edited.size, 'file')}`
-        : ['editor_open', 'editor_read_file'].includes(tool) ? 'read the source'
-          : tool === 'add_papers_to_list' || tool === AGENT_READER_OFFER_TOOL ? ''
-            : stepWords(part).done;
+        : part.server === AGENT_READER_SERVER && tool === 'editor_read_pdf_page' ? `read ${plural(pdfPages.size, 'PDF page')}`
+          : part.server === AGENT_READER_SERVER && tool === 'editor_crop_pdf_figure' ? `cropped ${plural(croppedFigures.size, 'figure')}`
+            : ['editor_open', 'editor_read_file'].includes(tool) ? 'read the source'
+              : tool === 'add_papers_to_list' || tool === AGENT_READER_OFFER_TOOL ? ''
+                : stepWords(part).done;
     const phrase = words && words[0].toLowerCase() + words.slice(1);
     if (phrase && !said.includes(phrase)) said.push(phrase);
   }

@@ -1307,6 +1307,8 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
         : !agentSession.settings.permissions.editPaperSource ? 'Your agent is not allowed to edit LaTeX. Turn on Edit the open paper in Settings › Agents.'
           : agentSession.running ? 'Your agent is answering. Try again when it has finished.'
             : null;
+  // Known before the PDF's tab is opened, so the offer does not depend on a visit to it.
+  const pdfReconstructionUrl = pdfRelayUrl(relaySourceUrl, PAPER_API_BASE_URL);
   const sendReaderRequest = (prompt: string, passage?: AgentPassage, withPointer = false) => {
     if (!agentSession) return;
     showAgent(withPointer, !agent.open && passage && textScroll ? annotationRange(textScroll, passage) : null);
@@ -1843,7 +1845,14 @@ export default function PDFViewer({ paper, menu, onOrganize, readerToolbar, onCl
                     title: paper.title,
                     abstract: paper.abstract,
                     doc: originalFullText,
+                    license: paper.license,
                     textFailed,
+                    pdf: originalPages?.doc || pdfReconstructionUrl ? {
+                      existingDoc: originalPages?.doc ?? null,
+                      pdfUrl: pdfReconstructionUrl || null,
+                      sourceUrl: relaySourceUrl || fullTextUrl || null,
+                      pageCount: originalPages?.doc?.numPages ?? null,
+                    } : null,
                     blocked: reconstructBlocked,
                     agentName: reconstructAgentName,
                     send: sendReaderRequest,

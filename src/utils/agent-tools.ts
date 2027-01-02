@@ -144,6 +144,8 @@ const ANNOTATION_TOOLS: readonly AgentAnnotationTool[] = ['highlight_passage', '
 const EDITOR_TOOLS: Record<string, string> = {
   editor_open: 'source opened',
   editor_read_file: 'file read',
+  editor_read_pdf_page: 'PDF page read',
+  editor_crop_pdf_figure: 'figure cropped',
   editor_write_file: 'file saved',
   editor_replace_text: 'text replaced',
   editor_replace_lines: 'lines replaced',

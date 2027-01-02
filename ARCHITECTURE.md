@@ -554,15 +554,19 @@ Undo the reader can add the same offer again while its base is current.
 | `editor_write_file` | Creates a text file, or replaces one given its latest revision. |
 | `editor_replace_text` | Replaces one exact, unique passage. |
 | `editor_replace_lines` | Replaces an inclusive range of lines without repeating the old text. An `endLine` one below `startLine` inserts lines, and an empty text deletes them. |
-| `editor_build` | Compiles the staged version. Returns the engine, the last 16 KiB of the log, a hint for some failures and whether the source converts to Reader text (`readerText`, with `readerError` when it does not). |
+| `editor_read_pdf_page` | Only for PDF reconstructions: returns one prepared page's extracted text and a preview PNG (with an optional 0..1000 coordinate grid) as an MCP image content block. |
+| `editor_crop_pdf_figure` | Only for PDF reconstructions: crops a normalized 0..1000 rectangle from the full-resolution master PNG of a prepared page into `figures/<id>.png` inside the staged copy, and returns the cropped PNG for visual verification. |
+| `editor_build` | Compiles the staged version. Returns the engine, the last 16 KiB of the log, a hint for some failures, whether the source converts to Reader text (`readerText`, with `readerError` when it does not), and for non-scanned PDF reconstructions an advisory `pdfCoverageAudit` (low-coverage pages and missing numbers). |
 | `transform_paper`, `transform_status` | Rewrite the whole paper in parts and report progress. |
 | `offer_reader_version` | Checks the staged version and offers it to the reader. |
 
 Changing an existing file requires the revision of its latest read or write. Each edit
 replaces the file atomically. Each text field holds up to 64 KiB. The generated
 `papertok-reader-annotations.tex`, reconstruction material and files that are not text
-cannot be edited. The tools can create text files, but no images or PDFs, and cannot
-delete a file. After the offer, the same answer cannot open, edit, build or transform
+cannot be edited directly. The text tools create text files only; for a PDF reconstruction,
+`editor_crop_pdf_figure` can also write cropped PNG files under `figures/`, verified by
+SHA-256 hash when staged changes are inspected. None of the tools can create PDFs or
+delete files. After the offer, the same answer cannot open, edit, build or transform
 the version (`version_offered`). The events sent to the panel and the saved chat keep the
 path, line numbers and sizes of an edit instead of its text. `editor_build` runs at most
 four times per answer, counting builds stopped by the time or log limit, and never shows
@@ -1022,10 +1026,42 @@ instead of truncating it.
 The project has `source: 'reconstruction'`. The reader
 then sends a request through the existing connected agent session; there is no
 agent tool that prepares projects. The agent can edit this labeled approximation
-from the supplied materials and must report missing assets. An abstract, cut
-text or PDF-only view does not satisfy the full-text input contract. A license
-notice asks the reader to check adaptation and sharing rights; source
-unavailability alone does not establish a licensing restriction.
+from the supplied materials and must report missing assets. An abstract or cut
+text alone does not satisfy the full-text input contract.
+
+When a paper has no original LaTeX source and no usable full text (or its full
+text failed or exceeded the 1 MiB structured-text bound), an explicit PDF
+reconstruction path is available whenever the viewer has a readable PDF
+([pdf-reconstruction.ts](src/components/editor/pdf-reconstruction.ts)). There
+is no page-count limit: the renderer extracts reading-order text and renders
+each selected page one at a time on a single canvas (bounded to 2,048 px on
+the longest side), streaming pages over chunked native commands
+(`editor_begin_pdf_reconstruction`, `editor_add_pdf_reconstruction_page`,
+`editor_finish_pdf_reconstruction`, `editor_cancel_pdf_reconstruction`) so
+memory stays constant and cancellation removes the temporary `.pdf-recon-*`
+folder. Native preparation ([reconstruction.rs](src-tauri/src/editor/reconstruction.rs),
+[pdf-raster.rs](src-tauri/src/editor/pdf-raster.rs)) decodes and validates each
+PNG in pure Rust (`flate2`, no system imaging dependency), detects likely scanned
+PDFs from extracted character density, writes a compact page index to
+`source-material.md` (bounded under 1 MiB so page text is read once through
+`editor_read_pdf_page`), writes `pdf-pages.json` under
+`.research/papertok-reconstruction/`, and stores the full-resolution page PNGs
+and per-page `.txt` files inside `.research/papertok-reconstruction/pages/`
+where `validate_tree`, ZIP exports and Overleaf sync exclude them, and where
+publication and Undo hard-link them outside the 2 GB history cap. Projects prepared
+this way carry `reconstructionKind: 'pdf'` in `EditorProject` and `kind: 'pdf'` in
+`reconstruction.json`. During an editing turn on a PDF reconstruction,
+`editor-tools.rs` additionally exposes `editor_read_pdf_page` and
+`editor_crop_pdf_figure` (both reset the editing idle timer and return MCP
+`content: [text, image]` without `structuredContent` so Claude, Codex and
+Antigravity all pass the image to the model; cropped PNGs are recorded by SHA-256
+in the staged manifest so `Staged::changes` accepts only verified crops under
+`figures/`, while text edit tools still cannot touch `figures/` or immutable
+provenance files). Inline base64 image blocks echoed by
+an adapter in tool results are stripped by `adapter::bounded` before reaching
+the webview or saved chat history. A license notice asks the reader to check
+adaptation and sharing rights; source unavailability alone does not establish a
+licensing restriction.
 
 Under the app data directory, `editor/<SHA-256(uid)>/<SHA-256(paperKey)>/` holds
 the paper's `.research` metadata and any source files. A saved Reader

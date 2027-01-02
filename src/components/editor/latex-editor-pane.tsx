@@ -5,7 +5,7 @@ import { FloppyDisk } from '@phosphor-icons/react/dist/csr/FloppyDisk';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import type { EditorFile, EditorOverleafStatus, EditorReaderAnnotationSnapshot, ReaderAnnotationsAvailability, EditorProject, EditorScope, EditorSync } from '../../models/latex-editor.ts';
+import type { EditorFile, EditorOverleafStatus, EditorReaderAnnotationSnapshot, ReaderAnnotationsAvailability, EditorPdfReconstructionSummary, EditorProject, EditorScope, EditorSync } from '../../models/latex-editor.ts';
 import type { EditorReaderAnnotationSync } from '../../hooks/use-editor-reader-annotations.ts';
 import type { HighlightReadProblem } from '../../services/user-highlight-service.ts';
 import { AgentSessionContext } from '../../context/agent-session-context.ts';
@@ -60,6 +60,14 @@ function missingFiguresNotice(count: number) {
     : `${count} figure images could not be downloaded. The LaTeX and PDF of this version show a placeholder in place of each one.`;
 }
 
+function preparedPages({ totalPages, pageStart, pageEnd, scannedLikely }: EditorPdfReconstructionSummary) {
+  const whole = pageStart === 1 && pageEnd === totalPages;
+  const pages = whole ? `${totalPages} ${totalPages === 1 ? 'page' : 'pages'} of the PDF prepared.`
+    : pageStart === pageEnd ? `Page ${pageStart} of ${totalPages} prepared from the PDF.`
+      : `Pages ${pageStart}–${pageEnd} of ${totalPages} prepared from the PDF.`;
+  return scannedLikely ? `${pages} The PDF looks scanned, with little or no selectable text, so your agent reads the page images.` : pages;
+}
+
 /** The versions whose missing figures were said: going back to one opens its project again. */
 const toldMissing = new Set<string>();
 
@@ -93,7 +101,7 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
   agent: AgentToggle | null;
   onOpenInReader?: (buildId: string, withPointer: boolean) => Promise<void>;
   readerFailure?: ReaderFailure;
-  /** The reader's own agent can rebuild the paper as LaTeX from its full text (reconstruct-action.tsx). */
+  /** The reader's own agent can rebuild the paper as LaTeX from its full text or its PDF (reconstruct-action.tsx). */
   reconstruct?: ReconstructSource | null;
   /** The reader's saved highlights and notes (PDFViewer), to name the ones waiting for a place. */
   readerAnnotations?: EditorReaderAnnotationSnapshot | null;
@@ -233,8 +241,9 @@ export default function LatexEditorPane({ scope, arxivId, title, hidden, reviewH
           onPrepared={(result, notAsked) => {
             const unsaved = result.figures.filter(figure => figure.status !== 'saved').length;
             const arrival = [
-              result.notice,
-              unsaved ? `${unsaved} ${unsaved === 1 ? 'image was' : 'images were'} not copied as usable files; figure-manifest.json says why.` : '',
+              // A PDF's notice stands over the source for as long as the project does (`le-provenance`).
+              result.pdf ? preparedPages(result.pdf) : result.notice,
+              unsaved && !result.pdf ? `${unsaved} ${unsaved === 1 ? 'image was' : 'images were'} not copied as usable files; figure-manifest.json says why.` : '',
               notAsked ? `Your agent was not asked to fill the project: ${notAsked}` : '',
             ].filter(Boolean).join(' ');
             setLoad({ state: 'ready', project: result.project, arrival });
@@ -1298,6 +1307,9 @@ function Workspace({ agentFocused, arxivId, overPlaceholders, scope, title, init
               </Button>
             )}
           </div>
+          {project.source === 'reconstruction' && project.reconstructionKind === 'pdf' && (
+            <p className="le-provenance" role="note">Rebuilt from the PDF, not the authors’ LaTeX. Check it against the original.</p>
+          )}
           {readOnly && <p className="le-banner" role="note">You have read-only access to this Overleaf project. Edits cannot be saved.</p>}
           {placing && (
             <PlacementBanner

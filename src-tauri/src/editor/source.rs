@@ -31,7 +31,10 @@ pub(super) fn sweep_staging(account: &Path, older_than: Duration) -> Result<usiz
     for entry in fs::read_dir(account).map_err(|e| e.to_string())? {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name();
-        let Some(hex) = name.to_str().and_then(|name| name.strip_prefix(".import-")) else {
+        let Some(hex) = name.to_str().and_then(|name| {
+            name.strip_prefix(".import-")
+                .or_else(|| name.strip_prefix(".pdf-recon-"))
+        }) else {
             continue;
         };
         if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {

@@ -168,6 +168,12 @@ struct Manifest {
     /// The base is a reconstruction, whose original material no version edits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reconstruction: bool,
+    /// The base is a PDF-backed reconstruction whose pages can be read and cropped into `figures/`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pdf_reconstruction: bool,
+    /// Figures cropped by `editor_crop_pdf_figure`, mapping `figures/<id>.png` to its SHA-256.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cropped_figures: BTreeMap<String, String>,
     /// The figures of the Reader's text that could not be downloaded, by name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     missing_figures: BTreeSet<String>,
@@ -252,6 +258,37 @@ pub(crate) struct StagedBuild {
     pub build: Build,
     /// Why the version has no Reader text, when it has none.
     pub reader_error: Option<String>,
+    /// Advisory text/number coverage check for non-scanned PDF reconstructions.
+    pub pdf_coverage: Option<pdf_raster::CoverageAudit>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PdfCropRequest {
+    pub page: u32,
+    pub x1: u32,
+    pub y1: u32,
+    pub x2: u32,
+    pub y2: u32,
+    pub id: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CroppedFigure {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    pub sha256: String,
+    pub preview_png_base64: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PdfStageSummary {
+    pub total_pages: u32,
+    pub page_start: u32,
+    pub page_end: u32,
+    pub scanned_likely: bool,
+    pub cropped_figures: Vec<String>,
 }
 
 /// A copy of a base before it is filed as a staged version.
@@ -259,6 +296,7 @@ struct Draft {
     tree: source::Staging,
     base: Base,
     reconstruction: bool,
+    pdf_reconstruction: bool,
     missing_figures: BTreeSet<String>,
 }
 
@@ -473,6 +511,7 @@ fn from_version(account: &Path, root: &Path, id: &str) -> Result<Draft> {
         },
         tree,
         reconstruction: false,
+        pdf_reconstruction: false,
         missing_figures,
     })
 }
@@ -505,6 +544,7 @@ fn from_project(
                 annotations_revision: reader_annotations::snapshot_revision(root)?,
             },
             reconstruction: reconstruction::is_reconstruction(root),
+            pdf_reconstruction: reconstruction::is_pdf_reconstruction(root),
             missing_figures: BTreeSet::new(),
         }
     };
@@ -549,6 +589,7 @@ fn from_reader(
         },
         tree,
         reconstruction: false,
+        pdf_reconstruction: false,
         missing_figures,
     })
 }
@@ -600,7 +641,7 @@ fn locate(account: &Path, paper_key: &str, root: &Path, id: &str) -> Option<Stag
 fn read_manifest(dir: &Path, id: &str) -> Result<Manifest> {
     let path = files::safe_file(dir, MANIFEST).map_err(|_| GONE)?;
     let manifest: Manifest =
-        serde_json::from_slice(&files::read_bytes(&path, 64 * 1024)?).map_err(|_| GONE)?;
+        serde_json::from_slice(&files::read_bytes(&path, 256 * 1024)?).map_err(|_| GONE)?;
     if manifest.id != id {
         return Err(GONE.into());
     }
@@ -631,6 +672,8 @@ fn install(
         updated_at: String::new(),
         base: draft.base.clone(),
         reconstruction: draft.reconstruction,
+        pdf_reconstruction: draft.pdf_reconstruction,
+        cropped_figures: BTreeMap::new(),
         missing_figures: draft.missing_figures,
         resumed: false,
         offered: None,
@@ -952,7 +995,7 @@ impl Staged {
     pub(super) fn changes(&self) -> Result<Vec<ChangedFile>> {
         let bytes = files::read_bytes(&files::safe_file(&self.dir, HASHES)?, TEXT_LIMIT as u64)?;
         let base: BTreeMap<String, String> = serde_json::from_slice(&bytes).map_err(|_| GONE)?;
-        let reconstruction = self.manifest()?.reconstruction;
+        let manifest = self.manifest()?;
         let now = hashes(&self.tree())?;
         // No tool deletes a file, so the version was damaged.
         if base.keys().any(|path| !now.contains_key(path)) {
@@ -965,10 +1008,172 @@ impl Staged {
                 Some(_) => Change::Modified,
                 None => Change::Added,
             };
-            protected(&path, reconstruction)?;
+            let allowed_pdf_crop =
+                manifest.pdf_reconstruction && manifest.cropped_figures.get(&path) == Some(&hash);
+            if !allowed_pdf_crop {
+                protected(&path, manifest.reconstruction)?;
+            }
             changed.push(ChangedFile { path, change });
         }
         Ok(changed)
+    }
+
+    /// Summary of PDF reconstruction pages for this staged copy, or `None` for other bases.
+    pub(crate) fn pdf_summary(&self, lease: &Session) -> Result<Option<PdfStageSummary>> {
+        let _guard = lease.lock()?;
+        let manifest = self.manifest()?;
+        if !manifest.pdf_reconstruction {
+            return Ok(None);
+        }
+        let Some(info) = reconstruction::pdf_pages_info(&self.root)? else {
+            return Ok(None);
+        };
+        Ok(Some(PdfStageSummary {
+            total_pages: info.total_pages,
+            page_start: info.page_start,
+            page_end: info.page_end,
+            scanned_likely: info.scanned_likely,
+            cropped_figures: manifest.cropped_figures.keys().cloned().collect(),
+        }))
+    }
+
+    /// Reads one prepared PDF page's extracted text and preview PNG (with optional coordinate grid).
+    pub(crate) fn read_pdf_page(
+        &self,
+        lease: &Session,
+        page: u32,
+        with_grid: bool,
+    ) -> Result<reconstruction::PdfPageRead> {
+        {
+            let _guard = lease.lock()?;
+            let manifest = self.manifest()?;
+            if !manifest.pdf_reconstruction {
+                return Err("This paper is not a PDF reconstruction project.".into());
+            }
+        }
+        lease.check()?;
+        reconstruction::read_pdf_page(&self.root, page, with_grid)
+    }
+
+    /// Crops a figure from an immutable prepared PDF page into `tree/figures/<id>.png`.
+    pub(crate) fn crop_pdf_figure(
+        &self,
+        lease: &Session,
+        crop: &PdfCropRequest,
+    ) -> Result<CroppedFigure> {
+        let stem = crop
+            .id
+            .trim()
+            .strip_suffix(".png")
+            .unwrap_or(crop.id.trim());
+        if stem.is_empty()
+            || stem.len() > 96
+            || stem.starts_with('.')
+            || !stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(
+                "Figure id must be 1–96 ASCII letters, digits, dots, hyphens or underscores (not starting with a dot)."
+                    .into(),
+            );
+        }
+        let rel_path = format!("figures/{stem}.png");
+        {
+            let _guard = lease.lock()?;
+            let manifest = self.editable()?;
+            if !manifest.pdf_reconstruction {
+                return Err("This paper is not a PDF reconstruction project.".into());
+            }
+        }
+        lease.check()?;
+        let (png_bytes, width, height) = reconstruction::crop_pdf_figure_bytes(
+            &self.root, crop.page, crop.x1, crop.y1, crop.x2, crop.y2,
+        )?;
+        let sha256 = digest(&png_bytes);
+        // Scale preview down if the cropped figure is very wide so the MCP response stays compact.
+        let preview_png_base64 = if width > pdf_raster::PREVIEW_MAX_WIDTH {
+            let decoded = pdf_raster::decode_png(&png_bytes)?;
+            let scaled = pdf_raster::downscale_width(&decoded, pdf_raster::PREVIEW_MAX_WIDTH);
+            STANDARD.encode(pdf_raster::encode_png(&scaled)?)
+        } else {
+            STANDARD.encode(&png_bytes)
+        };
+
+        let _guard = lease.lock()?;
+        let mut manifest = self.editable()?;
+        if !manifest.pdf_reconstruction {
+            return Err("This paper is not a PDF reconstruction project.".into());
+        }
+        let tree = self.tree();
+        let figures_dir = tree.join("figures");
+        let target = tree.join(&rel_path);
+        // Prevent case-only collisions (e.g. Fig-1 vs fig-1 on case-insensitive APFS/NTFS)
+        // which would overwrite the file under its old on-disk casing and mismatch manifest hashes.
+        if let Some(conflict) = manifest
+            .cropped_figures
+            .keys()
+            .find(|existing| existing.eq_ignore_ascii_case(&rel_path) && *existing != &rel_path)
+        {
+            return Err(format!(
+                "A figure already exists at {conflict}. Reuse that exact id to replace it."
+            ));
+        }
+        if figures_dir.exists() {
+            files::private_dir(&figures_dir)?;
+            for entry in fs::read_dir(&figures_dir).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let existing = format!("figures/{}", entry.file_name().to_string_lossy());
+                if existing.eq_ignore_ascii_case(&rel_path) && existing != rel_path {
+                    return Err(format!(
+                        "A figure already exists at {existing}. Reuse that exact id to replace it."
+                    ));
+                }
+            }
+        }
+        let existing_len = match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_file() => meta.len(),
+            Ok(_) => return Err("The figure destination is not a regular file.".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.to_string()),
+        };
+        let (mut count, mut size) = (0usize, 0u64);
+        for entry in walkdir::WalkDir::new(&tree).follow_links(false) {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_type().is_file() {
+                count += 1;
+                size += entry.metadata().map_err(|e| e.to_string())?.len();
+            }
+        }
+        let new_count = count + usize::from(existing_len == 0);
+        let new_size = size.saturating_sub(existing_len) + png_bytes.len() as u64;
+        if new_count > FILE_LIMIT || new_size > PROJECT_LIMIT {
+            return Err("The source project exceeds 5,000 files or 128 MB.".into());
+        }
+        lease.commit(|| {
+            files::private_dir(&figures_dir)?;
+            let temporary = self.dir.join("crop.tmp");
+            fs::File::create(&temporary)
+                .and_then(|mut file| {
+                    file.write_all(&png_bytes)?;
+                    file.sync_all()
+                })
+                .and_then(|()| fs::rename(&temporary, &target))
+                .map_err(|e| e.to_string())?;
+            manifest
+                .cropped_figures
+                .insert(rel_path.clone(), sha256.clone());
+            self.save(&mut manifest)?;
+            Ok(())
+        })?;
+        Ok(CroppedFigure {
+            path: rel_path,
+            width,
+            height,
+            bytes: png_bytes.len(),
+            sha256,
+            preview_png_base64,
+        })
     }
 
     /// Refuses a main file that tells Editor to build another one, which the reader was not
@@ -1054,15 +1259,32 @@ impl Staged {
         Ok(snapshot)
     }
 
-    /// Why `snapshot` has no Reader text, or `None` when it has. The caller holds COMPILES.
-    /// Publishing adds the PDF only of a template without text, so any other failure is an
-    /// error: the version could not be added either way.
-    fn text_error(&self, snapshot: &Path, stop: &dyn Fn() -> bool) -> Result<Option<String>> {
+    /// Why `snapshot` has no Reader text, or `None` when it has, alongside an optional
+    /// deterministic coverage audit for non-scanned PDF reconstructions. The caller holds COMPILES.
+    fn convert_and_audit(
+        &self,
+        snapshot: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(Option<String>, Option<pdf_raster::CoverageAudit>)> {
         let document = self.base.root_file();
         let revision = reader::source_revision(snapshot, document)?;
         match reader_conversions::convert(&self.account, snapshot, document, &revision, stop) {
-            Ok(_) => Ok(None),
-            Err(failure) if failure.template => Ok(Some(failure.message)),
+            Ok(converted) => {
+                let audit = if reconstruction::is_pdf_reconstruction(&self.root) {
+                    let pages = reconstruction::load_pdf_page_texts(&self.root)?;
+                    if pages.is_empty() {
+                        None
+                    } else {
+                        let plain =
+                            pdf_raster::extract_full_text_plain(&converted.document.full_text);
+                        Some(pdf_raster::audit_pdf_coverage(&pages, &plain))
+                    }
+                } else {
+                    None
+                };
+                Ok((None, audit))
+            }
+            Err(failure) if failure.template => Ok((Some(failure.message), None)),
             Err(failure) => Err(failure.message),
         }
     }
@@ -1074,9 +1296,17 @@ impl Staged {
         lease: &Session,
         stop: &dyn Fn() -> bool,
     ) -> Result<Option<String>> {
+        self.converts_with_audit(lease, stop).map(|(err, _)| err)
+    }
+
+    pub(crate) fn converts_with_audit(
+        &self,
+        lease: &Session,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(Option<String>, Option<pdf_raster::CoverageAudit>)> {
         let stop = || stop() || lease.check().is_err();
         let _compiler = compiler(&stop)?.ok_or(compile::CANCELLED)?;
-        self.text_error(self.snapshot(lease)?.path(), &stop)
+        self.convert_and_audit(self.snapshot(lease)?.path(), &stop)
     }
 
     /// Compiles `root_file`, or the version's main file, and tries the version as Reader text.
@@ -1094,7 +1324,7 @@ impl Staged {
         let document = root_file.unwrap_or(self.base.root_file());
         compile::first_engine(snapshot.path(), document)?;
         // Before the compiler writes into the copy.
-        let reader_error = self.text_error(snapshot.path(), &stop)?;
+        let (reader_error, pdf_coverage) = self.convert_and_audit(snapshot.path(), &stop)?;
         starting();
         let mut build = match &self.base {
             Base::Project { .. } => {
@@ -1106,6 +1336,7 @@ impl Staged {
         Ok(StagedBuild {
             build,
             reader_error,
+            pdf_coverage,
         })
     }
 
@@ -2076,5 +2307,125 @@ pub(crate) mod tests {
             .is_err());
         assert!(discard_at(&paper.lease, paper.account.path(), KEY, staged.id()).is_err());
         assert!(paper.find(staged.id()).is_some());
+    }
+
+    #[test]
+    fn a_pdf_reconstruction_stages_crops_validates_changes_and_audits_coverage() {
+        let paper = Paper::with_project(MAIN_TEX);
+        let private = paper.root.join(".research/papertok-reconstruction");
+        let pages_dir = private.join("pages");
+        fs::create_dir_all(&pages_dir).unwrap();
+        let page_img = pdf_raster::RgbImage::new_white(200, 160).unwrap();
+        let png_bytes = pdf_raster::encode_png(&page_img).unwrap();
+        let sha = digest(&png_bytes);
+        fs::write(pages_dir.join("page-0001.png"), &png_bytes).unwrap();
+        let page_text = "Experimental measurements across forty lattice configurations yielded \
+            precision constant 0.043 and baseline 1998 observations with comprehensive statistical \
+            methodology analysis calibration convergence perturbation renormalization spectra \
+            eigenvalues correlation observables ensembles benchmarks validation tables results \
+            hamiltonian propagator continuum extrapolation discretization systematics uncertainty \
+            bootstrap autocorrelation";
+        fs::write(pages_dir.join("page-0001.txt"), page_text).unwrap();
+        let info = reconstruction::PdfPagesInfo {
+            total_pages: 1,
+            page_start: 1,
+            page_end: 1,
+            scanned_likely: false,
+            pdf_sha256: "d".repeat(64),
+            pages: vec![reconstruction::PdfPageEntry {
+                page: 1,
+                width: 200,
+                height: 160,
+                sha256: sha,
+                char_count: page_text.len(),
+            }],
+        };
+        fs::write(
+            private.join("pdf-pages.json"),
+            serde_json::to_vec(&info).unwrap(),
+        )
+        .unwrap();
+
+        let staged = paper.stage(chat("c"));
+        let summary = staged
+            .pdf_summary(&paper.lease)
+            .unwrap()
+            .expect("pdf summary");
+        assert_eq!(summary.total_pages, 1);
+        assert!(summary.cropped_figures.is_empty());
+
+        // Plain text writes to figures/ remain blocked even in a PDF reconstruction.
+        assert!(staged
+            .write(&paper.lease, &[creating("figures/sneaky.txt", "nope")])
+            .is_err());
+
+        // Cropping a figure succeeds, records it, and allows it in changed_files().
+        let cropped = staged
+            .crop_pdf_figure(
+                &paper.lease,
+                &PdfCropRequest {
+                    page: 1,
+                    x1: 100,
+                    y1: 100,
+                    x2: 600,
+                    y2: 600,
+                    id: "fig-1".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(cropped.path, "figures/fig-1.png");
+        assert_eq!((cropped.width, cropped.height), (100, 80));
+        let changed = staged.changed_files(&paper.lease).unwrap();
+        assert!(changed
+            .iter()
+            .any(|c| c.path == "figures/fig-1.png" && c.change == Change::Added));
+
+        // Case-only collision (e.g. Fig-1 vs fig-1) is rejected so APFS/NTFS cannot desync manifest hashes.
+        assert!(staged
+            .crop_pdf_figure(
+                &paper.lease,
+                &PdfCropRequest {
+                    page: 1,
+                    x1: 100,
+                    y1: 100,
+                    x2: 600,
+                    y2: 600,
+                    id: "Fig-1".into(),
+                },
+            )
+            .is_err());
+
+        // Tampering with the cropped PNG on disk breaks its recorded hash and fails changes().
+        fs::write(staged.tree().join("figures/fig-1.png"), b"tampered").unwrap();
+        assert!(staged.changed_files(&paper.lease).is_err());
+
+        // Re-cropping with the same id overwrites cleanly and restores validity.
+        let recropped = staged
+            .crop_pdf_figure(
+                &paper.lease,
+                &PdfCropRequest {
+                    page: 1,
+                    x1: 200,
+                    y1: 200,
+                    x2: 700,
+                    y2: 700,
+                    id: "fig-1.png".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(recropped.path, "figures/fig-1.png");
+        assert!(staged.changed_files(&paper.lease).is_ok());
+
+        // Converting a LaTeX draft that misses 0.043 produces an advisory CoverageAudit.
+        paper.edit(
+            &staged,
+            "\\documentclass{article}\n\\begin{document}\nShort summary without the numbers.\n\\end{document}",
+        );
+        let (err, audit) = staged.converts_with_audit(&paper.lease, &|| false).unwrap();
+        assert!(err.is_none());
+        let audit = audit.expect("coverage audit");
+        assert_eq!(audit.audited_pages, 1);
+        assert_eq!(audit.low_coverage_pages.len(), 1);
+        assert!(audit.missing_numbers.iter().any(|m| m.token == "0.043"));
     }
 }

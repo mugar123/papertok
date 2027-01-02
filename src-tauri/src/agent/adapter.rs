@@ -212,6 +212,8 @@ pub(crate) fn edits_the_paper(server: &str, tool: &str) -> bool {
             "editor_write_file"
                 | "editor_replace_text"
                 | "editor_replace_lines"
+                | "editor_read_pdf_page"
+                | "editor_crop_pdf_figure"
                 | "editor_build"
                 | "transform_paper"
                 | "transform_status"
@@ -416,9 +418,40 @@ pub(crate) fn event_server(server: &str, ours: &str) -> String {
     }
 }
 
+/// Strips inline base64 image payloads from tool results before they travel to the webview or
+/// saved chat history, preserving the readable JSON/text blocks alongside them.
+fn strip_images(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_images).collect()),
+        Value::Object(mut map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image")
+                && (map.contains_key("data") || map.contains_key("source"))
+            {
+                let mime = map
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        map.get("source")
+                            .and_then(|s| s.get("media_type"))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("image/png")
+                    .to_owned();
+                return json!({ "type": "image", "mimeType": mime, "omitted": true });
+            }
+            for (_, v) in map.iter_mut() {
+                let taken = std::mem::replace(v, Value::Null);
+                *v = strip_images(taken);
+            }
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
 /// A tool's input or answer on its way to the webview: whole, or replaced.
 pub(crate) fn bounded(value: Value) -> Value {
-    bounded_to(value, RESULT_BYTES)
+    bounded_to(strip_images(value), RESULT_BYTES)
 }
 
 /// Only a validated Reader offer carries a complete generated text instead of a short input. An
@@ -699,5 +732,46 @@ mod tests {
         sink.send(AgentTurnEvent::Started);
         let closed = tokio::time::timeout(Duration::from_secs(1), sink.closed()).await;
         assert!(closed.is_ok());
+    }
+
+    #[test]
+    fn bounded_strips_base64_images_while_preserving_tool_metadata() {
+        let huge = "A".repeat(RESULT_BYTES * 2);
+        let claude_payload = json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": huge}},
+            {"type": "text", "text": "{\"status\":\"ok\",\"page\":3}"}
+        ]);
+        let sanitized = bounded(claude_payload);
+        assert_eq!(
+            sanitized,
+            json!([
+                {"type": "image", "mimeType": "image/png", "omitted": true},
+                {"type": "text", "text": "{\"status\":\"ok\",\"page\":3}"}
+            ])
+        );
+
+        let mcp_payload = json!({
+            "content": [
+                {"type": "text", "text": "{\"status\":\"cropped\"}"},
+                {"type": "image", "mimeType": "image/jpeg", "data": "B".repeat(RESULT_BYTES * 2)}
+            ]
+        });
+        assert_eq!(
+            bounded(mcp_payload),
+            json!({
+                "content": [
+                    {"type": "text", "text": "{\"status\":\"cropped\"}"},
+                    {"type": "image", "mimeType": "image/jpeg", "omitted": true}
+                ]
+            })
+        );
+        assert!(edits_the_paper(
+            crate::agent::annotations::SERVER,
+            "editor_read_pdf_page"
+        ));
+        assert!(edits_the_paper(
+            crate::agent::annotations::SERVER,
+            "editor_crop_pdf_figure"
+        ));
     }
 }

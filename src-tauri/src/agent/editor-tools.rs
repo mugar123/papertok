@@ -14,7 +14,9 @@ use super::{
 use crate::{
     editor::{
         self,
-        reader_staging::{self, Base, ChangedFile, Opened, Request, Staged, StagedFile, Write},
+        reader_staging::{
+            self, Base, ChangedFile, Opened, PdfCropRequest, Request, Staged, StagedFile, Write,
+        },
         Build, EditorFile, MarkProblem, Session, TexEngine,
     },
     AppHandle,
@@ -37,18 +39,22 @@ const READ: &str = "editor_read_file";
 const WRITE: &str = "editor_write_file";
 const REPLACE_TEXT: &str = "editor_replace_text";
 const REPLACE_LINES: &str = "editor_replace_lines";
+const READ_PDF_PAGE: &str = "editor_read_pdf_page";
+const CROP_PDF_FIGURE: &str = "editor_crop_pdf_figure";
 const BUILD: &str = "editor_build";
 const TRANSFORM: &str = "transform_paper";
 const STATUS: &str = "transform_status";
 /// Records the version the turn prepared as an offer the reader may add to the Reader
 /// (src/utils/reader-version.ts).
 pub(crate) const OFFER_TOOL: &str = "offer_reader_version";
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 11] = [
     OPEN,
     READ,
     WRITE,
     REPLACE_TEXT,
     REPLACE_LINES,
+    READ_PDF_PAGE,
+    CROP_PDF_FIGURE,
     BUILD,
     TRANSFORM,
     STATUS,
@@ -139,6 +145,10 @@ enum Call {
     ReplaceText(ReplaceText),
     #[serde(rename = "editor_replace_lines")]
     ReplaceLines(ReplaceLines),
+    #[serde(rename = "editor_read_pdf_page")]
+    ReadPdfPage(ReadPdfPage),
+    #[serde(rename = "editor_crop_pdf_figure")]
+    CropPdfFigure(CropPdfFigure),
     #[serde(rename = "editor_build")]
     Build(BuildFile),
     #[serde(rename = "transform_paper")]
@@ -203,6 +213,29 @@ struct ReplaceLines {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadPdfPage {
+    page: u32,
+    #[serde(default = "default_true")]
+    grid: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CropPdfFigure {
+    page: u32,
+    x1: u32,
+    y1: u32,
+    x2: u32,
+    y2: u32,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Transform {
     instruction: String,
@@ -251,6 +284,27 @@ fn parse(tool: &str, value: &Value) -> Result<Call, String> {
 fn check(call: &Call) -> Result<(), String> {
     let (path, revision, texts): (Option<&str>, Option<&str>, Vec<&str>) = match call {
         Call::Open(_) | Call::Status(_) | Call::Offer(_) => return Ok(()),
+        Call::ReadPdfPage(read) => {
+            if read.page == 0 {
+                return Err("page counts from 1.".into());
+            }
+            return Ok(());
+        }
+        Call::CropPdfFigure(crop) => {
+            if crop.page == 0 {
+                return Err("page counts from 1.".into());
+            }
+            if crop.x2 > 1000 || crop.y2 > 1000 || crop.x1 >= crop.x2 || crop.y1 >= crop.y2 {
+                return Err(
+                    "x1, y1, x2, y2 must satisfy 0 <= x1 < x2 <= 1000 and 0 <= y1 < y2 <= 1000."
+                        .into(),
+                );
+            }
+            if crop.id.trim().is_empty() || crop.id.len() > 100 || crop.id.contains('\0') {
+                return Err("id must name the figure file (1–96 safe ASCII characters).".into());
+            }
+            return Ok(());
+        }
         Call::Build(build) => (build.root_file.as_deref(), None, vec![]),
         Call::Read(read) => {
             if read.start_line == Some(0)
@@ -440,6 +494,10 @@ pub(super) trait Desk: Send + Sync + 'static {
     fn highlights(&self) -> Result<Value, String>;
     /// Tells the webview that the source is open.
     fn opened(&self, show_editor: bool) -> Result<(), String>;
+    /// Whether this paper has prepared PDF pages available for `editor_read_pdf_page` / `editor_crop_pdf_figure`.
+    fn pdf_tools(&self) -> bool {
+        false
+    }
 }
 
 struct PaperDesk {
@@ -497,6 +555,11 @@ impl Desk for PaperDesk {
             )
             .map_err(|_| "The source opened, but the Editor could not be told.".into())
     }
+
+    fn pdf_tools(&self) -> bool {
+        self.source_id.is_none()
+            && editor::is_pdf_reconstruction(&self.app, &self.uid, &self.paper_key)
+    }
 }
 
 type StartWorker = dyn Fn() -> Result<Box<dyn Worker>, &'static str> + Send + Sync;
@@ -549,6 +612,20 @@ pub(crate) fn for_paper(
     })
 }
 
+struct ToolReply {
+    body: Value,
+    image_png: Option<String>,
+}
+
+impl ToolReply {
+    fn json(body: Value) -> Self {
+        Self {
+            body,
+            image_png: None,
+        }
+    }
+}
+
 fn refused(status: &str, message: &str) -> Value {
     json!({"status": status, "message": message})
 }
@@ -592,9 +669,11 @@ impl Access {
     }
 
     pub(super) fn tool_names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        NAMES
-            .into_iter()
-            .filter(|name| self.worker.get().is_some() || !matches!(*name, TRANSFORM | STATUS))
+        let has_pdf = self.desk.pdf_tools();
+        NAMES.into_iter().filter(move |name| {
+            (self.worker.get().is_some() || !matches!(*name, TRANSFORM | STATUS))
+                && (has_pdf || !matches!(*name, READ_PDF_PAGE | CROP_PDF_FIGURE))
+        })
     }
 
     /// Ends the turn's work without waiting for a call still running, which gives up soon. The
@@ -633,7 +712,10 @@ impl Access {
     pub(super) fn call(&self, tool: &str, arguments: &Value) -> Value {
         let answer = self.run(tool, arguments);
         let is_error = answer.is_err();
-        let mut body = answer.unwrap_or_else(|refusal| refusal);
+        let (mut body, image_png) = match answer {
+            Ok(reply) => (reply.body, reply.image_png),
+            Err(refusal) => (refusal, None),
+        };
         body["editorBudget"] = json!({
             "remainingCalls": self.calls.load(Ordering::SeqCst),
             "callLimit": CALLS_PER_TURN,
@@ -642,14 +724,26 @@ impl Access {
             "minutesLeft": self.minutes_left(),
             "textBytesPerField": TEXT_BYTES,
         });
-        json!({
-            "content": [{"type": "text", "text": body.to_string()}],
-            "structuredContent": body,
-            "isError": is_error,
-        })
+        let mut content = vec![json!({"type": "text", "text": body.to_string()})];
+        if let Some(data) = image_png {
+            content.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
+            // Omit `structuredContent` when returning an image: Codex 0.180.0 forwards only
+            // `structuredContent` JSON to the model when both are present, dropping `content`
+            // image blocks. All adapters and `toolAnswer` parse the JSON text block cleanly.
+            json!({
+                "content": content,
+                "isError": is_error,
+            })
+        } else {
+            json!({
+                "content": content,
+                "structuredContent": body,
+                "isError": is_error,
+            })
+        }
     }
 
-    fn run(&self, tool: &str, arguments: &Value) -> Result<Value, Value> {
+    fn run(&self, tool: &str, arguments: &Value) -> Result<ToolReply, Value> {
         let call =
             parse(tool, arguments).map_err(|message| refused("invalid_arguments", &message))?;
         self.check_running()?;
@@ -660,7 +754,7 @@ impl Access {
                 .map_err(|_| refused("call_limit", "This answer has used all its editor calls. The copy keeps the saved work: offer it if it is complete; otherwise tell the reader what remains and ask them to reply “continue”."))?;
         }
         let answer = if matches!(call, Call::Status(_)) {
-            self.transform_status()
+            self.transform_status().map(ToolReply::json)
         } else {
             let mut state = locked(&self.state);
             self.check_running()?;
@@ -670,9 +764,9 @@ impl Access {
         answer.map_err(|refusal| self.check_running().err().unwrap_or(refusal))
     }
 
-    fn perform(&self, state: &mut State, call: Call) -> Result<Value, Value> {
+    fn perform(&self, state: &mut State, call: Call) -> Result<ToolReply, Value> {
         match call {
-            Call::Open(open) => self.open(state, &open),
+            Call::Open(open) => self.open(state, &open).map(ToolReply::json),
             Call::Read(read) => {
                 let staged = version(state)?;
                 let lease = self.desk.session().map_err(failed)?;
@@ -681,27 +775,96 @@ impl Access {
                     read.start_line.unwrap_or(1),
                     read.line_count.unwrap_or(PAGE_LINES),
                 );
-                page(&file, start, count).map_err(failed)
+                page(&file, start, count)
+                    .map(ToolReply::json)
+                    .map_err(failed)
             }
             Call::Write(edit) => {
                 let expected = edit.expected_revision.as_deref();
                 self.save(state, &edit.path, expected, |_| Ok(edit.content.clone()))
+                    .map(ToolReply::json)
             }
-            Call::ReplaceText(edit) => {
-                self.save(state, &edit.path, Some(&edit.expected_revision), |file| {
+            Call::ReplaceText(edit) => self
+                .save(state, &edit.path, Some(&edit.expected_revision), |file| {
                     replace_text(file, &edit.old_text, &edit.new_text)
                 })
-            }
-            Call::ReplaceLines(edit) => {
-                self.save(state, &edit.path, Some(&edit.expected_revision), |file| {
+                .map(ToolReply::json),
+            Call::ReplaceLines(edit) => self
+                .save(state, &edit.path, Some(&edit.expected_revision), |file| {
                     replace_lines(file, edit.start_line, edit.end_line, &edit.new_text)
                 })
-            }
-            Call::Build(build) => self.build(state, build.root_file.as_deref()),
-            Call::Transform(transform) => self.transform(state, transform),
-            Call::Status(_) => self.transform_status(),
-            Call::Offer(offer) => self.offer(state, offer),
+                .map(ToolReply::json),
+            Call::ReadPdfPage(read) => self.read_pdf_page(state, &read),
+            Call::CropPdfFigure(crop) => self.crop_pdf_figure(state, &crop),
+            Call::Build(build) => self
+                .build(state, build.root_file.as_deref())
+                .map(ToolReply::json),
+            Call::Transform(transform) => self.transform(state, transform).map(ToolReply::json),
+            Call::Status(_) => self.transform_status().map(ToolReply::json),
+            Call::Offer(offer) => self.offer(state, offer).map(ToolReply::json),
         }
+    }
+
+    fn read_pdf_page(&self, state: &State, read: &ReadPdfPage) -> Result<ToolReply, Value> {
+        let staged = version(state)?;
+        let lease = self.desk.session().map_err(failed)?;
+        let page = staged
+            .read_pdf_page(lease, read.page, read.grid)
+            .map_err(failed)?;
+        let next_page = (page.page < page.page_end).then_some(page.page + 1);
+        let remaining_pages = page.page_end.saturating_sub(page.page);
+        let body = json!({
+            "status": "ok",
+            "page": page.page,
+            "pageStart": page.page_start,
+            "pageEnd": page.page_end,
+            "totalPages": page.total_pages,
+            "nextPage": next_page,
+            "remainingPages": remaining_pages,
+            "width": page.width,
+            "height": page.height,
+            "scannedLikely": page.scanned_likely,
+            "gridOverlay": read.grid,
+            "text": page.text,
+        });
+        Ok(ToolReply {
+            body,
+            image_png: Some(page.preview_png_base64),
+        })
+    }
+
+    fn crop_pdf_figure(&self, state: &mut State, crop: &CropPdfFigure) -> Result<ToolReply, Value> {
+        self.check_unlocked(state)?;
+        let staged = version(state)?;
+        let lease = self.desk.session().map_err(failed)?;
+        let saved = staged
+            .crop_pdf_figure(
+                lease,
+                &PdfCropRequest {
+                    page: crop.page,
+                    x1: crop.x1,
+                    y1: crop.y1,
+                    x2: crop.x2,
+                    y2: crop.y2,
+                    id: crop.id.clone(),
+                },
+            )
+            .map_err(failed)?;
+        state.built = false;
+        let body = json!({
+            "status": "cropped",
+            "path": saved.path,
+            "page": crop.page,
+            "width": saved.width,
+            "height": saved.height,
+            "bytes": saved.bytes,
+            "sha256": saved.sha256,
+            "message": "Inspect the returned cropped image. If any axis label, legend or edge is clipped, call editor_crop_pdf_figure again with the same id and adjusted coordinates.",
+        });
+        Ok(ToolReply {
+            body,
+            image_png: Some(saved.preview_png_base64),
+        })
     }
 
     /// Refuses a change to the version while a job rewrites it or once the turn offered it.
@@ -800,6 +963,16 @@ impl Access {
             message.push("The figures in missingFigures could not be downloaded, so the source says [Figure unavailable in LaTeX] in their place. Tell the reader.".into());
             answer["missingFigures"] = json!(opened.missing_figures);
         }
+        if let Some(pdf) = staged.pdf_summary(lease).map_err(failed)? {
+            answer["pdfReconstruction"] = json!({
+                "totalPages": pdf.total_pages,
+                "pageStart": pdf.page_start,
+                "pageEnd": pdf.page_end,
+                "scannedLikely": pdf.scanned_likely,
+                "croppedFigures": pdf.cropped_figures,
+            });
+            message.push("This is a PDF reconstruction project: inspect pages with editor_read_pdf_page and crop figures into figures/<id>.png with editor_crop_pdf_figure.".into());
+        }
         if open.show_editor {
             message.push(
                 "The Editor tab shows the reader's own source, without the changes of this copy."
@@ -874,7 +1047,10 @@ impl Access {
         if root_file.is_none_or(|file| file == staged.base().root_file()) {
             state.built = built.build.success;
         }
-        let answer = build_answer(&built.build, built.reader_error.as_deref());
+        let mut answer = build_answer(&built.build, built.reader_error.as_deref());
+        if let Some(audit) = built.pdf_coverage {
+            answer["pdfCoverageAudit"] = json!(audit);
+        }
         if built.build.success {
             Ok(answer)
         } else {
@@ -1079,7 +1255,7 @@ impl Access {
                 MarkProblem::Other(message) => failed(message),
             })?;
         let stop = || self.ended.load(Ordering::SeqCst);
-        let reader_error = staged.converts(lease, &stop).map_err(|message| {
+        let (reader_error, pdf_coverage) = staged.converts_with_audit(lease, &stop).map_err(|message| {
             failed(format!("{message} The version was not offered, because the reader could not add it. Correct this in the copy and offer it again. If you cannot, tell the reader why."))
         })?;
         // Without Reader text the version is its PDF, so one that does not compile is nothing.
@@ -1110,6 +1286,9 @@ impl Access {
         if unplaced > 0 {
             message.push("unplacedAnnotations of the reader's highlights have no place in the source, so the version does not show them.");
             answer["unplacedAnnotations"] = json!(unplaced);
+        }
+        if let Some(audit) = pdf_coverage {
+            answer["pdfCoverageAudit"] = json!(audit);
         }
         put_reader_text(&mut answer, reader_error.as_deref());
         list_changes(&mut answer, &changed);
@@ -1457,6 +1636,28 @@ fn schema(name: &'static str) -> Value {
             }),
             &["path", "startLine", "endLine", "newText", "expectedRevision"],
         ),
+        READ_PDF_PAGE => (
+            "Read a PDF page",
+            "Return the extracted text and a rendered image of one prepared PDF page (counted from 1). With grid: true (default), a subtle 0..1000 coordinate ruler is overlaid on the preview so you can measure figure crop boxes accurately. Call editor_open first.".into(),
+            json!({
+                "page": {"type": "integer", "minimum": 1, "description": "1-based PDF page number within the prepared range."},
+                "grid": {"type": "boolean", "description": "Overlay a subtle 0..1000 coordinate grid on the preview image (default true)."},
+            }),
+            &["page"],
+        ),
+        CROP_PDF_FIGURE => (
+            "Crop a PDF figure",
+            "Crop a rectangle on the 0..1000 coordinate grid from the full-resolution raster of a prepared PDF page, save it into figures/<id>.png in the staged copy, and return the cropped image for visual verification. Calling again with the same id replaces the crop. Include it in LaTeX with \\includegraphics{figures/<id>.png}.".into(),
+            json!({
+                "page": {"type": "integer", "minimum": 1, "description": "1-based PDF page number."},
+                "x1": {"type": "integer", "minimum": 0, "maximum": 990, "description": "Left edge on the 0..1000 horizontal grid."},
+                "y1": {"type": "integer", "minimum": 0, "maximum": 990, "description": "Top edge on the 0..1000 vertical grid."},
+                "x2": {"type": "integer", "minimum": 10, "maximum": 1000, "description": "Right edge on the 0..1000 horizontal grid (> x1)."},
+                "y2": {"type": "integer", "minimum": 10, "maximum": 1000, "description": "Bottom edge on the 0..1000 vertical grid (> y1)."},
+                "id": {"type": "string", "minLength": 1, "maxLength": 96, "description": "Safe ASCII filename stem such as figure-1 or fig-2a (saved as figures/<id>.png)."},
+            }),
+            &["page", "x1", "y1", "x2", "y2", "id"],
+        ),
         BUILD => (
             "Compile the copy",
             format!("Compile the copy with pdfLaTeX, then XeLaTeX and LuaLaTeX when the document needs them. It answers success, engine, the end of the log, a hint for some failures, and readerText: whether the Reader can show this source as text or only as a PDF (unavailable, with readerError). At most {BUILDS_PER_TURN} builds in one answer; one that runs out of time or log counts. It shows the reader nothing."),
@@ -1511,7 +1712,7 @@ fn schema(name: &'static str) -> Value {
         "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
         // The copy is private and the reader chooses, so no call destroys or publishes anything.
         "annotations": {
-            "readOnlyHint": matches!(name, READ | STATUS),
+            "readOnlyHint": matches!(name, READ | READ_PDF_PAGE | STATUS),
             "destructiveHint": false,
             "openWorldHint": false,
         },
@@ -1563,6 +1764,7 @@ pub(super) mod tests {
         request: fn() -> Request,
         /// What the webview was told: whether to show the Editor.
         shown: Shown,
+        pdf_tools: bool,
     }
 
     impl Desk for TestDesk {
@@ -1592,14 +1794,27 @@ pub(super) mod tests {
             self.shown.lock().unwrap().push(show_editor);
             Ok(())
         }
+
+        fn pdf_tools(&self) -> bool {
+            self.pdf_tools
+        }
     }
 
     fn turn_for(paper: &Paper, request: fn() -> Request) -> (Arc<Access>, Shown) {
+        turn_for_with_pdf(paper, request, false)
+    }
+
+    fn turn_for_with_pdf(
+        paper: &Paper,
+        request: fn() -> Request,
+        pdf_tools: bool,
+    ) -> (Arc<Access>, Shown) {
         let shown = Shown::default();
         let access = Access::new(TestDesk {
             opener: paper.opener(),
             request,
             shown: shown.clone(),
+            pdf_tools,
         });
         (access, shown)
     }
@@ -2732,7 +2947,9 @@ pub(super) mod tests {
                 Err("Your agent is not signed in.")
             }
         });
-        assert!(access.tool_names().eq(NAMES));
+        assert!(access.tool_names().eq(NAMES
+            .into_iter()
+            .filter(|name| !matches!(*name, READ_PDF_PAGE | CROP_PDF_FIGURE))));
         let answer = refusal(&access, TRANSFORM, simpler());
         assert_eq!(
             (&answer["status"], &answer["message"]),
@@ -2878,5 +3095,126 @@ pub(super) mod tests {
             ],
             &[],
         );
+    }
+
+    #[test]
+    fn pdf_tools_appear_only_for_pdf_reconstructions_and_return_mcp_image_blocks() {
+        let paper = Paper::with_project(MAIN_TEX);
+        let (plain_access, _) = turn_for(&paper, || chat("a"));
+        let plain_names: Vec<_> = plain_access.tool_names().collect();
+        assert!(!plain_names.contains(&READ_PDF_PAGE));
+        assert!(!plain_names.contains(&CROP_PDF_FIGURE));
+
+        // Seed private PDF reconstruction pages inside paper.root.
+        let private = paper.root.join(".research/papertok-reconstruction");
+        let pages_dir = private.join("pages");
+        fs::create_dir_all(&pages_dir).unwrap();
+        // Build a valid minimal 40x30 RGB PNG using standard flate2 via pdf_raster test helper path.
+        let mut png_bytes = Vec::new();
+        {
+            use flate2::{write::ZlibEncoder, Compression};
+            use std::io::Write as _;
+            let mut raw = Vec::new();
+            for _ in 0..30 {
+                raw.push(0u8);
+                raw.extend_from_slice(&[240u8; 40 * 3]);
+            }
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&raw).unwrap();
+            let idat = enc.finish().unwrap();
+            let crc32 = |data: &[u8]| {
+                let mut crc = 0xffff_ffffu32;
+                for &b in data {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        let m = (crc & 1).wrapping_neg();
+                        crc = (crc >> 1) ^ (0xedb8_8320 & m);
+                    }
+                }
+                !crc
+            };
+            let push_chunk = |out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]| {
+                out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                let start = out.len();
+                out.extend_from_slice(tag);
+                out.extend_from_slice(data);
+                out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
+            };
+            png_bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            let mut ihdr = [0u8; 13];
+            ihdr[0..4].copy_from_slice(&40u32.to_be_bytes());
+            ihdr[4..8].copy_from_slice(&30u32.to_be_bytes());
+            ihdr[8] = 8;
+            ihdr[9] = 2;
+            push_chunk(&mut png_bytes, b"IHDR", &ihdr);
+            push_chunk(&mut png_bytes, b"IDAT", &idat);
+            push_chunk(&mut png_bytes, b"IEND", &[]);
+        }
+        let sha = {
+            let mut hasher = Sha256::new();
+            hasher.update(&png_bytes);
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        fs::write(pages_dir.join("page-0001.png"), &png_bytes).unwrap();
+        fs::write(
+            pages_dir.join("page-0001.txt"),
+            "Page one text with constant 0.043.",
+        )
+        .unwrap();
+        fs::write(
+            private.join("pdf-pages.json"),
+            json!({
+                "totalPages": 1,
+                "pageStart": 1,
+                "pageEnd": 1,
+                "scannedLikely": false,
+                "pdfSha256": "e".repeat(64),
+                "pages": [{"page": 1, "width": 40, "height": 30, "sha256": sha, "charCount": 34}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (access, _) = turn_for_with_pdf(&paper, || chat("b"), true);
+        let names: Vec<_> = access.tool_names().collect();
+        assert!(names.contains(&READ_PDF_PAGE));
+        assert!(names.contains(&CROP_PDF_FIGURE));
+
+        let opened = access.call(OPEN, &json!({}));
+        assert_eq!(opened["isError"], false);
+        assert_eq!(
+            opened["structuredContent"]["pdfReconstruction"]["totalPages"],
+            1
+        );
+
+        let page_reply = access.call(READ_PDF_PAGE, &json!({"page": 1}));
+        assert_eq!(page_reply["isError"], false);
+        // Image responses must omit `structuredContent` so Codex delivers the image block to the model.
+        assert!(page_reply.get("structuredContent").is_none());
+        let content = page_reply["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        let page_meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert!(page_meta.get("previewPngBase64").is_none());
+        assert_eq!(page_meta["page"], 1);
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        assert!(!content[1]["data"].as_str().unwrap().is_empty());
+
+        let crop_reply = access.call(
+            CROP_PDF_FIGURE,
+            &json!({"page": 1, "x1": 100, "y1": 100, "x2": 900, "y2": 900, "id": "fig-1"}),
+        );
+        assert_eq!(crop_reply["isError"], false);
+        assert!(crop_reply.get("structuredContent").is_none());
+        assert_eq!(crop_reply["content"].as_array().unwrap().len(), 2);
+        let crop_meta: Value =
+            serde_json::from_str(crop_reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(crop_meta["path"], "figures/fig-1.png");
+        assert_eq!(crop_reply["content"][1]["type"], "image");
     }
 }

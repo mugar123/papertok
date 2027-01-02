@@ -345,3 +345,13 @@ test('source-write receipts distinguish confirmed saves from interrupted or untr
   assert.equal(editorSourceWrite({ ...saved, tool: 'editor_read_file' }), null);
   assert.equal(storedToolResult({ ...saved, state: 'stopped' }), undefined);
 });
+
+test('PDF reconstruction tools group with editor tools and summarize cleanly', () => {
+  const readPage = tool({ id: 'p1', server: 'papertok_reader', tool: 'editor_read_pdf_page', ms: 400, result: { page: 1 } });
+  const cropFigure = tool({ id: 'f1', server: 'papertok_reader', tool: 'editor_crop_pdf_figure', ms: 200, result: { path: 'figures/fig-1.png' } });
+  assert.equal(toolSummary(readPage), 'PDF page read · 0.4 s');
+  assert.equal(toolSummary(cropFigure), 'figure cropped · 0.2 s');
+  assert.deepEqual(replyBlocks([readPage, cropFigure], 'completed'), [
+    { type: 'group', kind: 'editor', parts: [readPage, cropFigure] },
+  ]);
+});

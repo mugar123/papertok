@@ -10,6 +10,8 @@ mod library;
 mod overleaf;
 #[path = "editor/paper-folder.rs"]
 mod paper_folder;
+#[path = "editor/pdf-raster.rs"]
+mod pdf_raster;
 #[path = "editor/preamble-macros.rs"]
 mod preamble_macros;
 mod reader;
@@ -46,6 +48,13 @@ mod tex_tools;
 pub(crate) use commands::*;
 pub(crate) use reader_annotations::{note_candidate, MarkProblem, NoteCandidate};
 
+/// Whether this paper's local source project is a PDF-backed reconstruction.
+pub(crate) fn is_pdf_reconstruction(app: &AppHandle, uid: &str, paper_key: &str) -> bool {
+    root_path(app, uid, paper_key)
+        .ok()
+        .is_some_and(|path| reconstruction::is_pdf_reconstruction(&path))
+}
+
 use crate::{
     platform::{self, this_computer},
     AppHandle,
@@ -79,6 +88,9 @@ pub(crate) struct EditorProject {
     /// The figures of the Reader's text that this source says are unavailable, by name.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub missing_figures: BTreeSet<String>,
+    /// When `source` is `"reconstruction"`, `"pdf"` for a PDF-backed reconstruction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconstruction_kind: Option<String>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -464,6 +476,7 @@ fn snapshot(root: &Path, paper_key: &str) -> Result<EditorProject> {
         files,
         source,
         missing_figures: BTreeSet::new(),
+        reconstruction_kind: reconstruction::is_pdf_reconstruction(root).then(|| "pdf".into()),
     })
 }
 fn finish_import(staged: &Path, destination: &Path, kind: &str, lease: &Session) -> Result<()> {

@@ -50,6 +50,43 @@ pub(crate) async fn editor_prepare_reconstruction(
     let lease = session(&uid)?;
     run(move || reconstruction::prepare(&app, &uid, &paper_key, input, lease)).await
 }
+pub(crate) async fn editor_begin_pdf_reconstruction(
+    app: AppHandle,
+    uid: String,
+    paper_key: String,
+    input: reconstruction::PdfBeginInput,
+) -> Result<reconstruction::PdfPrepSession> {
+    let lease = session(&uid)?;
+    run(move || reconstruction::begin_pdf(&app, &uid, &paper_key, input, lease)).await
+}
+pub(crate) async fn editor_add_pdf_reconstruction_page(
+    app: AppHandle,
+    uid: String,
+    paper_key: String,
+    session_id: String,
+    page: reconstruction::PdfPageInput,
+) -> Result<()> {
+    let lease = session(&uid)?;
+    run(move || reconstruction::add_pdf_page(&app, &uid, &paper_key, &session_id, page, lease))
+        .await
+}
+pub(crate) async fn editor_finish_pdf_reconstruction(
+    app: AppHandle,
+    uid: String,
+    paper_key: String,
+    session_id: String,
+) -> Result<reconstruction::Prepared> {
+    let lease = session(&uid)?;
+    run(move || reconstruction::finish_pdf(&app, &uid, &paper_key, &session_id, lease)).await
+}
+pub(crate) async fn editor_cancel_pdf_reconstruction(
+    app: AppHandle,
+    uid: String,
+    session_id: String,
+) -> Result<()> {
+    let lease = session(&uid)?;
+    run(move || reconstruction::cancel_pdf(&app, &uid, &session_id, lease)).await
+}
 pub(crate) async fn editor_open(
     app: AppHandle,
     uid: String,
