@@ -116,17 +116,22 @@ test('an owner can remove an upload even when the public portrait is unavailable
   assert.equal(removed, true);
 });
 
-test('a refused photo removal reports the service error in Sonner and keeps the retry available', async t => {
-  const { AuthorPortraitEditor, AuthContext, firebase, close } = await loadAuthorPortraitEditor();
-  t.after(async () => { cleanup(); toast.dismiss(); await close(); });
-  (await firebase()).auth.currentUser = { uid: 'qa-photo-owner', getIdToken: async () => 'local-token' };
-  t.mock.method(globalThis, 'fetch', async () => Response.json({}, { status: 503 }));
-  const view = render(createElement(AuthContext.Provider, { value: { user: { uid: 'qa-photo-owner' }, orcid: { id: orcid, host: 'orcid.org' } } },
-    createElement(AuthorPortraitEditor, { identity: { orcid }, name: 'Researcher' })));
-  fireEvent.click(view.getByRole('button', { name: 'Edit your photo' }));
-  const remove = await view.findByRole('button', { name: 'Remove uploaded photo' });
-  fireEvent.click(remove);
-  await waitFor(() => assert.ok(toast.getToasts().some(item => 'title' in item && item.title === 'Photo uploads are not available yet. Try again later.')));
-  assert.ok(!view.queryByRole('alert'));
-  assert.equal(remove.hasAttribute('disabled'), false);
-});
+for (const { response, message } of [
+  { response: Response.json({}, { status: 503 }), message: 'Photo uploads are not available yet. Try again later.' },
+  { response: new Response('Forbidden', { status: 403 }), message: 'Connect the ORCID for this author before changing their photo.' },
+]) {
+  test(`a refused photo removal (${response.status}) reports the service error in Sonner and keeps the retry available`, async t => {
+    const { AuthorPortraitEditor, AuthContext, firebase, close } = await loadAuthorPortraitEditor();
+    t.after(async () => { cleanup(); toast.dismiss(); await close(); });
+    (await firebase()).auth.currentUser = { uid: 'qa-photo-owner', getIdToken: async () => 'local-token' };
+    t.mock.method(globalThis, 'fetch', async () => response);
+    const view = render(createElement(AuthContext.Provider, { value: { user: { uid: 'qa-photo-owner' }, orcid: { id: orcid, host: 'orcid.org' } } },
+      createElement(AuthorPortraitEditor, { identity: { orcid }, name: 'Researcher' })));
+    fireEvent.click(view.getByRole('button', { name: 'Edit your photo' }));
+    const remove = await view.findByRole('button', { name: 'Remove uploaded photo' });
+    fireEvent.click(remove);
+    await waitFor(() => assert.ok(toast.getToasts().some(item => 'title' in item && item.title === message)));
+    assert.ok(!view.queryByRole('alert'));
+    assert.equal(remove.hasAttribute('disabled'), false);
+  });
+}
