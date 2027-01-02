@@ -182,7 +182,8 @@ const MemoPdfPage = memo(function MemoPdfPage(props: Parameters<typeof PdfPage>[
  * one page (iOS) or none (Android), so the pages are drawn here instead.
  *
  * `onUnavailable` is called when the document cannot be read at all — the
- * relay refused it, it is not a PDF, it is too large — and `onUndrawable` when
+ * relay refused it, it is not a PDF, it is too large (then with the reason
+ * `too_large`, from the relay's 413) — and `onUndrawable` when
  * it was read but no page of it could be drawn, so the viewer can offer the
  * browser's own viewer instead of a blank sheet and tell the two apart.
  * `onDrawn` is called when a page has been drawn, not just measured. With
@@ -197,7 +198,7 @@ const MemoPdfPage = memo(function MemoPdfPage(props: Parameters<typeof PdfPage>[
 function PdfPages({ src, title, onUnavailable, onUndrawable, onDrawn, onPages, arrive = false, paused = false, zoom = null, readerActions, loading = <ViewerLoading label="Loading PDF..." /> }: {
   src: string;
   title: string;
-  onUnavailable?: () => void;
+  onUnavailable?: (reason?: 'too_large') => void;
   onUndrawable?: () => void;
   onDrawn?: () => void;
   /** The document read and the elements its pages are in, for marks over them (use-pdf-marks.ts); null once it is let go. */
@@ -414,8 +415,8 @@ function PdfPages({ src, title, onUnavailable, onUndrawable, onDrawn, onPages, a
     };
     void openPdf(task.promise).then((result) => {
       if (cancelled) return;
-      if (!result) {
-        onUnavailable?.();
+      if (!result || 'reason' in result) {
+        onUnavailable?.(result?.reason);
         return;
       }
       fontDocuments.set(result.doc, fonts);

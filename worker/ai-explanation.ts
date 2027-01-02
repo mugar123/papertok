@@ -158,15 +158,45 @@ export function bytesToBase64(bytes: Uint8Array) {
  */
 export async function fetchPaperPdfBytes(pdfUrl: string, timeoutMs: number): Promise<PdfResult> {
   const failed = (reason: 'unreachable' | 'not_pdf' | 'too_large'): PdfResult => ({ bytes: null, reason });
-  if (!isAIReadablePdfUrl(pdfUrl)) return failed('unreachable');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const { response, reason } = await fetchPaperPdfResponse(pdfUrl, controller.signal);
+    if (!response) return failed(reason);
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (contentLength > MAX_PDF_BYTES) return failed('too_large');
+    // `content-length` is the server's word for it, and a chunked response gives
+    // none: the cap has to hold against the bytes themselves.
+    const bytes = await readBoundedBytes(response, MAX_PDF_BYTES);
+    if (!bytes) return failed('too_large');
+    if (!bytes.length) return failed('unreachable');
+    return { bytes, reason: '' };
+  } catch {
+    return failed('unreachable');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * The response for the paper's PDF with its body still unread, or why there is
+ * none. Every redirect is followed by hand and checked against the same hosts as
+ * the first URL, and the answer must be a successful PDF. What to do with the
+ * body, and how much of it to accept, is the caller's: the AI routes read it into
+ * memory (`fetchPaperPdfBytes`) and the PDF relay may stream it (pdf-proxy.ts).
+ * Aborting `signal` also ends a body that is being read.
+ */
+export async function fetchPaperPdfResponse(pdfUrl: string, signal: AbortSignal): Promise<
+  { response: Response; reason: '' } | { response: null; reason: 'unreachable' | 'not_pdf' }
+> {
+  const failed = (reason: 'unreachable' | 'not_pdf') => ({ response: null, reason });
+  if (!isAIReadablePdfUrl(pdfUrl)) return failed('unreachable');
   try {
     let currentUrl = pdfUrl;
     let response;
     for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
       response = await fetch(currentUrl, {
-        signal: controller.signal,
+        signal,
         redirect: 'manual',
         headers: { accept: 'application/pdf' },
       });
@@ -179,19 +209,10 @@ export async function fetchPaperPdfBytes(pdfUrl: string, timeoutMs: number): Pro
     }
     if (!response?.ok || !isAIReadablePdfUrl(response.url || currentUrl)) return failed('unreachable');
     const contentType = response.headers.get('content-type') || '';
-    const contentLength = Number(response.headers.get('content-length') || 0);
     if (!contentType.toLowerCase().includes('pdf')) return failed('not_pdf');
-    if (contentLength > MAX_PDF_BYTES) return failed('too_large');
-    // `content-length` is the server's word for it, and a chunked response gives
-    // none: the cap has to hold against the bytes themselves.
-    const bytes = await readBoundedBytes(response, MAX_PDF_BYTES);
-    if (!bytes) return failed('too_large');
-    if (!bytes.length) return failed('unreachable');
-    return { bytes, reason: '' };
+    return { response, reason: '' };
   } catch {
     return failed('unreachable');
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
