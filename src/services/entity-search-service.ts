@@ -108,7 +108,10 @@ export function searchEntities(query: string, {
     deadline.addEventListener('abort', abort, { once: true });
     Promise.resolve().then(() => sources[section](query, deadline)).then(
       items => finish(items),
-      error => finish(EMPTY_SEARCH.results[section], { section, reason: error?.name === 'TimeoutError' ? 'timeout' : 'error', error, failedAtMs: Date.now() }),
+      error => {
+        const timedOut = error?.name === 'TimeoutError' || (error?.code === 'aborted' && error.cause?.name === 'TimeoutError');
+        finish(EMPTY_SEARCH.results[section], { section, reason: timedOut ? 'timeout' : 'error', error, failedAtMs: Date.now() });
+      },
     );
   });
   const reveal = (outcome: Awaited<ReturnType<typeof search>>) => {

@@ -4,6 +4,8 @@ export interface OpenAlexRequestOptions extends Omit<RequestInit, 'priority'> {
   staleIfError?: boolean;
   retries?: number;
   priority?: boolean;
+  /** Keep a paid GET this caller starts, so the next search can reuse its answer. */
+  finishOnceSent?: boolean;
 }
 export interface OpenAlexJsonOptions<T, Source = T> extends OpenAlexRequestOptions {
   persistentKey?: string;
@@ -13,6 +15,13 @@ export interface OpenAlexJsonOptions<T, Source = T> extends OpenAlexRequestOptio
 }
 export interface OpenAlexMeta { source: string; stale: boolean; savedAt: number }
 interface PersistentEntry { data: unknown; savedAt: number }
+interface SharedGet {
+  response: Promise<Response>;
+  controller: AbortController;
+  callers: number;
+  cacheable: boolean;
+  keepForCache: boolean;
+}
 interface QueuedRequest {
   task: () => Promise<Response>;
   resolve: (response: Response | PromiseLike<Response>) => void;
@@ -118,6 +127,9 @@ export class OpenAlexRequestError extends Error {
     this.budgetTier = options.budgetTier || null;
   }
 }
+
+const cancelledRequest = (cause?: unknown) =>
+  new OpenAlexRequestError('OpenAlex request was cancelled', { code: 'aborted', cause });
 
 export function isOpenAlexRateLimitError(error: unknown) {
   let current = error as { code?: string; status?: number; cause?: unknown } | null | undefined;
@@ -241,7 +253,7 @@ export class OpenAlexClient {
   declare activeRequests: number;
   declare activePriorityRequests: number;
   declare queue: QueuedRequest[];
-  declare inFlight: Map<string, Promise<Response>>;
+  declare inFlight: Map<string, SharedGet>;
   declare responseCache: Map<string, { response: Response; savedAt: number }>;
   declare rateLimitedUntil: number;
   declare persistentStore: Record<string, PersistentEntry> | null;
@@ -406,28 +418,10 @@ export class OpenAlexClient {
       });
     }
 
-    let sharedRequest = method === 'GET' ? this.inFlight.get(requestKey) : null;
-    if (!sharedRequest) {
-      sharedRequest = this.enqueue(() => this.performFetch(url, options), { priority: options.priority === true });
-      if (method === 'GET') {
-        this.inFlight.set(requestKey, sharedRequest);
-        sharedRequest.finally(() => this.inFlight.delete(requestKey)).catch(() => {});
-      }
-    }
-
     try {
-      const response = await sharedRequest;
-      if (method === 'GET' && response.ok && cacheTtlMs > 0) {
-        this.responseCache.set(requestKey, {
-          response: response.clone(),
-          savedAt: this.now(),
-        });
-        if (this.responseCache.size > MAX_RESPONSE_CACHE_ENTRIES) {
-          const oldestKey = [...this.responseCache.entries()]
-            .sort(([, a], [, b]) => a.savedAt - b.savedAt)[0]?.[0];
-          if (oldestKey) this.responseCache.delete(oldestKey);
-        }
-      }
+      const response = method === 'GET'
+        ? await this.sharedGet(requestKey, url, options, cacheTtlMs > 0)
+        : await this.enqueue(() => this.performFetch(url, options), options);
       return response.clone();
     } catch (error) {
       if (options.staleIfError && cached) return cached.response.clone();
@@ -479,12 +473,64 @@ export class OpenAlexClient {
     }
   }
 
+  private cacheResponse(key: string, response: Response) {
+    this.responseCache.set(key, { response: response.clone(), savedAt: this.now() });
+    if (this.responseCache.size > MAX_RESPONSE_CACHE_ENTRIES) {
+      const oldestKey = [...this.responseCache.entries()]
+        .sort(([, a], [, b]) => a.savedAt - b.savedAt)[0]?.[0];
+      if (oldestKey) this.responseCache.delete(oldestKey);
+    }
+  }
+
+  // The first caller sets the deadline, retries and priority. Only that
+  // caller can keep a paid search running after it leaves.
+  private sharedGet(key: string, url: string, options: OpenAlexRequestOptions, cacheable: boolean) {
+    const { signal, finishOnceSent, ...transport } = options;
+    if (signal?.aborted) throw cancelledRequest(signal.reason);
+
+    let request = this.inFlight.get(key);
+    const forget = () => {
+      // A replacement may already be running when the cancelled fetch settles.
+      if (this.inFlight.get(key) === request) this.inFlight.delete(key);
+    };
+    if (!request) {
+      const controller = new AbortController();
+      const shared = { controller, callers: 0, cacheable, keepForCache: false };
+      const response = this.enqueue(async () => {
+        shared.keepForCache = finishOnceSent === true;
+        const answer = await this.performFetch(url, { ...transport, signal: controller.signal });
+        if (answer.ok && shared.cacheable && !controller.signal.aborted) this.cacheResponse(key, answer);
+        return answer;
+      }, options);
+      request = Object.assign(shared, { response });
+      this.inFlight.set(key, request);
+      response.then(forget, forget);
+    } else if (cacheable) {
+      request.cacheable = true;
+    }
+
+    request.callers += 1;
+    if (!signal) return request.response;
+    return new Promise<Response>((resolve, reject) => {
+      const leave = () => {
+        request.callers -= 1;
+        if (request.callers === 0 && !request.keepForCache) {
+          forget();
+          request.controller.abort(signal.reason);
+        }
+        reject(cancelledRequest(signal.reason));
+      };
+      signal.addEventListener('abort', leave, { once: true });
+      request.response.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+    });
+  }
+
   // `priority` puts the task at the head of the queue. The queue is FIFO and
   // two wide, and it is shared by everything that asks OpenAlex: the feed's
   // one search used to enter it behind every followed-entity lookup and wait
   // out their timeouts (measured 2026-09-16: 2.3 s late on a cold entry, 10 s
   // in the control run) — past the feed's own first-paint budget.
-  enqueue(task: () => Promise<Response>, { priority = false } = {}) {
+  private enqueue(task: () => Promise<Response>, { priority = false } = {}) {
     return new Promise<Response>((resolve, reject) => {
       const item = { task, resolve, reject, priority };
       if (priority) this.queue.unshift(item);
@@ -528,11 +574,7 @@ export class OpenAlexClient {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const activeRetryAfterMs = Math.max(0, this.rateLimitedUntil - this.now());
 
-    if (options.signal?.aborted) {
-      throw new OpenAlexRequestError('OpenAlex request was cancelled', {
-        code: 'aborted',
-      });
-    }
+    if (options.signal?.aborted) throw cancelledRequest();
 
     if (activeRetryAfterMs > 0) {
       throw new OpenAlexRequestError('OpenAlex rate limit is active', {
@@ -590,11 +632,11 @@ export class OpenAlexClient {
   }
 
   async fetchOnce(url: string, options: OpenAlexRequestOptions) {
-    const controller = new AbortController();
     const externalSignal = options.signal;
+    if (externalSignal?.aborted) throw cancelledRequest(externalSignal.reason);
+    const controller = new AbortController();
     const abortFromExternalSignal = () => controller.abort(externalSignal?.reason);
-    if (externalSignal?.aborted) abortFromExternalSignal();
-    else externalSignal?.addEventListener('abort', abortFromExternalSignal, { once: true });
+    externalSignal?.addEventListener('abort', abortFromExternalSignal, { once: true });
     const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
     const fetchOptions: OpenAlexRequestOptions & Record<string, unknown> = { ...options };
     ['timeoutMs', 'cacheTtlMs', 'staleIfError', 'retries', 'persistentKey', 'persistentTtlMs', 'returnMeta', 'priority']
@@ -610,10 +652,7 @@ export class OpenAlexClient {
     } catch (error) {
       if (controller.signal.aborted) {
         if (externalSignal?.aborted) {
-          throw new OpenAlexRequestError('OpenAlex request was cancelled', {
-            code: 'aborted',
-            cause: error,
-          });
+          throw cancelledRequest(error);
         }
         throw new OpenAlexRequestError('OpenAlex request timed out', {
           code: 'timeout',

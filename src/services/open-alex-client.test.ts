@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { dribblingFetch, settleWithin } from '../test-support/deadline-harness.ts';
+import { deferred } from '../test-support/deferred.ts';
 import { memoryStorage } from '../test-support/memory-storage.ts';
 import assert from 'node:assert/strict';
 import {
@@ -175,6 +177,154 @@ test('deduplicates identical requests and caches their response', async () => {
   assert.equal(calls, 1);
   assert.deepEqual(first, second);
   assert.deepEqual(second, third);
+});
+
+for (const cancelled of [0, 1]) {
+  test(`cancelling caller ${cancelled + 1} leaves the other OpenAlex search running`, async () => {
+    const url = 'https://api.openalex.org/authors?search=shared';
+    const started = deferred();
+    const reply = deferred<Response>();
+    let calls = 0;
+    const client = new OpenAlexClient({
+      fetchImpl: (_url, options) => {
+        calls += 1;
+        options!.signal!.addEventListener('abort', () => reply.reject(new Error('aborted')), { once: true });
+        started.resolve();
+        return reply.promise;
+      },
+    });
+
+    const callers = [new AbortController(), new AbortController()];
+    const requests = callers.map(({ signal }) => client.json(url, { signal }));
+    await started.promise;
+    callers[cancelled].abort();
+    reply.resolve(Response.json({ results: ['A1'] }));
+
+    await assert.rejects(requests[cancelled], { code: 'aborted' });
+    assert.deepEqual(await requests[1 - cancelled], { results: ['A1'] });
+    assert.deepEqual(await client.json(url), { results: ['A1'] });
+    assert.equal(calls, 1);
+  });
+}
+
+test('a fresh read fills the cache only when another caller asks to keep the answer', async () => {
+  const url = 'https://api.openalex.org/works/W7';
+  let calls = 0;
+  const client = new OpenAlexClient({
+    now: () => 1,
+    fetchImpl: async () => Response.json({ calls: ++calls }),
+  });
+  const fresh = () => client.json(url, { cacheTtlMs: 0 });
+  assert.deepEqual(await fresh(), { calls: 1 });
+  const pair = await Promise.all([fresh(), client.json(url)]);
+  assert.deepEqual(pair, [{ calls: 2 }, { calls: 2 }]);
+  assert.deepEqual(await client.json(url), { calls: 2 });
+  assert.equal(calls, 2);
+});
+
+test('callers can leave a queued search before the available slot opens', async () => {
+  const url = 'https://api.openalex.org/authors?search=queued';
+  const hold = deferred<Response>();
+  const queries: string[] = [];
+  const client = new OpenAlexClient({
+    maxConcurrent: 1,
+    fetchImpl: async raw => {
+      queries.push(new URL(String(raw)).searchParams.get('search')!);
+      return queries.length === 1 ? hold.promise : Response.json({ results: ['A1'] });
+    },
+  });
+  const busy = client.json('https://api.openalex.org/authors?search=busy');
+  const obsolete = new AbortController();
+  const abandoned = client.json('https://api.openalex.org/authors?search=abandoned', {
+    signal: obsolete.signal, finishOnceSent: true,
+  });
+  const queued = client.json(url, { signal: obsolete.signal });
+  const needed = client.json(url);
+  const late = client.json(url, { signal: AbortSignal.abort() });
+  obsolete.abort();
+
+  const stopped = await settleWithin(1000, () => Promise.all([
+    assert.rejects(abandoned, { code: 'aborted' }),
+    assert.rejects(queued, { code: 'aborted' }),
+    assert.rejects(late, { code: 'aborted' }),
+  ]));
+  hold.resolve(Response.json({ results: [] }));
+  await busy;
+  assert.equal(stopped, 'resolved');
+  assert.deepEqual(await needed, { results: ['A1'] });
+  assert.deepEqual(queries, ['busy', 'queued']);
+});
+
+test('a submitted search reuses a paid index lookup even if its first caller left in the queue', async () => {
+  const url = 'https://api.openalex.org/authors?search=handoff';
+  const hold = deferred<Response>();
+  const started = deferred<AbortSignal>();
+  const answer = deferred<Response>();
+  let calls = 0;
+  const client = new OpenAlexClient({
+    maxConcurrent: 1,
+    fetchImpl: async (raw, options) => {
+      if (String(raw).includes('/hold')) return hold.promise;
+      if (String(raw).includes('/next')) return Response.json({});
+      calls += 1;
+      started.resolve(options!.signal!);
+      return calls === 1 ? answer.promise : Response.json({ results: [] });
+    },
+  });
+  const busy = client.json('https://api.openalex.org/hold');
+  const section = new AbortController();
+  const palette = new AbortController();
+  const check = client.json(url, { signal: section.signal, finishOnceSent: true });
+  const suggestion = client.json(url, { signal: palette.signal });
+  section.abort();
+  await assert.rejects(check, { code: 'aborted' });
+  hold.resolve(Response.json({}));
+  await busy;
+  const transport = await started.promise;
+  palette.abort();
+  await assert.rejects(suggestion, { code: 'aborted' });
+  answer.resolve(Response.json({ results: ['A2'] }));
+  assert.equal(transport.aborted, false);
+  // Wait for the slot to turn over so only the cached answer can satisfy the next search.
+  await client.json('https://api.openalex.org/next');
+  assert.deepEqual(await client.json(url), { results: ['A2'] });
+  assert.equal(calls, 1);
+});
+
+test('a late response cannot displace the search that replaced it after cancellation', async t => {
+  const url = 'https://api.openalex.org/authors?search=restart';
+  const started = deferred<AbortSignal>();
+  const replacement = deferred<Response>();
+  let calls = 0;
+  const client = new OpenAlexClient({
+    maxConcurrent: 1,
+    fetchImpl: async (_url, options) => {
+      calls += 1;
+      started.resolve(options!.signal!);
+      return calls === 1 ? Response.json({ results: ['old'] }) : replacement.promise;
+    },
+  });
+
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = client.json(url, { signal: first.signal });
+  const b = client.json(url, { signal: second.signal });
+  const transport = await started.promise;
+  first.abort();
+  assert.equal(transport.aborted, false);
+  second.abort();
+  assert.equal(transport.aborted, true);
+  const next = client.json(url);
+
+  await assert.rejects(a, { code: 'aborted' });
+  await assert.rejects(b, { code: 'aborted' });
+  // With one slot, starting the replacement proves the old request has settled.
+  await t.waitFor(() => assert.equal(calls, 2));
+  const join = client.json(url);
+  replacement.resolve(Response.json({ results: ['A2'] }));
+  assert.deepEqual(await next, { results: ['A2'] });
+  assert.deepEqual(await join, { results: ['A2'] });
+  assert.equal(calls, 2);
 });
 
 test('opens a circuit after a long 429 without issuing another request', async () => {
@@ -390,10 +540,12 @@ test('a lookup that ends beside a priority request hands its slot to the next lo
   await Promise.all(requests);
 });
 
-test('cancels an obsolete search request without retrying it', async () => {
+test('cancels an obsolete search request without retrying it', async t => {
   let calls = 0;
+  const sleep = t.mock.fn(async () => {});
   const controller = new AbortController();
   const client = new OpenAlexClient({
+    sleep,
     fetchImpl: async (_url, options) => {
       calls += 1;
       return new Promise((_resolve, reject) => {
@@ -405,11 +557,39 @@ test('cancels an obsolete search request without retrying it', async () => {
   const request = client.json('https://api.openalex.org/authors?search=obsolete', {
     signal: controller.signal,
   });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await t.waitFor(() => assert.equal(calls, 1));
   controller.abort();
 
-  await assert.rejects(request, error => (error as Error & { code?: string; status?: number; retryAfterMs?: number }).code === 'aborted');
+  await assert.rejects(request, { code: 'aborted' });
+  await t.waitFor(() => assert.equal(client.getHealth().activeRequests, 0));
+  assert.equal(sleep.mock.callCount(), 0);
   assert.equal(calls, 1);
+});
+
+test('a shared search retries after the pause only if someone is still waiting', async t => {
+  const url = 'https://api.openalex.org/authors?search=retry';
+  for (const cancelBoth of [false, true]) {
+    const pause = deferred();
+    const sleeping = deferred();
+    let calls = 0;
+    const client = new OpenAlexClient({
+      sleep: () => { sleeping.resolve(); return pause.promise; },
+      fetchImpl: async () => ++calls === 1 ? new Response('', { status: 502 }) : Response.json({ results: ['A1'] }),
+    });
+    const first = new AbortController();
+    const other = new AbortController();
+    const a = client.json(url, { signal: first.signal, retries: 1 });
+    const b = client.json(url, { signal: other.signal, retries: 1 });
+    await sleeping.promise;
+    first.abort();
+    await assert.rejects(a, { code: 'aborted' });
+    if (cancelBoth) other.abort();
+    pause.resolve();
+    if (cancelBoth) await assert.rejects(b, { code: 'aborted' });
+    else assert.deepEqual(await b, { results: ['A1'] });
+    await t.waitFor(() => assert.equal(client.getHealth().activeRequests, 0));
+    assert.equal(calls, cancelBoth ? 1 : 2);
+  }
 });
 
 test('routes OpenAlex through the Worker when one is configured', () => {
@@ -457,35 +637,14 @@ test('still goes direct when no Worker is configured, as it did before', () => {
   assert.equal(url.searchParams.get('mailto'), 'app@papertok.io');
 });
 
-test('cuts a response whose headers arrive and whose body never finishes', async t => {
-  // `json()` reads the body far from `fetchOnce`, and the response is cached and
-  // cloned on the way there. A timer cleared when `fetch` resolved therefore
-  // stopped covering the one part of the exchange that stalls.
-  const client = new OpenAlexClient({
-    fetchImpl: async (_url, options) => new Response(new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('{"results":'));
-        options!.signal!.addEventListener(
-          'abort',
-          () => controller.error(options!.signal!.reason ?? new Error('aborted')),
-          { once: true },
-        );
-      },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }),
-  });
-
-  const hung = Symbol('hung');
-  const outcome = await Promise.race([
-    client.json('https://api.openalex.org/works/W1', { timeoutMs: 25, retries: 0 })
-      .then(() => 'resolved', error => error.code),
-    new Promise(resolve => {
-      const timer = setTimeout(() => resolve(hung), 2_000);
-      t.after(() => clearTimeout(timer));
-    }),
-  ]);
-
-  assert.notEqual(outcome, hung, 'the request was still hanging after 2000ms');
-  assert.equal(outcome, 'timeout');
+test('a stalled response body times out for both callers of the same search', async () => {
+  const client = new OpenAlexClient({ fetchImpl: dribblingFetch() });
+  const url = 'https://api.openalex.org/works/W1';
+  const outcome = await settleWithin(2_000, () => Promise.all([
+    assert.rejects(client.json(url, { timeoutMs: 25, retries: 0 }), { code: 'timeout' }),
+    assert.rejects(client.json(url, { signal: new AbortController().signal }), { code: 'timeout' }),
+  ]));
+  assert.equal(outcome, 'resolved');
 });
 
 test('the persistent store is read from storage once, and reads hand out copies', () => {

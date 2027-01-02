@@ -5,6 +5,7 @@ import type { OpenAlexAuthor } from './adapters/open-alex-types.ts';
 import type { Paper } from '../models/paper.ts';
 import { openAlexClient } from './open-alex-client.ts';
 import { searchAuthors } from './open-alex-service.ts';
+import { searchEntities } from './entity-search-service.ts';
 import { normalizeRorInstitution, searchRorCandidates, searchRorInstitutions } from './ror-service.ts';
 import {
   affiliatedNameScore,
@@ -14,6 +15,7 @@ import {
   preferAffiliatedAuthors,
 } from './affiliated-author-search.ts';
 import { withStubbedFetch } from '../test-support/deadline-harness.ts';
+import { deferred } from '../test-support/deferred.ts';
 
 // Captured from ROR and OpenAlex on 2026-11-26; the file's `_note` says how
 // each page was cut.
@@ -318,33 +320,93 @@ test('no search is sent once the lookup has run out of time', async t => {
 });
 
 test('the whole-name check does not cancel the palette\'s own author search when it stops waiting', async t => {
-  // The client shares one request per URL and cancels it with the first
-  // caller's signal. Here the index answers after the lookup's deadline.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answer = deferred();
+  let indexCalls = 0;
   const realFetch = openAlexClient.fetchImpl;
   t.after(() => { openAlexClient.fetchImpl = realFetch; });
   openAlexClient.fetchImpl = async (raw, init = {}) => {
     const url = new URL(raw instanceof Request ? raw.url : raw);
     if (url.pathname === '/authors' && !url.searchParams.has('filter')) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 3_400);
-        init.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal!.reason); }, { once: true });
-      });
+      indexCalls += 1;
+      await answer.promise;
+      init.signal?.throwIfAborted();
       return Response.json({ results: [{ id: 'https://openalex.org/A8', display_name: 'Maria Garcia Usal' }] });
     }
     return Response.json({ meta: { count: 0 }, results: [] });
   };
   const section = new AbortController();
   await withStubbedFetch(rorFetch(() => 'Luis lopez USAL'), async () => {
-    // The lookup's request goes out first; the palette's joins it. Then the
-    // lookup's section is cut, as its deadline does, with the index still out.
+    // The section closes before the palette joins. Its lookup should still
+    // supply the palette's answer when the index replies after the deadline.
     const lookup = findAffiliatedAuthors('maria garcia usal', { signal: section.signal });
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await t.waitFor(() => assert.equal(indexCalls, 1));
+    section.abort(new DOMException('The section ran out of time', 'TimeoutError'));
+    await assert.rejects(lookup, { code: 'aborted', cause: section.signal.reason });
     const joined = searchAuthors('maria garcia usal', { signal: new AbortController().signal, typeahead: true, throwOnError: true });
-    setTimeout(() => section.abort(new DOMException('The section ran out of time', 'TimeoutError')), 100);
-    const [affiliated, palette] = await Promise.allSettled([lookup, joined]);
-    assert.equal(affiliated.status, 'rejected', 'the lookup stopped waiting at its deadline');
-    assert.equal(palette.status, 'fulfilled');
-    assert.deepEqual(palette.value.map(author => author.id), ['https://openalex.org/A8']);
+    t.mock.timers.tick(3_400);
+    answer.resolve();
+    assert.deepEqual((await joined).map(author => author.id), ['https://openalex.org/A8']);
+    assert.equal(indexCalls, 1);
+  });
+});
+
+test('changing the query cancels a palette request even after both affiliation checks join it', async t => {
+  const query = new AbortController();
+  const lookup = t.mock.method(openAlexClient, 'fetch');
+  const answer = deferred();
+  const requests: AbortSignal[] = [];
+  const realFetch = openAlexClient.fetchImpl;
+  t.after(() => { openAlexClient.fetchImpl = realFetch; });
+  openAlexClient.fetchImpl = async (_raw, init) => {
+    requests.push(init!.signal!);
+    await answer.promise;
+    init!.signal!.throwIfAborted();
+    return Response.json({ results: [] });
+  };
+  await withStubbedFetch(rorFetch(() => 'Luis lopez USAL'), async () => {
+    const text = 'julia garcia usal';
+    const palette = searchEntities(text, { signal: query.signal, onUpdate() {} }).ask('authors');
+    const papers = preferAffiliatedAuthorPapers(text, query.signal, async () => []);
+    try {
+      await t.waitFor(() => assert.equal(lookup.mock.callCount(), 3));
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].aborted, false);
+      query.abort();
+      assert.equal(requests[0].aborted, true);
+    } finally {
+      answer.resolve();
+      await Promise.all([palette, papers]);
+    }
+  });
+});
+
+test('a whole-name check that runs out of time in the queue spends no search units', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hold = deferred();
+  const calls = t.mock.method(openAlexClient, 'fetch');
+  const sent: string[] = [];
+  const realFetch = openAlexClient.fetchImpl;
+  t.after(() => { openAlexClient.fetchImpl = realFetch; });
+  openAlexClient.fetchImpl = async raw => {
+    const url = new URL(raw instanceof Request ? raw.url : raw);
+    if (url.pathname === '/hold') await hold.promise;
+    else sent.push(url.href);
+    return Response.json({ results: [] });
+  };
+  const busy = Array.from({ length: openAlexClient.maxConcurrent + 1 }, (_, i) =>
+    openAlexClient.json('https://api.openalex.org/hold?i=' + i, { priority: true }));
+  await withStubbedFetch(rorFetch(() => 'Luis lopez USAL'), async () => {
+    try {
+      const lookup = findAffiliatedAuthors('luisa garcia usal');
+      await t.waitFor(() => assert.equal(calls.mock.callCount(), busy.length + 1));
+      t.mock.timers.tick(3_400);
+      await assert.rejects(lookup, { name: 'TimeoutError' });
+    } finally {
+      hold.resolve();
+      await Promise.all(busy);
+    }
+    assert.deepEqual(sent, []);
   });
 });
 
