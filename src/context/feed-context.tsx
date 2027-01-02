@@ -2183,23 +2183,35 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     const paper = withInteractionId(paperInput);
     const userId = user?.uid;
     const newNotInterested = new Set(notInterestedIdsRef.current);
-    newNotInterested.add(paper.id);
+    // Another provider can show this card under a different ID. Hide both
+    // locally and keep the single library ID for the profile and the write.
+    newNotInterested.add(paper.id).add(paperInput.id);
     setNotInterestedIds(newNotInterested);
     // The card being removed is the one the reader is on: its successor slides
     // into the viewport and is where they now are. Without it the re-rank below
     // finds no anchor in the removed id and falls back to the top, reshuffling
     // everything under the reader (final review, 2026-09-04).
     const papers = papersRef.current;
-    const removedIndex = papers.findIndex((p) => p.id === paper.id);
-    const successorId = removedIndex >= 0
-      ? (papers[removedIndex + 1]?.id ?? papers[removedIndex - 1]?.id ?? null)
-      : null;
     const readerCardId = visiblePaperIdRef.current;
-    notableAfterRef.current = notablePlaceAfterDismissal(papers, paper.id, readerCardId, notableAfterRef.current);
-    // The slide fires no scroll event, so FeedContainer does not report the
-    // successor. A late Crossref answer reads this ref to keep the reader's card.
-    if (readerCardId === paper.id) visiblePaperIdRef.current = successorId;
-    setPapers((prev) => withoutDismissedCard(prev, paper.id, readerCardId));
+    const isCopy = (p: Paper) => p.id === paper.id || p.id === paperInput.id;
+    const removedIndex = readerCardId === paper.id || readerCardId === paperInput.id
+      ? papers.findIndex(p => p.id === readerCardId)
+      : papers.findIndex(isCopy);
+    const removedId = papers[removedIndex]?.id;
+    let successorId = null;
+    if (removedId) {
+      const next = papers.find((p, index) => index > removedIndex && !isCopy(p))
+        ?? papers.findLast((p, index) => index < removedIndex && !isCopy(p));
+      successorId = next?.id ?? null;
+      notableAfterRef.current = notablePlaceAfterDismissal(papers, removedId, readerCardId, notableAfterRef.current);
+      // The slide fires no scroll event, so FeedContainer does not report the
+      // successor. A late Crossref answer reads this ref to keep the reader's card.
+      if (readerCardId === removedId) visiblePaperIdRef.current = successorId;
+    }
+    setPapers(prev => {
+      const remaining = withoutDismissedCard(prev, paper.id, readerCardId);
+      return paper.id === paperInput.id ? remaining : withoutDismissedCard(remaining, paperInput.id, readerCardId);
+    });
     recordProfileEvent({
       paperId: paper.id,
       kind: 'notInterested',
@@ -2231,6 +2243,7 @@ export function FeedProvider({ children, feedRouteActive = true }: PropsWithChil
     const userId = user?.uid;
     const newNotInterested = new Set(notInterestedIdsRef.current);
     newNotInterested.delete(paper.id);
+    newNotInterested.delete(paperInput.id);
     setNotInterestedIds(newNotInterested);
     if (atIndex !== null) {
       setPapers((prev) => {
