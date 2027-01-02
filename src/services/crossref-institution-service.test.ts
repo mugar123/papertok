@@ -48,6 +48,28 @@ test('builds a searchable institution author fallback from Crossref works', asyn
   assert.equal(result.authors[0].cited_by_count, 20);
 });
 
+test('institution author searches match names across scripts and keep existing profile links', async () => {
+  const request = async () => Response.json({
+    message: { items: [
+      { author: [
+        { name: '张伟', ORCID: 'https://orcid.org/0000-0001-0000-0001' },
+        { given: 'Иван', family: 'Петров' },
+        { name: 'Søren García' },
+        { name: '---' },
+      ] },
+      { author: [{ name: 'ИВАН ПЕТРОВ' }] },
+    ] },
+  });
+  const authors = async (query: string) => (await getInstitutionAuthorsFromCrossref('University', 1, query, request)).authors;
+  const all = await authors('');
+  assert.equal(all.length, 3);
+  assert.equal(all[0].display_name, 'Иван Петров');
+  assert.equal(all[0].works_count, 2);
+  assert.deepEqual((await authors('петров')).map(author => author.id), ['Иван Петров']);
+  assert.deepEqual((await authors('张')).map(author => author.id), ['https://orcid.org/0000-0001-0000-0001']);
+  assert.deepEqual((await authors('garcia')).map(author => author.id), ['crossref-author:s%20ren%20garcia']);
+});
+
 test('Crossref distinguishes no citation count from a reported zero', () => {
   const work = { DOI: '10.1000/a', title: ['Cell division'] };
   assert.equal(knownCitationCount(mapCrossrefInstitutionWork(work)!), null);
