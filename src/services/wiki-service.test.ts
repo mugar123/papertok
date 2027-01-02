@@ -389,41 +389,26 @@ test('keeps an exact Wikipedia result for a free-text topic', () => {
 });
 
 test('uses a canonical title for a major plural topic', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  const requestedSearches: unknown[] = [];
-  globalThis.fetch = async (url) => {
-    const requestUrl = new URL(url as string | URL);
-    requestedSearches.push(requestUrl.searchParams.get('gsrsearch'));
-    const search = requestUrl.searchParams.get('gsrsearch');
-    return ({
-      ok: true,
-      async json() {
-        return search === 'Black hole'
-          ? {
-              query: {
-                pages: {
-                  11: {
-                    index: 1,
-                    title: 'Black hole',
-                    extract: 'A black hole is a region of spacetime where gravity is extremely strong.',
-                    fullurl: 'https://en.wikipedia.org/wiki/Black_hole',
-                    thumbnail: { source: 'https://upload.wikimedia.org/black-hole.jpg' },
-                  },
-                },
-              },
-            }
-          : { query: { pages: {} } };
-      },
-    } as Response);
+  const article = {
+    index: 1,
+    title: 'Black hole',
+    extract: 'A black hole is a region of spacetime where gravity is extremely strong.',
+    fullurl: 'https://en.wikipedia.org/wiki/Black_hole',
+    thumbnail: { source: 'https://upload.wikimedia.org/black-hole.jpg' },
   };
+  const requested = stubWikiFetch(t, [
+    { match: url => url.searchParams.get('gsrsearch') === 'Black hole', body: { query: { pages: { 11: article } } } },
+    { match: isWikipediaSearch('en'), body: { query: { pages: {} } } },
+  ]);
 
   const result = await getEntityWikiInfo({
     title: 'Black holes',
     strictTitleMatch: true,
   });
 
-  assert.deepEqual(requestedSearches, ['Black holes', 'Black hole']);
+  const searches = requested.map(url => new URL(url));
+  assert.ok(searches.every(isWikipediaSearch('en')));
+  assert.deepEqual(searches.map(url => url.searchParams.get('gsrsearch')), ['Black holes', 'Black hole']);
   assert.ok(result?.source === 'wikipedia');
   assert.equal(result.title, 'Black hole');
   assert.equal(result?.thumbnail, 'https://upload.wikimedia.org/black-hole.jpg');
