@@ -4,7 +4,7 @@ import { searchEntities } from './entity-search-service.ts';
 import type { SearchProviders, SearchSection, SearchSnapshot } from './entity-search-service.ts';
 import type { Paper } from '../models/paper.ts';
 import type { Project } from './open-aire-service.ts';
-import { openAlexClient } from './open-alex-client.ts';
+import { openAlexClient, OpenAlexRequestError } from './open-alex-client.ts';
 import { mockDesktop } from '../../tests/dom/desktop.ts';
 
 const paper: Paper = { id: 'openalex:W1', title: 'Segment Anything', authors: [], abstract: '', sources: { primary: 'openalex', enrichedBy: [] } };
@@ -55,6 +55,20 @@ test('author suggestions answer while both background OpenAlex slots are occupie
       }
     });
   }
+});
+
+test('a queued author lookup reports its own timeout before the section deadline', async () => {
+  const failure = new OpenAlexRequestError('Search cancelled', {
+    code: 'aborted', cause: new DOMException('Author lookup expired', 'TimeoutError'),
+  });
+  const result = await searchEntities('Zeno', {
+    signal: new AbortController().signal,
+    sources: { ...emptySources, authors: async () => { throw failure; } },
+    onUpdate: () => {},
+  }).ask('authors');
+  assert.equal(result.issues.length, 1);
+  assert.equal(result.issues[0].reason, 'timeout');
+  assert.equal(result.issues[0].error, failure);
 });
 
 test('papers publish before a slow project lookup and late replies cannot replace them', async t => {

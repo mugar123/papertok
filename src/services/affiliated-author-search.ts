@@ -283,8 +283,8 @@ export interface AffiliatedAuthors extends InstitutionInQuery {
  */
 export async function findAffiliatedAuthors(query: string, { signal }: { signal?: AbortSignal | null } = {}): Promise<AffiliatedAuthors | null> {
   if (words(query).length < MIN_QUERY_WORDS) return null;
-  // The requests carry the caller's signal (the section's, cut when the
-  // reader searches something else) and the deadline only stops waiting.
+  // The section cancels its requests on the next search. Our shorter
+  // deadline bounds how long we wait for the affiliation.
   const deadlineAt = Date.now() + AFFILIATED_TIMEOUT_MS;
   const late = () => new DOMException('Affiliated author search timed out', 'TimeoutError');
   const inTime = async <T>(request: Promise<T>, waitMs = deadlineAt - Date.now()) => {
@@ -302,15 +302,20 @@ export async function findAffiliatedAuthors(query: string, { signal }: { signal?
   if (!found) return null;
   signal?.throwIfAborted();
   // "ana maria lima" ends with LIMA, the acronym of two laboratories, and is
-  // also a name OpenAlex knows whole. The palette's and the page's author
-  // search ask the same URL after this one, so where an authors section runs
-  // it reads this answer from the client's cache and the ten units are paid
-  // once; in the Papers scope alone nothing shares it and they are extra.
-  // No signal: the client shares one request per URL and cancels it with the
-  // first caller's signal, and this one serves that author search too. Its
-  // own 5 s timeout bounds it.
-  if (found.uncapitalisedAcronym && (await inTime(searchAuthorIndex(query.trim(), new AbortController().signal)))
-    .some(author => scoreSearchMatch(query, authorSearchValues(author)) >= WHOLE_NAME_SCORE)) return null;
+  // also a name OpenAlex knows whole. Drop a queued check when the reader
+  // leaves or our time runs out. Once sent, the check costs ten units. Let
+  // it finish so Authors or the search page can reuse the answer.
+  if (found.uncapitalisedAcronym) {
+    if (Date.now() >= deadlineAt) throw late();
+    const waiting = new AbortController();
+    const check = searchAuthorIndex(query.trim(), {
+      signal: signal ? AbortSignal.any([signal, waiting.signal]) : waiting.signal,
+      finishOnceSent: true,
+    });
+    const authors = await inTime(check).finally(() => waiting.abort());
+    signal?.throwIfAborted();
+    if (authors.some(author => scoreSearchMatch(query, authorSearchValues(author)) >= WHOLE_NAME_SCORE)) return null;
+  }
 
   const rorIds = found.institutions.map(rorIdOf).filter(Boolean);
   // A list call first: "deep learning MIT" or "machine learning Stanford

@@ -1,5 +1,5 @@
 import type { OpenAlexWork, OpenAlexPage, OpenAlexAuthor, OpenAlexInstitution, OpenAlexJournal, OpenAlexTopic } from './adapters/open-alex-types.ts';
-import type { OpenAlexJsonOptions } from './open-alex-client.ts';
+import type { OpenAlexJsonOptions, OpenAlexRequestOptions } from './open-alex-client.ts';
 import type { OpenAlexEnrichment } from '../utils/open-alex-work.ts';
 import type { Paper } from '../models/paper.ts';
 
@@ -719,7 +719,7 @@ async function searchAuthorSuggestions(query: string, options: RequestOptions): 
   const { signal } = withEnforcedDeadline({ signal: options.signal }, 5000);
   const relevant = (authors: OpenAlexAuthor[]) => filterRelevantSearchResults(query, authors, authorSearchValues, { minimumScore: 80 }).slice(0, 10);
   try {
-    const indexed = relevant(await searchAuthorIndex(query, signal));
+    const indexed = relevant(await searchAuthorIndex(query, { signal }));
     if (indexed.length > 0) return indexed;
     signal.throwIfAborted();
     const expression = openAlexTypeaheadExpression(query);
@@ -730,7 +730,7 @@ async function searchAuthorSuggestions(query: string, options: RequestOptions): 
   }
 }
 
-export async function searchAuthorIndex(query: string, signal: AbortSignal): Promise<OpenAlexAuthor[]> {
+export async function searchAuthorIndex(query: string, options: Pick<OpenAlexRequestOptions, 'signal' | 'finishOnceSent'>): Promise<OpenAlexAuthor[]> {
   const url = new URL('https://api.openalex.org/authors');
   // OpenAlex reads | as OR and an uppercase AND, OR or NOT as an operator;
   // without them, case and spacing do not change the answer, so variants
@@ -744,7 +744,7 @@ export async function searchAuthorIndex(query: string, signal: AbortSignal): Pro
   // lookups can land on another split profile than the row the reader chose.
   url.searchParams.set('select', 'id,display_name,works_count,cited_by_count,last_known_institutions');
   const data = await openAlexJson<OpenAlexPage<OpenAlexAuthor>>(url.toString(), {
-    timeoutMs: 5000, retries: 0, cacheTtlMs: 10 * 60 * 1000, signal, priority: true,
+    timeoutMs: 5000, retries: 0, cacheTtlMs: 10 * 60 * 1000, ...options, priority: true,
   });
   return (data.results || []).filter(author => author.id && author.display_name).map(author => {
     const institution = author.last_known_institutions?.[0];
