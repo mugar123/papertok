@@ -18,11 +18,14 @@ const receipt = { ok: true, providerId: null, paperCount: 1, followCount: 1, pre
 const author: FollowEntity = { type: 'author', canonicalId: 'A1', displayName: 'Ada' };
 const journal: FollowEntity = { type: 'journal', canonicalId: 'S23254222', displayName: 'American Economic Review' };
 
-async function notifications(t: TestContext) {
+async function notifications(t: TestContext, confirmed = false) {
   const sdk = import.meta.resolve('firebase/firestore');
   const store = 'data:text/javascript,' + encodeURIComponent(`
     export * from ${JSON.stringify(sdk + '?original')};
-    export const doc = () => ({}), onSnapshot = () => () => {};
+    export const doc = () => ({}), onSnapshot = (_ref, _options, receive) => {
+      if (${confirmed}) receive({ data: () => ({}), metadata: { fromCache: false } });
+      return () => {};
+    };
   `);
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (specifier === 'firebase/firestore' || specifier === sdk) return { url: store, shortCircuit: true };
@@ -39,13 +42,13 @@ async function notifications(t: TestContext) {
   const trackEvent = t.mock.fn();
   const markActivation = t.mock.fn();
   const settleEmailDigestOptIn = t.mock.fn(() => Promise.resolve());
-  const inputs = { accountFollows: [author], journals: [] as FollowEntity[], items: [] as Partial<Paper>[], pending: false };
+  const inputs = { accountFollows: [author], journals: [] as FollowEntity[], items: [] as Partial<Paper>[], pending: false, contextUser: null as typeof auth.currentUser };
   function wrapper({ children }: PropsWithChildren) {
     const followedEntities = [...inputs.accountFollows, ...inputs.journals];
-    return createElement(AuthContext, { value: { user: auth.currentUser, emailDigestPending: inputs.pending, settleEmailDigestOptIn } },
+    return createElement(AuthContext, { value: { user: inputs.contextUser ?? auth.currentUser, emailDigestPending: inputs.pending, settleEmailDigestOptIn } },
       createElement(LanguageContext, { value: { language: 'en' } },
         createElement(AnalyticsContext, { value: { trackEvent, markActivation } },
-          createElement(FollowingContext, { value: { followedEntities, accountFollows: inputs.accountFollows } },
+          createElement(FollowingContext, { value: { followedEntities, accountFollows: inputs.accountFollows, confirmed } },
             createElement(FollowingUpdatesContext, { value: { items: inputs.items } },
               createElement(EmailNotificationsProvider, null, children))))));
   }
@@ -224,4 +227,48 @@ test('a late test receipt cannot replace the next reader’s email settings', as
   });
   assert.deepEqual(result.current.preferences, bob);
   assert.equal(result.current.error, null);
+});
+
+test('a late automatic digest shutoff cannot replace the next reader’s preferences', async t => {
+  const { result, worker, inputs, rerender, auth } = await notifications(t, true);
+  worker.hold('/notifications/preferences').answer({ preferences });
+  await act(async () => { await result.current.savePreferences(preferences); });
+
+  const shutoff = worker.hold('/notifications/preferences');
+  inputs.accountFollows = [];
+  rerender();
+  await shutoff.requested();
+
+  const bob = { ...preferences, email: 'bob@example.org' };
+  worker.hold('/notifications/preferences').answer({ preferences: bob });
+  auth.currentUser = reader('bob');
+  inputs.accountFollows = [author];
+  rerender();
+  await waitFor(() => assert.deepEqual(result.current.preferences, bob));
+
+  await act(async () => { shutoff.answer({ preferences: { ...preferences, enabled: false } }); });
+  assert.deepEqual(result.current.preferences, bob);
+
+  const off = { ...bob, enabled: false };
+  worker.hold('/notifications/preferences').answer({ preferences: off });
+  inputs.accountFollows = [];
+  rerender();
+  await waitFor(() => assert.deepEqual(result.current.preferences, off));
+});
+
+test('automatic email updates cannot use the next account’s token before React receives the account change', async t => {
+  const { result, worker, inputs, rerender, auth } = await notifications(t, true);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  worker.hold('/notifications/preferences').answer({ preferences });
+  await act(async () => { await result.current.savePreferences(preferences); });
+
+  const requests = t.mock.method(globalThis, 'fetch');
+  inputs.contextUser = auth.currentUser;
+  auth.currentUser = reader('bob');
+  await act(async () => { t.mock.timers.tick(2000); });
+  assert.equal(requests.mock.callCount(), 0);
+
+  inputs.accountFollows = [];
+  await act(async () => { rerender(); });
+  assert.equal(requests.mock.callCount(), 0);
 });

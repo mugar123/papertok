@@ -306,6 +306,8 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
     ) return undefined;
     let cancelled = false;
     const syncTimeout = setTimeout(() => {
+      // Firebase can switch accounts before React unmounts the previous reader's providers.
+      if (auth.currentUser?.uid !== userId) return;
       // These preferences may predate an unsubscribe or a change made on
       // another device. The Worker answers a sync with the stored
       // subscription, so a reader who turned the digest off sees Off here and
@@ -314,7 +316,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       // newsletter_change to report.
       saveEmailNotificationPreferences({ ...preferences, language }, accountFollows, items, { sync: true, interests: sentInterests })
         .then(saved => {
-          if (cancelled) return;
+          if (cancelled || auth.currentUser?.uid !== userId) return;
           setPreferences(current => {
             const next = { ...DEFAULT_PREFERENCES, ...saved, language, email: saved.email || userEmail };
             // An identical answer keeps the same object; a new one would
@@ -341,7 +343,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
       shutoffAttemptedFor.current = null;
       return;
     }
-    if (!userId || loading || loadedForUser.current !== userId) return;
+    if (!userId || loading || loadedForUser.current !== userId || auth.currentUser?.uid !== userId) return;
     if (!digestShutoffDue({
       enabled: preferences.enabled,
       followsConfirmed,
@@ -352,6 +354,7 @@ export function EmailNotificationsProvider({ children }: PropsWithChildren) {
     shutoffAttemptedFor.current = userId;
     saveEmailNotificationPreferences({ ...preferences, enabled: false, language }, accountFollows, items)
       .then(saved => {
+        if (auth.currentUser?.uid !== userId) return;
         // Like the sync, this skips applySavedPreferences: the reader did not
         // unsubscribe, so there is no newsletter_change to report.
         setPreferences({ ...DEFAULT_PREFERENCES, ...saved, language, email: saved.email || userEmail });
