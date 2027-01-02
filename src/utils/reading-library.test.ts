@@ -406,4 +406,11 @@ test('a card open by its PDF alone replaces the closed access a copy stored', ()
   // A mark from a row with no PDF and no access keeps what was stored.
   assert.equal(chip(read(closed, bare)), 'Closed access', 'a bare mark');
   assert.equal('openAccess' in copyForMergeWrite(buildSavedPaperPayload(s2)), false, 'savedPapers');
+  // A DOI page given as the PDF is not one: it keeps the access stored.
+  const open = paperLegacyAdapter({ id, title, doi: '10.5555/oa.2025.001', openAccess: true });
+  const doiPage = {
+    ...new SemanticScholarAdapter().mapToStandard({ paperId: 'e'.repeat(40), title, isOpenAccess: false, openAccessPdf: { url: 'https://doi.org/10.5555/oa.2025.001' }, externalIds: { DOI: '10.5555/oa.2025.001' } }),
+    id,
+  };
+  assert.equal(chip(read(open, doiPage)), 'Open access', 'a DOI page as the PDF');
 });
