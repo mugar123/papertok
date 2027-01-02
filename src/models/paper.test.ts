@@ -5,6 +5,7 @@ import { areaKeyForPaper, areaLabelForPaper } from '../utils/area-accent.ts';
 import { serializeLibraryPaper } from '../utils/reading-library.ts';
 import { accessTagForPaper } from '../utils/paper-status.ts';
 import { inTimeZone } from '../test-support/time-zone.ts';
+import { pdfLinksForPaper } from '../utils/paper-open-targets.ts';
 
 /**
  * The stored copies of papers — a list entry, a library record — reach the
@@ -157,4 +158,23 @@ test("the builder's zero for a paper nobody counted is not a citation count", ()
   assert.equal(knownCitationCount({}), null);
   assert.equal(knownCitationCount({ citationCount: 0, citationCountKnown: true }), 0, 'a confirmed zero');
   assert.equal(knownCitationCount({ citationCount: 12 }), 12);
+});
+
+// The OpenAlex mappers stored a journal's DOI page as the PDF of many copies.
+test('a stored copy whose PDF is a doi.org link has no PDF, or its arXiv PDF', () => {
+  for (const pdfUrl of ['https://doi.org/10.3390/foods14061019', 'http://dx.doi.org/10.3390/foods14061019', 'HTTPS://DOI.ORG/10.3390/FOODS14061019']) {
+    const copy = paperLegacyAdapter({ id: 'openalex:W4408525151', title: 'Sausage', pdfUrl });
+    assert.equal(copy.pdfUrl, undefined, pdfUrl);
+    assert.equal(pdfLinksForPaper(copy).fullTextUrl, '', pdfUrl);
+    const preprint = paperLegacyAdapter({ id: 'openalex:W4411483248', arxivId: '2503.17006', title: 'Stars', pdfUrl });
+    assert.equal(preprint.pdfUrl, 'https://arxiv.org/pdf/2503.17006.pdf', pdfUrl);
+  }
+  for (const pdfUrl of [
+    'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf',
+    'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf',
+    'https://www.doi.org.example/x.pdf',
+    'https://pmc.ncbi.nlm.nih.gov/articles/PMC11934582/pdf/',
+  ]) {
+    assert.equal(paperLegacyAdapter({ id: 'openalex:W4408525151', title: 'Sausage', pdfUrl }).pdfUrl, pdfUrl);
+  }
 });

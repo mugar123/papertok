@@ -1,5 +1,6 @@
 import { getArxivArchiveArea } from '../data/category-taxonomy.ts';
 import { storedPaperEvidence, withPaperEvidenceOf, type StudyType } from './paper-evidence.ts';
+import { linkedDoi } from '../utils/external-url.ts';
 
 export interface PaperAuthor {
   name: string;
@@ -456,6 +457,18 @@ export function readStoredClassification(copy: Omit<StoredPaperInput, 'sources'>
 }
 
 /**
+ * A stored copy's PDF link, or '' for a doi.org link. The OpenAlex mappers
+ * used to store a journal's DOI page as the PDF; read as one, it won every
+ * merge over a fresh copy's real PDF or its arXiv PDF. The next like, save or
+ * mark rewrites the copy from the paper on screen, which may still carry the
+ * DOI page (a feed row or a cached enrichment from before the fix): this read
+ * drops it again.
+ */
+export function readStoredPdfUrl(value: string | null | undefined) {
+  return value && !linkedDoi(value) ? value : '';
+}
+
+/**
  * Adapts older localStorage/Firebase records. A sources object bypasses
  * normalization, so a partial stored record is not guaranteed to be a Paper.
  */
@@ -496,7 +509,7 @@ export function paperLegacyAdapter(legacyPaper: StoredPaperInput): Paper | Store
 
   // arXiv links are derived only for an arXiv paper; anything else keeps the
   // links it was stored with, or the DOI resolver, or nothing.
-  const pdfUrl = legacyPaper.pdfUrl || (arxivId ? `https://arxiv.org/pdf/${arxivId.split('/').pop()}.pdf` : undefined);
+  const pdfUrl = readStoredPdfUrl(legacyPaper.pdfUrl) || (arxivId ? `https://arxiv.org/pdf/${arxivId.split('/').pop()}.pdf` : undefined);
   const landingPageUrl = legacyPaper.landingPageUrl
     || (arxivId ? `https://arxiv.org/abs/${arxivId.split('/').pop()}` : (doi ? `https://doi.org/${doi}` : ''));
 

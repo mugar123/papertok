@@ -18,7 +18,8 @@ import { buildSavedPaperPayload } from './saved-paper-payload.ts';
 import { sourceAttribution } from './source-attribution.ts';
 import { libraryAfterRead, loadedAfterInteraction, readInteractionPaper, serializeInteractionPaper } from '../context/library-entry.ts';
 import { mergeFollowingUpdatePapers } from './following-updates.ts';
-import { listPaperFromCopies } from './list-paper-copies.ts';
+import { listPaper, listPaperFromCopies } from './list-paper-copies.ts';
+import { accessTagForPaper } from './paper-status.ts';
 import { copyForMergeWrite } from './stored-copy-write.ts';
 
 const works = JSON.parse(readFileSync(new URL('./open-alex-works.fixture.json', import.meta.url), 'utf8')) as {
@@ -377,4 +378,39 @@ test('exports valid-looking BibTeX and RIS records', () => {
 test('a stored library journal survives adapter normalization', () => {
   const restored = paperLegacyAdapter(serializeLibraryPaper({ id: 'openalex:W1', title: 'Paper', journal: 'Nature' }));
   assert.equal(restored.journal, 'Nature');
+});
+
+// OpenAlex calls the work closed. Semantic Scholar has an open PDF of it and
+// no access of its own (`isOpenAccess: false` means no copy found), so its
+// card reads open; its DOI files that card's marks under the same id.
+test('a card open by its PDF alone replaces the closed access a copy stored', () => {
+  const id = 'openalex:W4410755294';
+  const title = 'A closed article with a repository PDF';
+  const closed = paperLegacyAdapter({ id, title, doi: '10.5555/oa.2025.001', openAccess: false });
+  const s2 = {
+    ...new SemanticScholarAdapter().mapToStandard({ paperId: 'e'.repeat(40), title, isOpenAccess: false, openAccessPdf: { url: 'https://repository.example.org/oa-2025-001.pdf' }, externalIds: { DOI: '10.5555/oa.2025.001' } }),
+    id,
+  };
+  const bare = paperLegacyAdapter({ id, title });
+  const state = { personalLibrary: {}, libraryPapers: {} };
+  const write = (paper: Paper) => ({ liked: true, paper: copyForMergeWrite(serializeInteractionPaper(paper, state)) });
+  const read = (...cards: Paper[]) => readInteractionPaper(id, throughFirestore(cards.reduce((stored, card) => mergeIntoStored(stored, write(card)), {})));
+  const chip = (paper: Partial<Paper> | undefined) => accessTagForPaper(paper)?.label ?? null;
+
+  assert.equal(chip(s2), 'Open access');
+  assert.equal(chip(read(closed, s2)), 'Open access', 'reloaded');
+  // The same session: the entry holds the new card's copy, the library the one it loaded.
+  const entry = throughFirestore(serializeInteractionPaper(s2, state));
+  const loaded = loadedAfterInteraction({ [id]: read(closed) }, id, entry)[id];
+  assert.equal(chip(listPaper(entry, undefined, loaded)), 'Open access', 'list row');
+  // A mark from a row with no PDF and no access keeps what was stored.
+  assert.equal(chip(read(closed, bare)), 'Closed access', 'a bare mark');
+  assert.equal('openAccess' in copyForMergeWrite(buildSavedPaperPayload(s2)), false, 'savedPapers');
+  // A DOI page given as the PDF is not one: it keeps the access stored.
+  const open = paperLegacyAdapter({ id, title, doi: '10.5555/oa.2025.001', openAccess: true });
+  const doiPage = {
+    ...new SemanticScholarAdapter().mapToStandard({ paperId: 'e'.repeat(40), title, isOpenAccess: false, openAccessPdf: { url: 'https://doi.org/10.5555/oa.2025.001' }, externalIds: { DOI: '10.5555/oa.2025.001' } }),
+    id,
+  };
+  assert.equal(chip(read(open, doiPage)), 'Open access', 'a DOI page as the PDF');
 });

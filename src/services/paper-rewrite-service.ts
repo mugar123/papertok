@@ -121,7 +121,8 @@ export function getRewritablePdfUrl(paper: RewritePaperInput | null | undefined)
     candidates.push(`https://arxiv.org/pdf/${arxivId}.pdf`);
   }
   // The access chip's rule (`accessStatusForPaper`). A stored copy keeps its
-  // open PDF as `pdfUrl` but no access field, and must not read "Open access"
+  // open PDF as `pdfUrl`, and an access field only when the card's record
+  // stated one (an older copy keeps none). It must not read "Open access"
   // while the rewrite refuses that PDF.
   if (paper?.pdfUrl && accessStatusForPaper(paper) === 'open') candidates.push(paper.pdfUrl);
   // Europe PMC rather than PMC itself: `pmc.ncbi.nlm.nih.gov/articles/<id>/pdf/`

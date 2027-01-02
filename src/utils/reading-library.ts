@@ -39,6 +39,11 @@ export function abstractExcerpt(paper: Partial<Paper> = {}, chars = SAVED_SUMMAR
 export function serializeLibraryPaper(paper: Partial<Paper> & { venue?: string; url?: string } = {}) {
   const summary = abstractExcerpt(paper, STORED_SUMMARY_CAP);
   const abstractSource = storedAbstractSource(paper, summary);
+  // The access the card showed (`accessStatusForPaper`), kept only when its
+  // record states it. An open PDF makes the card open, and the copy keeps that
+  // PDF as `pdfUrl` when it has no other, which an explicit `false` would
+  // outrank.
+  const openAccess = paper.openAccessPdfUrl ? true : paper.openAccess;
   return {
     id: paper.id || paper.arxivId || paper.doi || '',
     title: typeof paper.title === 'string' ? paper.title : '',
@@ -56,6 +61,7 @@ export function serializeLibraryPaper(paper: Partial<Paper> & { venue?: string; 
     venueId: paper.venueId || '',
     sourceName: paper.venueId && paper.sourceName || '',
     pdfUrl: paper.pdfUrl || paper.openAccessPdfUrl || '',
+    ...(typeof openAccess === 'boolean' && { openAccess }),
     landingPageUrl: paper.landingPageUrl || paper.url || '',
     // A list shows the retraction the card showed (ENG-84). Only a retraction
     // is kept: no provider confirms the opposite, and a merge write keeps one

@@ -266,6 +266,7 @@ test('maps real-shaped OpenAlex arXiv enrichment without a top-level id', () => 
       source: { type: 'repository', display_name: 'arXiv (Cornell University)' },
     },
     locations: [{
+      is_oa: true,
       landing_page_url: 'http://arxiv.org/abs/1706.03762',
       pdf_url: 'https://arxiv.org/pdf/1706.03762',
       is_published: false,
@@ -632,6 +633,7 @@ const WORK_FIXTURE = {
   authorships: [{ author: { id: 'https://openalex.org/A1', display_name: 'Heather Piwowar' }, institutions: [] }],
   abstract_inverted_index: { Open: [0], access: [1], to: [2], research: [3], articles: [4], keeps: [5], growing: [6], every: [7], year: [8] },
   primary_location: { landing_page_url: 'https://peerj.com/articles/4375', source: { display_name: 'PeerJ', type: 'journal' } },
+  locations: [{ is_oa: true, landing_page_url: 'https://peerj.com/articles/4375', pdf_url: 'https://peerj.com/articles/4375.pdf', source: { display_name: 'PeerJ', type: 'journal' } }],
   open_access: { is_oa: true, oa_url: 'https://peerj.com/articles/4375.pdf' },
   concepts: [],
 };

@@ -5,10 +5,11 @@ import type { LibraryEntry } from './library-entry.ts';
 import { paperLegacyAdapter } from '../models/paper.ts';
 import { serializeLibraryPaper } from '../utils/reading-library.ts';
 import { buildSavedPaperPayload } from '../utils/saved-paper-payload.ts';
-import { reviewTagForPaper } from '../utils/paper-status.ts';
+import { accessTagForPaper, reviewTagForPaper } from '../utils/paper-status.ts';
+import { mapOpenAlexWork } from '../utils/open-alex-work.ts';
 import { hydrateSeededPaper } from '../utils/paper-seed.ts';
 import { listPaperFromCopies } from '../utils/list-paper-copies.ts';
-import { mergeLibraryRecords, serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
+import { mergeLibraryRecords, readInteractionPaper, serializeInteractionPaper, libraryAfterRead, libraryAfterLoad, libraryCopyOf, libraryAfterInteraction, loadedAfterLoad, loadedAfterInteraction, readLaterChange, withLibraryCopy } from './library-entry.ts';
 
 const throughFirestore = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const wakefield = { id: 'pmid:9500320', title: 'Ileal-lymphoid-nodular hyperplasia', journal: 'Lancet', publicationType: 'article' as const };
@@ -305,4 +306,50 @@ test('the full Read later answer replaces sampled membership and keeps a concurr
     assert.equal(state.personalLibrary.added.readAt, 1);
     assert.equal(state.personalLibrary.added.updatedAt, '2026-12-13');
   }
+});
+
+// The OpenAlex mappers stored a journal's DOI page as the PDF of many copies.
+test('a stored copy whose PDF is a doi.org link is read without it, before any merge', () => {
+  const id = 'openalex:W4408525151';
+  const stored = (pdfUrl: string) => ({ liked: true, paper: { id, title: 'Sausage', pdfUrl, arxivId: '', doi: '10.3390/foods14061019' } });
+  assert.equal(readInteractionPaper(id, stored('https://doi.org/10.3390/foods14061019')).pdfUrl, '');
+  const fresh = { id, title: 'Sausage', pdfUrl: 'https://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf' };
+  assert.equal(listPaperFromCopies(readInteractionPaper(id, stored('https://doi.org/10.3390/foods14061019')), fresh).pdfUrl, fresh.pdfUrl);
+  const kept = 'http://digital.csic.es/bitstream/10261/391008/1/usesausage.pdf';
+  assert.equal(readInteractionPaper(id, stored(kept)).pdfUrl, kept);
+});
+
+// Shaped like W4410755294 (OpenAlex, synthetic): an open work with a DOI and no
+// open location with a PDF, so `oa_url` is its DOI page and the card has no PDF.
+const openAlexCard = (openAccess?: { is_oa: boolean; oa_url?: string }) => {
+  const journal = { is_oa: openAccess?.is_oa ?? false, landing_page_url: 'https://doi.org/10.5555/oa.2025.001', pdf_url: null, source: { display_name: 'A Journal', type: 'journal' } };
+  return mapOpenAlexWork({
+    id: 'https://openalex.org/W4410755294',
+    doi: 'https://doi.org/10.5555/oa.2025.001',
+    title: 'An open article without a PDF',
+    ...(openAccess && { open_access: openAccess }),
+    primary_location: journal,
+    locations: [journal],
+  })!;
+};
+
+test('a liked or saved copy shows the access the card showed, and none the card did not know', () => {
+  const state = { personalLibrary: {}, libraryPapers: {} };
+  const chip = (paper: Partial<Paper>) => accessTagForPaper(paper)?.label ?? null;
+  const cases = [
+    ['open, without a PDF', openAlexCard({ is_oa: true, oa_url: 'https://doi.org/10.5555/oa.2025.001' }), 'Open access'],
+    ['closed', openAlexCard({ is_oa: false }), 'Closed access'],
+    ['unknown', openAlexCard(), null],
+    // Another source found an open PDF of a work OpenAlex calls closed.
+    ['closed, with an open PDF', { ...openAlexCard({ is_oa: false }), openAccessPdfUrl: 'https://repository.example.org/oa-2025-001.pdf' }, 'Open access'],
+  ] as const;
+  for (const [label, card, expected] of cases) {
+    assert.equal(chip(card), expected, `${label}: the card`);
+    for (const mark of [{ liked: true }, { saved: true }]) {
+      const copy = readInteractionPaper(card.id, throughFirestore({ ...mark, paper: serializeInteractionPaper(card, state) }));
+      assert.equal(chip(copy), expected, `${label}: the copy`);
+      assert.equal(chip(paperLegacyAdapter(copy)), expected, `${label}: the copy a list or the paper page reads`);
+    }
+  }
+  assert.equal('openAccess' in serializeInteractionPaper(openAlexCard(), state), false);
 });

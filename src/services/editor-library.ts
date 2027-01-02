@@ -117,7 +117,6 @@ export const editorLibrary = {
       peerReviewed: paper.peerReviewed,
       workingPaper: paper.workingPaper,
       language: paper.language,
-      openAccess: paper.openAccessPdfUrl ? true : paper.openAccess,
       openCopy: paper.openCopy ?? undefined,
       citationCount: paper.citationCount,
       citationCountKnown: paper.citationCountKnown,

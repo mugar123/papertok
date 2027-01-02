@@ -1673,6 +1673,20 @@ test('a later save or read without a credit removes the abstract credit an earli
   assert.deepEqual([copy.summary, 'abstractSource' in copy], [own.abstract, false], 'interaction copy');
 });
 
+// A later card open by its PDF alone, with no access of its own, deletes the
+// closed access an earlier copy stored (`copyForMergeWrite`).
+test('a copy with a PDF and no access removes the access an earlier copy stored', async () => {
+  await reset();
+  const id = 'openalex:W4410000004';
+  const card = { id, title: 'A journal article' };
+  const interaction = doc(asAlice(), 'users', ALICE, 'interactions', id);
+  await assertSucceeds(setDoc(interaction, { liked: true, paper: copyForMergeWrite(serializeLibraryPaper({ ...card, openAccess: false })) }, { merge: true }));
+  assert.equal((await getDoc(interaction)).data()?.paper.openAccess, false);
+  const pdf = { ...card, pdfUrl: 'https://repository.example.org/a.pdf' };
+  await assertSucceeds(setDoc(interaction, { saved: true, paper: copyForMergeWrite(serializeLibraryPaper(pdf)) }, { merge: true }));
+  assert.equal('openAccess' in (await getDoc(interaction)).data()!.paper, false);
+});
+
 /* --- Plain-words summaries (PAP-59) ---------------------------------------- */
 
 /**
@@ -2153,7 +2167,8 @@ test('custom feeds: the owner keeps up to eight feeds in one document, and nobod
 test('likes and saves accept older corpus revisions and changes at the same revision', async () => {
   await reset();
   const id = '2611.26060';
-  const paper = { id, title: 'A conference paper' };
+  // The interaction's copy keeps the access the card stated; `savedPapers` keeps none.
+  const paper = { id, title: 'A conference paper', openAccess: true };
   const dated = { id: 'S4363606243', label: 'NeurIPS', year: 2026, evidence: 'arxiv-comment' as const };
   const undated = { id: 'S4306419637', label: 'ICLR', evidence: 'openreview' as const };
   for (const collection of ['interactions', 'savedPapers']) {

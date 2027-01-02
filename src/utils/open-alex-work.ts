@@ -5,7 +5,7 @@ import { studyTypeFromIds, trialRegistrationFromAbstract } from '../models/paper
 import { PaperBuilder } from '../services/paper-builder.ts';
 import { usableOpenAlexAbstract } from './open-alex-abstract.ts';
 import { usableOpenAlexConcepts } from './open-alex-concepts.ts';
-import { safeDoiUrl } from './external-url.ts';
+import { linkedDoi, providerResourceUrl, safeDoiUrl } from './external-url.ts';
 import { authorIdentity } from './paper-author-identities.ts';
 import { normalizePmid } from './public-navigation.ts';
 import { isListedWorkingPaperSeries, openAlexIsWorkingPaper, openAlexPeerReviewed, openAlexPublicationStatus } from './publication-status.ts';
@@ -184,6 +184,34 @@ export function openAlexJournalName(work: OpenAlexWork | null | undefined) {
   return openAlexJournalId(work) ? work?.primary_location?.source?.display_name?.trim() || undefined : undefined;
 }
 
+// PubMed Central and the rest of NCBI, as `isAIReadablePdfUrl` names them
+// (`pmc.ncbi.nlm.nih.gov` and `*.ncbi.nlm.nih.gov`), in either scheme.
+function isNcbiUrl(url: string) {
+  return new URL(url).hostname.endsWith('.ncbi.nlm.nih.gov');
+}
+
+/**
+ * The open PDF of a work: `open_access.oa_url` when it is, character for
+ * character, the `pdf_url` of an open location; otherwise the first open
+ * location's `pdf_url` outside NCBI. A doi.org link is never one.
+ *
+ * `oa_url` is the best open location's `pdf_url` or, when that location has
+ * none, its landing page, which for a journal is the DOI: 13 of 40 open works
+ * of 2025 sampled. Taken as the PDF, it sent the reader and MCP's `pdfUrl` to
+ * a publisher's HTML page. A PMC `pdf_url` is kept only when OpenAlex chose it
+ * as `oa_url`, as before: PMC answers anything but a browser with a 1.8 KB
+ * HTML page (`getRewritablePdfUrl`), so a new one would offer a rewrite and a
+ * relay that fail. The URL keeps the provider's scheme and spelling.
+ */
+function openAlexPdfUrl(work: OpenAlexWork) {
+  const pdfs = (Array.isArray(work.locations) ? work.locations : []).flatMap(location => {
+    const url = location?.is_oa === true ? location.pdf_url : undefined;
+    return typeof url === 'string' && providerResourceUrl(url) && !linkedDoi(url) ? [url] : [];
+  });
+  const oaUrl = work.open_access?.oa_url;
+  return oaUrl && pdfs.includes(oaUrl) ? oaUrl : pdfs.find(url => !isNcbiUrl(url));
+}
+
 function getReliableEnrichmentDoi(work: OpenAlexWork, arxivId: string) {
   const doi = normalizeDoi(work?.doi || work?.ids?.doi);
   if (!doi) return undefined;
@@ -261,7 +289,7 @@ export function mapOpenAlexEnrichmentWork(work: OpenAlexWork | null): { openAlex
       sourceName: openAlexJournalName(work),
       publisher: work.primary_location?.source?.host_organization_name,
       openAccess: work.open_access?.is_oa,
-      pdfUrl: work.open_access?.oa_url,
+      pdfUrl: openAlexPdfUrl(work),
       landingPageUrl: work.primary_location?.landing_page_url,
     },
   };
@@ -291,7 +319,7 @@ export function mapOpenAlexWork(work: OpenAlexWork | null | undefined, provider 
   // A work without `open_access` says nothing about access: `accessStatusForPaper`
   // reads only an explicit `false` as a paywall.
   const isOpenAccess = typeof work.open_access?.is_oa === 'boolean' ? work.open_access.is_oa : undefined;
-  const pdfUrl = work.open_access?.oa_url || null;
+  const pdfUrl = openAlexPdfUrl(work) ?? null;
   // `work.doi` is the resolver followed by the DOI's raw characters, not a valid
   // URL: a browser drops a final `#` from it. Encode the bare DOI instead, and
   // keep the raw link only for a DOI the encoder refuses (`10.1000.10/123`).
@@ -377,7 +405,7 @@ export function formatOpenAlexWorkAsPaper(work: OpenAlexWork, includeTopics = fa
     peerReviewed: openAlexPeerReviewed(work),
     workingPaper: openAlexIsWorkingPaper(work) || undefined,
     openAccess: work.open_access?.is_oa,
-    pdfUrl: work.open_access?.oa_url,
+    pdfUrl: openAlexPdfUrl(work),
     landingPageUrl: work.primary_location?.landing_page_url || work.id,
     doi: work.doi,
     arxivId: getArxivIdFromWork(work) || undefined,

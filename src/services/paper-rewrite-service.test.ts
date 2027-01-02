@@ -20,6 +20,7 @@ import {
   toRewriteError,
 } from './paper-rewrite-service.ts';
 import { WorkerApiAuthError } from './worker-api-client.ts';
+import { formatOpenAlexWorkAsPaper } from '../utils/open-alex-work.ts';
 
 test('assembles events only once their line closes', () => {
   const parser = createNdjsonParser<Record<string, unknown>>();
@@ -186,6 +187,22 @@ test('a paper with only a PMCID reads through Europe PMC, which serves the PDF b
   assert.equal(canRewritePaper({ pmcid: 'PMC10000000' }), true);
 });
 
+// W4408796528 (OpenAlex, cut down): the journal has no PDF, so `oa_url` is its
+// DOI page, and PMC has the only PDF, which the Worker cannot download.
+test('a work whose only PDF is on PMC offers no rewrite without its PMCID, and Europe PMC with it', () => {
+  const journal = { is_oa: true, landing_page_url: 'https://doi.org/10.1186/s12967-025-06384-8', pdf_url: null, source: { display_name: 'Journal of Translational Medicine', type: 'journal' } };
+  const paper = formatOpenAlexWorkAsPaper({
+    id: 'https://openalex.org/W4408796528',
+    doi: 'https://doi.org/10.1186/s12967-025-06384-8',
+    open_access: { is_oa: true, oa_url: 'https://doi.org/10.1186/s12967-025-06384-8' },
+    primary_location: journal,
+    locations: [journal, { is_oa: true, landing_page_url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC11934582/', pdf_url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC11934582/pdf/', source: { display_name: 'PubMed Central', type: 'repository' } }],
+  });
+  assert.equal(paper.pdfUrl, undefined);
+  assert.equal(getRewritablePdfUrl(paper), '');
+  assert.equal(getRewritablePdfUrl({ ...paper, pmcid: 'PMC11934582' }), 'https://europepmc.org/articles/PMC11934582?pdf=render');
+});
+
 test('an arXiv copy still wins over the PubMed one', () => {
   assert.equal(
     getRewritablePdfUrl({ arxivId: '2401.00001', pmcid: 'PMC10000000' }),
@@ -194,14 +211,15 @@ test('an arXiv copy still wins over the PubMed one', () => {
 });
 
 // PAP-92. A list copy (`serializeLibraryPaper`) keeps the open copy's PDF as
-// `pdfUrl` and no access field. Read back, it showed "Open access" while the
-// rewrite, which asked `openAccess`, refused the same PDF.
+// `pdfUrl`, and an older one no access field. Read back, it showed "Open
+// access" while the rewrite, which asked `openAccess`, refused the same PDF.
 test('a paper is rewritable from its PDF exactly when its card reads as open', () => {
   const pmcPdf = 'https://europepmc.org/articles/PMC7759461?pdf=render';
   const stored = (paper: Partial<Paper>) => paperLegacyAdapter(JSON.parse(JSON.stringify(serializeLibraryPaper(paper))));
   const cases: Array<[Partial<Paper>, string | null, string]> = [
     [stored({ id: 'openalex:W1', title: 'Stored open copy', openAccess: true, pdfUrl: pmcPdf }), 'Open access', pmcPdf],
-    [stored({ id: 'openalex:W2', title: 'Stored closed copy', openAccess: false }), null, ''],
+    [paperLegacyAdapter({ id: 'openalex:W4', title: 'Older open copy', pdfUrl: pmcPdf }), 'Open access', pmcPdf],
+    [stored({ id: 'openalex:W2', title: 'Stored closed copy', openAccess: false }), 'Closed access', ''],
     [{ id: 'openalex:W3', title: 'Closed record', openAccess: false, pdfUrl: pmcPdf }, 'Closed access', ''],
   ];
   for (const [paper, label, pdfUrl] of cases) {
