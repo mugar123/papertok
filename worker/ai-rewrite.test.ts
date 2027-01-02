@@ -628,7 +628,7 @@ const sectionLine = (kind: string, text: string) => `${JSON.stringify({ kind, pa
  * from spinning. It chains onto whatever console is installed, so a capture
  * set up around it still receives everything.
  */
-async function withRewriteHarness<Result>({ pdf = readablePdf, provider }: HarnessOptions, callback: () => Promise<Result>) {
+async function withRewriteHarness<Result>({ pdf = readablePdf, provider }: HarnessOptions, callback: (summaries: () => number) => Promise<Result>) {
   const originalFetch = globalThis.fetch;
   const originalCaches = (globalThis as TestGlobals).caches;
   const outerInfo = console.info;
@@ -654,7 +654,7 @@ async function withRewriteHarness<Result>({ pdf = readablePdf, provider }: Harne
     ? provider!(url, options)
     : pdf(url, options));
   try {
-    const result = await callback();
+    const result = await callback(() => logged);
     let quiet = 0;
     for (let turn = 0; turn < 25 && quiet < 3; turn += 1) {
       const before = logged;
@@ -1630,8 +1630,6 @@ test('a refund shows up in the line that reports the failure', async () => {
    The reader who leaves
    ============================================================ */
 
-const settle = (ms: number|undefined) => new Promise(resolve => { setTimeout(resolve, ms); });
-
 /**
  * A provider that keeps producing sections until somebody cancels it.
  *
@@ -1653,15 +1651,15 @@ function endlessSseStream(onCancel: { (): void; (): void; }) {
   }), { headers: { 'content-type': 'text/event-stream' } });
 }
 
-test('a reader that hangs up after content keeps its use and cancels the model', { timeout: 15_000 }, async () => {
+test('a reader that hangs up after content keeps its use and cancels the model', { timeout: 15_000 }, async t => {
   const state = newLedgerState();
   let upstreamCancelled = false;
 
-  // The wait happens inside the harness so the doubles are still installed while
-  // the pump unwinds: the rewrite outlives the handler that returned it.
+  // After a disconnect the reader cannot tell us when the stream ends.
+  // The producer logs its summary after deciding whether to refund the use.
   await withRewriteHarness({
     provider: async () => endlessSseStream(() => { upstreamCancelled = true; }),
-  }, async () => {
+  }, async summaries => {
     const response = await handlePaperRewrite(rewriteRequest(), {
       ...REWRITE_ENV,
       REQUEST_QUOTA_LEDGER: countingQuotaLedger(state),
@@ -1670,7 +1668,7 @@ test('a reader that hangs up after content keeps its use and cancels the model',
     await reader.read(); // meta
     await reader.read(); // the first section
     await reader.cancel();
-    await settle(200);
+    await t.waitFor(() => assert.equal(summaries(), 1));
   });
 
   // The reader was handed a rewrite and then closed the tab. Gemini read the PDF
@@ -1702,7 +1700,7 @@ test('a reader that hangs up while the model is silent keeps its use spent', { t
         },
       }), { headers: { 'content-type': 'text/event-stream' } });
     },
-  }, async () => {
+  }, async summaries => {
     const response = await handlePaperRewrite(rewriteRequest(), {
       ...REWRITE_ENV,
       REQUEST_QUOTA_LEDGER: countingQuotaLedger(state),
@@ -1712,7 +1710,7 @@ test('a reader that hangs up while the model is silent keeps its use spent', { t
     await asked;
     await reader.cancel();
     t.mock.timers.tick(8_000);
-    await settle(50);
+    await t.waitFor(() => assert.equal(summaries(), 1));
   });
 
   // The provider was asked and was reading the paper when the reader left. The
@@ -1723,33 +1721,29 @@ test('a reader that hangs up while the model is silent keeps its use spent', { t
 
 test('a reader that hangs up during a download that then fails still gets the use back', { timeout: 15_000 }, async (t) => {
   const state = newLedgerState();
-  let downloadStarted: () => void;
-  const started = new Promise<void>((resolve) => { downloadStarted = resolve; });
-  let failDownload: () => void;
-  const failed = new Promise<void>((resolve) => { failDownload = resolve; });
+  const download = heldOpen();
   t.mock.timers.enable({ apis: ['setInterval'] });
 
   await withRewriteHarness({
     pdf: async () => {
-      downloadStarted();
-      await failed;
+      await download.hold();
       return new Response('gone', { status: 404 });
     },
     provider: async () => { throw new Error('The model must not be asked without a PDF'); },
-  }, async () => {
+  }, async summaries => {
     const response = await handlePaperRewrite(rewriteRequest(), {
       ...REWRITE_ENV,
       REQUEST_QUOTA_LEDGER: countingQuotaLedger(state),
     });
     const reader = response.body!.getReader();
     await reader.read(); // meta
-    await started;
+    await download.reached;
     await reader.cancel();
     // The ping finds the reader gone while the download is still out.
     t.mock.timers.tick(8_000);
-    await settle(20);
-    failDownload();
-    await settle(50);
+    await new Promise(resolve => { setImmediate(resolve); });
+    download.release();
+    await t.waitFor(() => assert.equal(summaries(), 1));
   });
 
   // Nothing reached the model: the download failing is the source being
