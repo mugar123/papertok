@@ -10,13 +10,13 @@ export async function saveAuthorPortrait(identity: AuthorPortraitIdentity, orcid
   const response = await authenticatedWorkerFetch(url, photo ? {
     method: 'POST', headers: { 'content-type': photo.type }, body: photo,
   } : { method: 'DELETE' }, 20_000);
-  const data: unknown = await response.json();
   if (!response.ok) {
     if (response.status === 403) throw new Error('Connect the ORCID for this author before changing their photo.');
     if (response.status === 409) throw new Error('This author profile is already claimed, or your connection changed. Refresh and try again.');
     if (response.status === 503) throw new Error('Photo uploads are not available yet. Try again later.');
     throw new Error('Could not save your photo. Please try again.');
   }
+  const data: unknown = await response.json();
   if (!data || typeof data !== 'object' || !('portrait' in data)
     || (photo && !parseAuthorPortrait(data.portrait)) || (!photo && data.portrait !== null)) throw new Error('The photo service returned an invalid response.');
   invalidateAuthorPortrait({ ...identity, orcid });
